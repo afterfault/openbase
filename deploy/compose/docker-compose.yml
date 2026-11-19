@@ -1,0 +1,79 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: openbase
+      POSTGRES_DB: openbase
+    # Only the two services sharing the Unix socket can reach this database.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        POSTGRES_PASSWORD=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        export POSTGRES_PASSWORD
+        exec docker-entrypoint.sh postgres -c listen_addresses=''
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgsocket:/var/run/postgresql
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "openbase", "-d", "openbase"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  openbase:
+    build:
+      context: ../..
+      dockerfile: images/server/Dockerfile
+    user: "0:0"
+    entrypoint: ["/usr/local/bin/openbase-compose"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPENBASE_LISTEN_ADDR: 0.0.0.0:8080
+      OPENBASE_INTERNAL_LISTEN_ADDR: 0.0.0.0:8081
+      OPENBASE_INTERNAL_URL: http://openbase:8081
+      OPENBASE_DATABASE_URL: postgres:///openbase?user=openbase&host=/var/run/postgresql
+      OPENBASE_PUBLIC_URL: ${OPENBASE_PUBLIC_URL:-http://127.0.0.1:${OPENBASE_PORT:-8080}}
+      OPENBASE_CONNECT_URL: ${OPENBASE_CONNECT_URL:-}
+      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY:-}
+      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY:-}
+      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE:-openbase/browser:dev}
+      OPENBASE_SESSION_NETWORK: ${OPENBASE_SESSION_NETWORK:-openbase-sessions}
+      OPENBASE_REGION: ${OPENBASE_REGION:-us-west-2}
+      OPENBASE_DOCKER_RUNTIME: ${OPENBASE_DOCKER_RUNTIME:-runc}
+      OPENBASE_SESSION_MEMORY: ${OPENBASE_SESSION_MEMORY:-2g}
+      OPENBASE_SESSION_CPUS: ${OPENBASE_SESSION_CPUS:-2}
+      OPENBASE_SESSION_PIDS: ${OPENBASE_SESSION_PIDS:-1024}
+      OPENBASE_SESSION_SHM: ${OPENBASE_SESSION_SHM:-1g}
+      OPENBASE_SESSION_START_TIMEOUT: ${OPENBASE_SESSION_START_TIMEOUT:-30s}
+      OPENBASE_DISCONNECT_GRACE: ${OPENBASE_DISCONNECT_GRACE:-5s}
+      OPENBASE_DEFAULT_CONCURRENCY: ${OPENBASE_DEFAULT_CONCURRENCY:-25}
+      OPENBASE_LOG_LEVEL: ${OPENBASE_LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:${OPENBASE_PORT:-8080}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - pgsocket:/var/run/postgresql:ro
+      - data:/var/lib/openbase
+    networks: [backend, sessions]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+networks:
+  backend:
+    internal: true
+  sessions:
+    name: ${OPENBASE_SESSION_NETWORK:-openbase-sessions}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "true"
+volumes:
+  pgdata:
+  pgsocket:
+  data:
