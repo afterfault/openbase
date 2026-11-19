@@ -4,13 +4,14 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
+
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -40,11 +41,17 @@ type Gateway struct {
 var _ contract.Gateway = (*Gateway)(nil)
 
 type connection struct {
+	started    time.Time
+	activity   atomic.Int64
 	stopOnce   sync.Once
 	done       chan struct{}
 	reason     contract.DisconnectReason
 	cancelDial context.CancelFunc
 }
+
+func (c *connection) touch() { c.activity.Store(int64(time.Since(c.started))) }
+
+func (c *connection) onPing(context.Context, []byte) bool { c.touch(); return true }
 
 func (c *connection) stop(reason contract.DisconnectReason) {
 	c.stopOnce.Do(func() {
@@ -79,16 +86,6 @@ func route(path string) (string, bool) {
 	return "", false
 }
 
-func writeError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(struct {
-		Status  int    `json:"statusCode"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
-	}{status, http.StatusText(status), message})
-}
-
 func (g *Gateway) resolve(r *http.Request) (contract.SessionTarget, error) {
 	q := r.URL.Query()
 	if g.opts.Directory == nil {
@@ -113,41 +110,45 @@ func (g *Gateway) resolve(r *http.Request) (contract.SessionTarget, error) {
 func directoryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, contract.ErrUnauthorized):
-		writeError(w, 401, "Invalid connection credentials")
+		wsrelay.HTTPError(w, 401, "Invalid connection credentials")
 	case errors.Is(err, contract.ErrNotFound):
-		writeError(w, 404, "Session not found")
+		wsrelay.HTTPError(w, 404, "Session not found")
 	case errors.Is(err, contract.ErrNotRunning):
-		writeError(w, 410, "Session is no longer running")
+		wsrelay.HTTPError(w, 410, "Session is no longer running")
 	default:
-		writeError(w, 502, "Session directory unavailable")
+		wsrelay.HTTPError(w, 502, "Session directory unavailable")
 	}
 }
 
 // reserve registers pending dials too. If release raced credential resolution,
 // read the directory again so a stale target cannot slip through CloseSession.
 func (g *Gateway) reserve(r *http.Request, c *connection) (contract.SessionTarget, error) {
-	for {
-		g.mu.Lock()
-		epoch := g.releases
-		g.mu.Unlock()
-		target, err := g.resolve(r)
-		if err != nil {
-			return target, err
-		}
-		g.mu.Lock()
-		if epoch == g.releases {
-			if g.sessions[target.SessionID] == nil {
-				g.sessions[target.SessionID] = make(map[*connection]bool)
-			}
-			g.sessions[target.SessionID][c] = false
-			g.mu.Unlock()
-			return target, nil
-		}
-		g.mu.Unlock()
-		if err := r.Context().Err(); err != nil {
-			return target, err
-		}
+	g.mu.Lock()
+	epoch := g.releases
+	g.mu.Unlock()
+	target, err := g.resolve(r)
+	if err != nil {
+		return target, err
 	}
+	g.mu.Lock()
+	if g.sessions[target.SessionID] == nil {
+		g.sessions[target.SessionID] = make(map[*connection]bool)
+	}
+	g.sessions[target.SessionID][c] = false
+	recheck := epoch != g.releases
+	g.mu.Unlock()
+	if recheck {
+		fresh, err := g.resolve(r)
+		if err == nil && fresh.SessionID == target.SessionID {
+			return fresh, nil
+		}
+		g.remove(target.SessionID, c)
+		if err == nil {
+			err = contract.ErrUnauthorized
+		}
+		return contract.SessionTarget{}, err
+	}
+	return target, nil
 }
 
 func (g *Gateway) remove(id string, c *connection) {
@@ -163,42 +164,51 @@ func (g *Gateway) remove(id string, c *connection) {
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path, ok := route(r.URL.EscapedPath())
 	if !ok {
-		writeError(w, 404, "Unknown CDP endpoint")
+		wsrelay.HTTPError(w, 404, "Unknown CDP endpoint")
 		return
 	}
 	if !wsrelay.Upgrade(r) {
-		writeError(w, 400, "A WebSocket upgrade is required")
+		wsrelay.HTTPError(w, 400, "A WebSocket upgrade is required")
 		return
 	}
 	dialCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c := &connection{done: make(chan struct{}), cancelDial: cancel}
-	target, err := g.reserve(r, c)
+	c := &connection{started: time.Now(), done: make(chan struct{}), cancelDial: cancel}
+	target, err := g.reserve(r.WithContext(dialCtx), c)
 	if err != nil {
 		directoryError(w, err)
 		return
 	}
-	defer g.remove(target.SessionID, c)
+	var id string
+	defer func() {
+		g.remove(target.SessionID, c)
+		// The observer may query the count or synchronously release this session.
+		if id != "" && g.opts.Observer != nil {
+			g.opts.Observer.ClientDisconnected(target.SessionID, id, c.reason)
+		}
+	}()
 	endpoint, err := url.Parse(target.AgentURL)
 	if err != nil || endpoint.Host == "" || endpoint.User != nil || target.AgentToken == "" ||
 		(endpoint.Scheme != "http" && endpoint.Scheme != "https") {
-		writeError(w, 502, "Invalid session agent endpoint")
+		wsrelay.HTTPError(w, 502, "Invalid session agent endpoint")
 		return
 	}
 	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.Fragment = strings.TrimRight(endpoint.Path, "/")+path, "", "", ""
-	up, err := wsrelay.Dial(dialCtx, endpoint.String(), target.AgentToken)
+	up, err := wsrelay.Dial(dialCtx, endpoint.String(), target.AgentToken, c.onPing)
 	if err != nil {
 		select {
 		case <-c.done:
 			directoryError(w, contract.ErrNotRunning)
 		default:
-			writeError(w, 502, "Session agent unavailable")
+			wsrelay.HTTPError(w, 502, "Session agent unavailable")
 		}
 		return
 	}
 	defer up.CloseNow() //nolint:errcheck // teardown
-	client, err := websocket.Accept(w, r, nil)
+	// Web clients on other origins can use an explicit connect URL. The gateway
+	// never authenticates using ambient cookies or browser credentials.
+	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, OnPingReceived: c.onPing})
 	if err != nil {
 		return
 	}
@@ -207,16 +217,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.sessions[target.SessionID][c] = true
 	g.mu.Unlock()
-	id := rand.Text()
+	id = rand.Text()
 	if g.opts.Observer != nil {
 		g.opts.Observer.ClientConnected(target.SessionID, id)
 	}
 	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")})
-	// The last-client observer may synchronously query the count or release the session.
-	g.remove(target.SessionID, c)
-	if g.opts.Observer != nil {
-		g.opts.Observer.ClientDisconnected(target.SessionID, id, c.reason)
-	}
 }
 
 // CloseSession also cancels handshakes still contacting the agent.

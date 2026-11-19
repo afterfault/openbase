@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -139,7 +140,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token))}
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
 	if err != nil {
 		logger.Error("agent listener unavailable")
 		return contract.AgentExitBrowserStart
@@ -149,7 +150,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	serverDone := make(chan struct{})
 	go func() { _ = server.Serve(ln); close(serverDone); cancel() }()
 	defer func() { cancel(); _ = server.Close(); <-serverDone }()
-	code := supervise(session, cfg, work, api, logger)
+	code := supervise(session, cancel, cfg, work, api, logger)
 	if ctx.Err() != nil {
 		code = contract.AgentExitOK
 	}
@@ -157,7 +158,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	return code
 }
 
-func supervise(ctx context.Context, cfg config.Agent, work string, api *api, logger *slog.Logger) int {
+func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.Agent, work string, api *api, logger *slog.Logger) int {
 	ext, err := extensions(ctx, cfg, work)
 	if err != nil {
 		// Some filesystem and URL errors contain untrusted filenames or credentials.
@@ -172,6 +173,15 @@ func supervise(ctx context.Context, cfg config.Agent, work string, api *api, log
 	env := childEnv(cfg, work)
 	startup, finishStartup := context.WithTimeout(ctx, 20*time.Second)
 	defer finishStartup()
+	var children []*child
+	defer func() {
+		closeClients()
+		var stopped sync.WaitGroup
+		for _, p := range children {
+			stopped.Go(p.stop)
+		}
+		stopped.Wait()
+	}()
 	var displayDone <-chan struct{}
 	if !cfg.Browser.Headless {
 		v := cfg.Browser.Viewport
@@ -180,19 +190,19 @@ func supervise(ctx context.Context, cfg config.Agent, work string, api *api, log
 			logger.Error("display failed to start")
 			return contract.AgentExitBrowserStart
 		}
-		defer x.stop()
+		children = append(children, x)
 		displayDone = x.done
 		if !waitFor(startup, x.done, func() bool { _, err := os.Stat("/tmp/.X11-unix/X99"); return err == nil }) {
 			logger.Error("display unavailable")
 			return contract.AgentExitBrowserStart
 		}
 	}
-	chrome, err := start(env, "/usr/lib/chromium/chromium", flags(cfg, profile, ext)...)
+	chrome, err := start(env, "chromium", flags(cfg, profile, ext)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
 		return contract.AgentExitBrowserStart
 	}
-	defer chrome.stop()
+	children = append(children, chrome)
 	var ready *browserVersion
 	if !waitFor(startup, chrome.done, func() bool {
 		probe, cancel := context.WithTimeout(startup, time.Second)
@@ -223,7 +233,7 @@ func supervise(ctx context.Context, cfg config.Agent, work string, api *api, log
 func closeBrowser(endpoint string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	conn, err := wsrelay.Dial(ctx, endpoint, "")
+	conn, err := wsrelay.Dial(ctx, endpoint, "", nil)
 	if err != nil {
 		return
 	}

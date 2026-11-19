@@ -43,7 +43,12 @@ func extensions(ctx context.Context, cfg config.Agent, dir string) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		paths = append(paths, root)
+		// A private numeric path also permits commas in archive filenames.
+		loadPath := filepath.Join(dir, "load-"+strconv.Itoa(i))
+		if err := os.Rename(root, loadPath); err != nil {
+			return nil, err
+		}
+		paths = append(paths, loadPath)
 	}
 	return paths, nil
 }
@@ -91,7 +96,7 @@ func unpack(data []byte, dest string) (string, error) {
 	var manifest string
 	for _, f := range z.File {
 		name := strings.TrimSuffix(f.Name, "/")
-		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00,") ||
+		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00") ||
 			(!f.Mode().IsRegular() && !f.Mode().IsDir()) {
 			return "", errors.New("unsafe extension archive entry")
 		}
@@ -136,8 +141,8 @@ func extractFile(root *os.Root, name string, f *zip.File) error {
 	}
 	n, copyErr := io.Copy(w, io.LimitReader(r, int64(f.UncompressedSize64)+1)) //nolint:gosec // checked against archiveLimit
 	closeErr := w.Close()
-	if copyErr != nil || uint64(n) != f.UncompressedSize64 {
+	if copyErr != nil || n != int64(f.UncompressedSize64) { //nolint:gosec // size was checked before extraction.
 		return errors.New("invalid extension entry data")
-	} //nolint:gosec // n is a byte count
+	}
 	return closeErr
 }

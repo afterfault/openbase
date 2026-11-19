@@ -47,7 +47,7 @@ func readJSON(ctx context.Context, path string, out any) error {
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
 	if resp.StatusCode != 200 {
-		return errors.New("Chromium discovery unavailable")
+		return errors.New("browser discovery unavailable")
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }
@@ -73,16 +73,16 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	presented := sha256.Sum256([]byte(r.Header.Get("Authorization")))
 	if subtle.ConstantTimeCompare(presented[:], s.auth[:]) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "Unauthorized", 401)
+		wsrelay.HTTPError(w, 401, "Unauthorized")
 		return
 	}
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET required", 405)
+		wsrelay.HTTPError(w, 405, "GET required")
 		return
 	}
 	v := s.ready.Load()
 	if v == nil {
-		http.Error(w, "Chromium unavailable", 503)
+		wsrelay.HTTPError(w, 503, "Chromium unavailable")
 		return
 	}
 	path := r.URL.EscapedPath()
@@ -90,14 +90,14 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case contract.AgentPathHealth:
 		var current browserVersion
 		if err := readJSON(r.Context(), "/json/version", &current); err != nil || current.Endpoint != v.Endpoint {
-			http.Error(w, "Chromium unavailable", 503)
+			wsrelay.HTTPError(w, 503, "Chromium unavailable")
 			return
 		}
 		w.WriteHeader(200)
 	case contract.AgentPathInfo:
 		list, err := pages(r.Context())
 		if err != nil {
-			http.Error(w, "Chromium unavailable", 503)
+			wsrelay.HTTPError(w, 503, "Chromium unavailable")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -108,7 +108,7 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		id, ok := strings.CutPrefix(path, contract.AgentPathPageCDP)
 		if !ok || !wsrelay.TargetID(id) {
-			http.NotFound(w, r)
+			wsrelay.HTTPError(w, http.StatusNotFound, "Unknown agent endpoint")
 			return
 		}
 		s.proxy(w, r, debugWS+"/devtools/page/"+id)
@@ -117,12 +117,12 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string) {
 	if !wsrelay.Upgrade(r) {
-		http.Error(w, "WebSocket upgrade required", 400)
+		wsrelay.HTTPError(w, 400, "WebSocket upgrade required")
 		return
 	}
-	up, err := wsrelay.Dial(r.Context(), endpoint, "")
+	up, err := wsrelay.Dial(r.Context(), endpoint, "", nil)
 	if err != nil {
-		http.Error(w, "Chromium target unavailable", 502)
+		wsrelay.HTTPError(w, 502, "Chromium target unavailable")
 		return
 	}
 	defer up.CloseNow() //nolint:errcheck // teardown
@@ -187,7 +187,7 @@ func prepareBrowser(ctx context.Context, viewport contract.Viewport) (*browserVe
 	if !strings.HasPrefix(v.Endpoint, debugWS+"/devtools/browser/") {
 		return nil, errors.New("invalid Chromium endpoint")
 	}
-	conn, err := wsrelay.Dial(ctx, v.Endpoint, "")
+	conn, err := wsrelay.Dial(ctx, v.Endpoint, "", nil)
 	if err != nil {
 		return nil, err
 	}

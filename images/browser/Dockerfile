@@ -22,5 +22,6 @@ USER 10001:10001
 EXPOSE 9223
 
 FROM runtime
+ENV PATH="/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin"
 COPY --from=build /openbase-agent /usr/local/bin/openbase-agent
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/openbase-agent"]

@@ -4,6 +4,7 @@ package wsrelay
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -18,7 +19,7 @@ const ReadLimit = 256 << 20
 // Upgrade checks the RFC 6455 handshake before credentials or upstream sockets are used.
 func Upgrade(r *http.Request) bool {
 	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
-	if err != nil || len(key) != 16 || r.Method != http.MethodGet ||
+	if !r.ProtoAtLeast(1, 1) || err != nil || len(key) != 16 || r.Method != http.MethodGet ||
 		r.Header.Get("Sec-WebSocket-Version") != "13" || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
 	}
@@ -39,14 +40,14 @@ var PrivateHTTP = &http.Client{
 }
 
 // Dial opens an upstream socket with a bounded handshake.
-func Dial(ctx context.Context, endpoint, token string) (*websocket.Conn, error) {
+func Dial(ctx context.Context, endpoint, token string, onPing func(context.Context, []byte) bool) (*websocket.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	header := http.Header{}
 	if token != "" {
 		header.Set("Authorization", "Bearer "+token)
 	}
-	conn, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: PrivateHTTP, HTTPHeader: header})
+	conn, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: PrivateHTTP, HTTPHeader: header, OnPingReceived: onPing}) //nolint:bodyclose // Dial owns the response body.
 	if err == nil {
 		conn.SetReadLimit(ReadLimit)
 	}
@@ -118,9 +119,21 @@ func TargetID(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+		valid := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+		if !valid {
 			return false
 		}
 	}
 	return true
+}
+
+// HTTPError writes the common error envelope without exposing connect credentials.
+func HTTPError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Status  int    `json:"statusCode"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{status, http.StatusText(status), message})
 }

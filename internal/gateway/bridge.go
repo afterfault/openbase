@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 	"sync"
-	"sync/atomic"
+
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -15,9 +15,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var workers sync.WaitGroup
-	started := time.Now()
-	var activity atomic.Int64
-	touch := func() { activity.Store(int64(time.Since(started))) }
+	c.touch()
 	var fromClient, fromBrowser func() wsrelay.Tap
 	if g.opts.Logs != nil {
 		logs := newJournal(session, path, &g.logs, secrets)
@@ -25,7 +23,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 		defer logs.flush()
 	}
 	workers.Go(func() {
-		source, _ := wsrelay.Copy(ctx, up, client, touch, fromClient)
+		source, _ := wsrelay.Copy(ctx, up, client, c.touch, fromClient)
 		if source {
 			c.stop(contract.DisconnectClientClosed)
 		} else {
@@ -33,7 +31,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 		}
 	})
 	workers.Go(func() {
-		source, _ := wsrelay.Copy(ctx, client, up, touch, fromBrowser)
+		source, _ := wsrelay.Copy(ctx, client, up, c.touch, fromBrowser)
 		if source {
 			c.stop(contract.DisconnectUpstreamError)
 		} else {
@@ -65,7 +63,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 	for {
 		select {
 		case <-idle.C:
-			remaining := g.opts.IdleTimeout - (time.Since(started) - time.Duration(activity.Load()))
+			remaining := g.opts.IdleTimeout - (time.Since(c.started) - time.Duration(c.activity.Load()))
 			if remaining <= 0 {
 				c.stop(contract.DisconnectIdleTimeout)
 			} else {
