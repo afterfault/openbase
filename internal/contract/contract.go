@@ -1,0 +1,184 @@
+// Package contract holds the types and interfaces shared by the control plane,
+// the CDP gateway and the session agent. It is the seam that lets those parts be
+// built, tested and replaced independently, so it changes only by deliberate,
+// reviewed edits (see docs/ARCHITECTURE.md).
+package contract
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+)
+
+// Errors returned across the seam. Callers compare with errors.Is.
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrNotRunning   = errors.New("session is not running")
+)
+
+// SessionTarget is everything the gateway needs to proxy one client to the
+// browser of a running session.
+type SessionTarget struct {
+	SessionID string
+	ProjectID string
+	// AgentURL is the base URL of the session agent on the private session
+	// network, for example "http://172.30.0.12:9223".
+	AgentURL string
+	// AgentToken is the per-session bearer token the agent requires on every
+	// request. It never leaves the control plane and is never shown to clients.
+	AgentToken string
+	KeepAlive  bool
+}
+
+// SessionDirectory resolves connect credentials to a running session. The
+// control plane implements it; the gateway calls it on every WebSocket upgrade.
+type SessionDirectory interface {
+	// ResolveSigningKey validates the signingKey carried in a connectUrl.
+	ResolveSigningKey(ctx context.Context, signingKey string) (SessionTarget, error)
+	// ResolveAPIKey validates the legacy apiKey + sessionId connect form.
+	ResolveAPIKey(ctx context.Context, apiKey, sessionID string) (SessionTarget, error)
+}
+
+// DisconnectReason says why a client connection ended.
+type DisconnectReason string
+
+// Disconnect reasons reported by the gateway.
+const (
+	DisconnectClientClosed  DisconnectReason = "client_closed"
+	DisconnectIdleTimeout   DisconnectReason = "idle_timeout"
+	DisconnectSessionEnded  DisconnectReason = "session_ended"
+	DisconnectUpstreamError DisconnectReason = "upstream_error"
+)
+
+// ConnectionObserver receives connection lifecycle events from the gateway.
+// The control plane uses them to end sessions without keepAlive when their
+// last client leaves, and to record activity. Implementations must not block.
+type ConnectionObserver interface {
+	ClientConnected(sessionID, connID string)
+	ClientDisconnected(sessionID, connID string, reason DisconnectReason)
+}
+
+// CDPLogEntry is one CDP command and its response, the unit behind
+// GET /v1/sessions/{id}/logs.
+type CDPLogEntry struct {
+	SessionID string
+	Method    string
+	PageID    int
+	FrameID   string
+	LoaderID  string
+	// RequestAt and ResponseAt are zero when that half was not observed.
+	RequestAt      time.Time
+	RequestParams  []byte // raw JSON
+	RequestRaw     []byte
+	ResponseAt     time.Time
+	ResponseResult []byte // raw JSON
+	ResponseRaw    []byte
+}
+
+// LogSink stores CDP log entries. Implementations must not block the proxy
+// path: buffer and drop with a counter rather than apply backpressure.
+type LogSink interface {
+	AppendCDP(entry CDPLogEntry)
+}
+
+// Gateway is the CDP WebSocket gateway, mounted by the control plane on the
+// public listener.
+type Gateway interface {
+	http.Handler
+	// CloseSession ends every client connection to a session, used when the
+	// session is released, times out or its browser dies.
+	CloseSession(sessionID string, reason DisconnectReason)
+	// ActiveConnections reports the number of open client connections.
+	ActiveConnections(sessionID string) int
+}
+
+// Session agent HTTP surface. The agent listens on AgentPort inside the
+// session container and requires "Authorization: Bearer <AgentToken>".
+const (
+	AgentPort = 9223
+
+	// AgentPathHealth returns 200 once Chromium answers CDP, 503 before.
+	AgentPathHealth = "/healthz"
+	// AgentPathInfo returns AgentInfo as JSON.
+	AgentPathInfo = "/v1/info"
+	// AgentPathBrowserCDP upgrades to the browser-level CDP WebSocket.
+	AgentPathBrowserCDP = "/cdp"
+	// AgentPathPageCDP + targetID upgrades to a page-level CDP WebSocket.
+	AgentPathPageCDP = "/cdp/page/"
+)
+
+// AgentInfo is the agent's self-description.
+type AgentInfo struct {
+	SessionID      string       `json:"sessionId"`
+	AgentVersion   string       `json:"agentVersion"`
+	BrowserVersion string       `json:"browserVersion"`
+	UserAgent      string       `json:"userAgent"`
+	Pages          []PageTarget `json:"pages"`
+}
+
+// PageTarget is one open page, as reported by Chromium's /json/list.
+type PageTarget struct {
+	ID         string `json:"id"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	FaviconURL string `json:"faviconUrl"`
+}
+
+// Environment variables the runtime sets on every session container.
+const (
+	EnvSessionID     = "OPENBASE_SESSION_ID"
+	EnvAgentToken    = "OPENBASE_AGENT_TOKEN" //nolint:gosec // variable name, not a credential
+	EnvControlURL    = "OPENBASE_CONTROL_URL"
+	EnvSessionConfig = "OPENBASE_SESSION_CONFIG"
+)
+
+// SessionConfig is the JSON in OPENBASE_SESSION_CONFIG: how the agent must
+// launch the browser. New fields are optional with safe defaults so old agents
+// keep working against a newer control plane.
+type SessionConfig struct {
+	Viewport   Viewport       `json:"viewport"`
+	Extensions []ExtensionRef `json:"extensions,omitempty"`
+	UserAgent  string         `json:"userAgent,omitempty"`
+	Locale     string         `json:"locale,omitempty"`
+	Timezone   string         `json:"timezone,omitempty"`
+	// Headless selects Chromium's new headless mode instead of a headful
+	// browser on a virtual display.
+	Headless bool `json:"headless,omitempty"`
+}
+
+// Viewport is the browser window size in CSS pixels.
+type Viewport struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// ExtensionRef points the agent at an extension archive (a .zip of an unpacked
+// extension). The agent downloads it from ArchiveURL with its own bearer token.
+type ExtensionRef struct {
+	ID         string `json:"id"`
+	ArchiveURL string `json:"archiveUrl"`
+}
+
+// Agent exit codes, read by the runtime to give a session a failure reason.
+const (
+	AgentExitOK             = 0
+	AgentExitConfigInvalid  = 64
+	AgentExitBrowserStart   = 69
+	AgentExitBrowserCrashed = 70
+)
+
+// FailureReason is the structured reason a session ended badly, exposed under
+// /v1/x/sessions/{id} so agents can branch on it.
+type FailureReason string
+
+// Failure reasons recorded on sessions that end in ERROR.
+const (
+	FailureNone           FailureReason = ""
+	FailureBrowserStart   FailureReason = "browser_start_failed"
+	FailureBrowserCrashed FailureReason = "browser_crashed"
+	FailureOOM            FailureReason = "out_of_memory"
+	FailureRuntime        FailureReason = "runtime_error"
+	FailureLost           FailureReason = "session_lost"
+)

@@ -1,0 +1,42 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-drift:
+    name: Browserbase API drift
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet pyyaml 2>/dev/null || true
+      - run: make spec-check
+
+  conformance-browserbase:
+    name: Conformance against Browserbase (baseline)
+    if: ${{ vars.RUN_BROWSERBASE_BASELINE == 'true' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: conformance
+        env:
+          CONFORMANCE_TARGET: browserbase
+          CONFORMANCE_API_KEY: ${{ secrets.BROWSERBASE_API_KEY }}
+        run: bun install --frozen-lockfile && bunx vitest run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-browserbase
+          path: conformance/.results/
+          if-no-files-found: ignore

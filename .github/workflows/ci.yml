@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Private repositories run on the project's self-hosted runner; once the
+# repository is public, jobs move to GitHub-hosted runners automatically.
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  go:
+    name: Go lint and unit tests
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+      - run: go test -race -count=1 ./...
+
+  integration:
+    name: Integration tests (Postgres, Docker, Chromium)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build browser image
+        run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
+      - name: Integration tests
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
+        run: make test-integration
+      - name: Remove CI image
+        if: always()
+        run: docker image rm -f openbase/browser:ci-${{ github.run_id }} || true
+
+  conformance:
+    name: Conformance suite
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run conformance against a local stack
+        env:
+          OPENBASE_CI_TAG: ci-${{ github.run_id }}
+        run: make conformance
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-results
+          path: conformance/.results/
+          if-no-files-found: ignore
