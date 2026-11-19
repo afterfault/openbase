@@ -1,0 +1,26 @@
+FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY internal/ internal/
+COPY cmd/openbase-agent/ cmd/openbase-agent/
+RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
+
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+ARG SNAPSHOT=20261119T120000Z
+ARG CHROMIUM=156.0.8078.79-1~deb13u1
+RUN rm /etc/apt/sources.list.d/debian.sources \
+ && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
+ && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}/ trixie-security main" >> /etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=3 update \
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+      chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates tzdata xvfb tini \
+      fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser
+USER 10001:10001
+EXPOSE 9223
+
+FROM runtime
+COPY --from=build /openbase-agent /usr/local/bin/openbase-agent
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/openbase-agent"]

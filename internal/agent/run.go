@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/coder/websocket"
+)
+
+type child struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func start(env []string, binary string, args ...string) (*child, error) {
+	// Both executable paths are image-owned constants. No session input is a command.
+	cmd := exec.Command(binary, args...) //nolint:gosec,noctx // supervised with a CDP close and bounded signal escalation
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &child{cmd: cmd, done: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(p.done) }()
+	return p, nil
+}
+
+func (p *child) stop() {
+	select {
+	case <-p.done:
+		return
+	default:
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+	case <-timer.C:
+		// Terminate the process group, including children stuck in shutdown.
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		<-p.done
+	}
+}
+
+func childEnv(cfg config.Agent, dir string) []string {
+	locale := cfg.Browser.Locale
+	if locale == "" {
+		locale = "en-US"
+	}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_RUNTIME_DIR=" + dir, "DISPLAY=:99",
+		"LANG=" + strings.ReplaceAll(locale, "-", "_") + ".UTF-8", "LANGUAGE=" + locale}
+	if cfg.Browser.Timezone != "" {
+		env = append(env, "TZ="+cfg.Browser.Timezone)
+	}
+	return env
+}
+
+func flags(cfg config.Agent, profile string, ext []string) []string {
+	v := cfg.Browser.Viewport
+	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
+		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
+		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
+	if cfg.Browser.Headless {
+		args = append(args, "--headless=new")
+	}
+	if cfg.Browser.Locale != "" {
+		args = append(args, "--lang="+cfg.Browser.Locale)
+	}
+	if cfg.Browser.UserAgent != "" {
+		args = append(args, "--user-agent="+cfg.Browser.UserAgent)
+	}
+	if len(ext) > 0 {
+		paths := strings.Join(ext, ",")
+		args = append(args, "--load-extension="+paths, "--disable-extensions-except="+paths)
+	}
+	return append(args, "about:blank")
+}
+
+func profileDir(dir, locale string) (string, error) {
+	profile := filepath.Join(dir, "profile")
+	def := filepath.Join(profile, "Default")
+	if err := os.MkdirAll(def, 0700); err != nil {
+		return "", err
+	}
+	if locale != "" {
+		b, err := json.Marshal(map[string]any{"intl": map[string]string{"accept_languages": locale, "selected_languages": locale}})
+		if err != nil {
+			return "", err
+		}
+		if err = os.WriteFile(filepath.Join(def, "Preferences"), b, 0600); err != nil {
+			return "", err
+		}
+	}
+	return profile, nil
+}
+
+func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bool {
+	tick := time.NewTicker(75 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if probe() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-process:
+			return false
+		case <-tick.C:
+		}
+	}
+}
+
+// Run owns the listener, child processes, and private session directory until exit.
+func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
+	work, err := os.MkdirTemp("/tmp", "openbase-")
+	if err != nil {
+		logger.Error("cannot create session directory")
+		return contract.AgentExitBrowserStart
+	}
+	defer os.RemoveAll(work) //nolint:errcheck // ephemeral container storage
+	session, cancel := context.WithCancel(ctx)
+	defer cancel()
+	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token))}
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
+	if err != nil {
+		logger.Error("agent listener unavailable")
+		return contract.AgentExitBrowserStart
+	}
+	server := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return session }}
+	serverDone := make(chan struct{})
+	go func() { _ = server.Serve(ln); close(serverDone); cancel() }()
+	defer func() { cancel(); _ = server.Close(); <-serverDone }()
+	code := supervise(session, cfg, work, api, logger)
+	if ctx.Err() != nil {
+		code = contract.AgentExitOK
+	}
+	logger.Info("session agent stopped", "exitCode", code)
+	return code
+}
+
+func supervise(ctx context.Context, cfg config.Agent, work string, api *api, logger *slog.Logger) int {
+	ext, err := extensions(ctx, cfg, work)
+	if err != nil {
+		// Some filesystem and URL errors contain untrusted filenames or credentials.
+		logger.Error("extension archive unavailable or invalid")
+		return contract.AgentExitConfigInvalid
+	}
+	profile, err := profileDir(work, cfg.Browser.Locale)
+	if err != nil {
+		logger.Error("cannot initialize browser profile")
+		return contract.AgentExitBrowserStart
+	}
+	env := childEnv(cfg, work)
+	startup, finishStartup := context.WithTimeout(ctx, 20*time.Second)
+	defer finishStartup()
+	var displayDone <-chan struct{}
+	if !cfg.Browser.Headless {
+		v := cfg.Browser.Viewport
+		x, err := start(env, "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
+		if err != nil {
+			logger.Error("display failed to start")
+			return contract.AgentExitBrowserStart
+		}
+		defer x.stop()
+		displayDone = x.done
+		if !waitFor(startup, x.done, func() bool { _, err := os.Stat("/tmp/.X11-unix/X99"); return err == nil }) {
+			logger.Error("display unavailable")
+			return contract.AgentExitBrowserStart
+		}
+	}
+	chrome, err := start(env, "/usr/lib/chromium/chromium", flags(cfg, profile, ext)...)
+	if err != nil {
+		logger.Error("Chromium failed to start")
+		return contract.AgentExitBrowserStart
+	}
+	defer chrome.stop()
+	var ready *browserVersion
+	if !waitFor(startup, chrome.done, func() bool {
+		probe, cancel := context.WithTimeout(startup, time.Second)
+		defer cancel()
+		var err error
+		ready, err = prepareBrowser(probe, cfg.Browser.Viewport)
+		return err == nil
+	}) {
+		logger.Error("Chromium failed its startup probe")
+		return contract.AgentExitBrowserStart
+	}
+	finishStartup()
+	api.ready.Store(ready)
+	defer api.ready.Store(nil)
+	logger.Info("Chromium ready", "browser", ready.Browser)
+	select {
+	case <-ctx.Done():
+		closeBrowser(ready.Endpoint)
+		return contract.AgentExitOK
+	case <-chrome.done:
+		logger.Error("Chromium exited unexpectedly")
+	case <-displayDone:
+		logger.Error("display exited unexpectedly")
+	}
+	return contract.AgentExitBrowserCrashed
+}
+
+func closeBrowser(endpoint string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	conn, err := wsrelay.Dial(ctx, endpoint, "")
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow() //nolint:errcheck // shutdown
+	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Browser.close"}`))
+}
