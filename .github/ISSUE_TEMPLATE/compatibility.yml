@@ -1,0 +1,28 @@
+name: Compatibility gap
+description: Code that works on Browserbase behaves differently on OpenBase
+labels: [compatibility]
+body:
+  - type: input
+    id: endpoint
+    attributes:
+      label: Endpoint or client feature
+      description: For example "POST /v1/sessions with browserSettings.context" or "Stagehand agent()".
+    validations:
+      required: true
+  - type: textarea
+    id: browserbase
+    attributes:
+      label: Behavior on Browserbase
+    validations:
+      required: true
+  - type: textarea
+    id: openbase
+    attributes:
+      label: Behavior on OpenBase
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      render: typescript

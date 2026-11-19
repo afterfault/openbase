@@ -1,0 +1,54 @@
+# Contributing to OpenBase
+
+Thanks for helping. OpenBase is infrastructure other people's agents depend on,
+so the bar for changes is that they work against a real browser, handle the
+failure cases, and keep the API compatible with Browserbase.
+
+## Before you start
+
+- Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the parts fit and
+  [`AGENTS.md`](AGENTS.md) for the rules every change follows.
+- For anything larger than a bug fix, open an issue first so we can agree on the
+  approach.
+- API work starts from [`spec/COVERAGE.md`](spec/COVERAGE.md): find the
+  operation, check its phase and notes, and match the vendored spec exactly.
+
+## Development setup
+
+You need Go (the version in `go.mod` downloads itself), Docker, bun 1.4 or
+newer, Node.js 22 and, for the browser-use tasks, uv.
+
+```sh
+make build              # binaries in bin/
+make image              # browser image
+make test               # unit tests
+make test-integration   # Postgres, Docker and Chromium
+make conformance        # full stack plus the conformance suite
+```
+
+## Making a change
+
+1. Branch from `main`.
+2. Write the failing test first: a unit test for logic, an integration or
+   conformance test for anything that touches the browser, the API or storage.
+3. Make it pass. Cover at least one failure path (crash, disconnect, timeout,
+   bad input).
+4. Run `make lint test` and the relevant integration or conformance tests.
+5. Update the docs the change affects, including `spec/COVERAGE.md` and, for
+   design decisions, `docs/DECISIONS.md`.
+6. Open a pull request using the template. Paste the test commands you ran and
+   their output.
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
+`feat(api): ...`, `fix(gateway): ...`, `docs: ...`, `test(conformance): ...`.
+
+## Reporting bugs and security issues
+
+Bugs go in GitHub issues; include the version, deployment shape and the request
+or script that fails. Security issues go through private reporting as described
+in [`SECURITY.md`](SECURITY.md), never in a public issue.
+
+## License
+
+By contributing you agree that your contributions are licensed under the
+[Apache License 2.0](LICENSE).
