@@ -20,7 +20,7 @@ func Postgres(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	ctx := t.Context()
 	name := "openbase-a-pg-" + uuid.NewString()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--detach", "--rm", "--name", name,
+	cmd := exec.CommandContext(ctx, "docker", "run", "--detach", "--rm", "--name", name, // #nosec G204 -- fixture name is a generated UUID.
 		"-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:17")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("start disposable Postgres: %v: %s", err, out)
@@ -28,11 +28,11 @@ func Postgres(t *testing.T) (*store.Store, string) {
 	t.Cleanup(func() {
 		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if out, err := exec.CommandContext(c, "docker", "rm", "-fv", name).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(c, "docker", "rm", "-fv", name).CombinedOutput(); err != nil { // #nosec G204 -- removes this test fixture only.
 			t.Errorf("remove fixture: %v: %s", err, out)
 		}
 	})
-	out, err := exec.CommandContext(ctx, "docker", "port", name, "5432/tcp").Output()
+	out, err := exec.CommandContext(ctx, "docker", "port", name, "5432/tcp").Output() // #nosec G204 -- queries this test fixture only.
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,70 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/afterfault/openbase/internal/auth"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+func (s *Service) target(r store.Session, err error) (contract.SessionTarget, error) {
+	if err != nil {
+		return contract.SessionTarget{}, err
+	}
+	if r.Status != store.Running {
+		return contract.SessionTarget{}, contract.ErrNotRunning
+	}
+	return contract.SessionTarget{SessionID: r.ID, ProjectID: r.ProjectID, KeepAlive: r.KeepAlive, AgentURL: r.AgentURL, AgentToken: s.signer.AgentToken(r.ID)}, nil
+}
+
+// ResolveSigningKey authenticates the gateway form of a running session.
+func (s *Service) ResolveSigningKey(ctx context.Context, key string) (contract.SessionTarget, error) {
+	id, err := s.signer.VerifySigningKey(key)
+	if err != nil {
+		return contract.SessionTarget{}, err
+	}
+	return s.target(s.db.Lookup(ctx, id))
+}
+
+// ResolveAPIKey authenticates the legacy connect form and enforces project ownership.
+func (s *Service) ResolveAPIKey(ctx context.Context, key, id string) (contract.SessionTarget, error) {
+	p, err := s.db.Authenticate(ctx, auth.Digest(key))
+	if err != nil {
+		return contract.SessionTarget{}, err
+	}
+	return s.target(s.db.Get(ctx, p.ID, id))
+}
+func (s *Service) agent(ctx context.Context, id, base, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.signer.AgentToken(id))
+	resp, err := s.http.Do(req) // #nosec G704 -- address comes from trusted Docker IPAM, redirects disabled.
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("agent is unavailable")
+	}
+	if dst != nil {
+		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst)
+	}
+	return nil
+}
+
+// Info gets current page targets from a running session's own agent.
+func (s *Service) Info(ctx context.Context, r store.Session) (contract.AgentInfo, error) {
+	var info contract.AgentInfo
+	if r.Status != store.Running {
+		return info, contract.ErrNotRunning
+	}
+	err := s.agent(ctx, r.ID, r.AgentURL, contract.AgentPathInfo, &info)
+	return info, err
+}

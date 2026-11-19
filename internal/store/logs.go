@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,7 +19,7 @@ func (s *Store) AppendLogs(ctx context.Context, id string, entries []json.RawMes
 		err := tx.QueryRow(ctx, `UPDATE sessions SET log_sequence=log_sequence+$2::bigint,logs_dropped=logs_dropped+$3::bigint+
 		  (greatest(log_sequence+$2::bigint-$4::bigint,0)-greatest(log_sequence-$4::bigint,0))
 		  WHERE id=$1 AND log_session RETURNING log_sequence`, id, len(entries), dropped, LogLimit).Scan(&seq)
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {

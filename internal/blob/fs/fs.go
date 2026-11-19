@@ -4,9 +4,10 @@ package fs
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"io"
 	"os"
+
+	"github.com/google/uuid"
 )
 
 // Store restricts filesystem operations to the configured directory.

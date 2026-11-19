@@ -2,8 +2,9 @@ package store
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Extension describes a published browser extension.

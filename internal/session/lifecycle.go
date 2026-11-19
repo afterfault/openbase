@@ -1,0 +1,188 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+type ending struct {
+	status string
+	reason contract.FailureReason
+	detail string
+}
+
+func lost() ending { return ending{store.Failed, contract.FailureLost, "session container is missing"} }
+func exit(i runtime.Instance) ending {
+	switch {
+	case i.OOMKilled:
+		return ending{store.Failed, contract.FailureOOM, "session exceeded its memory limit"}
+	case i.ExitCode == contract.AgentExitBrowserStart:
+		return ending{store.Failed, contract.FailureBrowserStart, "Chromium failed to start"}
+	case i.ExitCode == contract.AgentExitBrowserCrashed:
+		return ending{store.Failed, contract.FailureBrowserCrashed, "Chromium crashed"}
+	default:
+		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode)}
+	}
+}
+func (s *Service) launch(r store.Session) runtime.Launch {
+	cfg := contract.SessionConfig{Viewport: r.Viewport}
+	if r.ExtensionID != "" {
+		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
+	}
+	return runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}
+}
+
+func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
+	ready := false
+	defer func() {
+		s.mu.Lock()
+		delete(s.live, l.id)
+		if !ready {
+			close(l.ready)
+		}
+		close(l.done)
+		s.mu.Unlock()
+	}()
+	deadline := r.CreatedAt.Add(s.cfg.StartTimeout)
+	if fresh {
+		start, cancel := context.WithDeadline(s.ctx, deadline)
+		result, err := s.rt.Start(start, s.launch(r))
+		cancel()
+		i = result
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			end := ending{store.Failed, contract.FailureBrowserStart, "could not start session container"}
+			if i.ID != "" {
+				state, e := s.inspect(i.ID)
+				if e == nil && !state.Running && (state.OOMKilled || state.ExitCode != 0) {
+					end = exit(state)
+				}
+			}
+			s.finish(l.id, i.ID, end)
+			return
+		}
+	}
+	nextInspect := time.Now()
+	for s.ctx.Err() == nil {
+		now := time.Now()
+		s.mu.Lock()
+		release, disconnect, inspect, oom := l.release, l.disconnectAt, l.inspect, l.oom
+		l.inspect = false
+		s.mu.Unlock()
+		switch {
+		case oom:
+			s.finish(l.id, i.ID, exit(runtime.Instance{OOMKilled: true}))
+			return
+		case release || (!disconnect.IsZero() && !disconnect.After(now)):
+			s.finish(l.id, i.ID, ending{status: store.Completed})
+			return
+		case !r.ExpiresAt.After(now):
+			status := store.TimedOut
+			if r.KeepAlive {
+				status = store.Completed
+			}
+			s.finish(l.id, i.ID, ending{status: status})
+			return
+		}
+		if inspect || !now.Before(nextInspect) {
+			state, err := s.inspect(i.ID)
+			if errors.Is(err, contract.ErrNotFound) {
+				s.finish(l.id, i.ID, lost())
+				return
+			}
+			if err == nil {
+				if !state.Running {
+					s.finish(l.id, i.ID, exit(state))
+					return
+				}
+				i = state
+				nextInspect = now.Add(sweepInterval)
+			} else {
+				nextInspect = now.Add(time.Second)
+			}
+		}
+		next := minTime(nextInspect, r.ExpiresAt)
+		if !disconnect.IsZero() {
+			next = minTime(next, disconnect)
+		}
+		if r.Status == store.Pending {
+			if !deadline.After(now) {
+				s.finish(l.id, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out"})
+				return
+			}
+			poll, cancel := context.WithDeadline(s.ctx, deadline)
+			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth, nil)
+			cancel()
+			if err == nil {
+				write, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+				updated, e := s.db.Ready(write, r.ID, i.AgentURL)
+				cancel()
+				if e == nil {
+					r = updated
+				} else if errors.Is(e, contract.ErrNotFound) {
+					return
+				}
+			}
+			next = minTime(next, minTime(time.Now().Add(150*time.Millisecond), deadline))
+		}
+		if r.Status == store.Running && !ready {
+			close(l.ready)
+			ready = true
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-l.wake:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+func (s *Service) inspect(id string) (runtime.Instance, error) {
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+	return s.rt.Inspect(ctx, id)
+}
+func (s *Service) finish(id, container string, end ending) {
+	for s.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		_, err := s.db.Finish(ctx, id, end.status, end.reason, end.detail)
+		cancel()
+		if err == nil || errors.Is(err, contract.ErrNotFound) {
+			break
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	if s.ctx.Err() != nil {
+		return
+	}
+	s.gateway.CloseSession(id, contract.DisconnectSessionEnded)
+	if container != "" {
+		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		defer cancel()
+		if err := s.rt.Remove(ctx, container); err != nil && ctx.Err() == nil {
+			s.logger.Warn("sandbox cleanup will retry", "session_id", id)
+		}
+	}
+}
