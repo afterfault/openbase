@@ -1,0 +1,85 @@
+package gateway
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/coder/websocket"
+)
+
+func (g *Gateway) bridge(parent context.Context, c *connection, session, path string, client, up *websocket.Conn, secrets []string) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	var workers sync.WaitGroup
+	started := time.Now()
+	var activity atomic.Int64
+	touch := func() { activity.Store(int64(time.Since(started))) }
+	var fromClient, fromBrowser func() wsrelay.Tap
+	if g.opts.Logs != nil {
+		logs := newJournal(session, path, &g.logs, secrets)
+		fromClient, fromBrowser = logs.tap(true), logs.tap(false)
+		defer logs.flush()
+	}
+	workers.Go(func() {
+		source, _ := wsrelay.Copy(ctx, up, client, touch, fromClient)
+		if source {
+			c.stop(contract.DisconnectClientClosed)
+		} else {
+			c.stop(contract.DisconnectUpstreamError)
+		}
+	})
+	workers.Go(func() {
+		source, _ := wsrelay.Copy(ctx, client, up, touch, fromBrowser)
+		if source {
+			c.stop(contract.DisconnectUpstreamError)
+		} else {
+			c.stop(contract.DisconnectClientClosed)
+		}
+	})
+	ping := func(conn *websocket.Conn, failure contract.DisconnectReason) {
+		tick := time.NewTicker(30 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				probe, stop := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(probe)
+				stop()
+				if err != nil {
+					c.stop(failure)
+					return
+				}
+			}
+		}
+	}
+	workers.Go(func() { ping(client, contract.DisconnectClientClosed) })
+	workers.Go(func() { ping(up, contract.DisconnectUpstreamError) })
+	idle := time.NewTimer(g.opts.IdleTimeout)
+	defer idle.Stop()
+	for {
+		select {
+		case <-idle.C:
+			remaining := g.opts.IdleTimeout - (time.Since(started) - time.Duration(activity.Load()))
+			if remaining <= 0 {
+				c.stop(contract.DisconnectIdleTimeout)
+			} else {
+				idle.Reset(remaining)
+			}
+		case <-ctx.Done():
+			c.stop(contract.DisconnectClientClosed)
+		case <-c.done:
+			// Send 1001 before canceling the read context, which closes the transport.
+			_ = client.Close(websocket.StatusGoingAway, string(c.reason))
+			cancel()
+			_ = up.CloseNow()
+			workers.Wait()
+			return
+		}
+	}
+}
