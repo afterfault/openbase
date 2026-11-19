@@ -75,6 +75,9 @@ func (s *Store) Remove(ctx context.Context, id string) error {
 	if !valid(id) {
 		return os.ErrInvalid
 	}
+	if err := s.root.Remove(id + ".upload"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	err := s.root.Remove(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

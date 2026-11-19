@@ -8,7 +8,7 @@
 | `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. |
 | `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. |
 | `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. |
-| `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. |
+| `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. Stagehand 4 requires this address to be reachable from its browser extension as well as the SDK client. |
 | `OPENBASE_DATABASE_URL` | Required | Postgres DSN, e.g. `postgres://openbase@127.0.0.1/openbase`. Compose uses its private Unix socket. |
 | `OPENBASE_SECRET_KEY` | Required, at least 32 bytes | Stable HMAC secret for session signing keys and per-session agent tokens. Generate with `openssl rand -hex 32`. Compose generates and persists it when omitted. |
 | `OPENBASE_REGION` | `us-west-2` | Default reported region. Also accepts `us-east-1`, `eu-central-1` and `ap-southeast-1`. |

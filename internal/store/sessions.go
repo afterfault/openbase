@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -25,6 +27,7 @@ var ErrCapacity = errors.New("project concurrency limit reached")
 // CreateParams contains validated admission settings.
 type CreateParams struct {
 	ProjectID, Region, ExtensionID, IdempotencyKey string
+	PublicBase, ConnectBase                        string
 	Timeout                                        int
 	KeepAlive, RecordSession, LogSession           bool
 	Viewport                                       contract.Viewport
@@ -47,12 +50,13 @@ type Session struct {
 	Region     string          `json:"region"`
 	Metadata   json.RawMessage `json:"userMetadata,omitempty"`
 
-	RunningAt     *time.Time             `json:"-"`
-	AgentURL      string                 `json:"-"`
-	ExtensionID   string                 `json:"-"`
-	Viewport      contract.Viewport      `json:"-"`
-	FailureReason contract.FailureReason `json:"-"`
-	FailureDetail string                 `json:"-"`
+	PublicBase, ConnectBase string                 `json:"-"`
+	RunningAt               *time.Time             `json:"-"`
+	AgentURL                string                 `json:"-"`
+	ExtensionID             string                 `json:"-"`
+	Viewport                contract.Viewport      `json:"-"`
+	FailureReason           contract.FailureReason `json:"-"`
+	FailureDetail           string                 `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -67,13 +71,29 @@ func (s Session) Original() Session {
 }
 
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
-	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail`
+	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
+}
+
+const retryQuery = "SELECT " + sessionCols + ` FROM sessions WHERE project_id=$1 AND idempotency_key=$2
+    AND created_at>clock_timestamp()-interval '24 hours' ORDER BY created_at DESC LIMIT 1`
+
+func retryDigest(key string) string {
+	if key == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])
+}
+
+// Retry returns the admitted request associated with a per-project idempotency key.
+func (s *Store) Retry(ctx context.Context, project, key string) (Session, error) {
+	return session(s.db.QueryRow(ctx, retryQuery, project, retryDigest(key)))
 }
 
 // Admit serializes retries and capacity checks on the project row. Both a
@@ -85,8 +105,7 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			return missing(err)
 		}
 		if p.IdempotencyKey != "" {
-			prior, e := session(tx.QueryRow(ctx, "SELECT "+sessionCols+` FROM sessions WHERE project_id=$1 AND idempotency_key=$2
-				AND created_at>clock_timestamp()-interval '24 hours' ORDER BY created_at DESC LIMIT 1`, p.ProjectID, p.IdempotencyKey))
+			prior, e := session(tx.QueryRow(ctx, retryQuery, p.ProjectID, retryDigest(p.IdempotencyKey)))
 			if e == nil {
 				record = prior
 				return nil
@@ -97,7 +116,7 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		if p.ExtensionID != "" {
 			var id string
-			if err := tx.QueryRow(ctx, "SELECT id FROM extensions WHERE id=$1 AND project_id=$2 AND NOT deleted FOR SHARE", p.ExtensionID, p.ProjectID).Scan(&id); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT id FROM extensions WHERE id=$1 AND project_id=$2 AND published AND NOT deleted FOR SHARE", p.ExtensionID, p.ProjectID).Scan(&id); err != nil {
 				return missing(err)
 			}
 		}
@@ -116,9 +135,9 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key)
-			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,'')) RETURNING `+sessionCols,
-			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, p.IdempotencyKey))
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base)
+			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14) RETURNING `+sessionCols,
+			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase))
 		fresh = e == nil
 		return e
 	})

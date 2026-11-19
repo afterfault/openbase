@@ -43,6 +43,7 @@ type Service struct {
 }
 
 type live struct {
+	cancelStart           context.CancelFunc
 	id                    string
 	keepAlive             bool
 	clients               map[string]struct{}
@@ -85,7 +86,7 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	}
 	for _, r := range records {
 		i, ok := found[r.ID]
-		if !ok || !i.Running {
+		if !ok || !i.Running || i.OOMKilled {
 			end := exit(i)
 			if !ok {
 				end = lost()
@@ -154,11 +155,24 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (store.Sessi
 	if fresh {
 		s.attach(r, runtime.Instance{}, true)
 	}
+	return s.createResult(ctx, r)
+}
+
+// Replay returns the original create result before interpreting a retried payload.
+func (s *Service) Replay(ctx context.Context, project, key string) (store.Session, error) {
+	r, err := s.db.Retry(ctx, project, key)
+	if err != nil {
+		return r, err
+	}
+	return s.createResult(ctx, r)
+}
+func (s *Service) createResult(ctx context.Context, r store.Session) (store.Session, error) {
+	var err error
 	for r.RunningAt == nil && r.Live() {
 		if err := s.await(ctx, r.ID, false); err != nil {
 			return r, err
 		}
-		r, err = s.db.Get(ctx, p.ProjectID, r.ID)
+		r, err = s.db.Get(ctx, r.ProjectID, r.ID)
 		if err != nil {
 			return r, err
 		}
@@ -187,6 +201,9 @@ func (s *Service) Release(ctx context.Context, project, id string) (store.Sessio
 		l := s.live[id]
 		if l != nil {
 			l.release = true
+			if l.cancelStart != nil {
+				l.cancelStart()
+			}
 			signal(l)
 		}
 		s.mu.Unlock()

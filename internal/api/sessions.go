@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,12 +105,16 @@ type sessionResponse struct {
 	Labels            *[]struct{} `json:"labels,omitempty"`
 }
 
-func (a *API) response(r store.Session) sessionResponse {
+func (a *API) response(r store.Session, original bool) sessionResponse {
 	v := sessionResponse{Session: r}
 	if r.Status == store.Running {
+		public, connect := a.cfg.PublicURL, a.cfg.ConnectURL
+		if original && r.PublicBase != "" && r.ConnectBase != "" {
+			public, connect = r.PublicBase, r.ConnectBase
+		}
 		v.SigningKey = a.signer.SigningKey(r.ID)
-		v.ConnectURL = a.cfg.ConnectURL + "/?" + url.Values{"signingKey": {v.SigningKey}}.Encode()
-		v.SeleniumRemoteURL = a.cfg.PublicURL + "/webdriver"
+		v.ConnectURL = connect + "/?" + url.Values{"signingKey": {v.SigningKey}}.Encode()
+		v.SeleniumRemoteURL = public + "/webdriver"
 	}
 	return v
 }
@@ -118,19 +123,31 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 	if err := body(w, r, &v, true); err != nil {
 		return err
 	}
+	if v.ProjectID != nil && *v.ProjectID != p.ID {
+		return contract.ErrUnauthorized
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" {
+		record, err := a.service.Replay(r.Context(), p.ID, key)
+		if err == nil {
+			write(w, 201, a.response(record, true))
+			return nil
+		}
+		if !errors.Is(err, contract.ErrNotFound) {
+			return err
+		}
+	}
 	in, err := v.params(a.cfg, p)
 	if err != nil {
 		return err
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
-	if len(in.IdempotencyKey) > 512 {
-		return bad("Idempotency-Key exceeds 512 bytes")
-	}
+	in.IdempotencyKey = key
+	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	record, err := a.service.Create(r.Context(), in)
 	if err != nil {
 		return err
 	}
-	write(w, 201, a.response(record))
+	write(w, 201, a.response(record, true))
 	return nil
 }
 func (a *API) list(w http.ResponseWriter, r *http.Request, p store.Project) error {
@@ -156,7 +173,7 @@ func (a *API) get(w http.ResponseWriter, r *http.Request, p store.Project) error
 	if err != nil {
 		return err
 	}
-	v := a.response(record)
+	v := a.response(record, false)
 	if r.URL.Query().Has("includeLabels") {
 		include, err := strconv.ParseBool(r.URL.Query().Get("includeLabels"))
 		if err != nil {
@@ -213,18 +230,34 @@ func (a *API) debug(w http.ResponseWriter, r *http.Request, p store.Project) err
 	if err != nil {
 		return err
 	}
-	links := a.response(record)
+	links := a.response(record, false)
 	query := url.Values{"signingKey": {links.SigningKey}}
 	base := a.cfg.PublicURL + "/live/" + record.ID + "?"
 	top := base + query.Encode()
 	pages := make([]debugPage, 0, len(info.Pages))
 	for _, target := range info.Pages {
+		target.FaviconURL = favicon(target.URL, target.FaviconURL)
 		query.Set("pageId", target.ID)
 		page := base + query.Encode()
 		pages = append(pages, debugPage{target, page, page})
 	}
 	write(w, 200, map[string]any{"debuggerUrl": top, "debuggerFullscreenUrl": top, "wsUrl": links.ConnectURL, "pages": pages})
 	return nil
+}
+
+// Chromium omits the icon on pages such as about:blank. Browserbase requires
+// a URI even for those pages, so represent an absent icon as an empty data URI.
+func favicon(page, icon string) string {
+	u, err := url.Parse(icon)
+	if icon != "" && err == nil {
+		if u.IsAbs() {
+			return u.String()
+		}
+		if base, err := url.Parse(page); err == nil && base.IsAbs() {
+			return base.ResolveReference(u).String()
+		}
+	}
+	return "data:,"
 }
 func (a *API) getLogs(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	entries, err := a.db.Logs(r.Context(), p.ID, r.PathValue("id"))

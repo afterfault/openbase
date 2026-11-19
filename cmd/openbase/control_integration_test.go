@@ -134,7 +134,9 @@ func (f *stack) start(t *testing.T) {
 			t.Fatalf("start control plane: %v", err)
 		case <-deadline.C:
 			cancel()
-			<-done
+			if err := <-done; err != nil {
+				t.Fatalf("control plane readiness timed out: %v", err)
+			}
 			t.Fatal("control plane readiness timed out")
 		case <-time.After(80 * time.Millisecond):
 		}
@@ -233,6 +235,12 @@ func (f *stack) release(t *testing.T, key, id string) {
 		t.Fatalf("release: %s", b.Status)
 	}
 }
+func (f *stack) keyFor(b browser) string {
+	if b.ProjectID == f.otherProject {
+		return f.otherKey
+	}
+	return f.key
+}
 func (f *stack) waitStatus(t *testing.T, b browser, status string, reason contract.FailureReason, wait time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), wait)
@@ -243,7 +251,7 @@ func (f *stack) waitStatus(t *testing.T, b browser, status string, reason contra
 		EndedAt       *time.Time
 	}
 	for ctx.Err() == nil {
-		f.json(ctx, "GET", "/v1/x/sessions/"+b.ID, f.key, "").expect(t, 200, &last)
+		f.json(ctx, "GET", "/v1/x/sessions/"+b.ID, f.keyFor(b), "").expect(t, 200, &last)
 		if last.Status == status {
 			if last.FailureReason != reason || last.EndedAt == nil {
 				t.Fatalf("end status %s, reason %s, ended=%v", last.Status, last.FailureReason, last.EndedAt != nil)
@@ -395,10 +403,22 @@ func TestControlPlane(t *testing.T) {
 	t.Run("absolute expiration survives restart", func(t *testing.T) {
 		b := f.create(t, f.key, `{"timeout":60}`)
 		keep := f.create(t, f.key, `{"keepAlive":true,"timeout":60}`)
+		abandoned := f.create(t, f.otherKey, "{}")
+		rejoined := f.create(t, f.otherKey, "{}")
 		f.stop()
 		f.start(t)
+		conn := dial(t, rejoined.ConnectURL)
 		f.waitStatus(t, b, store.TimedOut, "", 65*time.Second)
 		f.waitStatus(t, keep, store.Completed, "", 10*time.Second)
+		f.waitStatus(t, abandoned, store.Completed, "", 8*time.Second)
+		cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
+		f.release(t, f.otherKey, rejoined.ID)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatal("release did not close the live gateway connection")
+		}
+
 	})
 	t.Run("start failure", func(t *testing.T) {
 		f.stop()

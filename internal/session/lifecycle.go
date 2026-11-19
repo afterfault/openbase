@@ -52,10 +52,24 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 	deadline := r.CreatedAt.Add(s.cfg.StartTimeout)
 	if fresh {
 		start, cancel := context.WithDeadline(s.ctx, deadline)
+		s.mu.Lock()
+		l.cancelStart = cancel
+		if l.release {
+			cancel()
+		}
+		s.mu.Unlock()
 		result, err := s.rt.Start(start, s.launch(r))
+		s.mu.Lock()
+		l.cancelStart = nil
+		released := l.release
+		s.mu.Unlock()
 		cancel()
 		i = result
 		if s.ctx.Err() != nil {
+			return
+		}
+		if released {
+			s.finish(l.id, i.ID, ending{status: store.Completed})
 			return
 		}
 		if err != nil {
@@ -99,7 +113,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 				return
 			}
 			if err == nil {
-				if !state.Running {
+				if !state.Running || state.OOMKilled {
 					s.finish(l.id, i.ID, exit(state))
 					return
 				}

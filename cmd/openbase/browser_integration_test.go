@@ -19,7 +19,7 @@ func dial(t *testing.T, connect string) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	c, resp, err := websocket.Dial(ctx, connect, nil)
+	c, resp, err := websocket.Dial(ctx, connect, nil) //nolint:bodyclose // Dial owns the HTTP upgrade response body.
 	if err != nil {
 		status := 0
 		if resp != nil {

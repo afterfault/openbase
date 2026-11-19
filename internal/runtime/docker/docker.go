@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -53,13 +54,11 @@ func New(cfg config.Config) (*Driver, error) {
 // Close releases the Docker client transport.
 func (d *Driver) Close() error { return d.c.Close() }
 
-func notFound(err error) bool { var nf interface{ NotFound() }; return errors.As(err, &nf) }
-
 // EnsureNetwork finds or creates the private session bridge and returns its gateway.
 func (d *Driver) EnsureNetwork(ctx context.Context) (string, error) {
 	name := d.cfg.SessionNetwork
 	n, err := d.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
-	if notFound(err) {
+	if errdefs.IsNotFound(err) {
 		_, createErr := d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{Driver: "bridge"})
 		n, err = d.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 		if err != nil && createErr != nil {
@@ -127,7 +126,7 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 // Inspect gets the private address and definitive exit state.
 func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, error) {
 	r, err := d.c.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	if notFound(err) {
+	if errdefs.IsNotFound(err) {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
 	if err != nil {
@@ -181,15 +180,12 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	if i.Running {
 		seconds := 2
 		_, err = d.c.ContainerStop(ctx, i.ID, client.ContainerStopOptions{Timeout: &seconds})
-		if err != nil && !notFound(err) {
-			var stopped interface{ NotModified() }
-			if !errors.As(err, &stopped) {
-				return err
-			}
+		if err != nil && !errdefs.IsNotFound(err) && !errdefs.IsNotModified(err) {
+			return err
 		}
 	}
 	_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-	if notFound(err) {
+	if errdefs.IsNotFound(err) {
 		return nil
 	}
 	return err

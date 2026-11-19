@@ -22,7 +22,7 @@ func validateArchive(f io.ReaderAt, size int64) error {
 		return bad("extension must be a zip of at most 50 MiB")
 	}
 	z, err := zip.NewReader(f, size)
-	if err != nil || len(z.File) > 10000 {
+	if err != nil || len(z.File) > 5000 {
 		return bad("invalid extension zip")
 	}
 	paths := make(map[string]bool)
@@ -30,7 +30,7 @@ func validateArchive(f io.ReaderAt, size int64) error {
 	var expanded uint64
 	for _, file := range z.File {
 		name := strings.TrimSuffix(file.Name, "/")
-		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") || paths[name] {
+		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00,") || paths[name] {
 			return bad("invalid extension archive path")
 		}
 		paths[name] = true
@@ -44,10 +44,11 @@ func validateArchive(f io.ReaderAt, size int64) error {
 			return bad("expanded extension exceeds 50 MiB")
 		}
 		expanded += file.UncompressedSize64
-		if path.Base(name) == "manifest.json" && strings.Count(name, "/") <= 1 {
-			if manifest == "" || name == "manifest.json" {
-				manifest = name
+		if path.Base(name) == "manifest.json" {
+			if manifest != "" || strings.Count(name, "/") > 1 {
+				return bad("extension requires one root or single-folder manifest.json")
 			}
+			manifest = name
 		}
 	}
 	if manifest == "" {
@@ -120,13 +121,8 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, p store.Project) er
 		return err
 	}
 	id := uuid.NewString()
-	if err = a.blobs.Put(r.Context(), id, file); err != nil {
-		return err
-	}
-	v, err := a.db.AddExtension(r.Context(), id, p.ID, files[0].Filename)
+	v, err := a.db.UploadExtension(r.Context(), id, p.ID, files[0].Filename, func() error { return a.blobs.Put(r.Context(), id, file) })
 	if err != nil {
-		// A canceled request may have committed the insert. Retain the archive
-		// until the outcome is known so a published row never references a missing file.
 		return err
 	}
 	write(w, 200, v)
