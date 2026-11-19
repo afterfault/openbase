@@ -79,9 +79,37 @@ returns `404` like an unknown route).
 | --- | --- | --- | --- |
 | `POST /v1/fetch` | 4 | planned | |
 | `POST /v1/search` | 4 | planned | Needs a search backend the operator configures. |
-| `GET /v1/functions` and the other 12 `/v1/functions/*` operations | 4 | planned | |
-| `POST /v1/secrets`, `GET /v1/secrets`, `GET /v1/secrets/keypair`, `GET /v1/secrets/{id}`, `PATCH /v1/secrets/{id}`, `DELETE /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
-| `POST /v1/agents` and the other 10 `/v1/agents/*` operations | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/functions` | 4 | planned | |
+| `GET /v1/functions/builds` | 4 | planned | |
+| `GET /v1/functions/builds/{id}` | 4 | planned | |
+| `GET /v1/functions/builds/{id}/logs` | 4 | planned | |
+| `GET /v1/functions/invocations/{id}` | 4 | planned | |
+| `GET /v1/functions/invocations/{id}/logs` | 4 | planned | |
+| `GET /v1/functions/versions/{id}` | 4 | planned | |
+| `GET /v1/functions/versions/{id}/invocations` | 4 | planned | |
+| `GET /v1/functions/{id}` | 4 | planned | |
+| `POST /v1/functions/{id}/invoke` | 4 | planned | |
+| `POST /v1/functions/{id}/secrets` | 4 | planned | |
+| `GET /v1/functions/{id}/secrets` | 4 | planned | |
+| `DELETE /v1/functions/{id}/secrets/{secretId}` | 4 | planned | |
+| `GET /v1/functions/{id}/versions` | 4 | planned | |
+| `POST /v1/secrets` | 4 | planned | Only meaningful with Functions. |
+| `GET /v1/secrets` | 4 | planned | Only meaningful with Functions. |
+| `GET /v1/secrets/keypair` | 4 | planned | Only meaningful with Functions. |
+| `DELETE /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
+| `GET /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
+| `PATCH /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
+| `POST /v1/agents` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/agents` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/agents/runs` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `POST /v1/agents/runs` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/agents/runs/{runId}` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/agents/runs/{runId}/messages` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `POST /v1/agents/runs/{runId}/resume` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `POST /v1/agents/runs/{runId}/stop` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `DELETE /v1/agents/{agentId}` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `GET /v1/agents/{agentId}` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
+| `PATCH /v1/agents/{agentId}` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
 
 ## Connect endpoints
 
