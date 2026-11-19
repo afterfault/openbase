@@ -121,3 +121,16 @@ it("records provider start failures and tears down an allocated attempt", async 
   expect(close).toHaveBeenCalledOnce();
   expect(task.grade).not.toHaveBeenCalled();
 });
+
+it.each(["browser_start_failed", "browser_crashed", "out_of_memory", "session_lost"])(
+  "treats session lifecycle failure %s as provider infrastructure",
+  (reason) => {
+    expect(classify(new Error(reason), "stagehand", "infra")).toBe("infra_error");
+  },
+);
+
+it("halts scheduling when a model run cannot account for its usage", async () => {
+  const execute = vi.fn(async () => null);
+  expect(await schedule([0, 1, 2], 1, 5, execute)).toBe(1);
+  expect(execute).toHaveBeenCalledOnce();
+});

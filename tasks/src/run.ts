@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Browser, Page } from "playwright";
 import { classify, RunError, type RunStep } from "./failure.js";
 import { costUsd, type PricedModel } from "./pricing.js";
@@ -74,6 +75,31 @@ const details: Record<Failure, string> = {
   timeout: "Agent execution timed out",
 };
 
+async function openPublicSite(page: Page, url: string): Promise<void> {
+  // Retry transient failures on the initial GET, before the runner takes any action.
+  const backoffs = [0, 400, 1_000];
+  let lastFailure: RunError | undefined;
+  for (const backoff of backoffs) {
+    if (backoff) await delay(backoff);
+    let status: number | undefined;
+    try {
+      status = (await page.goto(url, { waitUntil: "domcontentloaded" }))?.status();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const network = message.match(/net::(ERR_[A-Z0-9_]+)/)?.[1];
+      if (!network) throw error;
+      lastFailure = new RunError("site_changed", `Public page navigation failed with ${network}`);
+      continue;
+    }
+    if (!status || status < 400) return;
+    const category =
+      status === 401 || status === 403 || status === 429 ? "blocked" : "site_changed";
+    lastFailure = new RunError(category, `Public site returned HTTP ${status}`);
+    if (![502, 503, 504].includes(status)) break;
+  }
+  if (lastFailure) throw lastFailure;
+}
+
 async function siteChallenge(page: Page): Promise<RunError | undefined> {
   const title = await page.title();
   if (
@@ -131,15 +157,9 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
       step = "execute";
       operation = `Open the public site for stage ${index + 1}`;
       if (current.startUrl) {
-        const response = await page.goto(current.startUrl, { waitUntil: "domcontentloaded" });
+        await openPublicSite(page, current.startUrl);
         const challenge = await siteChallenge(page);
         if (challenge) throw challenge;
-        const status = response?.status();
-        if (status && status >= 400) {
-          const category =
-            status === 401 || status === 403 || status === 429 ? "blocked" : "site_changed";
-          throw new RunError(category, `Public site returned HTTP ${status}`);
-        }
       }
 
       if (current.verifyStart && !(await current.verifyStart(page))) {

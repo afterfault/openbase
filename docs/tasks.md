@@ -66,8 +66,8 @@ Browser time, proxies and other provider charges are billed separately.
 
 Each final grader attaches via fresh CDP to the same live browser, before release.
 State-changing tasks grade browser or provider evidence. Tasks that request an
-answer check it against browser state or the public source. The result categories
-distinguish provider/CDP failures, agent failures, timeouts, grader mismatches,
+answer check it against browser state or the public source. The harness retries transient gateway errors on the initial page load before taking
+any task action. The result categories distinguish provider/CDP failures, agent failures, timeouts, grader mismatches,
 access blocks, CAPTCHA and site changes. An oracle that cannot complete or verify
 the public task records `site_changed`. Provider and browser failures record
 `infra_error` for every runner.
