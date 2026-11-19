@@ -23,9 +23,17 @@ export const replySchema = z.strictObject({
 
 export type AgentReply = z.infer<typeof replySchema>;
 
-export async function runSubprocess(command: string, args: string[], request: AgentRequest): Promise<AgentReply> {
+export async function runSubprocess(
+  command: string,
+  args: string[],
+  request: AgentRequest,
+): Promise<AgentReply> {
   const signal = AbortSignal.timeout(240_000);
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], signal, killSignal: "SIGKILL" });
+  const child = spawn(command, args, {
+    stdio: ["pipe", "pipe", "ignore"],
+    signal,
+    killSignal: "SIGKILL",
+  });
   return new Promise((resolve, reject) => {
     let stdout = "";
     child.stdout.setEncoding("utf8");
@@ -36,10 +44,13 @@ export async function runSubprocess(command: string, args: string[], request: Ag
         reject(new RunError("agent_error", "Runner output exceeded its limit"));
       }
     });
-    child.on("error", () => reject(signal.aborted
-      ? new RunError("timeout", "Runner subprocess exceeded its deadline")
-      : new RunError("infra_error", "Runner subprocess could not start"),
-    ));
+    child.on("error", () =>
+      reject(
+        signal.aborted
+          ? new RunError("timeout", "Runner subprocess exceeded its deadline")
+          : new RunError("infra_error", "Runner subprocess could not start"),
+      ),
+    );
     child.on("close", (code) => {
       if (code !== 0) {
         reject(new RunError("agent_error", "Runner subprocess exited without a result"));
@@ -58,7 +69,19 @@ export async function runSubprocess(command: string, args: string[], request: Ag
 
 const pythonProject = fileURLToPath(new URL("../../browser_use/", import.meta.url));
 const stagehandWorker = fileURLToPath(new URL("./stagehand-worker.ts", import.meta.url));
-export function runModel(runner: "browser-use" | "stagehand", request: AgentRequest): Promise<AgentReply> {
-  if (runner === "stagehand") return runSubprocess(process.execPath, ["--import", import.meta.resolve("tsx"), stagehandWorker], request);
-  return runSubprocess("uv", ["run", "--no-sync", "--project", pythonProject, "python", `${pythonProject}runner.py`], request);
+export function runModel(
+  runner: "browser-use" | "stagehand",
+  request: AgentRequest,
+): Promise<AgentReply> {
+  if (runner === "stagehand")
+    return runSubprocess(
+      process.execPath,
+      ["--import", import.meta.resolve("tsx"), stagehandWorker],
+      request,
+    );
+  return runSubprocess(
+    "uv",
+    ["run", "--no-sync", "--project", pythonProject, "python", `${pythonProject}runner.py`],
+    request,
+  );
 }

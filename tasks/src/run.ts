@@ -1,28 +1,50 @@
 import type { Browser, Page } from "playwright";
 import { classify, RunError, type RunStep } from "./failure.js";
 import { costUsd, type PricedModel } from "./pricing.js";
-import { attachUpload, defaultContext, type Attempt, type Lease, type Provider } from "./provider.js";
-import { addUsage, type Failure, type ProviderName, type Result, type RunnerName, type Usage, zeroUsage } from "./result.js";
+import {
+  type Attempt,
+  attachUpload,
+  defaultContext,
+  type Lease,
+  type Provider,
+} from "./provider.js";
+import {
+  addUsage,
+  type Failure,
+  type ProviderName,
+  type Result,
+  type Usage,
+  zeroUsage,
+} from "./result.js";
 import { runModel } from "./runners/protocol.js";
 import type { Requirement, Task } from "./task.js";
 
-export function missingRequirements(required: readonly Requirement[], supported: ReadonlySet<Requirement>): Requirement[] {
+export function missingRequirements(
+  required: readonly Requirement[],
+  supported: ReadonlySet<Requirement>,
+): Requirement[] {
   return required.filter((feature) => !supported.has(feature));
 }
 
 export async function schedule<T>(
-  jobs: readonly T[], concurrency: number, budget: number, execute: (job: T) => Promise<number | null>,
+  jobs: readonly T[],
+  concurrency: number,
+  budget: number,
+  execute: (job: T) => Promise<number | null>,
 ): Promise<number> {
-  let next = 0;
+  const queue = jobs.values();
+  let started = 0;
   let spent = 0;
   let stopped = false;
   // Token rates are quoted in USD per million with at most three decimal places.
   const budgetNano = Math.ceil(budget * 1e9);
   const workers = Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
-    while (next < jobs.length && spent < budgetNano && !stopped) {
-      const job = jobs[next++]!;
+    while (spent < budgetNano && !stopped) {
+      const job = queue.next();
+      if (job.done) return;
+      started++;
       try {
-        const cost = await execute(job);
+        const cost = await execute(job.value);
         if (cost === null) stopped = true;
         else spent += Math.round(cost * 1e9);
       } catch (error) {
@@ -34,11 +56,12 @@ export async function schedule<T>(
   const outcomes = await Promise.allSettled(workers);
   const rejected = outcomes.find((result) => result.status === "rejected");
   if (rejected) throw rejected.reason;
-  return next;
+  return started;
 }
 
 type RunConfig = { providerName: ProviderName; provider: Provider } & (
-  { runner: "oracle"; model: null } | { runner: "stagehand" | "browser-use"; model: PricedModel }
+  | { runner: "oracle"; model: null }
+  | { runner: "stagehand" | "browser-use"; model: PricedModel }
 );
 
 const details: Record<Failure, string> = {
@@ -53,8 +76,15 @@ const details: Record<Failure, string> = {
 
 async function siteChallenge(page: Page): Promise<RunError | undefined> {
   const title = await page.title();
-  if (/captcha|verify (?:that )?you (?:are|’re) human|just a moment/i.test(title) ||
-      await page.locator('iframe[src*="recaptcha"][title*="challenge"], iframe[src*="hcaptcha"][title*="challenge"]').first().isVisible()) {
+  if (
+    /captcha|verify (?:that )?you (?:are|’re) human|just a moment/i.test(title) ||
+    (await page
+      .locator(
+        'iframe[src*="recaptcha"][title*="challenge"], iframe[src*="hcaptcha"][title*="challenge"]',
+      )
+      .first()
+      .isVisible())
+  ) {
     return new RunError("captcha", details.captcha);
   }
   if (/^(?:403|access denied|request blocked|forbidden)\b/i.test(title)) {
@@ -88,10 +118,14 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
       step = "infra";
       driver = await lease.connect();
       const context = defaultContext(driver);
-      const page = context.pages().at(-1) ?? await context.newPage();
+      const page = context.pages().at(-1) ?? (await context.newPage());
       page.setDefaultTimeout(12_000);
       page.setDefaultNavigationTimeout(25_000);
-      if (task.requires.includes("downloads")) lease.captureDownloads(page);
+      if (task.requires.includes("downloads")) {
+        const activeLease = lease;
+        for (const existing of context.pages()) activeLease.captureDownloads(existing);
+        context.on("page", activeLease.captureDownloads);
+      }
       await current.prepare?.(page);
 
       step = "execute";
@@ -102,25 +136,39 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
         if (challenge) throw challenge;
         const status = response?.status();
         if (status && status >= 400) {
-          const category = status === 401 || status === 403 || status === 429 ? "blocked" : "site_changed";
+          const category =
+            status === 401 || status === 403 || status === 429 ? "blocked" : "site_changed";
           throw new RunError(category, `Public site returned HTTP ${status}`);
         }
+      }
+
+      if (current.verifyStart && !(await current.verifyStart(page))) {
+        throw new RunError(
+          "grader_mismatch",
+          "The stage's required browser state was missing on arrival",
+        );
       }
 
       operation = `Run stage ${index + 1}`;
       if (config.runner === "oracle") {
         const activeLease = lease;
-        answer = (await current.oracle({
-          stagePage: page,
-          attachUpload: () => attachUpload(page, activeLease.uploadPath, Boolean(activeLease.remote)),
-        })) ?? "";
+        answer =
+          (await current.oracle({
+            stagePage: page,
+            attachUpload: () =>
+              attachUpload(page, activeLease.uploadPath, Boolean(activeLease.remote)),
+          })) ?? "";
       } else {
         const startingUrl = page.url();
         const previousUsage: Usage | null = usage;
         usage = null;
         const reply = await runModel(config.runner, {
-          goal: current.goal, start_url: startingUrl, model: config.model,
-          cdp_url: lease.cdpUrl, session_id: lease.id, upload_path: lease.uploadPath,
+          goal: current.goal,
+          start_url: startingUrl,
+          model: config.model,
+          cdp_url: lease.cdpUrl,
+          session_id: lease.id,
+          upload_path: lease.uploadPath,
           ...(config.runner === "stagehand" && { remote: lease.remote }),
         });
         usage = previousUsage && reply.usage ? addUsage(previousUsage, reply.usage) : null;
@@ -138,17 +186,23 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
 
       operation = `Verify stage ${index + 1} before changing connections`;
       step = "grade";
-      if (current.checkpoint && !await current.checkpoint(activePage)) {
-        throw new RunError(runnerFailure ?? "grader_mismatch", "Stage did not reach its required browser checkpoint");
+      if (current.checkpoint && !(await current.checkpoint(activePage))) {
+        throw new RunError(
+          runnerFailure ?? "grader_mismatch",
+          "Stage did not reach its required browser checkpoint",
+        );
       }
 
       if (current.next) {
         step = "infra";
-        operation = current.next === "restore" ? "Open a second session with the saved profile" : "Disconnect all task clients";
+        operation =
+          current.next === "restore"
+            ? "Open a second session with the saved profile"
+            : "Disconnect all task clients";
+        if (current.next === "restore") await lease.release();
         await driver.close();
         driver = undefined;
         if (current.next === "restore") {
-          await lease.release();
           lease = undefined;
           lease = await attempt.open();
           sessionId = lease.id;
@@ -165,20 +219,30 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
     for (const page of pages) page.setDefaultTimeout(5_000);
     step = "grade";
     operation = "Grade the final browser state";
-    const grade = await task.grade({ pages, answer, download: lease.download });
+    const readDownload = lease.download;
+    const grade = await task.grade({
+      pages,
+      answer,
+      download: async (name) => {
+        try {
+          return await readDownload(name);
+        } catch {
+          throw new RunError("infra_error", "Session downloads could not be read");
+        }
+      },
+    });
     if (grade instanceof RunError) {
-      if (runnerFailure && grade.category === "grader_mismatch") throw new RunError(runnerFailure, `${details[runnerFailure]}. ${grade.message}`);
+      if (runnerFailure && grade.category === "grader_mismatch")
+        throw new RunError(runnerFailure, `${details[runnerFailure]}. ${grade.message}`);
       throw grade;
     }
     detail = grade;
   } catch (error) {
-    if (runner === "oracle" && providerName === "local" && process.env.OPENBASE_TASK_DEBUG_ORACLE === "1") {
-      console.error(task.id, operation, error);
-    }
     failureCategory = classify(error, runner, step);
-    detail = error instanceof RunError ? error.message : `${operation}. ${details[failureCategory]}`;
+    detail =
+      error instanceof RunError ? error.message : `${operation}. ${details[failureCategory]}`;
   } finally {
-    for (const resource of [grader, driver, lease, attempt]) {
+    for (const resource of [lease, grader, driver, attempt]) {
       try {
         if (resource && "release" in resource) await resource.release();
         else if (resource) await resource.close();
@@ -190,8 +254,16 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
   }
 
   return {
-    taskId: task.id, provider: providerName, runner, model, pass: failureCategory === null,
-    detail, failureCategory, durationMs: Math.round(performance.now() - start), sessionId, tokenUsage: usage,
+    taskId: task.id,
+    provider: providerName,
+    runner,
+    model,
+    pass: failureCategory === null,
+    detail,
+    failureCategory,
+    durationMs: Math.round(performance.now() - start),
+    sessionId,
+    tokenUsage: usage,
     costUsd: usage === null ? null : model ? costUsd(model, usage) : 0,
   };
 }

@@ -12,7 +12,8 @@ export type Stage = {
   goal: string;
   startUrl?: string;
   prepare?: (page: Page) => Promise<void>;
-  oracle: (evidence: Evidence) => Promise<string | void>;
+  verifyStart?: (page: Page) => Promise<boolean>;
+  oracle: (evidence: Evidence) => Promise<string> | Promise<void>;
   checkpoint?: (page: Page) => Promise<boolean>;
   next?: "reconnect" | "restore";
 };

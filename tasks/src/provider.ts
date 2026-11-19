@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import Browserbase, { toFile } from "@browserbasehq/sdk";
-import { browserbase, getExtensionArchive, localBrowser, type StagehandBrowser } from "@browserbasehq/stagehand";
+import {
+  browserbase,
+  getExtensionArchive,
+  localBrowser,
+  type StagehandBrowser,
+} from "@browserbasehq/stagehand";
 import { unzipSync } from "fflate";
 import { type Browser, type BrowserContext, type Cookie, chromium, type Page } from "playwright";
 import type { ProviderName, RunnerName } from "./result.js";
@@ -28,7 +34,11 @@ export type Lease = {
 };
 
 async function attach(cdpUrl: string, isLocal: boolean, grader = false): Promise<Browser> {
-  return chromium.connectOverCDP(cdpUrl, { timeout: 15_000, isLocal, noDefaults: grader || !isLocal });
+  return chromium.connectOverCDP(cdpUrl, {
+    timeout: 15_000,
+    isLocal,
+    noDefaults: grader || !isLocal,
+  });
 }
 
 function cleanup(...actions: (() => Promise<unknown>)[]): () => Promise<void> {
@@ -46,12 +56,18 @@ function cleanup(...actions: (() => Promise<unknown>)[]): () => Promise<void> {
 }
 
 function localLease(
-  id: string, cdpUrl: string, downloadsDir: string, uploadPath: string | undefined,
-  close: () => Promise<void>, detachOwner: () => Promise<void>,
+  id: string,
+  cdpUrl: string,
+  downloadsDir: string,
+  uploadPath: string | undefined,
+  close: () => Promise<void>,
+  detachOwner: () => Promise<void>,
 ): Lease {
   const downloads = new Map<string, Promise<Buffer>>();
   return {
-    id, cdpUrl, uploadPath,
+    id,
+    cdpUrl,
+    uploadPath,
     connect: (grader) => attach(cdpUrl, true, grader),
     captureDownloads: (page) => {
       page.on("download", (download) => {
@@ -62,11 +78,15 @@ function localLease(
       });
     },
     download: async (name) => {
-      const content = downloads.get(name);
-      if (content) return content;
-      if ((await readdir(downloadsDir)).includes(name)) return readFile(join(downloadsDir, name));
+      for (let i = 0; i <= 20; i++) {
+        const content = downloads.get(name);
+        if (content) return content;
+        if ((await readdir(downloadsDir)).includes(name)) return readFile(join(downloadsDir, name));
+        if (i < 20) await delay(250);
+      }
     },
-    release: close, detachOwner,
+    release: close,
+    detachOwner,
   };
 }
 
@@ -81,22 +101,43 @@ export type Provider = {
 };
 
 export function providerConfig(name: ProviderName, runner: RunnerName): Provider {
-  if (name === "local") return { requirements: new Set(allRequirements), attempt: (requires) => localAttempt(runner, requires) };
+  if (name === "local")
+    return {
+      requirements: new Set(allRequirements),
+      attempt: (requires) => localAttempt(runner, requires),
+    };
 
-  const apiKey = name === "openbase" ? process.env.OPENBASE_API_KEY : process.env.BROWSERBASE_API_KEY;
-  const baseUrl = name === "openbase" ? process.env.OPENBASE_BASE_URL : "https://api.browserbase.com";
+  const apiKey =
+    name === "openbase" ? process.env.OPENBASE_API_KEY : process.env.BROWSERBASE_API_KEY;
+  const baseUrl =
+    name === "openbase" ? process.env.OPENBASE_BASE_URL : "https://api.browserbase.com";
   if (!apiKey || !baseUrl) {
-    throw new Error(name === "openbase" ? "Set OPENBASE_BASE_URL and OPENBASE_API_KEY" : "Set BROWSERBASE_API_KEY");
+    throw new Error(
+      name === "openbase"
+        ? "Set OPENBASE_BASE_URL and OPENBASE_API_KEY"
+        : "Set BROWSERBASE_API_KEY",
+    );
   }
   const url = URL.parse(baseUrl);
-  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("Provider base URL must be an HTTP(S) URL without credentials, query or fragment");
+  if (
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(
+      "Provider base URL must be an HTTP(S) URL without credentials, query or fragment",
+    );
   }
   const remote: RemoteOptions = { apiKey, baseUrl: baseUrl.replace(/\/+$/, "") };
   const sdk = new Browserbase({ apiKey, baseURL: remote.baseUrl, timeout: 20_000, maxRetries: 0 });
   const requirements = new Set<Requirement>(name === "openbase" ? ["keepAlive"] : allRequirements);
   if (name === "openbase") {
-    for (const requirement of (process.env.OPENBASE_TASK_FEATURES ?? "").split(",").filter(Boolean)) {
+    for (const requirement of (process.env.OPENBASE_TASK_FEATURES ?? "")
+      .split(",")
+      .filter(Boolean)) {
       const feature = allRequirements.find((value) => value === requirement.trim());
       if (!feature) throw new Error("OPENBASE_TASK_FEATURES contains an unknown feature");
       requirements.add(feature);
@@ -105,7 +146,10 @@ export function providerConfig(name: ProviderName, runner: RunnerName): Provider
   return { requirements, attempt: (requires) => remoteAttempt(sdk, remote, runner, requires) };
 }
 
-async function localAttempt(runner: RunnerName, requires: readonly Requirement[]): Promise<Attempt> {
+async function localAttempt(
+  runner: RunnerName,
+  requires: readonly Requirement[],
+): Promise<Attempt> {
   const dir = await mkdtemp(join(tmpdir(), "openbase-tasks-"));
   const profile = join(dir, "profile");
   const downloadsDir = join(dir, "downloads");
@@ -119,19 +163,31 @@ async function localAttempt(runner: RunnerName, requires: readonly Requirement[]
     throw error;
   }
   async function launch(): Promise<Lease> {
-      if (runner === "stagehand") {
-        const browser = await localBrowser.launch({
-          headless: true, locale: "en-US", userDataDir: profile, preserveUserDataDir: true,
-          acceptDownloads: true, downloadsPath: downloadsDir, args: ["--restore-last-session"],
-          ...(process.env.STAGEHAND_CHROME_PATH ? { executablePath: process.env.STAGEHAND_CHROME_PATH } : {}),
-        });
-        const cdpUrl = browser.cdpUrl;
-        if (!cdpUrl) {
-          await browser.close();
-          throw new Error("Stagehand local browser did not expose a CDP URL");
-        }
-        let detached = false;
-        return localLease(randomUUID(), cdpUrl, downloadsDir, uploadPath, async () => {
+    if (runner === "stagehand") {
+      const browser = await localBrowser.launch({
+        headless: true,
+        locale: "en-US",
+        userDataDir: profile,
+        preserveUserDataDir: true,
+        acceptDownloads: true,
+        downloadsPath: downloadsDir,
+        args: ["--restore-last-session"],
+        ...(process.env.STAGEHAND_CHROME_PATH
+          ? { executablePath: process.env.STAGEHAND_CHROME_PATH }
+          : {}),
+      });
+      const cdpUrl = browser.cdpUrl;
+      if (!cdpUrl) {
+        await browser.close();
+        throw new Error("Stagehand local browser did not expose a CDP URL");
+      }
+      let detached = false;
+      return localLease(
+        randomUUID(),
+        cdpUrl,
+        downloadsDir,
+        uploadPath,
+        async () => {
           if (!detached) return browser.close();
           const connection = await attach(cdpUrl, true, true);
           try {
@@ -142,26 +198,42 @@ async function localAttempt(runner: RunnerName, requires: readonly Requirement[]
           } finally {
             await connection.close();
           }
-        }, async () => {
+        },
+        async () => {
           await browser.disconnect();
           detached = true;
-        });
-      }
+        },
+      );
+    }
 
-      const context = await chromium.launchPersistentContext(profile, {
-        args: ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--restore-last-session"],
-        locale: "en-US", acceptDownloads: true, downloadsPath: downloadsDir,
-        viewport: { width: 1440, height: 1000 },
-      });
-      try {
-        const [port, endpoint] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).trim().split("\n");
-        if (!port || !endpoint) throw new Error("Chromium did not expose a CDP endpoint");
-        return localLease(randomUUID(), `ws://127.0.0.1:${port}${endpoint}`, downloadsDir, uploadPath,
-          () => context.close(), async () => {});
-      } catch (error) {
-        await context.close();
-        throw error;
-      }
+    const context = await chromium.launchPersistentContext(profile, {
+      args: [
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0",
+        "--restore-last-session",
+      ],
+      locale: "en-US",
+      acceptDownloads: true,
+      downloadsPath: downloadsDir,
+      viewport: { width: 1440, height: 1000 },
+    });
+    try {
+      const [port, endpoint] = (await readFile(join(profile, "DevToolsActivePort"), "utf8"))
+        .trim()
+        .split("\n");
+      if (!port || !endpoint) throw new Error("Chromium did not expose a CDP endpoint");
+      return localLease(
+        randomUUID(),
+        `ws://127.0.0.1:${port}${endpoint}`,
+        downloadsDir,
+        uploadPath,
+        () => context.close(),
+        async () => {},
+      );
+    } catch (error) {
+      await context.close();
+      throw error;
+    }
   }
 
   let sessionCookies: Cookie[] | undefined;
@@ -192,7 +264,9 @@ async function localAttempt(runner: RunnerName, requires: readonly Requirement[]
           try {
             const connection = await lease.connect(true);
             try {
-              sessionCookies = (await defaultContext(connection).cookies()).filter((cookie) => cookie.expires === -1);
+              sessionCookies = (await defaultContext(connection).cookies()).filter(
+                (cookie) => cookie.expires === -1,
+              );
             } finally {
               await connection.close();
             }
@@ -205,7 +279,12 @@ async function localAttempt(runner: RunnerName, requires: readonly Requirement[]
   };
 }
 
-async function remoteAttempt(sdk: Browserbase, remote: RemoteOptions, runner: RunnerName, requires: readonly Requirement[]): Promise<Attempt> {
+async function remoteAttempt(
+  sdk: Browserbase,
+  remote: RemoteOptions,
+  runner: RunnerName,
+  requires: readonly Requirement[],
+): Promise<Attempt> {
   const contextId = requires.includes("contexts") ? (await sdk.contexts.create()).id : undefined;
   const keepAlive = requires.includes("keepAlive");
   return {
@@ -217,38 +296,61 @@ async function remoteAttempt(sdk: Browserbase, remote: RemoteOptions, runner: Ru
       let owner: StagehandBrowser | undefined;
       let sessionId: string | undefined;
       let detached = false;
-      const release = cleanup(async () => {
-        if (owner && !detached) await owner.close();
-        else if (sessionId) await sdk.sessions.update(sessionId, { status: "REQUEST_RELEASE" });
-      }, async () => {
-        if (extensionId) await sdk.extensions.delete(extensionId);
-      });
+      const release = cleanup(
+        async () => {
+          if (owner && !detached) await owner.close();
+          else if (sessionId) await sdk.sessions.update(sessionId, { status: "REQUEST_RELEASE" });
+        },
+        async () => {
+          if (extensionId) await sdk.extensions.delete(extensionId);
+        },
+      );
 
       try {
         if (runner === "stagehand") {
           const archive = await getExtensionArchive();
-          extensionId = (await sdk.extensions.create({ file: await toFile(Buffer.from(archive), "stagehand.zip") })).id;
+          extensionId = (
+            await sdk.extensions.create({
+              file: await toFile(Buffer.from(archive), "stagehand.zip"),
+            })
+          ).id;
         }
         const params = {
-          timeout: 600, keepAlive,
-          browserSettings: { viewport: { width: 1440, height: 1000 }, ...(contextId && { context: { id: contextId, persist: true } }) },
+          timeout: 600,
+          keepAlive,
+          browserSettings: {
+            viewport: { width: 1440, height: 1000 },
+            ...(contextId && { context: { id: contextId, persist: true } }),
+          },
           ...(extensionId && { extensionId }),
         };
         if (runner === "stagehand") {
-          owner = await browserbase.launch({ ...remote, ...params, clientOptions: { timeout: 20_000, maxRetries: 0 } });
+          owner = await browserbase.launch({
+            ...remote,
+            ...params,
+            clientOptions: { timeout: 20_000, maxRetries: 0 },
+          });
           sessionId = owner.sessionId;
           if (!sessionId) throw new Error("Stagehand did not return a session ID");
         }
-        const session = sessionId ? await sdk.sessions.retrieve(sessionId) : await sdk.sessions.create(params);
+        const session = sessionId
+          ? await sdk.sessions.retrieve(sessionId)
+          : await sdk.sessions.create(params);
         const { id, connectUrl } = session;
         sessionId = id;
         if (!id || !connectUrl) throw new Error("Provider did not return a session ID and CDP URL");
 
         const upload = requires.includes("uploads");
-        if (upload) await sdk.sessions.uploads.create(id, { file: await toFile(Buffer.from(uploadContent), uploadName) });
+        if (upload)
+          await sdk.sessions.uploads.create(id, {
+            file: await toFile(Buffer.from(uploadContent), uploadName),
+          });
 
         return {
-          id, cdpUrl: connectUrl, remote, uploadPath: upload ? remoteUpload : undefined,
+          id,
+          cdpUrl: connectUrl,
+          remote,
+          uploadPath: upload ? remoteUpload : undefined,
           connect: () => attach(connectUrl, false),
           captureDownloads: () => {},
           download: async (name) => {
@@ -257,14 +359,17 @@ async function remoteAttempt(sdk: Browserbase, remote: RemoteOptions, runner: Ru
                 const response = await sdk.sessions.downloads.list(id);
                 const body = new Uint8Array(await response.arrayBuffer());
                 if (body.length) {
-                  const files = unzipSync(body, { filter: (entry) => basename(entry.name) === name && entry.originalSize <= 32 * 1024 * 1024 });
+                  const files = unzipSync(body, {
+                    filter: (entry) =>
+                      basename(entry.name) === name && entry.originalSize <= 32 * 1024 * 1024,
+                  });
                   const file = Object.entries(files).find(([path]) => basename(path) === name)?.[1];
                   if (file) return file;
                 }
               } catch (error) {
                 if (!(error instanceof Browserbase.NotFoundError)) throw error;
               }
-              if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1_000));
+              if (attempt < 4) await delay(1_000);
             }
           },
           detachOwner: async () => {
@@ -287,14 +392,21 @@ export function defaultContext(browser: Browser): BrowserContext {
   return context;
 }
 
-export async function attachUpload(page: Page, uploadPath: string | undefined, remote: boolean): Promise<void> {
+export async function attachUpload(
+  page: Page,
+  uploadPath: string | undefined,
+  remote: boolean,
+): Promise<void> {
   if (!uploadPath) throw new Error("No upload was provisioned for this task");
   const input = page.locator('input[type="file"]').first();
   if (!remote) return input.setInputFiles(uploadPath);
   const session = await page.context().newCDPSession(page);
   try {
     const { root } = await session.send("DOM.getDocument");
-    const { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: 'input[type="file"]' });
+    const { nodeId } = await session.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: 'input[type="file"]',
+    });
     if (!nodeId) throw new Error("File input is missing");
     await session.send("DOM.setFileInputFiles", { nodeId, files: [uploadPath] });
   } finally {

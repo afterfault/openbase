@@ -16,7 +16,12 @@ const help = `Usage
 
 function positive(value: string, flag: string, integral = true): number {
   const number = Number(value);
-  if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(number) || number <= 0 || (integral && !Number.isSafeInteger(number))) {
+  if (
+    !/^\d+(?:\.\d+)?$/.test(value) ||
+    !Number.isFinite(number) ||
+    number <= 0 ||
+    (integral && !Number.isSafeInteger(number))
+  ) {
     throw new Error(`${flag} must be a positive ${integral ? "integer" : "number"}`);
   }
   return number;
@@ -35,7 +40,8 @@ async function main([command, ...args]: string[]) {
   if (command !== "run") throw new Error("Expected run or report");
 
   const { values } = parseArgs({
-    args, options: {
+    args,
+    options: {
       help: { type: "boolean", short: "h" },
       provider: { type: "string" },
       runner: { type: "string" },
@@ -52,14 +58,18 @@ async function main([command, ...args]: string[]) {
   }
   const providerName = providerSchema.safeParse(values.provider);
   const runnerName = runnerSchema.safeParse(values.runner);
-  if (!providerName.success || !runnerName.success) throw new Error("Give run a supported --provider and --runner");
+  if (!providerName.success || !runnerName.success)
+    throw new Error("Give run a supported --provider and --runner");
   const name = providerName.data;
   const runner = runnerName.data;
   const model = values.model;
   const budget = values["budget-usd"];
-  if (runner === "oracle" && (model !== undefined || budget !== undefined)) throw new Error("Oracle runs accept neither --model nor --budget-usd");
+  if (runner === "oracle" && (model !== undefined || budget !== undefined))
+    throw new Error("Oracle runs accept neither --model nor --budget-usd");
   if (runner !== "oracle" && (!model || !budget || !isPricedModel(model))) {
-    throw new Error(`Model runners require --budget-usd and a priced --model (${Object.keys(pricing).join(", ")})`);
+    throw new Error(
+      `Model runners require --budget-usd and a priced --model (${Object.keys(pricing).join(", ")})`,
+    );
   }
 
   const selected = new Set(values.task ?? tasks.map((task) => task.id));
@@ -80,23 +90,33 @@ async function main([command, ...args]: string[]) {
   if (!eligible.length) return;
 
   const jobs = Array.from({ length: runs }, () => eligible).flat();
-  const directory = fileURLToPath(new URL(`../.results/${new Date().toISOString().slice(0, 10)}/`, import.meta.url));
+  const directory = fileURLToPath(
+    new URL(`../.results/${new Date().toISOString().slice(0, 10)}/`, import.meta.url),
+  );
   await mkdir(directory, { recursive: true });
   const path = join(directory, `${name}-${runner}.jsonl`);
   let failures = 0;
   let unknownUsage = false;
   const completed = await schedule(jobs, concurrency, limit, async (task) => {
-    const config = runner === "oracle"
-      ? { runner, model: null } as const
-      : { runner, model: model as keyof typeof pricing };
-    const row = resultSchema.parse(await runTask(task, { ...config, provider, providerName: name }));
+    const config =
+      runner === "oracle"
+        ? ({ runner, model: null } as const)
+        : { runner, model: model as keyof typeof pricing };
+    const row = resultSchema.parse(
+      await runTask(task, { ...config, provider, providerName: name }),
+    );
     await appendFile(path, `${JSON.stringify(row)}\n`);
     if (!row.pass) failures++;
     if (row.costUsd === null) unknownUsage = true;
-    console.log(`${row.pass ? "PASS" : "FAIL"} ${row.taskId} (${row.durationMs} ms)${row.failureCategory ? ` [${row.failureCategory}]` : ""} ${row.detail}`);
+    console.log(
+      `${row.pass ? "PASS" : "FAIL"} ${row.taskId} (${row.durationMs} ms)${row.failureCategory ? ` [${row.failureCategory}]` : ""} ${row.detail}`,
+    );
     return row.costUsd;
   });
-  if (completed < jobs.length) console.log(`Stopped scheduling after ${completed}/${jobs.length} runs (${unknownUsage ? "model usage unavailable" : "budget reached"})`);
+  if (completed < jobs.length)
+    console.log(
+      `Stopped scheduling after ${completed}/${jobs.length} runs (${unknownUsage ? "model usage unavailable" : "budget reached"})`,
+    );
   console.log(`Results written to ${path}`);
   process.exitCode = failures ? 1 : 0;
 }
