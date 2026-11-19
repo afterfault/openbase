@@ -176,7 +176,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &connection{started: time.Now(), done: make(chan struct{}), cancelDial: cancel}
 	target, err := g.reserve(r.WithContext(dialCtx), c)
 	if err != nil {
-		directoryError(w, err)
+		select {
+		case <-c.done:
+			directoryError(w, contract.ErrNotRunning)
+		default:
+			directoryError(w, err)
+		}
 		return
 	}
 	var id string

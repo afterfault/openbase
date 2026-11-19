@@ -45,6 +45,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Build browser image
         run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
       - name: Integration tests
