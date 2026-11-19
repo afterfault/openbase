@@ -1,0 +1,79 @@
+# Decisions
+
+Choices that shape OpenBase, newest first. Each entry records what was decided,
+why, and what would make us revisit it. Where the product plan and reality
+disagreed, reality won and the difference is written down here.
+
+## 2026-11-20: Stagehand runs with the user's own model key
+
+Stagehand 4 sends `act`, `extract` and `observe` model calls through
+Browserbase's Model Gateway (`api.stagehand.browserbase.com/v1/llm/responses`),
+authenticated with the Browserbase API key. That host is not part of the
+Browserbase API and an OpenBase key means nothing to it. OpenBase therefore
+documents Stagehand's bring-your-own-model configuration, and the Phase 0 gate
+is the Stagehand quickstart with `baseUrl` pointed at OpenBase plus a model key.
+Revisit if users ask for a single key; a gateway would be an optional
+passthrough to a provider the operator configures.
+
+## 2026-11-20: Stagehand 4 needs extensions in Phase 0
+
+The plan put extensions in Phase 1. Stagehand 4 uploads its own Chrome extension
+(`POST /v1/extensions`) on every `browserbase.launch()`, creates the session with
+that `extensionId`, and deletes it on close. The Phase 0 gate cannot pass without
+extension upload and loading, so they moved into Phase 0.
+
+## 2026-11-20: Base URL configuration differs between Stagehand 3 and 4
+
+Stagehand 3 builds its Browserbase client without a base URL, so the SDK reads
+`BROWSERBASE_BASE_URL` from the environment. Stagehand 4 passes an explicit
+`baseUrl` option (default `https://api.browserbase.com`) to the SDK, which
+overrides the environment variable. The docs show both.
+
+## 2026-11-20: The API target is the published spec plus the SDKs
+
+Browserbase's reference now covers 76 operations, including Agents, Functions,
+Fetch, Search, Secrets, Webhooks, Labels, Navigation policies and Certificates.
+The plan's endpoint list was written from memory. Three operations that exist
+only in the SDKs (`GET /v1/sessions/{id}/recording`, `GET
+/v1/sessions/{id}/downloads`, `PUT /v1/contexts/{id}`) are still targets because
+existing code calls them. Replay is now HLS (`/replays`) and MP4
+(`/recording/downloads`) on Browserbase; OpenBase serves those and keeps rrweb
+for the SDK's `recording` call. `spec/COVERAGE.md` is the authoritative list.
+
+## 2026-11-20: Vendored spec keeps structure only
+
+`scripts/sync-browserbase-spec.py` rebuilds `spec/browserbase/openapi.yaml` from
+docs.browserbase.com with prose and code samples removed. We need the interface
+(paths, parameters, schemas, status codes) to be compatible with it, not
+Browserbase's documentation text. `--check` mode detects upstream drift.
+
+## 2026-11-20: Go for the control plane and agent, TypeScript for the rest
+
+The control plane and session agent are Go: one static binary for single-node
+installs, a mature WebSocket and Docker ecosystem, and predictable memory for
+long-lived proxied connections. The dashboard, docs site, conformance suite and
+Stagehand tasks are TypeScript, with bun as the package manager; browser-use
+tasks are Python, managed with uv. Test runners execute under Node (Vitest)
+because Playwright's CDP client is only supported there.
+
+## 2026-11-20: Error bodies follow Browserbase's schema
+
+Errors return `{"statusCode", "error", "message"}`, the shape Browserbase's spec
+declares for its 4xx and 5xx responses.
+
+## 2026-11-20: Region field
+
+Browserbase's `Session.region` is a closed enum of AWS regions and Stagehand
+reads it. OpenBase reports the region an operator configures
+(`OPENBASE_REGION`, default `us-west-2`) and accepts the `region` create
+parameter, which on a single node only changes the reported value.
+
+## 2026-11-20: OpenBase extras live under /v1/x/
+
+Structured failure reasons, fleet status and other OpenBase-only data are served
+under `/v1/x/` so Browserbase-shaped responses stay byte-compatible and future
+Browserbase paths cannot collide with ours.
+
+## 2026-11-20: License
+
+Apache License 2.0 for the whole repository.

@@ -1,0 +1,189 @@
+# Architecture
+
+OpenBase runs one isolated Chromium per session and exposes it through an API
+that is wire-compatible with Browserbase's v1 API. This document describes how
+the pieces fit, the rules each piece must follow, and where the seams are. When
+code and this document disagree, one of them is a bug: fix it or update the
+document in the same pull request.
+
+## Components
+
+```
+                agents, SDKs, Stagehand, browser-use, dashboard
+                           |                     |
+                     REST /v1/*          WebSocket (CDP)
+                           |                     |
+            +--------------v---------------------v--------------+
+            |  openbase (control plane, one Go binary)          |
+            |                                                   |
+            |  api        Browserbase-compatible REST + /v1/x/* |
+            |  gateway    authenticated CDP WebSocket proxy     |
+            |  session    lifecycle state machine, timeouts     |
+            |  runtime    starts and stops session sandboxes    |
+            |  store      Postgres                              |
+            |  blob       filesystem or S3-compatible storage   |
+            +---------+--------------------------+--------------+
+                      |                          |
+                 Postgres                 session network (private)
+                                                 |
+                      +--------------------------v-------------+
+                      | session sandbox (one container/session)|
+                      |   openbase-agent  :9223 (token auth)   |
+                      |      | supervises, proxies CDP          |
+                      |   Chromium  CDP on 127.0.0.1 only       |
+                      +----------------------------------------+
+```
+
+The control plane is stateless apart from Postgres and blob storage. A single
+node runs everything with `docker compose up`; the Kubernetes deployment
+(Phase 2) runs the same binary with a different runtime driver.
+
+### Control plane (`cmd/openbase`)
+
+| Package | Owns |
+| --- | --- |
+| `internal/config` | Configuration from environment variables (`OPENBASE_*`). No config files are required. |
+| `internal/store` | Postgres access through pgx and embedded SQL migrations. The only package that writes SQL. |
+| `internal/auth` | Projects and API keys. Keys are stored as SHA-256 hashes; the plaintext is shown once at creation. |
+| `internal/api` | HTTP handlers for `/v1/*` (Browserbase-compatible) and `/v1/x/*` (OpenBase extras). Request validation and response shapes live here. |
+| `internal/session` | The session state machine, timeouts, keep-alive, concurrency limits, reconciliation after restarts. |
+| `internal/runtime` | The `Runtime` interface and its Docker driver. Later: Kubernetes, gVisor and Firecracker drivers. |
+| `internal/gateway` | The CDP WebSocket gateway (implements `contract.Gateway`). |
+| `internal/blob` | Object storage for extensions, contexts, uploads, downloads and recordings: `fs` and `s3` drivers behind one interface. |
+| `internal/contract` | Types shared across the seams above and with the session agent. Changes here need review from every owner. |
+
+### Session agent (`cmd/openbase-agent`)
+
+The agent is the entrypoint of every session container. It:
+
+1. Reads its configuration from `OPENBASE_SESSION_CONFIG` (see `contract.SessionConfig`).
+2. Downloads extension archives from the control plane with its own token and unpacks them.
+3. Starts a virtual display (headful mode, the default) and Chromium with remote
+   debugging bound to `127.0.0.1` inside the container. Chromium's own sandbox stays
+   on; the container ships a seccomp profile that allows it.
+4. Serves its HTTP surface on port 9223, every request authenticated with the
+   per-session bearer token: `/healthz`, `/v1/info`, `/cdp` (browser-level CDP),
+   `/cdp/page/{targetId}` (page-level CDP).
+5. Exits with a distinct code when the browser cannot start (69) or crashes (70),
+   so the runtime can record a structured failure reason.
+
+Later phases add the screencast for live view, rrweb injection for replay,
+download capture and the egress proxy to the agent; the agent is the one place
+that touches the browser, so those features do not need control-plane changes.
+
+### Browser image (`images/browser`)
+
+Chromium (the open-source build, which still honors `--load-extension`), the
+agent binary, fonts that make pages render like a desktop browser, a virtual
+display server, `tini` as PID 1 and a seccomp profile. It runs as a non-root
+user. The image is versioned with the repository and rebuilt within 72 hours of
+a Chromium stable security release.
+
+## Session lifecycle
+
+Statuses and transitions follow Browserbase's documented behavior exactly:
+
+```
+            create
+              |
+           PENDING ---- start fails ----------------------> ERROR
+              |  \--- released before running -----------> COMPLETED
+     agent healthy
+              |
+           RUNNING ---- released (REQUEST_RELEASE) -------> COMPLETED
+              |  ------ last client disconnects, no keepAlive -> COMPLETED
+              |  ------ timeout, keepAlive -------------------> COMPLETED
+              |  ------ timeout, no keepAlive ----------------> TIMED_OUT
+              |  ------ browser crash / OOM / sandbox lost ---> ERROR
+```
+
+Rules:
+
+- Final statuses (`COMPLETED`, `TIMED_OUT`, `ERROR`) never change.
+- `timeout` is in seconds, from 60 to 21600, defaulting to the project's
+  `defaultTimeout` (300). `expiresAt = startedAt + timeout`.
+- A session with `keepAlive: false` ends when its last client disconnects. A
+  session that has never had a client runs until it times out.
+- Releasing a session closes every client connection with
+  `DisconnectSessionEnded`, then stops the sandbox. Release is idempotent:
+  releasing a finished session returns the session unchanged.
+- `ERROR` means OpenBase failed. A crash in the client's own code disconnects the
+  client and ends the session as `COMPLETED`, as on Browserbase.
+- Every session that ends in `ERROR` records a `contract.FailureReason`.
+- A project cannot run more than `concurrency` sessions at once; creating one
+  more returns `429`.
+- Every transition is written to Postgres before side effects that depend on it,
+  so a control-plane restart can reconcile: sandboxes without a live session are
+  stopped, live sessions without a sandbox end as `ERROR` / `session_lost`.
+
+## Connecting
+
+`POST /v1/sessions` returns `connectUrl`, a WebSocket URL on the gateway that
+carries a `signingKey`: an opaque, unguessable token bound to one session and
+valid only while that session runs. The gateway also accepts the legacy form
+`?apiKey=...&sessionId=...`. Both forms authenticate on the upgrade request;
+nothing is proxied before authentication succeeds.
+
+The gateway proxies frames unchanged in both directions, records each CDP
+command and its response for `GET /v1/sessions/{id}/logs`, closes connections
+that are idle for 10 minutes (Browserbase's documented limit), and reports
+connects and disconnects to the session service through
+`contract.ConnectionObserver`. Logging never blocks the proxy path.
+
+## Isolation and security boundaries
+
+| Boundary | How it holds (Phase 0) | What would break it | Hardening planned |
+| --- | --- | --- | --- |
+| Client to session | `signingKey` or API key checked on every upgrade; project scoping on every REST call | A key accepted for the wrong project or session | Conformance tests for cross-project access on every endpoint |
+| Session to session | One container per session; Chromium CDP bound to loopback; agent requires a per-session token; no shared profile directories | A token valid for another session; a shared volume | gVisor runtime class (Phase 2), Firecracker for the hosted cloud |
+| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch | A capability or mount that reaches the host | gVisor by default (Phase 2) |
+| Session to internal services | Postgres and object storage live on a network the session network cannot reach | A session container attached to the backend network | Egress proxy in the agent denying private ranges (Phase 1), network policy in Kubernetes (Phase 2) |
+| Secrets | Read from the environment only; API keys hashed; agent tokens never returned to clients | A token or key in a log line or API response | Log redaction tests |
+
+The single-node Docker runtime needs access to the Docker socket, which is
+equivalent to root on that host. Run OpenBase on a host dedicated to it.
+
+## Failure handling
+
+| Failure | Detection | Result |
+| --- | --- | --- |
+| Chromium fails to start | Agent exit 69, or no healthy agent within the start timeout | `ERROR` / `browser_start_failed`; create returns `503` if it happens before the response |
+| Chromium crashes | Agent exit 70 | `ERROR` / `browser_crashed`; clients disconnected |
+| Out of memory | Runtime reports the OOM kill | `ERROR` / `out_of_memory` |
+| Client network drop | WebSocket closes | Session ends (`COMPLETED`) unless `keepAlive` |
+| Control plane restart | Reconciliation on start | Running sandboxes are re-attached; orphans stopped; missing ones `ERROR` / `session_lost` |
+| Postgres unavailable | Query errors | API returns `503`; running proxied connections continue |
+
+Phase 1 adds browser restart with context restore (target under 5 seconds) on
+top of these, as required by the reliability SLOs in the product plan.
+
+## Storage
+
+Postgres is required and is the system of record. Blob storage holds anything
+large or binary: extension archives, context profiles (encrypted at rest),
+uploads, downloads and recordings. The `fs` driver suits single-node installs;
+the `s3` driver works with AWS S3, MinIO and other compatible stores.
+
+## API surface
+
+`spec/browserbase/openapi.yaml` is a structural copy of Browserbase's published
+API, regenerated by `scripts/sync-browserbase-spec.py`. `spec/COVERAGE.md` lists
+every operation with its OpenBase status and phase. OpenBase-only endpoints
+live under `/v1/x/` so they cannot collide with Browserbase paths.
+Authentication accepts `X-BB-API-Key` (Browserbase's header) and
+`Authorization: Bearer`.
+
+Errors use the HTTP statuses Browserbase documents (400, 401, 403, 404, 409,
+429, 500, 503) with a JSON body `{"statusCode": <int>, "error": "<reason>", "message": "<text>"}`.
+
+## Testing
+
+| Layer | Where | Runs |
+| --- | --- | --- |
+| Unit | `*_test.go` next to the code | Every PR |
+| Integration | `//go:build integration`, real Postgres and Docker | Every PR |
+| Conformance | `conformance/`, Browserbase SDK and Playwright against a live server | Every PR against OpenBase; nightly against Browserbase when a key is configured |
+| Real-world tasks | `tasks/`, Stagehand and browser-use agents on public sites | Nightly and at every phase gate |
+
+Nothing counts as done because a mock passed. Tests that need a browser use a
+real browser.
