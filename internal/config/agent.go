@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"regexp"
@@ -23,7 +24,24 @@ type Agent struct {
 var localePattern = regexp.MustCompile(`^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$`)
 
 // ReadAgent reads the session contract from the environment.
-func ReadAgent() (Agent, error) { return parseAgent(os.Getenv) }
+// When tokenPipe is present, PID 1 has moved the runtime token out of its environment.
+func ReadAgent(tokenPipe io.Reader) (Agent, error) {
+	if tokenPipe == nil {
+		return parseAgent(os.Getenv)
+	}
+	// A single Linux environment entry is limited to 128 KiB.
+	const maxToken = 128 << 10
+	b, err := io.ReadAll(io.LimitReader(tokenPipe, maxToken+1))
+	if err != nil || len(b) > maxToken {
+		return Agent{}, errors.New("invalid session token pipe")
+	}
+	return parseAgent(func(key string) string {
+		if key == contract.EnvAgentToken {
+			return string(b)
+		}
+		return os.Getenv(key)
+	})
+}
 
 func parseAgent(get func(string) string) (Agent, error) {
 	c := Agent{ID: get(contract.EnvSessionID), Token: get(contract.EnvAgentToken)}

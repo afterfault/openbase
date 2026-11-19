@@ -24,4 +24,5 @@ EXPOSE 9223
 FROM runtime
 ENV PATH="/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin"
 COPY --from=build /openbase-agent /usr/local/bin/openbase-agent
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/openbase-agent"]
+COPY --chmod=0755 images/browser/entrypoint /usr/local/bin/openbase-entrypoint
+ENTRYPOINT ["/usr/local/bin/openbase-entrypoint"]

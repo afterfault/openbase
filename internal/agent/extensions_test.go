@@ -115,12 +115,12 @@ func TestConfigAndChildEnvironment(t *testing.T) {
 		`{"viewport":{"width":100,"height":100},"timezone":"missing/timezone"}`,
 		`{"viewport":{"width":100,"height":100},"userAgent":"line\r\nheader"}`} {
 		t.Setenv(contract.EnvSessionConfig, tc)
-		if _, err := config.ReadAgent(); err == nil {
+		if _, err := config.ReadAgent(nil); err == nil {
 			t.Fatalf("accepted invalid config %q", tc)
 		}
 	}
 	t.Setenv(contract.EnvSessionConfig, `{"viewport":{"width":1280,"height":720},"futureField":true}`)
-	cfg, err := config.ReadAgent()
+	cfg, err := config.ReadAgent(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestConfigAndChildEnvironment(t *testing.T) {
 		t.Fatal("token passed to browser")
 	}
 	t.Setenv(contract.EnvAgentToken, "")
-	if _, err := config.ReadAgent(); err == nil {
+	if _, err := config.ReadAgent(nil); err == nil {
 		t.Fatal("missing token accepted")
 	}
 }
