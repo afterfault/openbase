@@ -16,12 +16,12 @@ returns `404` like an unknown route).
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `POST /v1/sessions` | 0 | planned | `browserSettings.viewport`, `extensionId`, `timeout`, `keepAlive`, `userMetadata`, `region`, `projectId` in Phase 0. `context` in Phase 1, `proxies` (external) in Phase 1, `blockAds` and `solveCaptchas` in Phase 2. Unsupported settings are rejected with `400`, never silently ignored. |
-| `GET /v1/sessions` | 0 | planned | `status` filter in Phase 0; `q` (user metadata query) in Phase 1. |
-| `GET /v1/sessions/{id}` | 0 | planned | |
-| `POST /v1/sessions/{id}` | 0 | planned | `status: REQUEST_RELEASE` releases the session. |
-| `GET /v1/sessions/{id}/debug` | 0 | planned | `wsUrl` and `pages` are live in Phase 0. `debuggerUrl` and `debuggerFullscreenUrl` point at the live view, which ships in Phase 1. |
-| `GET /v1/sessions/{id}/logs` | 0 | planned | CDP command and response log captured by the gateway. |
+| `POST /v1/sessions` | 0 | partial | Supports viewport, extension, timeout, keepAlive, region, metadata, idempotency and project admission. Labels and recordSession are stored; label assignment and recordings ship in Phase 1. logSession=false suppresses CDP persistence. Unsupported browser, proxy and policy settings return `400`. |
+| `GET /v1/sessions` | 0 | partial | Newest first, scoped to the key’s project. Filters by status. Metadata query `q` returns `400`. |
+| `GET /v1/sessions/{id}` | 0 | partial | Returns connection fields while running. `includeLabels=true` returns an empty array until label assignment ships. |
+| `POST /v1/sessions/{id}` | 0 | partial | REQUEST_RELEASE persists COMPLETED before closing connections and stopping the browser. Repeated releases return the final session. |
+| `GET /v1/sessions/{id}/debug` | 0 | partial | Returns the live agent page list and CDP URL. Signed debugger links point to the Phase 1 live view. Custom `expiresIn` is unsupported. |
+| `GET /v1/sessions/{id}/logs` | 0 | partial | Gateway CDP entries in observation order. Keeps the newest 50,000 and counts dropped entries. |
 | `PUT /v1/sessions/{id}/labels` | 1 | planned | |
 | `POST /v1/sessions/{id}/uploads` | 1 | planned | |
 | `GET /v1/sessions/{id}/downloads` *SDK* | 1 | planned | Zip of the session's downloads. |
@@ -35,9 +35,9 @@ returns `404` like an unknown route).
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `POST /v1/extensions` | 0 | planned | Stagehand 4 uploads its own extension on every launch, so this is required for the Phase 0 gate. |
-| `GET /v1/extensions/{id}` | 0 | planned | |
-| `DELETE /v1/extensions/{id}` | 0 | planned | |
+| `POST /v1/extensions` | 0 | partial | Validates the upload and expanded zip (50 MiB each), including a root or single-folder extension manifest. |
+| `GET /v1/extensions/{id}` | 0 | partial | Project-scoped extension metadata. |
+| `DELETE /v1/extensions/{id}` | 0 | partial | Returns 204. Accepts requests without Content-Type. Archives remain available to an attached live agent until it ends. |
 | `POST /v1/contexts` | 1 | planned | Returns the encryption fields for compatibility; `uploadUrl` is a non-functional sentinel, as on Browserbase. |
 | `GET /v1/contexts/{id}` | 1 | planned | |
 | `PUT /v1/contexts/{id}` *SDK* | 1 | planned | Same deprecated upload response as create. |
@@ -54,8 +54,8 @@ returns `404` like an unknown route).
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `GET /v1/projects` | 0 | planned | |
-| `GET /v1/projects/{id}` | 0 | planned | |
+| `GET /v1/projects` | 0 | partial | Lists the authenticated project. |
+| `GET /v1/projects/{id}` | 0 | partial | Project-scoped metadata, default timeout and concurrency. |
 | `GET /v1/projects/{id}/usage` | 1 | planned | `browserMinutes` and `proxyBytes`. |
 | `POST /v1/labels` | 1 | planned | |
 | `GET /v1/labels` | 1 | planned | |

@@ -1,0 +1,195 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/jackc/pgx/v5"
+)
+
+// Session statuses in the Browserbase API.
+const (
+	Pending   = "PENDING"
+	Running   = "RUNNING"
+	Completed = "COMPLETED"
+	TimedOut  = "TIMED_OUT"
+	Failed    = "ERROR"
+)
+
+// ErrCapacity means admission would exceed the project's concurrency.
+var ErrCapacity = errors.New("project concurrency limit reached")
+
+// CreateParams contains validated admission settings.
+type CreateParams struct {
+	ProjectID, Region, ExtensionID, IdempotencyKey string
+	PublicBase, ConnectBase                        string
+	Timeout                                        int
+	KeepAlive, RecordSession, LogSession           bool
+	Viewport                                       contract.Viewport
+	Metadata                                       json.RawMessage
+	Labels                                         []string
+}
+
+// Session includes the public response and private state needed to recover it.
+type Session struct {
+	ID         string          `json:"id"`
+	ProjectID  string          `json:"projectId"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	StartedAt  time.Time       `json:"startedAt"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
+	ExpiresAt  time.Time       `json:"expiresAt"`
+	EndedAt    *time.Time      `json:"endedAt,omitempty"`
+	Status     string          `json:"status"`
+	ProxyBytes int64           `json:"proxyBytes"`
+	KeepAlive  bool            `json:"keepAlive"`
+	Region     string          `json:"region"`
+	Metadata   json.RawMessage `json:"userMetadata,omitempty"`
+
+	PublicBase, ConnectBase string                 `json:"-"`
+	RunningAt               *time.Time             `json:"-"`
+	AgentURL                string                 `json:"-"`
+	ExtensionID             string                 `json:"-"`
+	Viewport                contract.Viewport      `json:"-"`
+	FailureReason           contract.FailureReason `json:"-"`
+	FailureDetail           string                 `json:"-"`
+}
+
+// Live reports whether a final transition is still possible.
+func (s Session) Live() bool { return s.Status == Pending || s.Status == Running }
+
+// Original restores the exact successful create snapshot, including after release.
+func (s Session) Original() Session {
+	s.Status = Running
+	s.UpdatedAt = *s.RunningAt
+	s.EndedAt = nil
+	return s
+}
+
+const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
+	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base`
+
+func session(row pgx.Row) (Session, error) {
+	var s Session
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase)
+	s.StartedAt = s.CreatedAt
+	return s, missing(err)
+}
+
+const retryQuery = "SELECT " + sessionCols + ` FROM sessions WHERE project_id=$1 AND idempotency_key=$2
+    AND created_at>clock_timestamp()-interval '24 hours' ORDER BY created_at DESC LIMIT 1`
+
+func retryDigest(key string) string {
+	if key == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])
+}
+
+// Retry returns the admitted request associated with a per-project idempotency key.
+func (s *Store) Retry(ctx context.Context, project, key string) (Session, error) {
+	return session(s.db.QueryRow(ctx, retryQuery, project, retryDigest(key)))
+}
+
+// Admit serializes retries and capacity checks on the project row. Both a
+// PENDING sandbox and a healthy one consume one slot.
+func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fresh bool, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var limit, timeout int
+		if err := tx.QueryRow(ctx, "SELECT concurrency,default_timeout FROM projects WHERE id=$1 FOR UPDATE", p.ProjectID).Scan(&limit, &timeout); err != nil {
+			return missing(err)
+		}
+		if p.IdempotencyKey != "" {
+			prior, e := session(tx.QueryRow(ctx, retryQuery, p.ProjectID, retryDigest(p.IdempotencyKey)))
+			if e == nil {
+				record = prior
+				return nil
+			}
+			if !errors.Is(e, contract.ErrNotFound) {
+				return e
+			}
+		}
+		if p.ExtensionID != "" {
+			var id string
+			if err := tx.QueryRow(ctx, "SELECT id FROM extensions WHERE id=$1 AND project_id=$2 AND published AND NOT deleted FOR SHARE", p.ExtensionID, p.ProjectID).Scan(&id); err != nil {
+				return missing(err)
+			}
+		}
+		var count int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE project_id=$1 AND status IN ('PENDING','RUNNING')", p.ProjectID).Scan(&count); err != nil {
+			return err
+		}
+		if count >= limit {
+			return ErrCapacity
+		}
+		if p.Timeout != 0 {
+			timeout = p.Timeout
+		}
+		if p.Labels == nil {
+			p.Labels = []string{}
+		}
+		var e error
+		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base)
+			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14) RETURNING `+sessionCols,
+			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase))
+		fresh = e == nil
+		return e
+	})
+	return record, fresh, err
+}
+
+// Get returns a project-scoped session.
+func (s *Store) Get(ctx context.Context, project, id string) (Session, error) {
+	return session(s.db.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE project_id=$1 AND id=$2", project, id))
+}
+
+// Lookup resolves an already authenticated internal session identifier.
+func (s *Store) Lookup(ctx context.Context, id string) (Session, error) {
+	return session(s.db.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE id=$1", id))
+}
+
+func (s *Store) querySessions(ctx context.Context, where string, args ...any) ([]Session, error) {
+	rows, err := s.db.Query(ctx, "SELECT "+sessionCols+" FROM sessions WHERE "+where+" ORDER BY created_at DESC,id DESC", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []Session{}
+	for rows.Next() {
+		record, err := session(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, record)
+	}
+	return list, rows.Err()
+}
+
+// List returns sessions in newest-first order.
+func (s *Store) List(ctx context.Context, project, status string) ([]Session, error) {
+	return s.querySessions(ctx, "project_id=$1 AND ($2='' OR status=$2)", project, status)
+}
+
+// Live returns the recovery set.
+func (s *Store) Live(ctx context.Context) ([]Session, error) {
+	return s.querySessions(ctx, "status IN ('PENDING','RUNNING')")
+}
+
+// Ready records the first healthy observation; the timestamp survives retries and restarts.
+func (s *Store) Ready(ctx context.Context, id, agentURL string) (Session, error) {
+	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status='RUNNING',running_at=coalesce(running_at,now()),
+		updated_at=CASE WHEN status='PENDING' THEN now() ELSE updated_at END,agent_url=$2
+		WHERE id=$1 AND status IN ('PENDING','RUNNING') RETURNING `+sessionCols, id, agentURL))
+}
+
+// Finish makes terminal state immutable at the database boundary.
+func (s *Store) Finish(ctx context.Context, id, status string, reason contract.FailureReason, detail string) (Session, error) {
+	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4
+		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') RETURNING `+sessionCols, id, status, reason, detail))
+}

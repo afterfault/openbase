@@ -1,0 +1,218 @@
+// Package docker launches hardened Chromium sandboxes through the Docker Engine API.
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime"
+)
+
+const managed = "openbase.managed"
+const sessionLabel = "openbase.session_id"
+const networkLabel = "openbase.network"
+
+// Driver uses the local Docker socket.
+type Driver struct {
+	c       *client.Client
+	cfg     config.Config
+	seccomp string
+}
+
+// New validates the configured seccomp file before creating any sandbox.
+func New(cfg config.Config) (*Driver, error) {
+	b, err := os.ReadFile(cfg.SeccompProfile) // #nosec G304 -- operator-supplied profile, never a request field.
+	if err != nil {
+		return nil, fmt.Errorf("read seccomp profile: %w", err)
+	}
+	var policy struct {
+		DefaultAction string `json:"defaultAction"`
+	}
+	if err := json.Unmarshal(b, &policy); err != nil || policy.DefaultAction == "" {
+		return nil, errors.New("invalid Docker seccomp profile")
+	}
+	c, err := client.New()
+	if err != nil {
+		return nil, err
+	}
+	return &Driver{c, cfg, string(b)}, nil
+}
+
+// Close releases the Docker client transport.
+func (d *Driver) Close() error { return d.c.Close() }
+
+// EnsureNetwork finds or creates the private session bridge and returns its gateway.
+func (d *Driver) EnsureNetwork(ctx context.Context) (string, error) {
+	name := d.cfg.SessionNetwork
+	n, err := d.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		_, createErr := d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{Driver: "bridge"})
+		n, err = d.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+		if err != nil && createErr != nil {
+			return "", createErr
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if n.Network.Driver != "bridge" {
+		return "", errors.New("session network must be a Docker bridge")
+	}
+	for _, ip := range n.Network.IPAM.Config {
+		if ip.Gateway.IsValid() {
+			return ip.Gateway.String(), nil
+		}
+	}
+	return "", errors.New("session network has no IPAM gateway")
+}
+
+// Ping checks the Engine without listing unrelated containers.
+func (d *Driver) Ping(ctx context.Context) error {
+	_, err := d.c.Ping(ctx, client.PingOptions{})
+	return err
+}
+
+// Start creates and starts one browser. A partial start returns the immutable
+// container ID so the lifecycle owner can persist the failure before cleanup.
+func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance, error) {
+	cfg := d.cfg
+	b, err := json.Marshal(l.Config)
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	labels := map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: cfg.SessionNetwork}
+	result, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: "openbase-session-" + l.SessionID,
+		Config: &container.Config{Image: cfg.BrowserImage, Labels: labels, Env: []string{
+			contract.EnvSessionID + "=" + l.SessionID, contract.EnvAgentToken + "=" + l.Token,
+			contract.EnvControlURL + "=" + l.ControlURL, contract.EnvSessionConfig + "=" + string(b),
+		}},
+		HostConfig: &container.HostConfig{
+			NetworkMode: container.NetworkMode(cfg.SessionNetwork), CapDrop: []string{"ALL"},
+			SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
+			Tmpfs:   map[string]string{"/tmp": "rw,nosuid,nodev,mode=1777", "/home/openbase": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000"},
+			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm,
+			Resources: container.Resources{Memory: cfg.Memory, MemorySwap: cfg.Memory, NanoCPUs: cfg.NanoCPUs, PidsLimit: &cfg.PIDs},
+		},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{cfg.SessionNetwork: {}}},
+	})
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	instance := runtime.Instance{ID: result.ID, SessionID: l.SessionID}
+	if _, err = d.c.ContainerStart(ctx, result.ID, client.ContainerStartOptions{}); err != nil {
+		return instance, err
+	}
+	state, err := d.Inspect(ctx, result.ID)
+	if err != nil {
+		return instance, err
+	}
+	return state, nil
+}
+
+// Inspect gets the private address and definitive exit state.
+func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, error) {
+	r, err := d.c.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	c := r.Container
+	if c.Config == nil || c.HostConfig == nil || c.State == nil || c.Config.Labels[managed] != "true" || string(c.HostConfig.NetworkMode) != d.cfg.SessionNetwork {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	i := runtime.Instance{ID: c.ID, SessionID: c.Config.Labels[sessionLabel], Running: c.State.Running, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
+	if c.NetworkSettings != nil {
+		if ep := c.NetworkSettings.Networks[d.cfg.SessionNetwork]; ep != nil && ep.IPAddress.IsValid() {
+			i.AgentURL = "http://" + net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(contract.AgentPort))
+		}
+	}
+	return i, nil
+}
+
+// List includes exited containers so a missed die event is recoverable.
+func (d *Driver) List(ctx context.Context) ([]runtime.Instance, error) {
+	r, err := d.c.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", managed+"=true")})
+	if err != nil {
+		return nil, err
+	}
+	list := make([]runtime.Instance, 0, len(r.Items))
+	for _, item := range r.Items {
+		if item.HostConfig.NetworkMode != d.cfg.SessionNetwork {
+			continue
+		}
+		i, err := d.Inspect(ctx, item.ID)
+		if errors.Is(err, contract.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, i)
+	}
+	return list, nil
+}
+
+// Remove stops then removes an owned container and any anonymous volumes.
+func (d *Driver) Remove(ctx context.Context, id string) error {
+	i, err := d.Inspect(ctx, id)
+	if errors.Is(err, contract.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if i.Running {
+		seconds := 2
+		_, err = d.c.ContainerStop(ctx, i.ID, client.ContainerStopOptions{Timeout: &seconds})
+		if err != nil && !errdefs.IsNotFound(err) && !errdefs.IsNotModified(err) {
+			return err
+		}
+	}
+	_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// Watch delivers relevant notifications. Reconnect and the periodic inventory
+// sweep are owned by the lifecycle service.
+func (d *Driver) Watch(ctx context.Context, notify func(runtime.Event)) error {
+	f := make(client.Filters).Add("type", "container").Add("label", managed+"=true").Add("event", "die", "oom", "destroy")
+	stream := d.c.Events(ctx, client.EventsListOptions{Filters: f})
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-stream.Err:
+			return err
+		case e, ok := <-stream.Messages:
+			if !ok {
+				return nil
+			}
+			a := e.Actor.Attributes
+			if n := a[networkLabel]; n != "" && n != d.cfg.SessionNetwork {
+				continue
+			}
+			if id := a[sessionLabel]; id != "" {
+				notify(runtime.Event{SessionID: id, OOM: strings.EqualFold(string(e.Action), "oom")})
+			}
+		}
+	}
+}

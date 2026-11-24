@@ -4,6 +4,22 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-20: Reconnect grace on a single node
+
+After the last client leaves a non-keepAlive session, the control plane allows
+five seconds for a reconnect. This absorbs a brief network interruption. A
+restart drops all gateway connections, so recovered non-keepAlive sessions
+receive the configured grace plus 60 seconds. The original expiration always
+applies. Revisit the default when reconnect latency is measured in production.
+
+## 2026-11-20: Scope reconciliation to one session bridge
+
+Each installation owns one named Docker bridge. The control plane inspects
+managed containers on that bridge, including those that have exited, before
+accepting public requests. This permits independent installations and test
+stacks on the same Docker daemon. Compose gives Postgres a shared Unix socket
+and disables its TCP listener so browser containers cannot contact the database.
+
 ## 2026-11-20: Stagehand runs with the user's own model key
 
 Stagehand 4 sends `act`, `extract` and `observe` model calls through
