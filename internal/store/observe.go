@@ -59,8 +59,10 @@ func (s *Store) Expire(ctx context.Context, cutoff time.Time, limit int) ([]stri
 		chunks AS (DELETE FROM observe_chunks WHERE session_id IN (SELECT id FROM done) RETURNING blob_id),
 		files AS (DELETE FROM downloads WHERE session_id IN (SELECT id FROM done) RETURNING blob_id),
 		logs AS (DELETE FROM cdp_logs WHERE session_id IN (SELECT id FROM done) RETURNING 1),
-		reps AS (DELETE FROM replay_pages WHERE session_id IN (SELECT id FROM done) RETURNING segments, mp4_blob)
-		SELECT blob_id FROM chunks UNION ALL SELECT blob_id FROM files
+		reps AS (DELETE FROM replay_pages WHERE session_id IN (SELECT id FROM done) RETURNING segments, mp4_blob),
+		arts AS (DELETE FROM mcp_artifacts a WHERE a.session_id IN (SELECT id FROM done)
+			AND NOT EXISTS (SELECT FROM visual_baselines b WHERE b.artifact_id=a.id) RETURNING a.id)
+		SELECT blob_id FROM chunks UNION ALL SELECT blob_id FROM files UNION ALL SELECT id FROM arts
 		UNION ALL SELECT unnest(segments) FROM reps UNION ALL SELECT mp4_blob FROM reps
 		UNION ALL SELECT NULL WHERE (SELECT count(*) FROM logs) < 0`, cutoff, limit)
 	if err != nil {

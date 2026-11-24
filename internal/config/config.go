@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,29 @@ type Config struct {
 	// FFmpeg renders replays and MP4 downloads of recorded sessions.
 	FFmpeg   string
 	LogLevel slog.Level
+	// InboxSMTPAddr enables the test inbox: an SMTP sink on this address that
+	// accepts mail for addresses under InboxDomain. Empty disables it.
+	InboxSMTPAddr, InboxDomain string
+	// InboxMaxBytes caps one received message.
+	InboxMaxBytes int64
+}
+
+// Client holds the settings of CLI commands that talk to a running control
+// plane (openbase mcp, openbase tunnel).
+type Client struct{ URL, APIKey string }
+
+// LoadClient reads OPENBASE_URL (default http://127.0.0.1:8080) and the
+// required OPENBASE_API_KEY.
+func LoadClient() (Client, error) {
+	var c Client
+	var err error
+	if c.URL, err = baseURL("URL", setting("URL", "http://127.0.0.1:8080"), "http", "https"); err != nil {
+		return c, err
+	}
+	if c.APIKey = setting("API_KEY", ""); c.APIKey == "" {
+		return c, errors.New("OPENBASE_API_KEY is required")
+	}
+	return c, nil
 }
 
 // IsRegion recognizes the closed Browserbase region enum.
@@ -186,6 +210,9 @@ func Load() (Config, error) {
 	if err = c.LogLevel.UnmarshalText([]byte(setting("LOG_LEVEL", "info"))); err != nil {
 		return c, errors.New("invalid OPENBASE_LOG_LEVEL")
 	}
+	if err = inboxSettings(&c); err != nil {
+		return c, err
+	}
 	return c, nil
 }
 
@@ -205,6 +232,24 @@ func (c *Config) SetNetworkDefaults(gateway string) error {
 		c.InternalURL = "http://" + net.JoinHostPort(host, port)
 	}
 	return nil
+}
+
+var domainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+
+func inboxSettings(c *Config) error {
+	c.InboxSMTPAddr = setting("INBOX_SMTP_ADDR", "")
+	if c.InboxSMTPAddr != "" {
+		if _, _, err := net.SplitHostPort(c.InboxSMTPAddr); err != nil {
+			return errors.New("OPENBASE_INBOX_SMTP_ADDR must be host:port")
+		}
+	}
+	c.InboxDomain = strings.ToLower(setting("INBOX_DOMAIN", "inbox.openbase.test"))
+	if len(c.InboxDomain) > 200 || !domainPattern.MatchString(c.InboxDomain) {
+		return errors.New("OPENBASE_INBOX_DOMAIN must be a DNS domain name")
+	}
+	var err error
+	c.InboxMaxBytes, err = byteSize("INBOX_MAX_BYTES", "2m")
+	return err
 }
 
 func list(name string) []string {

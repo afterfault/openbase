@@ -23,3 +23,19 @@ func TestCredentialDomainsAndFormat(t *testing.T) {
 		t.Fatal("credential accepted in wrong scope")
 	}
 }
+func TestGraderTokenScope(t *testing.T) {
+	s := NewSigner(strings.Repeat("s", 32))
+	token := s.GraderToken("run-1")
+	if !s.VerifyGrader("run-1", token) {
+		t.Fatal("grader token did not verify")
+	}
+	if s.VerifyGrader("run-2", token) || s.VerifyGrader("run-1", token+"0") || s.VerifyGrader("run-1", "") {
+		t.Fatal("grader token accepted for the wrong run or altered")
+	}
+	if token == s.AgentToken("run-1") || token == s.ReplayToken("run-1") || s.VerifyAgent("run-1", token) {
+		t.Fatal("grader token shares a domain with another credential")
+	}
+	if NewSigner(strings.Repeat("t", 32)).VerifyGrader("run-1", token) {
+		t.Fatal("grader token accepted under another secret")
+	}
+}

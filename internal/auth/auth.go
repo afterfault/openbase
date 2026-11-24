@@ -78,3 +78,20 @@ func (s Signer) VerifyAgent(id, token string) bool {
 
 // ReplayToken signs a session's replay segment and MP4 download URLs.
 func (s Signer) ReplayToken(id string) string { return hex.EncodeToString(s.mac("replay:", id)) }
+
+// GraderToken lets an external grader post verdicts for one run without an
+// API key.
+func (s Signer) GraderToken(runID string) string { return hex.EncodeToString(s.mac("grader:", runID)) }
+
+// VerifyGrader checks a grader token for a run in constant time.
+func (s Signer) VerifyGrader(runID, token string) bool {
+	return runID != "" && hmac.Equal([]byte(s.GraderToken(runID)), []byte(token))
+}
+
+// ArtifactToken signs a download link for one stored MCP artifact.
+func (s Signer) ArtifactToken(id string) string { return hex.EncodeToString(s.mac("artifact:", id)) }
+
+// VerifyArtifact checks an artifact download token in constant time.
+func (s Signer) VerifyArtifact(id, token string) bool {
+	return id != "" && hmac.Equal([]byte(s.ArtifactToken(id)), []byte(token))
+}

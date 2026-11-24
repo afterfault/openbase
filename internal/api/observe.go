@@ -175,20 +175,28 @@ func (a *API) observeEntries(kind string) endpoint {
 	}
 }
 
-// live resolves a live-view request's session from its signing key.
-func (a *API) live(r *http.Request) (store.Session, error) {
-	id, err := a.signer.VerifySigningKey(r.URL.Query().Get("signingKey"))
-	if err != nil || id != r.PathValue("id") {
-		return store.Session{}, contract.ErrUnauthorized
+// live resolves a live-view request's session from its signing key or from
+// a handoff link, and reports whether the viewer may send input.
+func (a *API) live(r *http.Request) (store.Session, bool, error) {
+	id, input := r.PathValue("id"), true
+	q := r.URL.Query()
+	if q.Has("handoff") {
+		h, err := a.openHandoff(r.Context(), q.Get("handoff"), q.Get("token"))
+		if err != nil || h.SessionID != id || h.DoneAt != nil {
+			return store.Session{}, false, contract.ErrUnauthorized
+		}
+		input = h.AllowInput
+	} else if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
+		return store.Session{}, false, contract.ErrUnauthorized
 	}
 	record, err := a.db.Lookup(r.Context(), id)
 	if err != nil {
-		return record, err
+		return record, false, err
 	}
 	if record.Status != store.Running {
-		return record, contract.ErrNotRunning
+		return record, false, contract.ErrNotRunning
 	}
-	return record, nil
+	return record, input, nil
 }
 
 func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
@@ -200,7 +208,7 @@ func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
-	record, err := a.live(r)
+	record, _, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -225,11 +233,14 @@ var liveMethods = map[string]bool{
 	"Page.navigate": true, "Page.reload": true, "Page.getNavigationHistory": true, "Page.navigateToHistoryEntry": true,
 }
 
+// watchMethods are the live-view methods a watch-only handoff link may send.
+var watchMethods = map[string]bool{"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true}
+
 // liveSocket relays the viewer to one page's CDP socket on the session agent.
 // It bypasses the gateway, so a viewer never keeps a session alive or counts
 // as one of its clients.
 func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
-	record, err := a.live(r)
+	record, input, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -285,7 +296,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(data, &msg) != nil {
 			break
 		}
-		if !liveMethods[msg.Method] {
+		if !liveMethods[msg.Method] || (!input && !watchMethods[msg.Method]) {
 			reply, _ := json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32601, "message": "not available in live view"}})
 			if client.Write(ctx, websocket.MessageText, reply) != nil {
 				break

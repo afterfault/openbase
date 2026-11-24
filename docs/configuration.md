@@ -34,10 +34,23 @@
 | `OPENBASE_RETENTION_DAYS` | `30` | Days after a session ends before its recording, logs and downloads are removed; `0` keeps them, e.g. `7`. |
 | `OPENBASE_FFMPEG` | `ffmpeg` | ffmpeg binary used to render replays and MP4 downloads; the server image includes it, e.g. `/usr/bin/ffmpeg`. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
+| `OPENBASE_INBOX_SMTP_ADDR` | Unset (compose: `0.0.0.0:2525`) | Enables the test inbox: a catch-all SMTP sink on this `host:port` that accepts mail for inboxes created through `POST /v1/x/inboxes`, so agents can finish signup and email-verification flows, e.g. `127.0.0.1:2525`. Plain SMTP without TLS or AUTH, and it never relays: mail to any other address is refused. Expose it only to the apps under test. |
+| `OPENBASE_INBOX_DOMAIN` | `inbox.openbase.test` | Domain of every inbox address; the app under test must deliver this domain's mail to the SMTP listener (configure its SMTP host directly, no DNS is needed), e.g. `mail.test.example.org`. |
+| `OPENBASE_INBOX_MAX_BYTES` | `2m` | Largest message the inbox accepts; larger ones are refused with SMTP `552`, e.g. `10m`. Text and HTML bodies are each stored up to 1 MiB. |
 | `OPENBASE_BOOTSTRAP_API_KEY` | Unset | Installs this exact key for the default project on startup. Supply a privately generated value, e.g. the output of `openssl rand -hex 32`. |
 | `OPENBASE_LOG_LEVEL` | `info` | Structured server logging level, e.g. `debug`, `warn` or `error`. |
 | `OPENBASE_PORT` | `8080` | Compose host port on loopback, e.g. `18080`. |
+| `OPENBASE_SMTP_PORT` | `2525` | Compose host port on loopback for the test inbox's SMTP listener, e.g. `12525`. |
 | `OPENBASE_TEST_BROWSER_IMAGE` | Configured browser image | Integration-only image selection, e.g. `openbase/browser:control-a-test`. |
+
+## Command-line clients
+
+`openbase mcp` (the stdio bridge, see [mcp.md](mcp.md)) and `openbase tunnel PORT` talk to a running server and read only these:
+
+| Variable | Default | Meaning and example |
+| --- | --- | --- |
+| `OPENBASE_URL` | `http://127.0.0.1:8080` | The server's public base URL, e.g. `https://browser.example.org`. |
+| `OPENBASE_API_KEY` | Required | A project API key; tunnels and MCP sessions belong to its project. |
 
 ## Session container environment
 

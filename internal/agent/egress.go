@@ -56,6 +56,9 @@ type egress struct {
 	bytes   atomic.Int64
 	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
 	dialer  net.Dialer
+	// loopback reports whether a developer tunnel listens on a loopback port
+	// (tunnel.go). Nil allows none.
+	loopback func(port int) bool
 }
 
 func newEgress(cfg *contract.Egress) (*egress, error) {
@@ -162,12 +165,31 @@ func (e *egress) dialChecked(ctx context.Context, addr string) (net.Conn, error)
 	return nil, last
 }
 
+// tunnelPort reports whether host:port names the session's own loopback on a
+// port an active developer tunnel listens on. Only those loopback ports are
+// reachable through the proxy; the tunnel listener is always on 127.0.0.1.
+func (e *egress) tunnelPort(host, port string) bool {
+	if e.loopback == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	case "localhost", "127.0.0.1", "::1":
+	default:
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && e.loopback(n)
+}
+
 // open returns a connection to addr through the route for host. Bytes through
 // an upstream proxy are counted for usage.
 func (e *egress) open(ctx context.Context, addr string) (net.Conn, error) {
-	host, _, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
+	}
+	if e.tunnelPort(host, port) {
+		return e.dialer.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
 	}
 	if !e.domainAllowed(host) {
 		return nil, errDenied

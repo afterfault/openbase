@@ -110,3 +110,55 @@ export const api = {
   network: (project: string, id: string) => json<{ entries: NetworkEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/network", { project }),
   files: (project: string, id: string) => json<{ data: FileDownload[] } | FileDownload[]>("/v1/downloads?sessionId=" + id, { project }),
 };
+export type RunCost = { usd?: number; inputTokens?: number; outputTokens?: number };
+export type Verdict = {
+  id: string;
+  runId: string;
+  grader?: string;
+  passed?: boolean;
+  score?: number;
+  reason?: string;
+  details?: unknown;
+  createdAt: string;
+};
+export type Run = {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  source: string;
+  task: string;
+  model: string;
+  status: string;
+  outcome?: string;
+  score?: number;
+  cost?: RunCost;
+  metadata?: Record<string, unknown>;
+  stepCount: number;
+  startedAt: string;
+  endedAt?: string;
+  updatedAt: string;
+  graderUrl?: string;
+  verdicts?: Verdict[];
+};
+export type Step = {
+  runId: string;
+  seq: number;
+  kind: string;
+  name: string;
+  sessionId?: string;
+  input?: unknown;
+  output?: unknown;
+  error?: string;
+  startedAt: string;
+  durationMs: number;
+  screenshotId?: string;
+};
+
+export const runsApi = {
+  list: (project: string, sessionId: string) =>
+    json<{ runs: Run[]; nextCursor?: string }>("/v1/x/runs?limit=200&sessionId=" + encodeURIComponent(sessionId), { project }),
+  get: (project: string, id: string) => json<Run>("/v1/x/runs/" + id, { project }),
+  steps: (project: string, id: string, after: number) =>
+    json<{ steps: Step[]; nextAfter?: number }>("/v1/x/runs/" + id + "/steps?limit=1000&after=" + after, { project }),
+  artifact: (project: string, id: string) => blob("/v1/x/artifacts/" + encodeURIComponent(id), project),
+};

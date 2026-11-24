@@ -182,6 +182,11 @@ Authentication accepts `X-BB-API-Key` (Browserbase's header) and
 Errors use the HTTP statuses Browserbase documents (400, 401, 403, 404, 409,
 429, 500, 503) with a JSON body `{"statusCode": <int>, "error": "<reason>", "message": "<text>"}`.
 
+Coding agents use the same API through MCP (`/mcp`, or `openbase mcp` over
+stdio), which adds tools for snapshots with element refs, visual baselines,
+recorded flows, a test inbox, developer tunnels, human handoff and eval runs.
+See [mcp.md](mcp.md).
+
 ## Testing
 
 | Layer | Where | Runs |

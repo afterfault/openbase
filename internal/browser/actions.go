@@ -1,0 +1,748 @@
+package browser
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Target names an element by snapshot ref or CSS selector.
+type Target struct {
+	Ref      string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
+	Selector string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+}
+
+func (t Target) String() string {
+	if t.Ref != "" {
+		return t.Ref
+	}
+	return jsString(t.Selector)
+}
+
+func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// staleError explains a ref that no longer resolves.
+func staleError(t Target, err error) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "No node with given id"), strings.Contains(msg, "detached"), strings.Contains(msg, "Could not find node"):
+		return fmt.Errorf("element %s no longer exists (the page changed); take a new snapshot", t)
+	case strings.Contains(msg, "Could not compute content quads"), strings.Contains(msg, "Node does not have a layout object"):
+		return fmt.Errorf("element %s is not visible (hidden, collapsed or zero-size)", t)
+	}
+	return err
+}
+
+// node resolves a target to a backend node ID.
+func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
+	if t.Ref != "" {
+		return ParseRef(t.Ref)
+	}
+	if t.Selector == "" {
+		return 0, errors.New("give ref (from snapshot) or selector")
+	}
+	var r struct {
+		Result           remoteObject `json:"result"`
+		ExceptionDetails *struct {
+			Exception remoteObject `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	expr := "document.querySelector(" + jsString(t.Selector) + ")"
+	if err := b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr}, &r); err != nil {
+		return 0, err
+	}
+	if r.ExceptionDetails != nil {
+		return 0, fmt.Errorf("invalid selector %s: %s", jsString(t.Selector), r.ExceptionDetails.Exception.Description)
+	}
+	if r.Result.ObjectID == "" {
+		return 0, fmt.Errorf("no element matches selector %s", jsString(t.Selector))
+	}
+	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	var d struct {
+		Node struct {
+			BackendNodeID int64 `json:"backendNodeId"`
+		} `json:"node"`
+	}
+	if err := b.call(ctx, tab, "DOM.describeNode", map[string]any{"objectId": r.Result.ObjectID}, &d); err != nil {
+		return 0, err
+	}
+	return d.Node.BackendNodeID, nil
+}
+
+// callOn runs fn (a JavaScript function source) with the element as this.
+func (b *Browser) callOn(ctx context.Context, tab *Tab, backend int64, fn string, args []any, out any) error {
+	var res struct {
+		Object remoteObject `json:"object"`
+	}
+	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
+		return err
+	}
+	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	callArgs := make([]map[string]any, len(args))
+	for i, a := range args {
+		callArgs[i] = map[string]any{"value": a}
+	}
+	var r struct {
+		Result           remoteObject `json:"result"`
+		ExceptionDetails *struct {
+			Text      string       `json:"text"`
+			Exception remoteObject `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := b.call(ctx, tab, "Runtime.callFunctionOn", map[string]any{"objectId": res.Object.ObjectID, "functionDeclaration": fn,
+		"arguments": callArgs, "returnByValue": true, "awaitPromise": true}, &r); err != nil {
+		return err
+	}
+	if r.ExceptionDetails != nil {
+		return errors.New(r.ExceptionDetails.Exception.Description + r.ExceptionDetails.Text)
+	}
+	if out != nil && len(r.Result.Value) > 0 {
+		return json.Unmarshal(r.Result.Value, out)
+	}
+	return nil
+}
+
+const hitTestJS = `function(x, y) {
+  if (window !== window.top) return "";
+  const e = document.elementFromPoint(x, y);
+  if (!e || e === this || this.contains(e) || e.contains(this)) return "";
+  if (this.labels) for (const l of this.labels) if (l === e || l.contains(e)) return "";
+  let d = e.tagName.toLowerCase();
+  if (e.id) d += "#" + e.id;
+  if (typeof e.className === "string" && e.className.trim()) d += "." + e.className.trim().split(/\s+/).slice(0, 2).join(".");
+  const t = (e.innerText || "").trim().replace(/\s+/g, " ").slice(0, 60);
+  return t ? d + " (" + JSON.stringify(t) + ")" : d;
+}`
+
+// point scrolls an element into view and returns its center in viewport
+// coordinates.
+func (b *Browser) point(ctx context.Context, tab *Tab, t Target) (int64, float64, float64, error) {
+	id, err := b.node(ctx, tab, t)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
+		return 0, 0, 0, staleError(t, err)
+	}
+	var q struct {
+		Quads [][]float64 `json:"quads"`
+	}
+	if err := b.call(ctx, tab, "DOM.getContentQuads", map[string]any{"backendNodeId": id}, &q); err != nil {
+		return 0, 0, 0, staleError(t, err)
+	}
+	for _, quad := range q.Quads {
+		if len(quad) != 8 {
+			continue
+		}
+		x := (quad[0] + quad[2] + quad[4] + quad[6]) / 4
+		y := (quad[1] + quad[3] + quad[5] + quad[7]) / 4
+		w, h := quad[2]-quad[0], quad[5]-quad[1]
+		if w*h >= 1 {
+			return id, x, y, nil
+		}
+	}
+	return 0, 0, 0, fmt.Errorf("element %s is not visible (hidden, collapsed or zero-size)", t)
+}
+
+func (b *Browser) mouse(ctx context.Context, tab *Tab, kind string, x, y float64, extra map[string]any) error {
+	p := map[string]any{"type": kind, "x": x, "y": y}
+	for k, v := range extra {
+		p[k] = v
+	}
+	return b.call(ctx, tab, "Input.dispatchMouseEvent", p, nil)
+}
+
+// ClickOptions tune a click.
+type ClickOptions struct {
+	Button string // left (default), right, middle
+	Double bool
+	Force  bool // click even if another element covers the target
+}
+
+// Click clicks an element's center.
+func (b *Browser) Click(ctx context.Context, tabID string, t Target, o ClickOptions) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	id, x, y, err := b.point(ctx, tab, t)
+	if err != nil {
+		return err
+	}
+	if !o.Force {
+		var cover string
+		if err := b.callOn(ctx, tab, id, hitTestJS, []any{x, y}, &cover); err == nil && cover != "" {
+			return fmt.Errorf("element %s is covered by %s at its center; close or scroll past it first, or pass force=true", t, cover)
+		}
+	}
+	button := o.Button
+	if button == "" {
+		button = "left"
+	}
+	clicks := 1
+	if o.Double {
+		clicks = 2
+	}
+	if err := b.mouse(ctx, tab, "mouseMoved", x, y, nil); err != nil {
+		return err
+	}
+	for i := 1; i <= clicks; i++ {
+		ev := map[string]any{"button": button, "clickCount": i}
+		if err := b.mouse(ctx, tab, "mousePressed", x, y, ev); err != nil {
+			return err
+		}
+		if err := b.mouse(ctx, tab, "mouseReleased", x, y, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Hover moves the mouse over an element.
+func (b *Browser) Hover(ctx context.Context, tabID string, t Target) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	_, x, y, err := b.point(ctx, tab, t)
+	if err != nil {
+		return err
+	}
+	return b.mouse(ctx, tab, "mouseMoved", x, y, nil)
+}
+
+func (b *Browser) focus(ctx context.Context, tab *Tab, t Target) (int64, error) {
+	id, err := b.node(ctx, tab, t)
+	if err != nil {
+		return 0, err
+	}
+	if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
+		return 0, staleError(t, err)
+	}
+	if err := b.call(ctx, tab, "DOM.focus", map[string]any{"backendNodeId": id}, nil); err != nil {
+		if strings.Contains(err.Error(), "not focusable") {
+			return 0, fmt.Errorf("element %s cannot take text input (not focusable); snapshot to find the input", t)
+		}
+		return 0, staleError(t, err)
+	}
+	return id, nil
+}
+
+// Type types text into an element at the caret, optionally pressing Enter.
+func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string, submit bool) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	if t.Ref != "" || t.Selector != "" {
+		if _, err := b.focus(ctx, tab, t); err != nil {
+			return err
+		}
+	}
+	if text != "" {
+		if err := b.call(ctx, tab, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
+			return err
+		}
+	}
+	if submit {
+		return b.press(ctx, tab, "Enter")
+	}
+	return nil
+}
+
+const selectAllJS = `function() {
+  if (this instanceof HTMLInputElement && ["checkbox","radio","file","submit","button","image","reset","range","color"].includes(this.type))
+    return "fill does not work on <input type=" + this.type + ">; use " + (this.type === "file" ? "upload_file" : "click");
+  if (this instanceof HTMLSelectElement) return "fill does not work on <select>; use select_option";
+  if (typeof this.select === "function") { try { this.select(); } catch (e) {} }
+  else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  return "";
+}`
+
+const setValueJS = `function(v) {
+  if (!("value" in this)) return false;
+  if (this.value === v) return true;
+  const proto = Object.getPrototypeOf(this);
+  const d = Object.getOwnPropertyDescriptor(proto, "value");
+  if (d && d.set) d.set.call(this, v); else this.value = v;
+  this.dispatchEvent(new Event("input", {bubbles: true}));
+  this.dispatchEvent(new Event("change", {bubbles: true}));
+  return this.value === v;
+}`
+
+// Fill replaces an input's value, firing the events a person's typing would.
+func (b *Browser) Fill(ctx context.Context, tabID string, t Target, value string) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	id, err := b.focus(ctx, tab, t)
+	if err != nil {
+		return err
+	}
+	var refusal string
+	if err := b.callOn(ctx, tab, id, selectAllJS, nil, &refusal); err != nil {
+		return staleError(t, err)
+	}
+	if refusal != "" {
+		return errors.New(refusal)
+	}
+	if value == "" {
+		if err := b.press(ctx, tab, "Delete"); err != nil {
+			return err
+		}
+	} else if err := b.call(ctx, tab, "Input.insertText", map[string]any{"text": value}, nil); err != nil {
+		return err
+	}
+	// Date, time and some masked inputs ignore typed text; set them directly.
+	var ok bool
+	if err := b.callOn(ctx, tab, id, setValueJS, []any{value}, &ok); err != nil {
+		return staleError(t, err)
+	}
+	return nil
+}
+
+const selectJS = `function(want) {
+  if (!(this instanceof HTMLSelectElement)) return {error: "not a <select> element; click the option instead"};
+  const picked = [];
+  for (const o of this.options) {
+    const hit = want.includes(o.value) || want.includes(o.label) || want.includes(o.text.trim());
+    if (hit && (this.multiple || picked.length === 0)) { picked.push(o.label || o.value); o.selected = true; }
+    else if (this.multiple) o.selected = false;
+  }
+  if (!picked.length) return {error: "no option matches " + JSON.stringify(want) + "; options: " + JSON.stringify([...this.options].slice(0, 30).map(o => o.label || o.value))};
+  this.dispatchEvent(new Event("input", {bubbles: true}));
+  this.dispatchEvent(new Event("change", {bubbles: true}));
+  return {picked};
+}`
+
+// Select picks options of a <select> by value or label.
+func (b *Browser) Select(ctx context.Context, tabID string, t Target, values []string) ([]string, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := b.node(ctx, tab, t)
+	if err != nil {
+		return nil, err
+	}
+	var r struct {
+		Error  string   `json:"error"`
+		Picked []string `json:"picked"`
+	}
+	if err := b.callOn(ctx, tab, id, selectJS, []any{values}, &r); err != nil {
+		return nil, staleError(t, err)
+	}
+	if r.Error != "" {
+		return nil, errors.New(r.Error)
+	}
+	return r.Picked, nil
+}
+
+// Press presses a key or chord such as Enter, Tab, ArrowDown or Control+A,
+// in the focused element or in target after focusing it.
+func (b *Browser) Press(ctx context.Context, tabID string, t Target, key string) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	if t.Ref != "" || t.Selector != "" {
+		if _, err := b.focus(ctx, tab, t); err != nil {
+			return err
+		}
+	}
+	return b.press(ctx, tab, key)
+}
+
+func (b *Browser) press(ctx context.Context, tab *Tab, chord string) error {
+	k, err := parseKey(chord)
+	if err != nil {
+		return err
+	}
+	down := map[string]any{"type": "keyDown", "key": k.key, "code": k.code, "windowsVirtualKeyCode": k.keyCode, "modifiers": k.modifiers}
+	if k.text != "" {
+		down["text"] = k.text
+	} else {
+		down["type"] = "rawKeyDown"
+	}
+	if k.commands != nil {
+		down["commands"] = k.commands
+	}
+	if err := b.call(ctx, tab, "Input.dispatchKeyEvent", down, nil); err != nil {
+		return err
+	}
+	return b.call(ctx, tab, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": k.key, "code": k.code,
+		"windowsVirtualKeyCode": k.keyCode, "modifiers": k.modifiers}, nil)
+}
+
+// Scroll scrolls an element into view, or the page (or the element under
+// target) by dx, dy CSS pixels.
+func (b *Browser) Scroll(ctx context.Context, tabID string, t Target, dx, dy float64) (string, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return "", err
+	}
+	x, y := -1.0, -1.0
+	if t.Ref != "" || t.Selector != "" {
+		if _, x, y, err = b.point(ctx, tab, t); err != nil {
+			return "", err
+		}
+	}
+	if dx != 0 || dy != 0 {
+		if x < 0 {
+			var m layoutMetrics
+			if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+				return "", err
+			}
+			x, y = m.CSSLayoutViewport.ClientWidth/2, m.CSSLayoutViewport.ClientHeight/2
+		}
+		if err := b.mouse(ctx, tab, "mouseWheel", x, y, map[string]any{"deltaX": dx, "deltaY": dy}); err != nil {
+			return "", err
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	var pos struct{ X, Y, H, VH float64 }
+	if err := b.eval(ctx, tab, "({X: scrollX, Y: scrollY, H: document.documentElement.scrollHeight, VH: innerHeight})", &pos); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("scroll position %.0f,%.0f of page height %.0f (viewport %.0f)", pos.X, pos.Y, pos.H, pos.VH), nil
+}
+
+type layoutMetrics struct {
+	CSSLayoutViewport struct {
+		ClientWidth  float64 `json:"clientWidth"`
+		ClientHeight float64 `json:"clientHeight"`
+		PageX        float64 `json:"pageX"`
+		PageY        float64 `json:"pageY"`
+	} `json:"cssLayoutViewport"`
+	CSSContentSize struct {
+		Width  float64 `json:"width"`
+		Height float64 `json:"height"`
+	} `json:"cssContentSize"`
+}
+
+// EvalError is an exception thrown by page JavaScript.
+type EvalError struct{ Message string }
+
+func (e *EvalError) Error() string { return "the script threw: " + e.Message }
+
+// eval evaluates an expression in the page and decodes its JSON value.
+func (b *Browser) eval(ctx context.Context, tab *Tab, expr string, out any) error {
+	var r struct {
+		Result           remoteObject `json:"result"`
+		ExceptionDetails *struct {
+			Text      string       `json:"text"`
+			Exception remoteObject `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true, "awaitPromise": true, "userGesture": true}, &r); err != nil {
+		return err
+	}
+	if r.ExceptionDetails != nil {
+		msg := r.ExceptionDetails.Exception.Description
+		if msg == "" {
+			msg = r.ExceptionDetails.Text
+		}
+		return &EvalError{msg}
+	}
+	if out != nil {
+		if len(r.Result.Value) == 0 {
+			return json.Unmarshal([]byte("null"), out)
+		}
+		return json.Unmarshal(r.Result.Value, out)
+	}
+	return nil
+}
+
+// Evaluate runs an expression (awaiting promises) and returns its JSON value.
+func (b *Browser) Evaluate(ctx context.Context, tabID, expr string) (json.RawMessage, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	var v json.RawMessage
+	err = b.eval(ctx, tab, expr, &v)
+	return v, err
+}
+
+// Navigate loads url (or goes back, forward or reloads) and waits for load.
+func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.Duration) (string, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return "", err
+	}
+	switch url {
+	case "back", "forward":
+		var h struct {
+			CurrentIndex int `json:"currentIndex"`
+			Entries      []struct {
+				ID int `json:"id"`
+			} `json:"entries"`
+		}
+		if err := b.call(ctx, tab, "Page.getNavigationHistory", nil, &h); err != nil {
+			return "", err
+		}
+		i := h.CurrentIndex - 1
+		if url == "forward" {
+			i = h.CurrentIndex + 1
+		}
+		if i < 0 || i >= len(h.Entries) {
+			return "", fmt.Errorf("there is no page to go %s to", url)
+		}
+		if err := b.call(ctx, tab, "Page.navigateToHistoryEntry", map[string]any{"entryId": h.Entries[i].ID}, nil); err != nil {
+			return "", err
+		}
+	case "reload":
+		if err := b.call(ctx, tab, "Page.reload", nil, nil); err != nil {
+			return "", err
+		}
+	default:
+		var r struct {
+			ErrorText string `json:"errorText"`
+		}
+		if err := b.call(ctx, tab, "Page.navigate", map[string]any{"url": url}, &r); err != nil {
+			return "", err
+		}
+		if r.ErrorText != "" {
+			hint := ""
+			if strings.Contains(url, "localhost") || strings.Contains(url, "127.0.0.1") {
+				hint = " (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)"
+			}
+			return "", fmt.Errorf("navigation to %s failed: %s%s", url, r.ErrorText, hint)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	return b.waitLoad(ctx, tab, timeout), nil
+}
+
+// waitLoad waits for the document to finish loading; it never fails, it notes
+// a page still loading instead.
+func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration) string {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		var state string
+		err := b.eval(ctx, tab, "document.readyState", &state)
+		if err == nil && state == "complete" {
+			return ""
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Sprintf("note: the page was still loading after %s", timeout)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Settle waits briefly after an action: if it started a navigation, until the
+// new page loads (at most timeout).
+func (b *Browser) Settle(ctx context.Context, tabID string, navsBefore int, timeout time.Duration) string {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return ""
+	}
+	time.Sleep(150 * time.Millisecond)
+	b.mu.Lock()
+	navigated := tab.navs != navsBefore
+	b.mu.Unlock()
+	if !navigated {
+		return ""
+	}
+	return b.waitLoad(ctx, tab, timeout)
+}
+
+// Navs returns a tab's main-frame navigation counter, for Settle.
+func (b *Browser) Navs(tabID string) int {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return tab.navs
+}
+
+// Page describes a tab: ID, title and URL, and any open dialog.
+func (b *Browser) Page(tabID string) (id, title, url string, dialog *Dialog) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return "", "", "", nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return tab.ID, tab.Title, tab.URL, tab.dialog
+}
+
+// HandleDialog accepts or dismisses the open JavaScript dialog.
+func (b *Browser) HandleDialog(ctx context.Context, tabID string, accept bool, prompt string) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	open := tab.dialog != nil
+	b.mu.Unlock()
+	if !open {
+		return errors.New("no dialog is open in this tab")
+	}
+	p := map[string]any{"accept": accept}
+	if prompt != "" {
+		p["promptText"] = prompt
+	}
+	if err := b.call(ctx, tab, "Page.handleJavaScriptDialog", p, nil); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	tab.dialog = nil
+	b.mu.Unlock()
+	return nil
+}
+
+// ScreenshotOptions shape a capture.
+type ScreenshotOptions struct {
+	Target   Target
+	FullPage bool
+	Format   string // png or jpeg
+	Quality  int
+}
+
+// Screenshot captures the viewport, the full page, or one element.
+func (b *Browser) Screenshot(ctx context.Context, tabID string, o ScreenshotOptions) ([]byte, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	return b.screenshot(ctx, tab, o)
+}
+
+func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions) ([]byte, error) {
+	format := o.Format
+	if format == "" {
+		format = "png"
+	}
+	p := map[string]any{"format": format}
+	if format == "jpeg" {
+		q := o.Quality
+		if q <= 0 || q > 100 {
+			q = 75
+		}
+		p["quality"] = q
+	}
+	var m layoutMetrics
+	if o.FullPage || o.Target.Ref != "" || o.Target.Selector != "" {
+		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case o.Target.Ref != "" || o.Target.Selector != "":
+		id, err := b.node(ctx, tab, o.Target)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
+			return nil, staleError(o.Target, err)
+		}
+		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+			return nil, err
+		}
+		var box struct {
+			Model struct {
+				Border []float64 `json:"border"`
+			} `json:"model"`
+		}
+		if err := b.call(ctx, tab, "DOM.getBoxModel", map[string]any{"backendNodeId": id}, &box); err != nil {
+			return nil, staleError(o.Target, err)
+		}
+		q := box.Model.Border
+		if len(q) != 8 {
+			return nil, fmt.Errorf("element %s has no box", o.Target)
+		}
+		minX, minY, maxX, maxY := q[0], q[1], q[0], q[1]
+		for i := 0; i < 8; i += 2 {
+			minX, maxX = min(minX, q[i]), max(maxX, q[i])
+			minY, maxY = min(minY, q[i+1]), max(maxY, q[i+1])
+		}
+		if maxX-minX < 1 || maxY-minY < 1 {
+			return nil, fmt.Errorf("element %s is not visible (zero-size)", o.Target)
+		}
+		p["clip"] = map[string]any{"x": minX + m.CSSLayoutViewport.PageX, "y": minY + m.CSSLayoutViewport.PageY, "width": maxX - minX, "height": maxY - minY, "scale": 1}
+		p["captureBeyondViewport"] = true
+	case o.FullPage:
+		h := min(m.CSSContentSize.Height, 16000)
+		p["clip"] = map[string]any{"x": 0, "y": 0, "width": m.CSSContentSize.Width, "height": h, "scale": 1}
+		p["captureBeyondViewport"] = true
+	}
+	var r struct {
+		Data string `json:"data"`
+	}
+	if err := b.call(ctx, tab, "Page.captureScreenshot", p, &r); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(r.Data)
+}
+
+// SetFiles sets the files of an <input type=file> to paths inside the session.
+func (b *Browser) SetFiles(ctx context.Context, tabID string, t Target, paths []string) error {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return err
+	}
+	id, err := b.node(ctx, tab, t)
+	if err != nil {
+		return err
+	}
+	if err := b.call(ctx, tab, "DOM.setFileInputFiles", map[string]any{"files": paths, "backendNodeId": id}, nil); err != nil {
+		if strings.Contains(err.Error(), "Node is not a file input") {
+			return fmt.Errorf("element %s is not an <input type=file>", t)
+		}
+		return staleError(t, err)
+	}
+	return nil
+}
+
+// Viewport is an emulated screen.
+type Viewport struct {
+	Name          string `json:"name"`
+	Width, Height int
+	Mobile        bool
+	Scale         float64
+}
+
+// Viewports are the presets check_page and visual baselines use.
+var Viewports = map[string]Viewport{
+	"mobile":  {Name: "mobile", Width: 390, Height: 844, Mobile: true, Scale: 1},
+	"tablet":  {Name: "tablet", Width: 820, Height: 1180, Mobile: true, Scale: 1},
+	"desktop": {Name: "desktop", Width: 1440, Height: 900, Scale: 1},
+}
+
+// ParseViewport accepts a preset name or WIDTHxHEIGHT.
+func ParseViewport(s string) (Viewport, error) {
+	if v, ok := Viewports[s]; ok {
+		return v, nil
+	}
+	var w, h int
+	if n, err := fmt.Sscanf(s, "%dx%d", &w, &h); err == nil && n == 2 && w >= 200 && w <= 3840 && h >= 200 && h <= 3840 {
+		return Viewport{Name: s, Width: w, Height: h, Scale: 1}, nil
+	}
+	return Viewport{}, fmt.Errorf("unknown viewport %q: use mobile, tablet, desktop or WIDTHxHEIGHT (200..3840)", s)
+}
+
+func (b *Browser) emulate(ctx context.Context, tab *Tab, v *Viewport) error {
+	if v == nil {
+		if err := b.call(ctx, tab, "Emulation.clearDeviceMetricsOverride", nil, nil); err != nil {
+			return err
+		}
+		return b.call(ctx, tab, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": false}, nil)
+	}
+	if err := b.call(ctx, tab, "Emulation.setDeviceMetricsOverride", map[string]any{"width": v.Width, "height": v.Height,
+		"deviceScaleFactor": v.Scale, "mobile": v.Mobile}, nil); err != nil {
+		return err
+	}
+	return b.call(ctx, tab, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": v.Mobile}, nil)
+}

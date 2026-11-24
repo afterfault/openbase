@@ -119,3 +119,17 @@ returns `404` like an unknown route).
 | Legacy connect (`?apiKey=...&sessionId=...`) | 0 | done | Query key or `X-BB-API-Key` header with `sessionId`. Invalid credentials return 401, unknown sessions 404 and ended sessions 410. |
 | `seleniumRemoteUrl` | 2 | planned | Until then the field is returned, and the endpoint answers `501` with an explanation. |
 | Stagehand Model Gateway (`/v1/llm/responses`) | - | won't (for now) | Stagehand runs with the user's own model key. See `docs/DECISIONS.md`. |
+
+## OpenBase extensions for coding agents
+
+Not part of Browserbase's API; all under `/v1/x/` or OpenBase-only paths. See [docs/mcp.md](../docs/mcp.md) and [runs.md](runs.md).
+
+| Surface | Phase | Status | Notes |
+| --- | --- | --- | --- |
+| MCP over Streamable HTTP (`/mcp`) | 3 | done | Project API key auth; tools for sessions, snapshot refs, actions, screenshots, check_page, visual baselines, record_flow, perf_trace with HAR, handoff, test inbox, tunnels and eval runs. Integration-tested with the official Go SDK client on real Chromium. |
+| MCP over stdio (`openbase mcp`) | 3 | done | Proxy to a server's `/mcp`; same tools, progress forwarded. |
+| Developer tunnel (`openbase tunnel PORT`, `/v1/x/tunnels`) | 3 | done | Reverse tunnel reachable in attached sessions as `http://localhost:PORT`, HTTP and WebSockets. In memory, one control-plane replica. |
+| Test inbox (`/v1/x/inboxes`) | 3 | done | SMTP catch-all sink with per-project addresses, long-poll reads and extracted links. |
+| Eval runs (`/v1/x/runs`) | 3 | done | Runs, steps, verdicts with a grader token, JSONL export, dashboard timeline next to the replay. |
+| Artifacts (`/v1/x/artifacts/{id}`) | 3 | done | Screenshots, diffs, MP4, GIF and HAR from MCP tools; signed links. |
+| Handoff links (`/handoff/{id}`) | 3 | done | Time-limited live view with optional takeover and a Done button. |

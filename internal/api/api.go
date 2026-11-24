@@ -47,6 +47,12 @@ func (p problem) Error() string     { return p.message }
 func bad(text string) error         { return problem{http.StatusBadRequest, text} }
 func unsupported(name string) error { return bad(name + " is not supported yet") }
 func fail(w http.ResponseWriter, err error) {
+	code, message := Problem(err)
+	write(w, code, map[string]any{"statusCode": code, "error": http.StatusText(code), "message": message})
+}
+
+// Problem maps an error to the HTTP status and message the API reports for it.
+func Problem(err error) (int, string) {
 	p := problem{http.StatusServiceUnavailable, "service unavailable"}
 	switch {
 	case errors.As(err, &p):
@@ -67,7 +73,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}
 	}
-	write(w, p.code, map[string]any{"statusCode": p.code, "error": http.StatusText(p.code), "message": p.message})
+	return p.code, p.message
 }
 func write(w http.ResponseWriter, code int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -87,38 +93,7 @@ type endpoint func(http.ResponseWriter, *http.Request, store.Project) error
 
 func (a *API) secured(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := r.Header.Get("X-BB-API-Key")
-		if key == "" {
-			key = bearer(r)
-		}
-		if key == "" {
-			fail(w, contract.ErrUnauthorized)
-			return
-		}
-		var p store.Project
-		var err error
-		if project := r.Header.Get("X-OpenBase-Project"); project != "" {
-			// The operator's admin key may act as any project (the dashboard).
-			if !a.isAdmin(r) {
-				fail(w, contract.ErrUnauthorized)
-				return
-			}
-			if uuid.Validate(project) != nil {
-				fail(w, contract.ErrUnauthorized)
-				return
-			}
-			p, err = a.db.ProjectByID(r.Context(), project)
-		} else {
-			p, err = a.db.Authenticate(r.Context(), auth.Digest(key))
-		}
-		if err == nil {
-			for _, id := range r.URL.Query()["projectId"] {
-				if id != p.ID {
-					err = contract.ErrUnauthorized
-					break
-				}
-			}
-		}
+		p, err := a.Authenticate(r)
 		if err == nil {
 			err = fn(w, r, p)
 		}
@@ -126,6 +101,40 @@ func (a *API) secured(fn endpoint) http.HandlerFunc {
 			fail(w, err)
 		}
 	}
+}
+
+// Authenticate resolves the project of a request from its API key: the
+// X-BB-API-Key header or a bearer token, or the operator's admin key with an
+// X-OpenBase-Project header. A projectId query parameter must name the same
+// project.
+func (a *API) Authenticate(r *http.Request) (store.Project, error) {
+	key := r.Header.Get("X-BB-API-Key")
+	if key == "" {
+		key = bearer(r)
+	}
+	if key == "" {
+		return store.Project{}, contract.ErrUnauthorized
+	}
+	var p store.Project
+	var err error
+	if project := r.Header.Get("X-OpenBase-Project"); project != "" {
+		// The operator's admin key may act as any project (the dashboard).
+		if !a.isAdmin(r) || uuid.Validate(project) != nil {
+			return p, contract.ErrUnauthorized
+		}
+		p, err = a.db.ProjectByID(r.Context(), project)
+	} else {
+		p, err = a.db.Authenticate(r.Context(), auth.Digest(key))
+	}
+	if err != nil {
+		return p, err
+	}
+	for _, id := range r.URL.Query()["projectId"] {
+		if id != p.ID {
+			return p, contract.ErrUnauthorized
+		}
+	}
+	return p, nil
 }
 func body(w http.ResponseWriter, r *http.Request, dst any, optional bool) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -164,6 +173,8 @@ func (a *API) Public() http.Handler {
 	m.Handle("GET /dashboard", http.RedirectHandler("/dashboard/", http.StatusMovedPermanently))
 	a.observeRoutes(m)
 	a.replayRoutes(m)
+	a.runRoutes(m)
+	a.mcpRoutes(m)
 	for pattern, fn := range a.platformRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}

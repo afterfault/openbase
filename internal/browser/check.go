@@ -1,0 +1,335 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// pageAuditJS finds layout overflow, low-contrast text and document-level
+// accessibility gaps. It returns JSON-safe data.
+const pageAuditJS = `(() => {
+  const vw = document.documentElement.clientWidth;
+  const describe = (e) => {
+    let d = e.tagName.toLowerCase();
+    if (e.id) d += "#" + e.id;
+    else if (typeof e.className === "string" && e.className.trim()) d += "." + e.className.trim().split(/\s+/).slice(0, 2).join(".");
+    const t = (e.innerText || e.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 50);
+    return t ? d + " " + JSON.stringify(t) : d;
+  };
+  const visible = (e) => { const cs = getComputedStyle(e); if (cs.display === "none" || cs.visibility === "hidden" || +cs.opacity === 0) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const overflow = [];
+  const docWidth = document.documentElement.scrollWidth;
+  if (docWidth > vw + 1) {
+    for (const e of document.body ? document.body.querySelectorAll("*") : []) {
+      if (overflow.length >= 8) break;
+      const r = e.getBoundingClientRect();
+      if (r.right <= vw + 1 || r.width === 0 || !visible(e)) continue;
+      const p = e.parentElement;
+      if (p && p !== document.body && p.getBoundingClientRect().right > vw + 1) continue;
+      let clipped = false;
+      for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) { const o = getComputedStyle(a).overflowX; if (o === "hidden" || o === "auto" || o === "scroll" || o === "clip") { clipped = true; break; } }
+      if (!clipped) overflow.push({element: describe(e), right: Math.round(r.right), width: Math.round(r.width)});
+    }
+  }
+  const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(Number); return {r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1}; };
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const background = (e) => {
+    let layers = [];
+    for (let a = e; a; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.backgroundImage && cs.backgroundImage !== "none") return null;
+      const c = parse(cs.backgroundColor);
+      if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
+    }
+    let base = {r: 255, g: 255, b: 255};
+    for (let i = layers.length - 1; i >= 0; i--) { const c = layers[i]; base = {r: c.r * c.a + base.r * (1 - c.a), g: c.g * c.a + base.g * (1 - c.a), b: c.b * c.a + base.b * (1 - c.a)}; }
+    return base;
+  };
+  const contrast = [];
+  let checked = 0;
+  const walker = document.body ? document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT) : null;
+  const seen = new Set();
+  while (walker && walker.nextNode() && checked < 2000) {
+    const n = walker.currentNode;
+    if (!n.textContent.trim()) continue;
+    const e = n.parentElement;
+    if (!e || seen.has(e) || !visible(e)) continue;
+    seen.add(e);
+    checked++;
+    const cs = getComputedStyle(e);
+    const fg = parse(cs.color);
+    const bg = background(e);
+    if (!fg || !bg) continue;
+    const fgc = {r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a)};
+    const l1 = lum(fgc), l2 = lum(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const size = parseFloat(cs.fontSize), bold = +cs.fontWeight >= 700;
+    const need = size >= 24 || (bold && size >= 18.66) ? 3 : 4.5;
+    if (ratio < need) contrast.push({element: describe(e), ratio: Math.round(ratio * 100) / 100, required: need, color: cs.color, background: "rgb(" + [bg.r, bg.g, bg.b].map(Math.round).join(",") + ")"});
+  }
+  contrast.sort((a, b) => a.ratio - b.ratio);
+  const doc = [];
+  if (!document.documentElement.getAttribute("lang")) doc.push("<html> has no lang attribute");
+  if (!document.title.trim()) doc.push("the page has no <title>");
+  if (!document.querySelector('meta[name="viewport"]')) doc.push("no <meta name=viewport>: mobile browsers will render a zoomed-out desktop page");
+  const ids = {};
+  for (const e of document.querySelectorAll("[id]")) ids[e.id] = (ids[e.id] || 0) + 1;
+  const dup = Object.keys(ids).filter(k => ids[k] > 1).slice(0, 5);
+  if (dup.length) doc.push("duplicate id values: " + dup.join(", "));
+  let last = 0;
+  for (const h of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) { const l = +h.tagName[1]; if (last && l > last + 1) { doc.push("heading level skips from h" + last + " to h" + l + " at " + describe(h)); break; } last = l; }
+  return {overflow: {documentWidth: docWidth, viewportWidth: vw, elements: overflow}, contrast: contrast.slice(0, 10), contrastCount: contrast.length, document: doc};
+})()`
+
+// Overflow is a horizontal overflow finding.
+type Overflow struct {
+	DocumentWidth int `json:"documentWidth"`
+	ViewportWidth int `json:"viewportWidth"`
+	Elements      []struct {
+		Element string `json:"element"`
+		Right   int    `json:"right"`
+		Width   int    `json:"width"`
+	} `json:"elements"`
+}
+
+// ContrastIssue is text below the WCAG AA contrast ratio.
+type ContrastIssue struct {
+	Element    string  `json:"element"`
+	Ratio      float64 `json:"ratio"`
+	Required   float64 `json:"required"`
+	Color      string  `json:"color"`
+	Background string  `json:"background"`
+}
+
+// ViewportReport is what check_page found at one viewport.
+type ViewportReport struct {
+	Viewport       string          `json:"viewport"`
+	Width          int             `json:"width"`
+	Height         int             `json:"height"`
+	ConsoleErrors  []LogEntry      `json:"consoleErrors,omitempty"`
+	Exceptions     []LogEntry      `json:"exceptions,omitempty"`
+	FailedRequests []Request       `json:"failedRequests,omitempty"`
+	Overflow       *Overflow       `json:"overflow,omitempty"`
+	Contrast       []ContrastIssue `json:"contrast,omitempty"`
+	ContrastCount  int             `json:"contrastCount,omitempty"`
+	Accessibility  []string        `json:"accessibility,omitempty"`
+	Screenshot     []byte          `json:"-"`
+	LoadNote       string          `json:"loadNote,omitempty"`
+}
+
+// Issues counts the problems in a report.
+func (r ViewportReport) Issues() int {
+	n := len(r.ConsoleErrors) + len(r.Exceptions) + len(r.FailedRequests) + r.ContrastCount + len(r.Accessibility)
+	if r.Overflow != nil {
+		n++
+	}
+	return n
+}
+
+// CheckOptions configure CheckPage.
+type CheckOptions struct {
+	URL        string // load this first; empty reloads the current page
+	Viewports  []Viewport
+	Screenshot bool
+	Timeout    time.Duration
+}
+
+// CheckPage loads the page at each viewport and reports console errors,
+// uncaught exceptions, failed requests, horizontal overflow, low-contrast text
+// and basic accessibility issues, with a JPEG screenshot per viewport.
+func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) ([]ViewportReport, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	if o.Timeout <= 0 {
+		o.Timeout = 30 * time.Second
+	}
+	target := o.URL
+	if target == "" {
+		b.mu.Lock()
+		target = tab.URL
+		b.mu.Unlock()
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.emulate(cctx, tab, nil)
+	}()
+	reports := make([]ViewportReport, 0, len(o.Viewports))
+	for _, v := range o.Viewports {
+		if err := b.emulate(ctx, tab, &v); err != nil {
+			return nil, err
+		}
+		mark := b.Mark()
+		note, err := b.Navigate(ctx, tab.ID, target, o.Timeout)
+		if err != nil {
+			return nil, err
+		}
+		b.networkIdle(ctx, tab, 5*time.Second)
+		time.Sleep(300 * time.Millisecond)
+		rep := ViewportReport{Viewport: v.Name, Width: v.Width, Height: v.Height, LoadNote: note}
+		for _, e := range b.Logs(mark, map[string]bool{"error": true, "exception": true}, 20) {
+			if e.Tab != tab.ID {
+				continue
+			}
+			if e.Level == "exception" {
+				rep.Exceptions = append(rep.Exceptions, e)
+			} else if e.Source != "network" {
+				rep.ConsoleErrors = append(rep.ConsoleErrors, e)
+			}
+		}
+		rep.FailedRequests = b.Requests(NetworkFilter{After: mark, Tab: tab.ID, FailedOnly: true, Limit: 20})
+		var audit struct {
+			Overflow      Overflow        `json:"overflow"`
+			Contrast      []ContrastIssue `json:"contrast"`
+			ContrastCount int             `json:"contrastCount"`
+			Document      []string        `json:"document"`
+		}
+		if err := b.eval(ctx, tab, pageAuditJS, &audit); err != nil {
+			return nil, fmt.Errorf("page audit: %w", err)
+		}
+		if audit.Overflow.DocumentWidth > audit.Overflow.ViewportWidth+1 {
+			rep.Overflow = &audit.Overflow
+		}
+		rep.Contrast, rep.ContrastCount = audit.Contrast, audit.ContrastCount
+		rep.Accessibility = audit.Document
+		if _, issues, err := b.Snapshot(ctx, tab.ID, SnapshotOptions{MaxChars: 1}); err == nil {
+			for i, is := range issues {
+				if i == 15 {
+					rep.Accessibility = append(rep.Accessibility, fmt.Sprintf("… and %d more unlabelled elements", len(issues)-15))
+					break
+				}
+				rep.Accessibility = append(rep.Accessibility, fmt.Sprintf("%s [ref=%s] %s", is.Role, is.Ref, is.Problem))
+			}
+		}
+		if o.Screenshot {
+			if rep.Screenshot, err = b.screenshot(ctx, tab, ScreenshotOptions{Format: "jpeg", Quality: 60}); err != nil {
+				return nil, err
+			}
+		}
+		reports = append(reports, rep)
+	}
+	return reports, nil
+}
+
+// Capture loads url at a viewport and returns a PNG of it (full page when
+// fullPage), for visual baselines.
+func (b *Browser) Capture(ctx context.Context, tabID, url string, v Viewport, fullPage bool) ([]byte, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.emulate(cctx, tab, nil)
+	}()
+	if err := b.emulate(ctx, tab, &v); err != nil {
+		return nil, err
+	}
+	if url == "" {
+		b.mu.Lock()
+		url = tab.URL
+		b.mu.Unlock()
+	}
+	if _, err := b.Navigate(ctx, tab.ID, url, 30*time.Second); err != nil {
+		return nil, err
+	}
+	b.networkIdle(ctx, tab, 5*time.Second)
+	// Freeze animations and the caret so repeated captures compare equal.
+	_ = b.eval(ctx, tab, `(() => { const s = document.createElement("style"); s.textContent = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}"; document.documentElement.appendChild(s); return document.fonts ? document.fonts.ready.then(() => true) : true; })()`, nil)
+	time.Sleep(200 * time.Millisecond)
+	return b.screenshot(ctx, tab, ScreenshotOptions{FullPage: fullPage, Format: "png"})
+}
+
+// Metrics are a page load's performance measurements in milliseconds (CLS is
+// unitless).
+type Metrics struct {
+	TTFB              float64 `json:"ttfbMs"`
+	FCP               float64 `json:"fcpMs,omitempty"`
+	LCP               float64 `json:"lcpMs,omitempty"`
+	CLS               float64 `json:"cls"`
+	DOMContentLoaded  float64 `json:"domContentLoadedMs"`
+	Load              float64 `json:"loadMs"`
+	LongTasks         int     `json:"longTasks"`
+	LongestTask       float64 `json:"longestTaskMs,omitempty"`
+	TotalBlockingTime float64 `json:"totalBlockingTimeMs"`
+	Requests          int     `json:"requests"`
+	TransferBytes     int64   `json:"transferBytes"`
+	FailedRequests    int     `json:"failedRequests"`
+}
+
+const metricsJS = `new Promise((resolve) => {
+  const out = {lcp: 0, cls: 0, long: []};
+  const nav = performance.getEntriesByType("navigation")[0];
+  const fcp = performance.getEntriesByName("first-contentful-paint")[0];
+  const obs = [];
+  const watch = (type, fn) => { try { const o = new PerformanceObserver((l) => l.getEntries().forEach(fn)); o.observe({type, buffered: true}); obs.push(o); } catch (e) {} };
+  watch("largest-contentful-paint", (e) => { out.lcp = Math.max(out.lcp, e.renderTime || e.loadTime || e.startTime); });
+  let win = 0, winStart = 0, prev = 0;
+  watch("layout-shift", (e) => {
+    if (e.hadRecentInput) return;
+    if (win && (e.startTime - prev > 1000 || e.startTime - winStart > 5000)) { out.cls = Math.max(out.cls, win); win = 0; }
+    if (!win) winStart = e.startTime;
+    win += e.value; prev = e.startTime; out.cls = Math.max(out.cls, win);
+  });
+  watch("longtask", (e) => { out.long.push(e.duration); });
+  setTimeout(() => {
+    obs.forEach((o) => o.disconnect());
+    resolve({
+      ttfb: nav ? nav.responseStart - nav.startTime : 0,
+      dcl: nav ? nav.domContentLoadedEventEnd - nav.startTime : 0,
+      load: nav ? nav.loadEventEnd - nav.startTime : 0,
+      fcp: fcp ? fcp.startTime : 0, lcp: out.lcp, cls: out.cls, long: out.long,
+    });
+  }, 100);
+})`
+
+// Trace loads url (or reloads), waits for the network to settle and returns
+// the page's performance metrics and the requests made during the load.
+func (b *Browser) Trace(ctx context.Context, tabID, url string, settle time.Duration) (Metrics, []Request, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return Metrics{}, nil, err
+	}
+	if url == "" {
+		url = "reload"
+	}
+	mark := b.Mark()
+	if _, err := b.Navigate(ctx, tab.ID, url, 30*time.Second); err != nil {
+		return Metrics{}, nil, err
+	}
+	b.networkIdle(ctx, tab, settle)
+	var raw struct {
+		TTFB, DCL, Load, FCP, LCP, CLS float64
+		Long                           []float64
+	}
+	var v json.RawMessage
+	if err := b.eval(ctx, tab, metricsJS, &v); err != nil {
+		return Metrics{}, nil, err
+	}
+	if err := json.Unmarshal(v, &raw); err != nil {
+		return Metrics{}, nil, err
+	}
+	m := Metrics{TTFB: round(raw.TTFB), FCP: round(raw.FCP), LCP: round(raw.LCP), CLS: float64(int(raw.CLS*1000)) / 1000,
+		DOMContentLoaded: round(raw.DCL), Load: round(raw.Load), LongTasks: len(raw.Long)}
+	for _, d := range raw.Long {
+		m.LongestTask = max(m.LongestTask, round(d))
+		m.TotalBlockingTime += max(0, d-50)
+	}
+	m.TotalBlockingTime = round(m.TotalBlockingTime)
+	reqs := b.Requests(NetworkFilter{After: mark, Tab: tab.ID})
+	for _, r := range reqs {
+		m.Requests++
+		m.TransferBytes += r.Bytes
+		if r.Failed() {
+			m.FailedRequests++
+		}
+	}
+	return m, reqs, nil
+}
+
+func round(f float64) float64 { return float64(int64(f*10+0.5)) / 10 }

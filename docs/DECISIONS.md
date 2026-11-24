@@ -144,6 +144,18 @@ Apache License 2.0 for the whole repository.
 - Proxy settings can hold credentials, so the control plane stores them sealed (AES-256-GCM, key derived from `OPENBASE_SECRET_KEY`) and clears them when the session ends. Upstream bytes are counted for `proxyBytes`.
 - Chromium never gets `--enable-automation`, so `navigator.webdriver` is false (a conformance case checks it); disabling the AutomationControlled blink feature as well changed the window's content height, so it is not used. Sessions are headful on Xvfb, so the user agent never says HeadlessChrome. Fingerprint randomization (`advancedStealth`, `os`) is not offered.
 
+## 2026-11-25: MCP server for coding agents
+
+- **SDK**: the official `github.com/modelcontextprotocol/go-sdk`, pinned at v1.8.0, is an approved dependency for `internal/mcp` only. It brings `google/jsonschema-go` (input schemas from Go structs), `golang.org/x/oauth2`, `golang.org/x/time`, `segmentio/encoding` and `yosida95/uritemplate` transitively. Writing the protocol by hand would mean tracking a spec that changes every few months.
+- **Stateful sessions**: the server negotiates MCP 2025-11-25, 2025-06-18 and 2025-03-26 only. 2026-07-28 (SEP-2575) makes every request its own ephemeral session, but the tools keep per-connection state: the current browser session and the eval run its calls are recorded into. Clients that speak 2026-07-28 fall back to 2025-11-25. Revisit when per-connection state can move into an explicit handle.
+- **Auth**: `/mcp` uses the REST API's key check, then the SDK's bearer middleware with the project id as the token's user, so an `Mcp-Session-Id` cannot be used with another project's key. The SDK's localhost Host-header check is off: every request needs an API key, which a DNS-rebinding page cannot send, and the check rejects deployments behind a local reverse proxy.
+- **Long calls**: the public server keeps its 2 minute read timeout; `/mcp` clears the read deadline after authentication so `wait_for_human` can stream for up to an hour.
+- **stdio** is a proxy, not a second server: `openbase mcp` lists the remote tools and forwards calls and progress, so stdio and HTTP clients always see the same tools and the browser work happens next to the sessions.
+- **Browser control** uses one browser-level CDP connection per session straight to its agent (not through the gateway), so it neither counts as a client nor keeps a session alive. Element refs are Chromium backend node ids, which survive re-snapshots.
+- **Artifacts** (screenshots, diffs, recordings, HAR) live in the blob store with metadata in `mcp_artifacts`. Links carry an HMAC token (`artifact:` prefix) so they can be pasted into PRs. Visual baselines store artifact ids per named set and shot.
+- **Handoff links** carry a random 192-bit secret, stored as SHA-256, and expire. The live view accepts a handoff in place of the session's signing key and drops input methods when the handoff only allows watching.
+- **evaluate** is off per project until an operator enables it (`PUT /v1/x/admin/projects/{id}/mcp`), because it runs arbitrary script with the page's cookies.
+
 ## Observability (Phase 1)
 
 - The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.

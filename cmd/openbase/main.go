@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,9 +22,12 @@ import (
 	"github.com/afterfault/openbase/internal/blob/fs"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/gateway"
+	"github.com/afterfault/openbase/internal/inbox"
+	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime/docker"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/tunnel"
 	"github.com/afterfault/openbase/internal/version"
 )
 
@@ -38,7 +42,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | version"
+	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -54,6 +58,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New(usage)
 		}
 		return serve(ctx)
+	case "mcp":
+		return mcpBridge(ctx, args[1:], usage)
+	case "tunnel":
+		return runTunnel(ctx, args[1:], out, usage)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -169,10 +177,91 @@ func serve(ctx context.Context) error {
 	}
 	defer svc.Close()
 	a := api.New(cfg, db, svc, rt, blobs, g)
-	return listen(ctx, cfg, a, logger)
+	projectOf := func(r *http.Request) (string, error) {
+		p, err := a.Authenticate(r)
+		return p.ID, err
+	}
+	tunnels := tunnel.NewRegistry(tunnel.Options{Sessions: svc, Authenticate: projectOf, Logger: logger})
+	defer tunnels.Close()
+	public, internal := http.NewServeMux(), http.NewServeMux()
+	public.Handle("/v1/x/tunnels", tunnels.Public())
+	public.Handle("/v1/x/tunnels/", tunnels.Public())
+	internal.Handle("/internal/v1/sessions/{sessionId}/tunnels/{tunnelId}", tunnels.Internal())
+	var mail *inbox.Service
+	var smtp net.Listener
+	if cfg.InboxSMTPAddr != "" {
+		mail = inbox.New(inbox.Options{DB: db, Domain: cfg.InboxDomain, MaxBytes: cfg.InboxMaxBytes, Logger: logger, Authenticate: projectOf})
+		var lc net.ListenConfig
+		if smtp, err = lc.Listen(ctx, "tcp", cfg.InboxSMTPAddr); err != nil {
+			return fmt.Errorf("test inbox SMTP: %w", err)
+		}
+		defer func() { _ = smtp.Close() }()
+		public.Handle("/v1/x/inboxes", mail.Public())
+		public.Handle("/v1/x/inboxes/", mail.Public())
+	}
+	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Logger: logger})
+	defer m.Close()
+	public.Handle("/mcp", m.Handler())
+	public.Handle("/", a.Public())
+	internal.Handle("/", a.Internal())
+	return listen(ctx, cfg, public, internal, mail, smtp, logger)
 }
 
-func listen(ctx context.Context, cfg config.Config, a *api.API, logger *slog.Logger) error {
+// mcpBridge serves the remote server's MCP tools on stdin and stdout.
+func mcpBridge(ctx context.Context, args []string, usage string) error {
+	f := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	port := f.Int("tunnel", 0, "also tunnel this local port")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 || *port < 0 || *port > 65535 {
+		return errors.New(usage)
+	}
+	c, err := config.LoadClient()
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if *port > 0 {
+		go func() {
+			err := tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: *port, Out: os.Stderr})
+			if err != nil && ctx.Err() == nil {
+				logger.Error("tunnel stopped", "error", err.Error())
+			}
+		}()
+	}
+	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey, Logger: logger})
+}
+
+// runTunnel makes a local port reachable from this project's sessions.
+func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	port, err := strconv.Atoi(args[0])
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New(usage)
+	}
+	f := flag.NewFlagSet("tunnel", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	name := f.String("name", "", "label")
+	sessionID := f.String("session", "", "session to attach")
+	host := f.String("host", "", "local host to dial (default 127.0.0.1)")
+	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
+		return errors.New(usage)
+	}
+	c, err := config.LoadClient()
+	if err != nil {
+		return err
+	}
+	err = tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: port, Host: *host, Name: *name, SessionID: *sessionID, Out: out})
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandler http.Handler, mail *inbox.Service, smtp net.Listener, logger *slog.Logger) error {
 	var lc net.ListenConfig
 	pub, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
 	if err != nil {
@@ -187,10 +276,18 @@ func listen(ctx context.Context, cfg config.Config, a *api.API, logger *slog.Log
 	server := func(h http.Handler) *http.Server {
 		return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	}
-	public, internal := server(a.Public()), server(a.Internal())
-	errs := make(chan error, 2)
+	public, internal := server(publicHandler), server(internalHandler)
+	errs := make(chan error, 3)
 	go func() { errs <- public.Serve(pub) }()
 	go func() { errs <- internal.Serve(priv) }()
+	if mail != nil {
+		go func() {
+			if err := mail.Serve(ctx, smtp); err != nil && ctx.Err() == nil {
+				errs <- fmt.Errorf("test inbox SMTP: %w", err)
+			}
+		}()
+		logger.Info("test inbox ready", "smtp", smtp.Addr().String(), "domain", cfg.InboxDomain)
+	}
 	logger.Info("control plane ready", "public", pub.Addr().String(), "internal", priv.Addr().String())
 	select {
 	case <-ctx.Done():

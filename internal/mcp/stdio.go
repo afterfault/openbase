@@ -1,0 +1,140 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/version"
+)
+
+// BridgeOptions configure Bridge.
+type BridgeOptions struct {
+	BaseURL string // OpenBase server, like https://openbase.example.com
+	APIKey  string
+	Local   sdk.Transport // default stdio
+	Logger  *slog.Logger
+}
+
+type keyTransport struct {
+	key  string
+	base http.RoundTripper
+}
+
+func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+t.key)
+	return t.base.RoundTrip(r)
+}
+
+// bridge forwards one local MCP client to the remote server.
+type bridge struct {
+	o      BridgeOptions
+	client *sdk.Client
+
+	mu     sync.Mutex
+	remote *sdk.ClientSession
+	local  *sdk.ServerSession
+}
+
+// Bridge serves the remote OpenBase MCP server's tools on a local transport
+// (stdio by default), for clients that only start MCP servers as commands.
+// It returns when the local client disconnects.
+func Bridge(ctx context.Context, o BridgeOptions) error {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Local == nil {
+		o.Local = &sdk.StdioTransport{}
+	}
+	br := &bridge{o: o}
+	br.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-bridge", Version: version.Version}, &sdk.ClientOptions{
+		ProgressNotificationHandler: func(ctx context.Context, req *sdk.ProgressNotificationClientRequest) {
+			br.mu.Lock()
+			local := br.local
+			br.mu.Unlock()
+			if local != nil {
+				_ = local.NotifyProgress(ctx, req.Params)
+			}
+		},
+	})
+	remote, err := br.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		br.mu.Lock()
+		if br.remote != nil {
+			_ = br.remote.Close()
+		}
+		br.mu.Unlock()
+	}()
+	init := remote.InitializeResult()
+	instructions := ""
+	if init != nil {
+		instructions = init.Instructions
+	}
+	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
+	n := 0
+	for t, err := range remote.Tools(ctx, nil) {
+		if err != nil {
+			return fmt.Errorf("list OpenBase tools: %w", err)
+		}
+		srv.AddTool(t, br.forward(t.Name))
+		n++
+	}
+	o.Logger.Info("bridging OpenBase MCP", "server", o.BaseURL, "tools", n)
+	ss, err := srv.Connect(ctx, o.Local, nil)
+	if err != nil {
+		return err
+	}
+	return ss.Wait()
+}
+
+func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
+	endpoint := strings.TrimRight(br.o.BaseURL, "/") + "/mcp"
+	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{br.o.APIKey, http.DefaultTransport}}}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cs, err := br.client.Connect(cctx, t, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
+	}
+	br.mu.Lock()
+	br.remote = cs
+	br.mu.Unlock()
+	return cs, nil
+}
+
+func (br *bridge) forward(name string) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		br.mu.Lock()
+		br.local = req.Session
+		remote := br.remote
+		br.mu.Unlock()
+		p := &sdk.CallToolParams{Name: name, Arguments: req.Params.Arguments}
+		if tok := req.Params.GetProgressToken(); tok != nil {
+			p.SetProgressToken(tok)
+		}
+		res, err := remote.CallTool(ctx, p)
+		if err != nil && (errors.Is(err, sdk.ErrSessionMissing) || errors.Is(err, sdk.ErrConnectionClosed)) && ctx.Err() == nil {
+			// The server restarted or dropped the session: reconnect once.
+			// The new connection starts with no current browser session.
+			br.o.Logger.Warn("OpenBase MCP session lost; reconnecting", "error", err.Error())
+			if remote, err = br.connect(ctx); err == nil {
+				res, err = remote.CallTool(ctx, p)
+			}
+		}
+		if err != nil {
+			return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "OpenBase server unreachable: " + err.Error()}}}, nil
+		}
+		return res, nil
+	}
+}

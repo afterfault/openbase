@@ -48,6 +48,7 @@ type state struct {
 	egress    *egress
 	recorder  atomic.Pointer[recorder]
 	reported  atomic.Int64
+	tunnels   *tunnels
 }
 
 type stamp struct {
@@ -386,6 +387,8 @@ func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bo
 			return true
 		}
 		w.WriteHeader(200)
+	case strings.HasPrefix(path, contract.AgentPathTunnels) && st.tunnels != nil:
+		st.tunnels.serve(w, r, strings.TrimPrefix(path, contract.AgentPathTunnels))
 	case path == contract.AgentPathProfile:
 		if r.Method != http.MethodGet {
 			wsrelay.HTTPError(w, 405, "GET required")
