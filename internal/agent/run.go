@@ -77,9 +77,7 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
 		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		// Pages must not see navigator.webdriver or other automation markers.
-		"--disable-blink-features=AutomationControlled"}
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
 	if cfg.Browser.Headless {
 		args = append(args, "--headless=new")
 	}
