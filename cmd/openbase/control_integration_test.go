@@ -408,9 +408,13 @@ func TestControlPlane(t *testing.T) {
 		f.stop()
 		f.start(t)
 		conn := dial(t, rejoined.ConnectURL)
+		stopReading := keepReading(conn)
 		f.waitStatus(t, b, store.TimedOut, "", 65*time.Second)
 		f.waitStatus(t, keep, store.Completed, "", 10*time.Second)
 		f.waitStatus(t, abandoned, store.Completed, "", 8*time.Second)
+		if err := stopReading(); err != nil {
+			t.Fatalf("rejoined connection failed while waiting: %v", err)
+		}
 		cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
 		f.release(t, f.otherKey, rejoined.ID)
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)

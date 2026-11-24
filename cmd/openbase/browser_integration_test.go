@@ -124,3 +124,40 @@ func testFailures(t *testing.T, f *stack) {
 		f.waitStatus(t, b, store.Failed, contract.FailureOOM, 20*time.Second)
 	})
 }
+
+// keepReading keeps c answering the gateway's pings while the test waits on
+// something else, as a real CDP client (Playwright, Puppeteer) would.
+// coder/websocket only answers pings during a Read, and canceling a Read
+// closes the connection, so the loop finishes each round trip and checks for
+// stop between them. The returned function stops it and reports any error.
+func keepReading(c *websocket.Conn) func() error {
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		for id := 1000; ; id++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			case <-time.After(5 * time.Second):
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := wsjson.Write(ctx, c, map[string]any{"id": id, "method": "Browser.getVersion", "params": map[string]any{}})
+			for err == nil {
+				var msg struct{ ID int }
+				if err = wsjson.Read(ctx, c, &msg); err == nil && msg.ID == id {
+					break
+				}
+			}
+			cancel()
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	return func() error {
+		close(stop)
+		return <-done
+	}
+}
