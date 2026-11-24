@@ -25,7 +25,7 @@ shape is nicer.
 | `spec/` | Vendored Browserbase spec and the coverage matrix |
 | `conformance/` | API conformance suite (TypeScript, Vitest) |
 | `tasks/` | Real-world agent task suite (Stagehand in TypeScript, browser-use in Python) |
-| `web/` | Dashboard (owned by the design lead; do not change without being asked) |
+| `web/` | Dashboard (React, Vite, bun), built by `make web` and embedded at `/dashboard/`. First version built at the owner's request (2026-11-24); design changes go through the design lead. |
 | `docs/` | Architecture, decisions, operator and user docs |
 
 ## Commands

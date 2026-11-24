@@ -16,3 +16,7 @@ __pycache__/
 /results/
 conformance/.results/
 tasks/.results/
+
+# Built dashboard (make web)
+internal/web/dist/*
+!internal/web/dist/.gitkeep

@@ -35,9 +35,7 @@ func (a *API) admin(fn adminEndpoint) http.HandlerFunc {
 			fail(w, problem{http.StatusForbidden, "the admin API is disabled; set OPENBASE_ADMIN_KEY"})
 			return
 		}
-		want := sha256.Sum256([]byte(a.cfg.AdminKey))
-		got := sha256.Sum256([]byte(bearer(r)))
-		if subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		if !a.isAdmin(r) {
 			fail(w, contract.ErrUnauthorized)
 			return
 		}
@@ -156,4 +154,14 @@ func (a *API) adminRevokeKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// isAdmin reports whether the request carries the operator's admin key.
+func (a *API) isAdmin(r *http.Request) bool {
+	if a.cfg.AdminKey == "" {
+		return false
+	}
+	want := sha256.Sum256([]byte(a.cfg.AdminKey))
+	got := sha256.Sum256([]byte(bearer(r)))
+	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }

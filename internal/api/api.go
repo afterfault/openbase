@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/config"
@@ -17,6 +19,7 @@ import (
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/web"
 )
 
 // API wires the two listeners to the same session authority.
@@ -92,7 +95,22 @@ func (a *API) secured(fn endpoint) http.HandlerFunc {
 			fail(w, contract.ErrUnauthorized)
 			return
 		}
-		p, err := a.db.Authenticate(r.Context(), auth.Digest(key))
+		var p store.Project
+		var err error
+		if project := r.Header.Get("X-OpenBase-Project"); project != "" {
+			// The operator's admin key may act as any project (the dashboard).
+			if !a.isAdmin(r) {
+				fail(w, contract.ErrUnauthorized)
+				return
+			}
+			if uuid.Validate(project) != nil {
+				fail(w, contract.ErrUnauthorized)
+				return
+			}
+			p, err = a.db.ProjectByID(r.Context(), project)
+		} else {
+			p, err = a.db.Authenticate(r.Context(), auth.Digest(key))
+		}
 		if err == nil {
 			for _, id := range r.URL.Query()["projectId"] {
 				if id != p.ID {
@@ -142,6 +160,8 @@ func (a *API) Public() http.Handler {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	a.adminRoutes(m)
+	m.Handle("GET /dashboard/", web.Handler("/dashboard/"))
+	m.Handle("GET /dashboard", http.RedirectHandler("/dashboard/", http.StatusMovedPermanently))
 	a.observeRoutes(m)
 	a.replayRoutes(m)
 	for pattern, fn := range a.platformRoutes() {

@@ -35,6 +35,16 @@ jobs:
           version: v2.15.0
       - run: go test -race -count=1 ./...
 
+  dashboard:
+    name: Dashboard typecheck and build
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout$v4
+      - uses: oven-sh/setup-bun$v2
+        with:
+          bun-version: 1.4.3
+      - run: make web
+
   integration:
     name: Integration tests (Postgres, Docker, Chromium)
     needs: go

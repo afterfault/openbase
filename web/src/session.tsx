@@ -1,0 +1,321 @@
+import type Hls from "hls.js";
+import { useEffect, useRef, useState } from "react";
+import { api, type ConsoleEntry, type FileDownload, type NetworkEntry, type ReplayPage, blob } from "./api";
+import { bytes, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
+
+const live = (s?: string) => s === "RUNNING" || s === "PENDING";
+
+// sameOrigin keeps the path and query of a URL the server built with its
+// public base, so the dashboard works under any host name.
+const sameOrigin = (u: string) => {
+  const url = new URL(u, location.origin);
+  return location.origin + url.pathname + url.search;
+};
+
+export function SessionView({ project, id }: { project: string; id: string }) {
+  const { data: s, error, reload } = useData(() => api.session(project, id), [project, id], 4000);
+  const [tab, setTab] = useState("console");
+  const [failed, setFailed] = useState<string>();
+  const release = async () => {
+    try {
+      await api.release(project, id);
+      await reload();
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : String(err));
+    }
+  };
+  return (
+    <section>
+      <p className="crumbs">
+        <a href="#/">Projects</a> / <a href={"#/p/" + project + "/sessions"}>Sessions</a> / <span className="mono">{id.slice(0, 8)}</span>
+      </p>
+      <ErrorLine error={error ?? failed} />
+      {s && (
+        <>
+          <div className="head">
+            <h1 className="mono">{s.id}</h1>
+            {live(s.status) && (
+              <button type="button" onClick={release}>
+                End session
+              </button>
+            )}
+          </div>
+          <dl className="facts">
+            <div>
+              <dt>Status</dt>
+              <dd>
+                <Status value={s.status} />
+              </dd>
+            </div>
+            <div>
+              <dt>Started</dt>
+              <dd>{when(s.startedAt)}</dd>
+            </div>
+            <div>
+              <dt>Duration</dt>
+              <dd>{duration(s.startedAt, s.endedAt)}</dd>
+            </div>
+            <div>
+              <dt>Region</dt>
+              <dd>{s.region}</dd>
+            </div>
+            <div>
+              <dt>Proxy traffic</dt>
+              <dd>{bytes(s.proxyBytes)}</dd>
+            </div>
+            <div>
+              <dt>Keep alive</dt>
+              <dd>{s.keepAlive ? "Yes" : "No"}</dd>
+            </div>
+          </dl>
+          {s.userMetadata && Object.keys(s.userMetadata).length > 0 && <pre className="meta">{JSON.stringify(s.userMetadata, null, 2)}</pre>}
+          {s.status === "RUNNING" ? <LiveView project={project} id={id} /> : !live(s.status) && <Replay project={project} id={id} />}
+          <nav className="tabs">
+            {[
+              ["console", "Console"],
+              ["network", "Network"],
+              ["files", "Downloads"],
+            ].map(([key, label]) => (
+              <button type="button" key={key} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          {tab === "console" && <Console project={project} id={id} running={live(s.status)} />}
+          {tab === "network" && <Network project={project} id={id} running={live(s.status)} />}
+          {tab === "files" && <Files project={project} id={id} />}
+        </>
+      )}
+    </section>
+  );
+}
+
+function LiveView({ project, id }: { project: string; id: string }) {
+  const { data, error } = useData(() => api.debug(project, id), [project, id]);
+  return (
+    <div className="panel">
+      <h2>Live view</h2>
+      <p className="muted">You can click and type in the page. Watching does not keep the session alive.</p>
+      <ErrorLine error={error} />
+      {data && <iframe className="viewer" title="Live view" src={sameOrigin(data.debuggerFullscreenUrl)} />}
+    </div>
+  );
+}
+
+function Replay({ project, id }: { project: string; id: string }) {
+  const { data, error } = useData(() => api.replays(project, id), [project, id], 10_000);
+  const [page, setPage] = useState<ReplayPage>();
+  const current = page ?? data?.pages[0];
+  return (
+    <div className="panel">
+      <div className="head">
+        <h2>Replay</h2>
+        {data && data.pageCount > 1 && (
+          <nav className="pills">
+            {data.pages.map((p) => (
+              <button type="button" key={p.pageId} aria-current={current?.pageId === p.pageId ? "page" : undefined} onClick={() => setPage(p)}>
+                Page {Number(p.pageId) + 1}
+              </button>
+            ))}
+          </nav>
+        )}
+      </div>
+      <ErrorLine error={error} />
+      {data && data.pageCount === 0 && <Empty>No replay. Sessions record when created with browserSettings.recordSession; rendering takes a few seconds after the session ends.</Empty>}
+      {current && (
+        <>
+          <p className="muted url">{current.url}</p>
+          <Player project={project} id={id} page={current.pageId} />
+          <Mp4 project={project} id={id} page={current.pageId} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function Player({ project, id, page }: { project: string; id: string; page: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState<string>();
+  useEffect(() => {
+    let hls: Hls | undefined;
+    let url: string | undefined;
+    (async () => {
+      try {
+        const text = await api.playlist(project, id, page);
+        const local = text
+          .split("\n")
+          .map((l) => (l && !l.startsWith("#") ? sameOrigin(l) : l))
+          .join("\n");
+        url = URL.createObjectURL(new Blob([local], { type: "application/vnd.apple.mpegurl" }));
+        if (!video.current) return;
+        // hls.js is most of the bundle, so it loads only when a replay plays.
+        const { default: HlsPlayer } = await import("hls.js");
+        if (!video.current) return;
+        if (HlsPlayer.isSupported()) {
+          hls = new HlsPlayer();
+          hls.loadSource(url);
+          hls.attachMedia(video.current);
+        } else {
+          setFailed("This browser cannot play HLS here. Download the MP4 instead.");
+        }
+      } catch (err) {
+        setFailed(err instanceof Error ? err.message : String(err));
+      }
+    })();
+    return () => {
+      hls?.destroy();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [project, id, page]);
+  return (
+    <>
+      <ErrorLine error={failed} />
+      {/* biome-ignore lint/a11y/useMediaCaption: screen recordings have no audio */}
+      <video ref={video} className="viewer" controls playsInline />
+    </>
+  );
+}
+
+function Mp4({ project, id, page }: { project: string; id: string; page: string }) {
+  const { data, reload } = useData(() => api.downloadsMp4(project, id), [project, id], 3000);
+  const [failed, setFailed] = useState<string>();
+  const d = data?.downloads.find((x) => x.pageId === page);
+  const request = async () => {
+    try {
+      await api.requestMp4(project, id);
+      await reload();
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : String(err));
+    }
+  };
+  return (
+    <p className="row">
+      {d?.status === "COMPLETED" && d.downloadUrl ? (
+        <a className="button" href={d.downloadUrl} download>
+          Download MP4
+        </a>
+      ) : d?.status === "PENDING" ? (
+        <span className="muted">Preparing MP4…</span>
+      ) : (
+        <button type="button" className="quiet" onClick={request}>
+          {d?.status === "FAILED" ? "Retry MP4" : "Prepare MP4"}
+        </button>
+      )}
+      <ErrorLine error={failed} />
+    </p>
+  );
+}
+
+function Console({ project, id, running }: { project: string; id: string; running: boolean }) {
+  const [level, setLevel] = useState("");
+  const { data, error } = useData(() => api.console(project, id), [project, id], running ? 3000 : 0);
+  const rows = (data?.entries ?? []).filter((e: ConsoleEntry) => !level || e.level === level);
+  return (
+    <>
+      <div className="head">
+        <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
+          <option value="">All levels</option>
+          {["log", "info", "warning", "error", "debug"].map((l) => (
+            <option key={l}>{l}</option>
+          ))}
+        </select>
+        {!!data?.dropped && <span className="muted">{data.dropped} events dropped</span>}
+      </div>
+      <ErrorLine error={error} />
+      {data && rows.length === 0 && <Empty>No console messages.</Empty>}
+      {rows.length > 0 && (
+        <table className="log">
+          <tbody>
+            {rows.map((e, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: log lines have no ID
+              <tr key={i} className={"level-" + e.level}>
+                <td className="mono muted">{new Date(e.timestamp).toLocaleTimeString()}</td>
+                <td>{e.level}</td>
+                <td className="mono wrap">{e.text}</td>
+                <td className="mono muted wrap">{e.source?.url ? e.source.url.split("/").pop() + ":" + e.source.line : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function Network({ project, id, running }: { project: string; id: string; running: boolean }) {
+  const { data, error } = useData(() => api.network(project, id), [project, id], running ? 3000 : 0);
+  const rows: NetworkEntry[] = data?.entries ?? [];
+  return (
+    <>
+      <ErrorLine error={error} />
+      {!!data?.dropped && <p className="muted">{data.dropped} requests dropped</p>}
+      {data && rows.length === 0 && <Empty>No network requests.</Empty>}
+      {rows.length > 0 && (
+        <table className="log">
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Method</th>
+              <th>URL</th>
+              <th>Type</th>
+              <th>Size</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: request IDs repeat across pages
+              <tr key={i} className={r.errorText || (r.status ?? 0) >= 400 ? "level-error" : ""}>
+                <td className="num">{r.errorText ? "failed" : r.status}</td>
+                <td>{r.method}</td>
+                <td className="mono wrap" title={r.errorText}>
+                  {r.url}
+                </td>
+                <td>{r.resourceType}</td>
+                <td className="num">{bytes(r.encodedBytes)}</td>
+                <td className="num">{r.durationMs ? Math.round(r.durationMs) + " ms" : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function Files({ project, id }: { project: string; id: string }) {
+  const { data, error } = useData(() => api.files(project, id), [project, id]);
+  const list: FileDownload[] = Array.isArray(data) ? data : (data?.data ?? []);
+  const save = async (f: FileDownload) => {
+    const b = await blob("/v1/downloads/" + f.id, project);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b);
+    a.download = f.filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  return (
+    <>
+      <ErrorLine error={error} />
+      {data && list.length === 0 && <Empty>No files were downloaded in this session.</Empty>}
+      {list.length > 0 && (
+        <table>
+          <tbody>
+            {list.map((f) => (
+              <tr key={f.id}>
+                <td>{f.filename}</td>
+                <td className="num">{bytes(f.size)}</td>
+                <td>{when(f.createdAt)}</td>
+                <td className="right">
+                  <button type="button" className="quiet" onClick={() => save(f)}>
+                    Save
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
