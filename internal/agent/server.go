@@ -19,6 +19,9 @@ import (
 	"github.com/coder/websocket"
 )
 
+// debugPort is Chromium's remote debugging port, bound to loopback.
+const debugPort = 9222
+
 const debugHTTP = "http://127.0.0.1:9222"
 const debugWS = "ws://127.0.0.1:9222"
 
@@ -104,18 +107,18 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(contract.AgentInfo{SessionID: s.id, AgentVersion: version.Version,
 			BrowserVersion: v.Browser, UserAgent: v.UserAgent, Pages: list})
 	case contract.AgentPathBrowserCDP:
-		s.proxy(w, r, v.Endpoint)
+		s.proxy(w, r, v.Endpoint, nil)
 	default:
 		id, ok := strings.CutPrefix(path, contract.AgentPathPageCDP)
 		if !ok || !wsrelay.TargetID(id) {
 			wsrelay.HTTPError(w, http.StatusNotFound, "Unknown agent endpoint")
 			return
 		}
-		s.proxy(w, r, debugWS+"/devtools/page/"+id)
+		s.proxy(w, r, debugWS+"/devtools/page/"+id, nil)
 	}
 }
 
-func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string) {
+func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, accept *websocket.AcceptOptions) {
 	if !wsrelay.Upgrade(r) {
 		wsrelay.HTTPError(w, 400, "WebSocket upgrade required")
 		return
@@ -126,7 +129,7 @@ func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string) {
 		return
 	}
 	defer up.CloseNow() //nolint:errcheck // teardown
-	client, err := websocket.Accept(w, r, nil)
+	client, err := websocket.Accept(w, r, accept)
 	if err != nil {
 		return
 	}

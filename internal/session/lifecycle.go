@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -31,7 +33,9 @@ func exit(i runtime.Instance) ending {
 	}
 }
 func (s *Service) launch(r store.Session) runtime.Launch {
-	cfg := contract.SessionConfig{Viewport: r.Viewport}
+	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
+	cfg := contract.SessionConfig{Viewport: r.Viewport,
+		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
 	}

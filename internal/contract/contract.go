@@ -146,6 +146,17 @@ type SessionConfig struct {
 	// Headless selects Chromium's new headless mode instead of a headful
 	// browser on a virtual display.
 	Headless bool `json:"headless,omitempty"`
+	// SelfConnect lets software inside the browser, such as Stagehand 4's
+	// extension, reach the session's own connectUrl (stagehand-gate track).
+	SelfConnect *SelfConnect `json:"selfConnect,omitempty"`
+}
+
+// SelfConnect describes the session's public connect endpoint so the agent can
+// answer it inside the container. SigningKeySHA256 is the hex SHA-256 of the
+// session's signingKey: the key itself never enters the container.
+type SelfConnect struct {
+	ConnectURL       string `json:"connectUrl"`
+	SigningKeySHA256 string `json:"signingKeySha256"`
 }
 
 // Viewport is the browser window size in CSS pixels.

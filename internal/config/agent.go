@@ -64,6 +64,12 @@ func parseAgent(get func(string) string) (Agent, error) {
 	if c.Browser.Locale != "" && !localePattern.MatchString(c.Browser.Locale) || strings.ContainsAny(c.Browser.UserAgent, "\r\n\x00") {
 		return Agent{}, errors.New("invalid locale or user agent")
 	}
+	if sc := c.Browser.SelfConnect; sc != nil {
+		u, err := url.Parse(sc.ConnectURL)
+		if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Hostname() == "" || len(sc.SigningKeySHA256) != 64 {
+			return Agent{}, errors.New("invalid self-connect settings")
+		}
+	}
 	if _, err := time.LoadLocation(c.Browser.Timezone); err != nil {
 		return Agent{}, errors.New("unknown timezone")
 	}

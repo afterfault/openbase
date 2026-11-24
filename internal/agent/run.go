@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -72,7 +73,7 @@ func childEnv(cfg config.Agent, dir string) []string {
 	return env
 }
 
-func flags(cfg config.Agent, profile string, ext []string) []string {
+func flags(cfg config.Agent, profile string, ext []string, extra ...string) []string {
 	v := cfg.Browser.Viewport
 	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
@@ -91,6 +92,7 @@ func flags(cfg config.Agent, profile string, ext []string) []string {
 		paths := strings.Join(ext, ",")
 		args = append(args, "--load-extension="+paths, "--disable-extensions-except="+paths)
 	}
+	args = append(args, extra...)
 	return append(args, "about:blank")
 }
 
@@ -150,7 +152,21 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	serverDone := make(chan struct{})
 	go func() { _ = server.Serve(ln); close(serverDone); cancel() }()
 	defer func() { cancel(); _ = server.Close(); <-serverDone }()
-	code := supervise(session, cancel, cfg, work, api, logger)
+	var extra []string
+	if sc := cfg.Browser.SelfConnect; sc != nil {
+		plan, err := planSelfConnect(sc)
+		switch {
+		case err == nil:
+			defer plan.serve(session, api, logger)()
+			extra = plan.flags
+		case errors.Is(err, errSelfConnectUnsupported):
+			logger.Warn("connect URL host cannot be served inside the session; in-browser clients of it will fail")
+		default:
+			logger.Error("invalid self-connect settings")
+			return contract.AgentExitConfigInvalid
+		}
+	}
+	code := supervise(session, cancel, cfg, work, api, logger, extra)
 	if ctx.Err() != nil {
 		code = contract.AgentExitOK
 	}
@@ -158,7 +174,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	return code
 }
 
-func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.Agent, work string, api *api, logger *slog.Logger) int {
+func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.Agent, work string, api *api, logger *slog.Logger, extra []string) int {
 	ext, err := extensions(ctx, cfg, work)
 	if err != nil {
 		// Some filesystem and URL errors contain untrusted filenames or credentials.
@@ -197,7 +213,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitBrowserStart
 		}
 	}
-	chrome, err := start(env, "chromium", flags(cfg, profile, ext)...)
+	chrome, err := start(env, "chromium", flags(cfg, profile, ext, extra...)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
 		return contract.AgentExitBrowserStart
