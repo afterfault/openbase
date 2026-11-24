@@ -167,6 +167,7 @@ type recorder struct {
 	pages   sync.Map // CDP session ID -> target ID
 	worlds  sync.Map // CDP session ID -> recorder world execution context ID
 	urls    sync.Map // CDP session ID -> main frame URL
+	mains   sync.Map // "session/context ID" of pages' own (default) worlds
 	shots   sync.Map // CDP session ID -> time of the last kept frame (ms)
 	reqs    sync.Map // session+request ID -> *netEntry
 	send    sync.Mutex
@@ -239,11 +240,20 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 			Context struct {
 				ID      int
 				Name    string
-				AuxData struct{ FrameID string }
+				AuxData struct {
+					FrameID   string
+					IsDefault bool
+				}
 			}
 		}
-		if json.Unmarshal(params, &v) == nil && v.Context.Name == recorderWorld && v.Context.AuxData.FrameID == r.page(session) {
+		if json.Unmarshal(params, &v) != nil {
+			break
+		}
+		if v.Context.Name == recorderWorld && v.Context.AuxData.FrameID == r.page(session) {
 			r.worlds.Store(session, v.Context.ID)
+		}
+		if v.Context.AuxData.IsDefault {
+			r.mains.Store(fmt.Sprint(session, "/", v.Context.ID), true)
 		}
 	case "Runtime.bindingCalled":
 		var v struct{ Name, Payload string }
@@ -310,9 +320,10 @@ func (r *recorder) rrweb(session, payload string) {
 
 func (r *recorder) console(session string, params json.RawMessage) {
 	var v struct {
-		Type      string
-		Timestamp float64
-		Args      []struct {
+		Type               string
+		Timestamp          float64
+		ExecutionContextID int
+		Args               []struct {
 			Type, Description string
 			Value             json.RawMessage
 		}
@@ -324,6 +335,10 @@ func (r *recorder) console(session string, params json.RawMessage) {
 		}
 	}
 	if json.Unmarshal(params, &v) != nil {
+		return
+	}
+	// Only the page's own scripts: automation libraries log from isolated worlds.
+	if _, ok := r.mains.Load(fmt.Sprint(session, "/", v.ExecutionContextID)); !ok {
 		return
 	}
 	parts := make([]string, 0, len(v.Args))

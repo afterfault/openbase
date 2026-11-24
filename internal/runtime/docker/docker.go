@@ -216,3 +216,18 @@ func (d *Driver) Watch(ctx context.Context, notify func(runtime.Event)) error {
 		}
 	}
 }
+
+// EnsureImage pulls the browser image when the daemon does not have it, so a
+// prebuilt install needs no separate pull step.
+func (d *Driver) EnsureImage(ctx context.Context) error {
+	_, err := d.c.ImageInspect(ctx, d.cfg.BrowserImage)
+	if err == nil || !errdefs.IsNotFound(err) {
+		return err
+	}
+	resp, err := d.c.ImagePull(ctx, d.cfg.BrowserImage, client.ImagePullOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Close() }()
+	return resp.Wait(ctx)
+}

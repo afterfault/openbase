@@ -4,7 +4,10 @@ LDFLAGS := -s -w -X github.com/afterfault/openbase/internal/version.Version=$(VE
 BROWSER_IMAGE ?= openbase/browser:dev
 SERVER_IMAGE ?= openbase/openbase:dev
 
-.PHONY: build test test-integration lint fmt image image-server conformance tasks spec-sync spec-check clean
+.PHONY: web build test test-integration lint fmt image image-server conformance tasks spec-sync spec-check clean
+
+web:
+	cd web && bun install --frozen-lockfile && bun run build
 
 build:
 	go build ./...

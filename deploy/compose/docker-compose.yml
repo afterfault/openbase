@@ -23,6 +23,7 @@ services:
       retries: 30
 
   openbase:
+    image: ${OPENBASE_IMAGE:-ghcr.io/afterfault/openbase:latest}
     build:
       context: ../..
       dockerfile: images/server/Dockerfile
@@ -40,7 +41,7 @@ services:
       OPENBASE_CONNECT_URL: ${OPENBASE_CONNECT_URL:-}
       OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY:-}
       OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY:-}
-      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE:-openbase/browser:dev}
+      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE:-ghcr.io/afterfault/openbase-browser:latest}
       OPENBASE_SESSION_NETWORK: ${OPENBASE_SESSION_NETWORK:-openbase-sessions}
       OPENBASE_REGION: ${OPENBASE_REGION:-us-west-2}
       OPENBASE_DOCKER_RUNTIME: ${OPENBASE_DOCKER_RUNTIME:-runc}

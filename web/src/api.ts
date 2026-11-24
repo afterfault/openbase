@@ -1,0 +1,112 @@
+// Thin client for the OpenBase API. The admin key authenticates everything;
+// X-OpenBase-Project scopes the public /v1 endpoints to one project.
+
+const KEY = "openbase.adminKey";
+
+export const auth = {
+  get: () => sessionStorage.getItem(KEY) ?? "",
+  set: (key: string) => sessionStorage.setItem(KEY, key),
+  clear: () => sessionStorage.removeItem(KEY),
+};
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request(path: string, init: RequestInit & { project?: string } = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", "Bearer " + auth.get());
+  if (init.project) headers.set("X-OpenBase-Project", init.project);
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const res = await fetch(path, { ...init, headers });
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      message = (await res.json()).message ?? message;
+    } catch {
+      // Non-JSON error body: keep the status text.
+    }
+    if (res.status === 401) window.dispatchEvent(new Event("openbase:unauthorized"));
+    throw new ApiError(res.status, message);
+  }
+  return res;
+}
+
+export async function json<T>(path: string, init: RequestInit & { project?: string } = {}): Promise<T> {
+  const res = await request(path, init);
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+export async function blob(path: string, project: string) {
+  return (await request(path, { project, headers: { Accept: "application/octet-stream" } })).blob();
+}
+
+export type Project = {
+  id: string;
+  name: string;
+  concurrency: number;
+  defaultTimeout: number;
+  createdAt: string;
+  liveSessions?: number;
+};
+export type Key = { id: string; name: string; createdAt: string; key?: string };
+export type Session = {
+  id: string;
+  status: string;
+  createdAt: string;
+  startedAt: string;
+  endedAt?: string;
+  expiresAt: string;
+  region: string;
+  keepAlive: boolean;
+  proxyBytes: number;
+  userMetadata?: Record<string, unknown>;
+};
+export type Usage = { browserMinutes: number; proxyBytes: number };
+export type ReplayPage = { pageId: string; url: string; startTimeMs: number; endTimeMs: number };
+export type Download = { pageId: string; status: string; downloadUrl?: string; completedAt?: string };
+export type ConsoleEntry = { pageId: string; level: string; text: string; timestamp: number; source?: { url: string; line: number } };
+export type NetworkEntry = {
+  pageId: string;
+  url: string;
+  method: string;
+  status?: number;
+  resourceType?: string;
+  durationMs?: number;
+  encodedBytes?: number;
+  errorText?: string;
+};
+export type FileDownload = { id: string; filename: string; size: number; sessionId: string; createdAt: string };
+
+export const api = {
+  projects: () => json<Project[]>("/v1/x/admin/projects"),
+  createProject: (name: string, concurrency?: number) =>
+    json<Project>("/v1/x/admin/projects", { method: "POST", body: JSON.stringify({ name, concurrency }) }),
+  updateProject: (id: string, v: Partial<Pick<Project, "name" | "concurrency" | "defaultTimeout">>) =>
+    json<Project>("/v1/x/admin/projects/" + id, { method: "PATCH", body: JSON.stringify(v) }),
+  keys: (project: string) => json<Key[]>("/v1/x/admin/projects/" + project + "/keys"),
+  createKey: (project: string, name: string) =>
+    json<Key>("/v1/x/admin/projects/" + project + "/keys", { method: "POST", body: JSON.stringify({ name }) }),
+  revokeKey: (id: string) => json<void>("/v1/x/admin/keys/" + id, { method: "DELETE" }),
+  sessions: (project: string, status?: string) =>
+    json<Session[]>("/v1/sessions" + (status ? "?status=" + status : ""), { project }),
+  session: (project: string, id: string) => json<Session>("/v1/sessions/" + id, { project }),
+  release: (project: string, id: string) =>
+    json<Session>("/v1/sessions/" + id, { project, method: "POST", body: JSON.stringify({ status: "REQUEST_RELEASE" }) }),
+  debug: (project: string, id: string) => json<{ debuggerFullscreenUrl: string }>("/v1/sessions/" + id + "/debug", { project }),
+  usage: (project: string) => json<Usage>("/v1/projects/" + project + "/usage", { project }),
+  replays: (project: string, id: string) => json<{ pages: ReplayPage[]; pageCount: number }>("/v1/sessions/" + id + "/replays", { project }),
+  playlist: (project: string, id: string, page: string) =>
+    request("/v1/sessions/" + id + "/replays/" + page, { project }).then((r) => r.text()),
+  downloadsMp4: (project: string, id: string) => json<{ downloads: Download[] }>("/v1/sessions/" + id + "/recording/downloads", { project }),
+  requestMp4: (project: string, id: string) =>
+    json<{ downloads: Download[] }>("/v1/sessions/" + id + "/recording/downloads", { project, method: "POST" }),
+  console: (project: string, id: string) => json<{ entries: ConsoleEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/console", { project }),
+  network: (project: string, id: string) => json<{ entries: NetworkEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/network", { project }),
+  files: (project: string, id: string) => json<{ data: FileDownload[] } | FileDownload[]>("/v1/downloads?sessionId=" + id, { project }),
+};

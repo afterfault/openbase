@@ -90,3 +90,8 @@ func (s *Store) RevokeKey(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// ProjectByID returns one project.
+func (s *Store) ProjectByID(ctx context.Context, id string) (Project, error) {
+	return project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p WHERE p.id=$1", id))
+}
