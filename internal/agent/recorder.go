@@ -166,6 +166,8 @@ type recorder struct {
 	streams map[string]*stream
 	pages   sync.Map // CDP session ID -> target ID
 	worlds  sync.Map // CDP session ID -> recorder world execution context ID
+	urls    sync.Map // CDP session ID -> main frame URL
+	shots   sync.Map // CDP session ID -> time of the last kept frame (ms)
 	reqs    sync.Map // session+request ID -> *netEntry
 	send    sync.Mutex
 }
@@ -191,6 +193,7 @@ func newRecorder(st *state, cfg contract.Observe) *recorder {
 	r := &recorder{st: st, cfg: cfg, streams: map[string]*stream{}}
 	if cfg.Recording {
 		r.streams["recording"] = &stream{kind: "recording", limit: 32 << 20}
+		r.streams["frames"] = &stream{kind: "frames", limit: 48 << 20}
 	}
 	r.streams["console"] = &stream{kind: "console", limit: 4 << 20}
 	r.streams["network"] = &stream{kind: "network", limit: 4 << 20}
@@ -228,6 +231,8 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 		if json.Unmarshal(params, &v) == nil {
 			r.pages.Delete(v.SessionID)
 			r.worlds.Delete(v.SessionID)
+			r.urls.Delete(v.SessionID)
+			r.shots.Delete(v.SessionID)
 		}
 	case "Runtime.executionContextCreated":
 		var v struct {
@@ -244,6 +249,15 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 		var v struct{ Name, Payload string }
 		if json.Unmarshal(params, &v) == nil && v.Name == recorderBinding {
 			r.rrweb(session, v.Payload)
+		}
+	case "Page.screencastFrame":
+		r.frame(session, params)
+	case "Page.frameNavigated":
+		var v struct {
+			Frame struct{ ParentID, URL string }
+		}
+		if json.Unmarshal(params, &v) == nil && v.Frame.ParentID == "" {
+			r.urls.Store(session, v.Frame.URL)
 		}
 	case "Runtime.consoleAPICalled":
 		r.console(session, params)
@@ -267,6 +281,12 @@ func (r *recorder) attach(target string) {
 		_ = r.mux.call(ctx, s, "Page.enable", map[string]any{}, nil)
 		_ = r.mux.call(ctx, s, "Runtime.addBinding", map[string]any{"name": recorderBinding, "executionContextName": recorderWorld}, nil)
 		_ = r.mux.call(ctx, s, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": recorderSource(), "worldName": recorderWorld, "runImmediately": true}, nil)
+		var info struct{ TargetInfo struct{ URL string } }
+		if r.mux.call(ctx, "", "Target.getTargetInfo", map[string]any{"targetId": target}, &info) == nil {
+			r.urls.LoadOrStore(s, info.TargetInfo.URL)
+		}
+		// Screencast frames become the page's video replay.
+		_ = r.mux.call(ctx, s, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280}, nil)
 	}
 	_ = r.mux.call(ctx, s, "Runtime.enable", map[string]any{}, nil)
 	_ = r.mux.call(ctx, s, "Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}, nil)
@@ -452,4 +472,39 @@ func (r *recorder) flush(ctx context.Context) error {
 		}
 	}
 	return failed
+}
+
+// frameInterval caps replay capture at 5 frames per second.
+const frameInterval = 200.0
+
+// frame acknowledges every screencast frame and keeps at most one per
+// frameInterval for the replay.
+func (r *recorder) frame(session string, params json.RawMessage) {
+	var v struct {
+		Data      string
+		SessionID int
+		Metadata  struct{ Timestamp float64 }
+	}
+	if json.Unmarshal(params, &v) != nil {
+		return
+	}
+	// The reader goroutine delivers this event, so the ack must not wait for its reply.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = r.mux.call(ctx, session, "Page.screencastFrameAck", map[string]any{"sessionId": v.SessionID}, nil)
+	}()
+	s := r.streams["frames"]
+	ts := v.Metadata.Timestamp * 1000
+	if s == nil || ts <= 0 || v.Data == "" {
+		return
+	}
+	if last, ok := r.shots.Load(session); ok && ts-last.(float64) < frameInterval {
+		return
+	}
+	r.shots.Store(session, ts)
+	url, _ := r.urls.Load(session)
+	u, _ := url.(string)
+	line, _ := json.Marshal(map[string]any{"targetId": r.page(session), "url": u, "ts": ts, "data": v.Data})
+	s.add(line)
 }

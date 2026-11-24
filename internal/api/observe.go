@@ -38,7 +38,7 @@ func (a *API) observeRoutes(m *http.ServeMux) {
 }
 
 // observeKinds are the streams an agent may upload.
-var observeKinds = map[string]bool{"recording": true, "console": true, "network": true}
+var observeKinds = map[string]bool{"recording": true, "console": true, "network": true, "frames": true}
 
 // storeObserve keeps one uploaded NDJSON chunk of a session's recording,
 // console or network stream, within the per-session byte cap.

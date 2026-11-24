@@ -75,3 +75,6 @@ func (s Signer) AgentToken(id string) string { return hex.EncodeToString(s.mac("
 func (s Signer) VerifyAgent(id, token string) bool {
 	return hmac.Equal([]byte(s.AgentToken(id)), []byte(token))
 }
+
+// ReplayToken signs a session's replay segment and MP4 download URLs.
+func (s Signer) ReplayToken(id string) string { return hex.EncodeToString(s.mac("replay:", id)) }

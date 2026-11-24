@@ -26,6 +26,17 @@ const downloadList = "GET /v1/downloads";
 const downloadGet = "GET /v1/downloads/{id}";
 const downloadZip = "GET /v1/sessions/{id}/downloads";
 const recording = "GET /v1/sessions/{id}/recording";
+type ReplayList = {
+  pageCount?: number;
+  pages: { pageId: string; startTimeMs: number; endTimeMs: number }[];
+};
+type DownloadList = {
+  downloads?: { status: string; downloadUrl?: string }[];
+};
+const replays = "GET /v1/sessions/{id}/replays";
+const replayPage = "GET /v1/sessions/{id}/replays/{pageId}";
+const recordingDownloadsCreate = "POST /v1/sessions/{id}/recording/downloads";
+const recordingDownloadsList = "GET /v1/sessions/{id}/recording/downloads";
 const labelCreate = "POST /v1/labels";
 const labelList = "GET /v1/labels";
 const labelUpdate = "PATCH /v1/labels/{labelId}";
@@ -382,4 +393,92 @@ export const phaseOne = [
     ),
     openbaseOnly: true,
   },
+  phaseOneCase(
+    "Replays render HLS per page and MP4 downloads complete",
+    cover(
+      ...sessions,
+      replays,
+      replayPage,
+      recordingDownloadsCreate,
+      recordingDownloadsList,
+    ),
+    async (f) => {
+      const session = await f.api.sessions.create({
+        api_timeout: 60,
+        keepAlive: true,
+        browserSettings: { recordSession: true },
+      });
+      await withPlaywright(f, session.connectUrl, async (page) => {
+        await navigate(page);
+        await page.evaluate(() => {
+          document.body.style.background = "#f4d35e";
+        });
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await f.release(session.id);
+      });
+      const headers = { "X-BB-API-Key": f.config.key ?? "" };
+      const api = (path: string, init?: RequestInit) =>
+        fetch(new URL(path, f.config.base), { ...init, headers });
+      const list = await poll(
+        async (): Promise<ReplayList> =>
+          (await api(`/v1/sessions/${session.id}/replays`)).json(),
+        (body: ReplayList) => (body.pageCount ?? 0) > 0,
+        90_000,
+        "Replay pages were not rendered",
+      );
+      const first = list.pages[0];
+      check(
+        first.endTimeMs >= first.startTimeMs && first.startTimeMs > 0,
+        "Replay page times are invalid",
+      );
+      const playlist = await api(
+        `/v1/sessions/${session.id}/replays/${first.pageId}`,
+      );
+      const text = await playlist.text();
+      check(
+        playlist.status === 200 && text.startsWith("#EXTM3U"),
+        "Replay page is not an HLS playlist",
+      );
+      const segment = text
+        .split("\n")
+        .find((line) => line && !line.startsWith("#"));
+      check(segment, "Playlist has no segments");
+      const media = await fetch(new URL(segment, f.config.base));
+      check(
+        media.status === 200 && (await media.arrayBuffer()).byteLength > 0,
+        "Replay segment could not be fetched",
+      );
+      const requested = await api(
+        `/v1/sessions/${session.id}/recording/downloads`,
+        { method: "POST" },
+      );
+      check(
+        requested.status === 202,
+        `Recording download request returned ${requested.status}`,
+      );
+      const done = await poll(
+        async (): Promise<DownloadList> =>
+          (await api(`/v1/sessions/${session.id}/recording/downloads`)).json(),
+        (body: DownloadList) =>
+          !!body.downloads?.length &&
+          body.downloads.every(
+            (d) => d.status === "COMPLETED" || d.status === "FAILED",
+          ),
+        120_000,
+        "MP4 downloads did not finish",
+      );
+      const download = done.downloads?.[0];
+      check(
+        download?.status === "COMPLETED" && download?.downloadUrl,
+        "MP4 download failed",
+      );
+      const mp4 = new Uint8Array(
+        await (await fetch(download?.downloadUrl ?? "")).arrayBuffer(),
+      );
+      check(
+        new TextDecoder().decode(mp4.slice(4, 8)) === "ftyp",
+        "Download is not an MP4 file",
+      );
+    },
+  ),
 ];

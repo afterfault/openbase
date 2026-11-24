@@ -48,7 +48,7 @@ func (s *Store) ObserveDropped(ctx context.Context, session string) (int64, erro
 	return n, missing(err)
 }
 
-// Expire deletes recordings, console and network chunks, downloads and CDP
+// Expire deletes recordings, replays, console and network chunks, downloads and CDP
 // logs of up to limit sessions that ended before cutoff, and returns the blobs
 // to remove. Session records themselves are kept.
 func (s *Store) Expire(ctx context.Context, cutoff time.Time, limit int) ([]string, int, error) {
@@ -58,8 +58,10 @@ func (s *Store) Expire(ctx context.Context, cutoff time.Time, limit int) ([]stri
 			RETURNING id),
 		chunks AS (DELETE FROM observe_chunks WHERE session_id IN (SELECT id FROM done) RETURNING blob_id),
 		files AS (DELETE FROM downloads WHERE session_id IN (SELECT id FROM done) RETURNING blob_id),
-		logs AS (DELETE FROM cdp_logs WHERE session_id IN (SELECT id FROM done) RETURNING 1)
+		logs AS (DELETE FROM cdp_logs WHERE session_id IN (SELECT id FROM done) RETURNING 1),
+		reps AS (DELETE FROM replay_pages WHERE session_id IN (SELECT id FROM done) RETURNING segments, mp4_blob)
 		SELECT blob_id FROM chunks UNION ALL SELECT blob_id FROM files
+		UNION ALL SELECT unnest(segments) FROM reps UNION ALL SELECT mp4_blob FROM reps
 		UNION ALL SELECT NULL WHERE (SELECT count(*) FROM logs) < 0`, cutoff, limit)
 	if err != nil {
 		return nil, 0, err
