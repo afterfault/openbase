@@ -16,13 +16,13 @@ returns `404` like an unknown route).
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `POST /v1/sessions` | 0 | partial | Supports viewport, extension, timeout, keepAlive, region, metadata, idempotency and project admission. Labels and recordSession are stored; label assignment and recordings ship in Phase 1. logSession=false suppresses CDP persistence. Unsupported browser, proxy and policy settings return `400`. |
-| `GET /v1/sessions` | 0 | partial | Newest first, scoped to the key’s project. Filters by status. Metadata query `q` returns `400`. |
-| `GET /v1/sessions/{id}` | 0 | partial | Returns connection fields while running. `includeLabels=true` returns an empty array until label assignment ships. |
+| `POST /v1/sessions` | 0 | partial | Supports viewport, extension, timeout, keepAlive, region, metadata, labels, idempotency and project admission, plus `browserSettings.context`, `proxies` (external, none, and the operator pool for `browserbase`; geolocation returns 400), `allowedDomains`, `ignoreCertificateErrors` and `proxySettings.caCertificates`. logSession=false suppresses CDP persistence. blockAds, captcha solving, os, verified and risk policies return `400`. |
+| `GET /v1/sessions` | 0 | done | Newest first, scoped to the key's project. Filters by status and by `q`: `user_metadata['key']['nested']:'value'` clauses joined by AND, compared as JSON equality. |
+| `GET /v1/sessions/{id}` | 0 | done | Returns connection fields while running; `includeLabels=true` adds `{id, name}` labels. |
 | `POST /v1/sessions/{id}` | 0 | partial | REQUEST_RELEASE persists COMPLETED before closing connections and stopping the browser. Repeated releases return the final session. |
 | `GET /v1/sessions/{id}/debug` | 0 | partial | Returns the live agent page list and CDP URL. Signed debugger links point to the Phase 1 live view. Custom `expiresIn` is unsupported. |
 | `GET /v1/sessions/{id}/logs` | 0 | partial | Gateway CDP entries in observation order. Keeps the newest 50,000 and counts dropped entries. |
-| `PUT /v1/sessions/{id}/labels` | 1 | planned | |
+| `PUT /v1/sessions/{id}/labels` | 1 | done | Replaces the session's labels by name, creating names the project lacks. |
 | `POST /v1/sessions/{id}/uploads` | 1 | done | Streams the `file` field to `/tmp/.uploads/<name>` in the session (OPENBASE_UPLOAD_MAX_BYTES, default 100 MiB). |
 | `GET /v1/sessions/{id}/downloads` *SDK* | 1 | done | Zip of the session's downloads. |
 | `GET /v1/sessions/{id}/recording` *SDK* | 1 | planned | rrweb events, the format the SDK types describe. |
@@ -56,11 +56,11 @@ returns `404` like an unknown route).
 | --- | --- | --- | --- |
 | `GET /v1/projects` | 0 | partial | Lists the authenticated project. |
 | `GET /v1/projects/{id}` | 0 | partial | Project-scoped metadata, default timeout and concurrency. |
-| `GET /v1/projects/{id}/usage` | 1 | planned | `browserMinutes` and `proxyBytes`. |
-| `POST /v1/labels` | 1 | planned | |
-| `GET /v1/labels` | 1 | planned | |
-| `PATCH /v1/labels/{labelId}` | 1 | planned | |
-| `DELETE /v1/labels/{labelId}` | 1 | planned | |
+| `GET /v1/projects/{id}/usage` | 1 | done | `browserMinutes`: whole minutes per session, rounded up, from first healthy observation to the end. `proxyBytes`: bytes through upstream proxies, reported by the agent every 10 s and at the end. |
+| `POST /v1/labels` | 1 | done | 409 for a duplicate name. |
+| `GET /v1/labels` | 1 | done | Oldest first with `nextCursor` pagination. |
+| `PATCH /v1/labels/{labelId}` | 1 | done | Assignments follow the renamed label. |
+| `DELETE /v1/labels/{labelId}` | 1 | done | Removes the label from its sessions. |
 | `POST /v1/navigation-policies` | 2 | planned | Domain allow and deny lists. |
 | `GET /v1/navigation-policies` | 2 | planned | |
 | `GET /v1/navigation-policies/{id}` | 2 | planned | |

@@ -136,3 +136,11 @@ Apache License 2.0 for the whole repository.
 - **Uploads** stream from the public API through the control plane to the agent, which writes `/tmp/.uploads/<name>` atomically.
 - **Certificates** must be CA certificates. A session that names them gets an NSS database under its home with each one trusted for TLS, so the browser image now carries `certutil` (libnss3-tools).
 
+## 2026-11-24: every session browses through an egress proxy in its agent
+
+- The agent serves an HTTP forward and CONNECT proxy on loopback and starts Chromium with `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so pages, workers and extensions all go through it. The only bypass is the self-connect host, which the agent answers itself.
+- Direct connections resolve names in the agent and dial only checked addresses, so DNS rebinding cannot reach loopback, RFC 1918, link-local (cloud metadata), CGNAT, NAT64 or documentation ranges. Operators open specific ranges with `OPENBASE_EGRESS_ALLOW`, or turn the proxy off with `OPENBASE_EGRESS_PROXY=off`.
+- Session `proxies` become routes matched by `domainPattern`, a regular expression over the whole host name; the first match wins and no match goes direct. Client-supplied upstreams must be public addresses; the operator's `OPENBASE_PROXY_POOL` is trusted. Upstreams are reached by CONNECT (HTTP, HTTPS) or SOCKS5 for every scheme, so an HTTP proxy that refuses CONNECT to port 80 cannot carry plain-HTTP pages.
+- Proxy settings can hold credentials, so the control plane stores them sealed (AES-256-GCM, key derived from `OPENBASE_SECRET_KEY`) and clears them when the session ends. Upstream bytes are counted for `proxyBytes`.
+- Chromium runs with `--disable-blink-features=AutomationControlled`, so `navigator.webdriver` is false. Sessions are headful on Xvfb, so the user agent never says HeadlessChrome. Fingerprint randomization (`advancedStealth`, `os`) is not offered.
+
