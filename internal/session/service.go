@@ -337,5 +337,8 @@ func (s *Service) clean(ctx context.Context) error {
 	if err := s.db.UnlockStale(ctx); err != nil {
 		return err
 	}
+	if err := s.retain(ctx); err != nil {
+		return err
+	}
 	return s.db.CollectExtensions(ctx, s.blobs.Remove)
 }

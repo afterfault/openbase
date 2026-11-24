@@ -247,6 +247,11 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	defer api.ready.Store(nil)
 	logger.Info("Chromium ready", "browser", ready.Browser)
 	go st.watch(ctx)
+	if obs := cfg.Browser.Observe; obs != nil {
+		rec := newRecorder(st, *obs)
+		st.recorder.Store(rec)
+		go rec.run(ctx, ready.Endpoint)
+	}
 	select {
 	case <-ctx.Done():
 		closeBrowser(ready.Endpoint)

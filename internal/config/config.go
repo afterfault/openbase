@@ -30,7 +30,11 @@ type Config struct {
 	EgressDisabled         bool
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
-	LogLevel slog.Level
+	// ObserveMaxBytes caps a session's stored recording, console and network
+	// data; RetentionDays removes it and downloads after the session ends.
+	ObserveMaxBytes int64
+	RetentionDays   int
+	LogLevel        slog.Level
 }
 
 // IsRegion recognizes the closed Browserbase region enum.
@@ -152,6 +156,12 @@ func Load() (Config, error) {
 	}
 	if err = egressSettings(&c); err != nil {
 		return c, err
+	}
+	if c.ObserveMaxBytes, err = byteSize("OBSERVE_MAX_BYTES", "256m"); err != nil {
+		return c, err
+	}
+	if c.RetentionDays, err = strconv.Atoi(setting("RETENTION_DAYS", "30")); err != nil || c.RetentionDays < 0 || c.RetentionDays > 36500 {
+		return c, errors.New("OPENBASE_RETENTION_DAYS must be 0 (keep forever) to 36500")
 	}
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")

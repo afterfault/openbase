@@ -426,6 +426,7 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		_, _ = io.Copy(w, f)
 	})
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/usage", a.reportUsage)
+	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/observe/{kind}", a.storeObserve)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/downloads", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("sessionId")
 		if !a.signer.VerifyAgent(id, bearer(r)) {

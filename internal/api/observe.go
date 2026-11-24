@@ -1,0 +1,305 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+//go:embed live/viewer.html
+var viewerHTML []byte
+
+func (a *API) observeRoutes(m *http.ServeMux) {
+	for pattern, fn := range map[string]endpoint{
+		"GET /v1/sessions/{id}/recording": a.recording,
+		"GET /v1/x/sessions/{id}/console": a.observeEntries("console"),
+		"GET /v1/x/sessions/{id}/network": a.observeEntries("network"),
+	} {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	m.HandleFunc("GET /live/{id}", a.liveViewer)
+	m.HandleFunc("GET /live/{id}/pages", a.livePages)
+	m.HandleFunc("GET /live/{id}/ws", a.liveSocket)
+}
+
+// observeKinds are the streams an agent may upload.
+var observeKinds = map[string]bool{"recording": true, "console": true, "network": true}
+
+// storeObserve keeps one uploaded NDJSON chunk of a session's recording,
+// console or network stream, within the per-session byte cap.
+func (a *API) storeObserve(w http.ResponseWriter, r *http.Request) {
+	id, kind := r.PathValue("sessionId"), r.PathValue("kind")
+	if !a.signer.VerifyAgent(id, bearer(r)) {
+		fail(w, contract.ErrUnauthorized)
+		return
+	}
+	if !observeKinds[kind] {
+		fail(w, contract.ErrNotFound)
+		return
+	}
+	record, err := a.db.Lookup(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !record.Live() && (record.EndedAt == nil || time.Since(*record.EndedAt) > downloadWindow) {
+		fail(w, contract.ErrNotRunning)
+		return
+	}
+	dropped, _ := strconv.ParseInt(r.URL.Query().Get("dropped"), 10, 64)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20+1))
+	if err != nil || len(body) > 64<<20 {
+		fail(w, problem{http.StatusRequestEntityTooLarge, "chunk too large"})
+		return
+	}
+	blobID := uuid.NewString()
+	if err := a.blobs.Put(r.Context(), blobID, strings.NewReader(string(body))); err != nil {
+		fail(w, err)
+		return
+	}
+	ok, err := a.db.AddObserveChunk(r.Context(), id, kind, blobID, int64(len(body)), max(dropped, 0), a.cfg.ObserveMaxBytes)
+	if err != nil || !ok {
+		_ = a.blobs.Remove(context.WithoutCancel(r.Context()), blobID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		fail(w, problem{http.StatusRequestEntityTooLarge, "the session reached OPENBASE_OBSERVE_MAX_BYTES"})
+		return
+	}
+	write(w, 200, map[string]string{"status": "stored"})
+}
+
+// eachLine calls fn for every line of a session stream, oldest first.
+func (a *API) eachLine(ctx context.Context, session, kind string, fn func([]byte) error) error {
+	chunks, err := a.db.ObserveChunks(ctx, session, kind)
+	if err != nil {
+		return err
+	}
+	for _, c := range chunks {
+		f, err := a.blobs.Open(ctx, c)
+		if err != nil {
+			continue // Removed by retention while reading.
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+		for sc.Scan() {
+			if err := fn(sc.Bytes()); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		_ = f.Close()
+	}
+	return nil
+}
+
+// recording returns the session's rrweb events in the SDK's legacy shape.
+func (a *API) recording(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, "[")
+	first := true
+	err = a.eachLine(r.Context(), record.ID, "recording", func(line []byte) error {
+		var batch struct {
+			Events []struct {
+				Type      int             `json:"type"`
+				Timestamp int64           `json:"timestamp"`
+				Data      json.RawMessage `json:"data"`
+			}
+		}
+		if json.Unmarshal(line, &batch) != nil {
+			return nil
+		}
+		for _, e := range batch.Events {
+			if len(e.Data) == 0 {
+				e.Data = json.RawMessage("{}")
+			}
+			b, _ := json.Marshal(map[string]any{"data": e.Data, "sessionId": record.ID, "timestamp": e.Timestamp, "type": e.Type})
+			if !first {
+				_, _ = io.WriteString(w, ",")
+			}
+			first = false
+			if _, err := w.Write(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	_, _ = io.WriteString(w, "]")
+	return err
+}
+
+// observeEntries serves the OpenBase console and network extras.
+func (a *API) observeEntries(kind string) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, p store.Project) error {
+		record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		entries := []json.RawMessage{}
+		err = a.eachLine(r.Context(), record.ID, kind, func(line []byte) error {
+			if len(entries) < 50000 && json.Valid(line) {
+				entries = append(entries, json.RawMessage(append([]byte(nil), line...)))
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		dropped, err := a.db.ObserveDropped(r.Context(), record.ID)
+		if err != nil {
+			return err
+		}
+		write(w, 200, map[string]any{"entries": entries, "dropped": dropped})
+		return nil
+	}
+}
+
+// live resolves a live-view request's session from its signing key.
+func (a *API) live(r *http.Request) (store.Session, error) {
+	id, err := a.signer.VerifySigningKey(r.URL.Query().Get("signingKey"))
+	if err != nil || id != r.PathValue("id") {
+		return store.Session{}, contract.ErrUnauthorized
+	}
+	record, err := a.db.Lookup(r.Context(), id)
+	if err != nil {
+		return record, err
+	}
+	if record.Status != store.Running {
+		return record, contract.ErrNotRunning
+	}
+	return record, nil
+}
+
+func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'")
+	_, _ = w.Write(viewerHTML)
+}
+
+func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
+	record, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	info, err := a.service.Info(r.Context(), record)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	pages := make([]map[string]string, 0, len(info.Pages))
+	for _, p := range info.Pages {
+		pages = append(pages, map[string]string{"id": p.ID, "title": p.Title, "url": p.URL})
+	}
+	write(w, 200, pages)
+}
+
+// liveMethods are the only CDP methods the viewer may send: watching the page
+// and acting on it as a person would.
+var liveMethods = map[string]bool{
+	"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true,
+	"Input.dispatchMouseEvent": true, "Input.dispatchKeyEvent": true, "Input.insertText": true, "Input.dispatchTouchEvent": true,
+	"Page.navigate": true, "Page.reload": true, "Page.getNavigationHistory": true, "Page.navigateToHistoryEntry": true,
+}
+
+// liveSocket relays the viewer to one page's CDP socket on the session agent.
+// It bypasses the gateway, so a viewer never keeps a session alive or counts
+// as one of its clients.
+func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
+	record, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	target := r.URL.Query().Get("pageId")
+	if !wsrelay.TargetID(target) {
+		fail(w, bad("pageId is required"))
+		return
+	}
+	endpoint, err := url.Parse(record.AgentURL)
+	if err != nil || endpoint.Host == "" {
+		fail(w, contract.ErrNotRunning)
+		return
+	}
+	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + contract.AgentPathPageCDP + target
+	up, err := wsrelay.Dial(r.Context(), endpoint.String(), a.signer.AgentToken(record.ID), nil)
+	if err != nil {
+		fail(w, problem{http.StatusBadGateway, "page unavailable"})
+		return
+	}
+	defer up.CloseNow() //nolint:errcheck // teardown
+	// The signing key in the URL authenticates; embedding the viewer on
+	// another origin is the intended use, so the Origin check is not applied.
+	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer client.CloseNow() //nolint:errcheck // teardown
+	client.SetReadLimit(1 << 20)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer cancel()
+		for {
+			_, data, err := up.Read(ctx)
+			if err != nil || client.Write(ctx, websocket.MessageText, data) != nil {
+				return
+			}
+		}
+	})
+	for {
+		_, data, err := client.Read(ctx)
+		if err != nil {
+			break
+		}
+		var msg struct {
+			ID     int64           `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(data, &msg) != nil {
+			break
+		}
+		if !liveMethods[msg.Method] {
+			reply, _ := json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32601, "message": "not available in live view"}})
+			if client.Write(ctx, websocket.MessageText, reply) != nil {
+				break
+			}
+			continue
+		}
+		if len(msg.Params) == 0 {
+			msg.Params = json.RawMessage("{}")
+		}
+		out, _ := json.Marshal(msg)
+		if up.Write(ctx, websocket.MessageText, out) != nil {
+			break
+		}
+	}
+	cancel()
+	wg.Wait()
+}

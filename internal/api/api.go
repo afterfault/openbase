@@ -142,6 +142,7 @@ func (a *API) Public() http.Handler {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	a.adminRoutes(m)
+	a.observeRoutes(m)
 	for pattern, fn := range a.platformRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
