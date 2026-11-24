@@ -1,0 +1,69 @@
+import { z } from "zod";
+
+export const providerSchema = z.enum(["openbase", "browserbase", "local"]);
+export const runnerSchema = z.enum(["oracle", "stagehand", "browser-use"]);
+export const failureSchema = z.enum([
+  "agent_error",
+  "grader_mismatch",
+  "blocked",
+  "captcha",
+  "timeout",
+  "infra_error",
+  "site_changed",
+]);
+
+export const usageSchema = z
+  .strictObject({
+    inputTokens: z.int().nonnegative(),
+    outputTokens: z.int().nonnegative(),
+    cachedInputTokens: z.int().nonnegative(),
+    cacheWriteTokens: z.int().nonnegative(),
+    reasoningTokens: z.int().nonnegative(),
+  })
+  .refine((usage) => usage.cachedInputTokens + usage.cacheWriteTokens <= usage.inputTokens);
+
+export type Usage = z.infer<typeof usageSchema>;
+export const zeroUsage: Usage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedInputTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+};
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
+  };
+}
+
+export const resultSchema = z
+  .strictObject({
+    taskId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    provider: providerSchema,
+    runner: runnerSchema,
+    model: z.string().min(1).nullable(),
+    pass: z.boolean(),
+    detail: z.string().min(1),
+    failureCategory: failureSchema.nullable(),
+    durationMs: z.int().nonnegative(),
+    sessionId: z.string().min(1).nullable(),
+    tokenUsage: usageSchema.nullable(),
+    costUsd: z.number().nonnegative().nullable(),
+  })
+  .refine(
+    (row) =>
+      row.pass === (row.failureCategory === null) &&
+      (row.runner === "oracle") === (row.model === null) &&
+      (row.tokenUsage === null) === (row.costUsd === null) &&
+      (!row.pass || (row.sessionId !== null && row.tokenUsage !== null)),
+  );
+
+export type Result = z.infer<typeof resultSchema>;
+export type ProviderName = z.infer<typeof providerSchema>;
+export type RunnerName = z.infer<typeof runnerSchema>;
+export type Failure = z.infer<typeof failureSchema>;

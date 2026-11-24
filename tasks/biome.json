@@ -1,0 +1,12 @@
+{
+  "files": {
+    "includes": ["**", "!browser_use", "!.results", "!.bun-cache", "!.uv-cache", "!bun.lock"]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "overrides": [
+    {
+      "includes": ["src/tasks.ts"],
+      "linter": { "rules": { "performance": { "useDomNodeTextContent": "off" } } }
+    }
+  ]
+}
