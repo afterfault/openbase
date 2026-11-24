@@ -12,7 +12,7 @@
 | `OPENBASE_DATABASE_URL` | Required | Postgres DSN, e.g. `postgres://openbase@127.0.0.1/openbase`. Compose uses its private Unix socket. |
 | `OPENBASE_SECRET_KEY` | Required, at least 32 bytes | Stable HMAC secret for session signing keys and per-session agent tokens. Generate with `openssl rand -hex 32`. Compose generates and persists it when omitted. |
 | `OPENBASE_REGION` | `us-west-2` | Default reported region. Also accepts `us-east-1`, `eu-central-1` and `ap-southeast-1`. |
-| `OPENBASE_BROWSER_IMAGE` | `openbase/browser:dev` | Local Docker image containing Chromium and the agent, e.g. `openbase/browser:release`. Build or pull it before admitting sessions. |
+| `OPENBASE_BROWSER_IMAGE` | `openbase/browser:dev` (compose: `ghcr.io/afterfault/openbase-browser:latest`) | Local Docker image containing Chromium and the agent, e.g. `openbase/browser:release`. Build or pull it before admitting sessions. |
 | `OPENBASE_SESSION_NETWORK` | `openbase-sessions` | Dedicated Docker bridge, e.g. `browsers-west`. The driver creates it if missing. Each single-node installation owns one bridge. |
 | `OPENBASE_DOCKER_RUNTIME` | `runc` | Installed OCI runtime, e.g. `runsc`. |
 | `OPENBASE_SECCOMP_PROFILE` | `images/browser/seccomp-chromium.json` in a checkout, `/etc/openbase/seccomp-chromium.json` in the server image | Path to the Docker seccomp JSON for every session, e.g. `/etc/openbase/chromium.json`. |

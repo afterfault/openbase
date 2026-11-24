@@ -143,6 +143,12 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = rt.Close() }()
+	pull, stopPull := context.WithTimeout(ctx, 20*time.Minute)
+	logger.Info("checking the browser image", "image", cfg.BrowserImage)
+	if err := rt.EnsureImage(pull); err != nil {
+		logger.Error("browser image is unavailable; sessions will fail to start until it is pulled or built", "image", cfg.BrowserImage, "error", err.Error())
+	}
+	stopPull()
 	ip, err := rt.EnsureNetwork(start)
 	if err != nil {
 		return fmt.Errorf("session network: %w", err)

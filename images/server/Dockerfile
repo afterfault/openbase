@@ -12,7 +12,8 @@ RUN go mod download
 COPY internal ./internal
 COPY --from=web /src/internal/web/dist ./internal/web/dist
 COPY cmd/openbase ./cmd/openbase
-RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/openbase ./cmd/openbase
+ARG VERSION=dev
+RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates su-exec ffmpeg && \

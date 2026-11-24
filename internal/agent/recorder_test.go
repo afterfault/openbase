@@ -46,7 +46,12 @@ func TestRecorderConsoleAndNetwork(t *testing.T) {
 		t.Fatal("recording stream without recording")
 	}
 	r.pages.Store("S1", "PAGE")
-	r.event("S1", "Runtime.consoleAPICalled", json.RawMessage(`{"type":"error","timestamp":1700000000000,"args":[{"type":"string","value":"boom"},{"type":"number","value":42},{"type":"object","description":"Object"}],"stackTrace":{"callFrames":[{"url":"https://x.test/a.js","lineNumber":9,"columnNumber":2}]}}`))
+	r.event("S1", "Runtime.executionContextCreated", json.RawMessage(`{"context":{"id":7,"name":"","auxData":{"frameId":"PAGE","isDefault":true}}}`))
+	r.event("S1", "Runtime.consoleAPICalled", json.RawMessage(`{"type":"debug","executionContextId":9,"args":[{"type":"string","value":"--playwright--"}]}`))
+	if r.streams["console"].take() != nil {
+		t.Fatal("console call from an isolated world was recorded")
+	}
+	r.event("S1", "Runtime.consoleAPICalled", json.RawMessage(`{"type":"error","executionContextId":7,"timestamp":1700000000000,"args":[{"type":"string","value":"boom"},{"type":"number","value":42},{"type":"object","description":"Object"}],"stackTrace":{"callFrames":[{"url":"https://x.test/a.js","lineNumber":9,"columnNumber":2}]}}`))
 	var c struct {
 		PageID, Level, Text string
 		Source              struct {

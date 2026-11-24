@@ -3,14 +3,15 @@
 Use a Linux host with Docker Engine and Docker Compose. From the repository root run
 
 ```sh
-make image
 cd deploy/compose
 cp .env.example .env
-docker compose up -d --build --wait
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-Create a project and save its key privately. Each command writes one value on stdout.
+The first start pulls the published images. To run your own build, run `make image` first, set `OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `.env` and add `--build`.
+
+The dashboard is at `/dashboard/`; sign in with the key from `docker compose exec openbase cat /var/lib/openbase/admin-key`. Or create a project and save its key privately. Each command writes one value on stdout.
 
 ```sh
 project=$(docker compose exec -T openbase openbase projects create --name first)

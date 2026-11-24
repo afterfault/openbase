@@ -6,25 +6,43 @@ API key differ from the same code against Browserbase.
 
 ## 1. Start OpenBase
 
-You need Docker Engine with Docker Compose v2. From the repository root:
+You need a Linux host with Docker Engine and Docker Compose v2. Download the
+compose bundle from the latest release and start it:
 
 ```sh
-make image
-cd deploy/compose
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/openbase-compose.tar.gz | tar -xz
+cd openbase
 cp .env.example .env
-docker compose up -d --build --wait
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-## 2. Create a project and an API key
+The first start pulls the server and browser images from GHCR, which takes a
+minute or two. To build from source instead, run `make image` in a clone, set
+`OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `deploy/compose/.env` and run
+`docker compose up -d --build --wait` there.
+
+## 2. Open the dashboard and create an API key
+
+Read the admin key that the first start generated, then open
+<http://127.0.0.1:8080/dashboard/> and sign in with it:
+
+```sh
+docker compose exec openbase cat /var/lib/openbase/admin-key
+```
+
+Open the `default` project, go to **API keys**, create a key and copy it. It
+is shown once; OpenBase stores only its hash. The dashboard also shows live
+sessions (watch or take over), replays, console and network logs, downloads
+and usage.
+
+Without the dashboard, the CLI does the same:
 
 ```sh
 project=$(docker compose exec -T openbase openbase projects create --name first)
 export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
 export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
 ```
-
-The key is shown once. OpenBase stores only its hash.
 
 ## 3. Point your client at it
 
