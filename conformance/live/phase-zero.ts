@@ -469,10 +469,12 @@ export const phaseZero: ConformanceCase[] = [
     await f.request(extensionCreate, 400, { body: form });
   }),
   ordinary(
-    "Stagehand 4 browserbase.launch, pages and title (stops before model-backed Stagehand.create)",
+    "Stagehand 4 browserbase.launch and model-free Stagehand.create, pages and title",
     cover(...extensions, ...sessions),
     async (f) => {
-      const { browserbase } = await import("@browserbasehq/stagehand");
+      const { browserbase, Stagehand } = await import(
+        "@browserbasehq/stagehand"
+      );
       check(f.config.key, "Test API key is missing");
       const browser = await browserbase
         .launch({
@@ -491,6 +493,11 @@ export const phaseZero: ConformanceCase[] = [
         });
       f.upgrade(101, false);
       try {
+        // Stagehand 4.4 exposes browser.context only after Stagehand.create. With
+        // no model configured, create starts Stagehand's in-browser worker, which
+        // opens its own CDP connection to the session's connectUrl, and makes no
+        // model calls.
+        await Stagehand.create({ browser });
         const [page] = await browser.context.pages();
         check(page, "Stagehand default page is missing");
         await page.goto(example, {
