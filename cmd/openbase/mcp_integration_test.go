@@ -272,7 +272,10 @@ func TestMCP(t *testing.T) {
 	home := fmt.Sprintf("http://localhost:%d/", fx.port)
 	nav, _ := a.call("navigate", map[string]any{"url": home})
 	if !strings.Contains(nav, "Fixture home") {
-		t.Fatalf("navigate through the tunnel: %s\ntunnel client:\n%s\nsession logs:\n%s", nav, tw.String(), sessionLogs(f))
+		time.Sleep(2 * time.Second)
+		again, _ := text(a.result("navigate", map[string]any{"url": home}))
+		reqs, _ := text(a.result("network_requests", nil))
+		t.Fatalf("navigate through the tunnel: %s\nagain: %s\nrequests: %s\ntunnel client:\n%s\nsession logs:\n%s", nav, again, reqs, tw.String(), sessionLogs(f))
 	}
 
 	t.Run("snapshot and screenshot", func(t *testing.T) {
