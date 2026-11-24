@@ -12,3 +12,8 @@
 !deploy/
 !deploy/compose/
 !deploy/compose/entrypoint.sh
+!web/
+!web/**
+web/node_modules
+internal/web/dist/*
+!internal/web/dist/.gitkeep
