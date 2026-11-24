@@ -15,12 +15,10 @@ import (
 
 func TestUnsupportedCreateOptions(t *testing.T) {
 	for _, option := range []struct{ name, value string }{
-		{"browserSettings.context", `{"browserSettings":{"context":{"id":"context"}}}`},
 		{"proxies", `{"proxies":[]}`}, {"browserSettings.blockAds", `{"browserSettings":{"blockAds":true}}`},
 		{"browserSettings.solveCaptchas", `{"browserSettings":{"solveCaptchas":true}}`}, {"browserSettings.advancedStealth", `{"browserSettings":{"advancedStealth":true}}`},
 		{"browserSettings.verified", `{"browserSettings":{"verified":true}}`}, {"browserSettings.os", `{"browserSettings":{"os":"mac"}}`},
 		{"browserSettings.allowedDomains", `{"browserSettings":{"allowedDomains":["example.com"]}}`},
-		{"proxySettings.caCertificates", `{"proxySettings":{"caCertificates":["id"]}}`},
 		{"browserSettings.riskPolicyId", `{"browserSettings":{"riskPolicyId":"id"}}`},
 	} {
 		var req createRequest

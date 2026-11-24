@@ -53,6 +53,8 @@ func fail(w http.ResponseWriter, err error) {
 		p = problem{404, "resource not found"}
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}
+	case errors.Is(err, store.ErrContextInUse):
+		p = problem{409, "context is in use by another session that persists it"}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
 	case errors.Is(err, session.ErrStart):
@@ -135,6 +137,10 @@ func (a *API) Public() http.Handler {
 	} {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
+	for pattern, fn := range a.stateRoutes() {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	m.HandleFunc("PUT /v1/x/contexts/{id}/upload", a.contextUploadGone)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { write(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -200,6 +206,7 @@ func (a *API) Internal() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.Copy(w, f)
 	})
+	a.stateInternal(m)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, contract.ErrNotFound) })
 	return m
 }

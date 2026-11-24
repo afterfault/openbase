@@ -70,6 +70,9 @@ func parseAgent(get func(string) string) (Agent, error) {
 			return Agent{}, errors.New("invalid self-connect settings")
 		}
 	}
+	if len(c.Browser.CACertificates) > 20 || (c.Browser.Context != nil && c.Browser.Context.ArchiveURL == "") {
+		return Agent{}, errors.New("invalid context or certificate settings")
+	}
 	if _, err := time.LoadLocation(c.Browser.Timezone); err != nil {
 		return Agent{}, errors.New("unknown timezone")
 	}

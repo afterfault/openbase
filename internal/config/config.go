@@ -22,6 +22,7 @@ type Config struct {
 	Memory, NanoCPUs, PIDs, Shm                                                  int64
 	StartTimeout, DisconnectGrace                                                time.Duration
 	DefaultConcurrency                                                           int
+	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes                            int64
 	LogLevel                                                                     slog.Level
 }
 
@@ -131,6 +132,15 @@ func Load() (Config, error) {
 		return c, err
 	}
 	if c.Shm, err = byteSize("SESSION_SHM", "1g"); err != nil {
+		return c, err
+	}
+	if c.ContextMaxBytes, err = byteSize("CONTEXT_MAX_BYTES", "512m"); err != nil {
+		return c, err
+	}
+	if c.UploadMaxBytes, err = byteSize("UPLOAD_MAX_BYTES", "100m"); err != nil {
+		return c, err
+	}
+	if c.DownloadMaxBytes, err = byteSize("DOWNLOAD_MAX_BYTES", "500m"); err != nil {
 		return c, err
 	}
 	cpus, err := strconv.ParseFloat(setting("SESSION_CPUS", "2"), 64)

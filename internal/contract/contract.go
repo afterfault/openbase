@@ -107,6 +107,13 @@ const (
 	AgentPathBrowserCDP = "/cdp"
 	// AgentPathPageCDP + targetID upgrades to a page-level CDP WebSocket.
 	AgentPathPageCDP = "/cdp/page/"
+	// AgentPathProfile (GET) closes Chromium and streams its profile as a tar.
+	AgentPathProfile = "/v1/profile"
+	// AgentPathUploads + file name (PUT) stores a file in /tmp/.uploads.
+	AgentPathUploads = "/v1/uploads/"
+	// AgentPathFlushDownloads (POST) pushes finished downloads to the control
+	// plane before it returns.
+	AgentPathFlushDownloads = "/v1/downloads/flush"
 )
 
 // AgentInfo is the agent's self-description.
@@ -149,6 +156,16 @@ type SessionConfig struct {
 	// SelfConnect lets software inside the browser, such as Stagehand 4's
 	// extension, reach the session's own connectUrl (stagehand-gate track).
 	SelfConnect *SelfConnect `json:"selfConnect,omitempty"`
+	// State track: a saved profile to restore before launch, and PEM CA
+	// certificates to trust (proxySettings.caCertificates).
+	Context        *ContextRef `json:"context,omitempty"`
+	CACertificates []string    `json:"caCertificates,omitempty"`
+}
+
+// ContextRef points the agent at a saved browser profile, a tar stream served by
+// the control plane's internal listener to this session's agent token.
+type ContextRef struct {
+	ArchiveURL string `json:"archiveUrl"`
 }
 
 // SelfConnect describes the session's public connect endpoint so the agent can

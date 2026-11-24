@@ -32,14 +32,17 @@ func exit(i runtime.Instance) ending {
 		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode)}
 	}
 }
-func (s *Service) launch(r store.Session) runtime.Launch {
+func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
 	cfg := contract.SessionConfig{Viewport: r.Viewport,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
 	}
-	return runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}
+	if err := s.stateLaunch(ctx, r, &cfg); err != nil {
+		return runtime.Launch{}, err
+	}
+	return runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}, nil
 }
 
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
@@ -62,7 +65,11 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			cancel()
 		}
 		s.mu.Unlock()
-		result, err := s.rt.Start(start, s.launch(r))
+		spec, err := s.launch(start, r)
+		result := runtime.Instance{}
+		if err == nil {
+			result, err = s.rt.Start(start, spec)
+		}
 		s.mu.Lock()
 		l.cancelStart = nil
 		released := l.release
@@ -196,6 +203,9 @@ func (s *Service) finish(id, container string, end ending) {
 		return
 	}
 	s.gateway.CloseSession(id, contract.DisconnectSessionEnded)
+	if container != "" {
+		s.saveState(id, end)
+	}
 	if container != "" {
 		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 		defer cancel()
