@@ -53,6 +53,8 @@ func fail(w http.ResponseWriter, err error) {
 		p = problem{404, "resource not found"}
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}
+	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate):
+		p = problem{400, err.Error()}
 	case errors.Is(err, store.ErrContextInUse):
 		p = problem{409, "context is in use by another session that persists it"}
 	case errors.Is(err, store.ErrCapacity):

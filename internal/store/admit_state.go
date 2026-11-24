@@ -2,10 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
+)
 
-	"github.com/afterfault/openbase/internal/contract"
+// ErrUnknownContext and ErrUnknownCertificate reject a create request that
+// names a context or certificate the project does not have.
+var (
+	ErrUnknownContext     = errors.New("browserSettings.context.id does not name a context in this project")
+	ErrUnknownCertificate = errors.New("proxySettings.caCertificates names a certificate this project does not have")
 )
 
 // admitState checks the context and certificates a new session refers to and
@@ -15,7 +21,10 @@ func admitState(ctx context.Context, tx pgx.Tx, p CreateParams) error {
 	if p.ContextID != "" {
 		var holder string
 		if err := tx.QueryRow(ctx, "SELECT coalesce(locked_by,'') FROM contexts WHERE id=$1 AND project_id=$2 AND NOT deleted FOR UPDATE", p.ContextID, p.ProjectID).Scan(&holder); err != nil {
-			return missing(err)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrUnknownContext
+			}
+			return err
 		}
 		if p.ContextPersist && holder != "" {
 			var live bool
@@ -33,7 +42,7 @@ func admitState(ctx context.Context, tx pgx.Tx, p CreateParams) error {
 			return err
 		}
 		if !ok {
-			return contract.ErrNotFound
+			return ErrUnknownCertificate
 		}
 	}
 	return nil
