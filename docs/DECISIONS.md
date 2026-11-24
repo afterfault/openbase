@@ -19,6 +19,15 @@ managed containers on that bridge, including those that have exited, before
 accepting public requests. This permits independent installations and test
 stacks on the same Docker daemon. Compose gives Postgres a shared Unix socket
 and disables its TCP listener so browser containers cannot contact the database.
+## 2026-11-20: Debian Chromium with its namespace sandbox
+
+The session image pins Debian stable's security-patched Chromium and an APT
+snapshot. The build supports the unpacked MV3 extensions used by Stagehand.
+Docker drops every capability and uses a narrowly extended seccomp profile.
+On Ubuntu 24.04 with Docker's enforcing AppArmor profile, Chromium reported
+active PID and network namespaces and seccomp-BPF. Recheck those signals with
+each Chromium, Docker or host security-policy update.
+[Browser image and evidence](browser-image.md)
 
 ## 2026-11-20: Stagehand runs with the user's own model key
 

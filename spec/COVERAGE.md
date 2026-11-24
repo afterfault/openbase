@@ -87,7 +87,7 @@ returns `404` like an unknown route).
 
 | Surface | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `connectUrl` (`wss://<host>/?signingKey=...`) | 0 | planned | Playwright `connectOverCDP`, Puppeteer `connect`, raw CDP. |
-| Legacy connect (`?apiKey=...&sessionId=...`) | 0 | planned | |
+| `connectUrl` (`wss://<host>/?signingKey=...`) | 0 | done | Browser and page WebSockets exercised with real Chromium, Playwright `connectOverCDP`, Puppeteer `connect` and raw CDP. |
+| Legacy connect (`?apiKey=...&sessionId=...`) | 0 | done | Query key or `X-BB-API-Key` header with `sessionId`. Invalid credentials return 401, unknown sessions 404 and ended sessions 410. |
 | `seleniumRemoteUrl` | 2 | planned | Until then the field is returned, and the endpoint answers `501` with an explanation. |
 | Stagehand Model Gateway (`/v1/llm/responses`) | - | won't (for now) | Stagehand runs with the user's own model key. See `docs/DECISIONS.md`. |

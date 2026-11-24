@@ -1,0 +1,496 @@
+//go:build integration
+
+package gateway_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/coder/websocket"
+)
+
+type devtools struct {
+	c  *websocket.Conn
+	id int
+}
+
+func (d *devtools) call(t *testing.T, method string, params any, session string, result any) {
+	t.Helper()
+	d.id++
+	msg := map[string]any{"id": d.id, "method": method, "params": params}
+	if session != "" {
+		msg["sessionId"] = session
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := d.c.Write(ctx, websocket.MessageText, b); err != nil {
+		t.Fatalf("%s write: %v", method, err)
+	}
+	for {
+		_, data, err := d.c.Read(ctx)
+		if err != nil {
+			t.Fatalf("%s read: %v", method, err)
+		}
+		var reply struct {
+			ID     int
+			Error  json.RawMessage
+			Result json.RawMessage
+		}
+		if err := json.Unmarshal(data, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.ID != d.id {
+			continue
+		}
+		if reply.Error != nil {
+			t.Fatalf("%s: %s", method, reply.Error)
+		}
+		if result != nil {
+			if err := json.Unmarshal(reply.Result, result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+}
+func (d *devtools) evaluate(t *testing.T, js, session string, result any) {
+	t.Helper()
+	var reply struct {
+		Result    struct{ Value json.RawMessage }
+		Exception json.RawMessage `json:"exceptionDetails"`
+	}
+	d.call(t, "Runtime.evaluate", map[string]any{"expression": js, "returnByValue": true}, session, &reply)
+	if reply.Exception != nil {
+		t.Fatalf("Runtime.evaluate exception: %s", reply.Exception)
+	}
+	if err := json.Unmarshal(reply.Result.Value, result); err != nil {
+		t.Fatal(err)
+	}
+}
+func (d *devtools) target(t *testing.T, url string) string {
+	t.Helper()
+	var v struct{ TargetID string }
+	d.call(t, "Target.createTarget", map[string]string{"url": url}, "", &v)
+	if v.TargetID == "" {
+		t.Fatal("empty target ID")
+	}
+	return v.TargetID
+}
+
+type events struct {
+	mu           sync.Mutex
+	connected    map[string]int
+	disconnected map[string][]contract.DisconnectReason
+}
+
+func newEvents() *events {
+	return &events{connected: make(map[string]int), disconnected: make(map[string][]contract.DisconnectReason)}
+}
+func (e *events) ClientConnected(session, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.connected[session+"/"+id]++
+}
+func (e *events) ClientDisconnected(session, id string, r contract.DisconnectReason) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	k := session + "/" + id
+	e.disconnected[k] = append(e.disconnected[k], r)
+}
+func (e *events) matches(n int, reason contract.DisconnectReason) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.connected) != n || len(e.disconnected) != n {
+		return false
+	}
+	for id, count := range e.connected {
+		reasons := e.disconnected[id]
+		if count != 1 || !strings.HasPrefix(id, "live/") || len(reasons) != 1 || reasons[0] != reason {
+			return false
+		}
+	}
+	return true
+}
+
+type logSink chan contract.CDPLogEntry
+
+func (s logSink) AppendCDP(e contract.CDPLogEntry) { s <- e }
+
+func TestBrowserGateway(t *testing.T) {
+	s := newStack(t)
+	config := contract.SessionConfig{Viewport: contract.Viewport{Width: 1280, Height: 720}, Locale: "fr-FR", Timezone: "Asia/Kolkata", UserAgent: "OpenBase fixture browser",
+		Extensions: []contract.ExtensionRef{{ID: "first", ArchiveURL: s.site + "/extension.zip"}, {ID: "second", ArchiveURL: s.site + "/second.zip"}}}
+	b := s.browser(t, config)
+	s.ready(t, b)
+	t.Run("raw_CDP_extensions_and_sandbox", func(t *testing.T) { s.checkBrowser(t, b) })
+	t.Run("Playwright_and_Puppeteer", func(t *testing.T) {
+		_, base := s.gateway(t, b, 0, nil, nil)
+		dir := filepath.Join(s.root, "internal/gateway/testdata/clients")
+		mustRun(t, dir, nil, "bun", "install", "--frozen-lockfile")
+		out := mustRun(t, dir, []string{"TEST_CDP_URL=" + base + "/connect?signingKey=" + s.signingKey, "TEST_PAGE_URL=" + s.site + "/page"}, "node", "check.mjs")
+		t.Log(out)
+	})
+	t.Run("64_MiB_CDP_message", func(t *testing.T) {
+		_, base := s.gateway(t, b, 0, nil, nil)
+		suffix := "?signingKey=" + s.signingKey
+		root := devtools{c: dial(t, base+"/"+suffix)}
+		id := root.target(t, "about:blank")
+		page := dial(t, base+"/devtools/page/"+id+suffix)
+		const size = 64<<20 + 1
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		msg := fmt.Sprintf(`{"id":1,"method":"Runtime.evaluate","params":{"expression":"'q'.repeat(%d)","returnByValue":true}}`, size)
+		if err := page.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		kind, r, err := page.Reader(ctx)
+		if err != nil || kind != websocket.MessageText {
+			t.Fatalf("large response: %v %v", kind, err)
+		}
+		n, err := io.Copy(io.Discard, r)
+		if err != nil || n < int64(size) {
+			t.Fatalf("large CDP response: %d, %v", n, err)
+		}
+		t.Logf("browser to client: %d bytes", n)
+		// CDP ignores extra fields. Send a large, valid command without allocating
+		// its full payload in the client or either relay.
+		out, err := root.c.Writer(ctx, websocket.MessageText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(out, `{"id":999,"method":"Browser.getVersion","params":{"padding":"`); err != nil {
+			t.Fatal(err)
+		}
+		chunk := bytes.Repeat([]byte{'p'}, 32<<10)
+		for range 2049 {
+			if _, err = out.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = io.WriteString(out, `"}}`); err != nil {
+			t.Fatal(err)
+		}
+		if err = out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, reply, err := root.c.Read(ctx)
+		if err != nil || !bytes.Contains(reply, []byte(`"product":"Chrome/`)) {
+			t.Fatalf("large command was not acknowledged: %v", err)
+		}
+		t.Logf("client to browser: %d payload bytes", 2049*len(chunk))
+		root.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
+	})
+	t.Run("authentication", func(t *testing.T) { s.checkAuth(t, b) })
+	t.Run("lifecycle", func(t *testing.T) { s.checkLifecycle(t, b) })
+	t.Run("startup_and_shutdown", func(t *testing.T) { s.checkFailures(t, config) })
+	t.Run("Chromium_crash", func(t *testing.T) {
+		e := newEvents()
+		g, base := s.gateway(t, b, 0, e, nil)
+		client := dial(t, base+"/?signingKey="+s.signingKey)
+		mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-ec", `kill -KILL "$(readlink /tmp/openbase-*/profile/SingletonLock | sed 's/.*-//')"`)
+		s.waitExit(t, b, 70, 7*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if _, _, err := client.Read(ctx); err == nil {
+			t.Fatal("client still connected")
+		}
+		until(t, 3*time.Second, func() bool { return g.ActiveConnections("live") == 0 && e.matches(1, contract.DisconnectUpstreamError) })
+	})
+}
+
+func (s *stack) checkBrowser(t *testing.T, b browser) {
+	logs := make(logSink, 64)
+	_, base := s.gateway(t, b, 0, nil, logs)
+	query := "?signingKey=" + s.signingKey
+	root := devtools{c: dial(t, base+"/devtools/browser/opaque"+query)}
+	id := root.target(t, "about:blank")
+	var attached struct{ SessionID string }
+	root.call(t, "Target.attachToTarget", map[string]any{"targetId": id, "flatten": true}, "", &attached)
+	page := devtools{c: dial(t, base+"/devtools/page/"+id+query)}
+	page.call(t, "Page.navigate", map[string]string{"url": s.site + "/page"}, "", nil)
+	var actual struct {
+		Width, Height                            int
+		Webdriver                                *bool
+		Title, Extension, Second, Locale, TZ, UA string
+	}
+	until(t, 6*time.Second, func() bool {
+		root.evaluate(t, `({width:innerWidth,height:innerHeight,webdriver:navigator.webdriver,title:document.title,extension:document.documentElement.dataset.extension || "",second:document.documentElement.dataset.second || "",locale:navigator.language,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,ua:navigator.userAgent})`, attached.SessionID, &actual)
+		return actual.Title != "" && actual.Extension == "loaded" && actual.Second == "loaded"
+	})
+	if actual.Width != 1280 || actual.Height != 720 || actual.Webdriver == nil || *actual.Webdriver || actual.Title != "OpenBase fixture" ||
+		actual.Locale != "fr-FR" || (actual.TZ != "Asia/Calcutta" && actual.TZ != "Asia/Kolkata") || actual.UA != "OpenBase fixture browser" {
+		t.Fatalf("page environment: %+v", actual)
+	}
+	t.Logf("viewport=%dx%d webdriver=%t title=%q MV3=%s/%s locale=%s timezone=%s", actual.Width, actual.Height, *actual.Webdriver, actual.Title, actual.Extension, actual.Second, actual.Locale, actual.TZ)
+	matched := map[string]bool{}
+	until(t, 3*time.Second, func() bool {
+		for len(logs) > 0 {
+			e := <-logs
+			if e.ResponseAt.IsZero() || e.RequestAt.IsZero() || e.SessionID != "live" {
+				t.Fatalf("incomplete %s", e.Method)
+			}
+			switch e.Method {
+			case "Target.createTarget":
+				matched["browser"] = e.PageID == 0
+			case "Runtime.evaluate":
+				matched["session"] = e.PageID == 1
+			case "Page.navigate":
+				matched["page"] = e.PageID == 1 && e.FrameID != "" && e.LoaderID != ""
+			}
+		}
+		return matched["browser"] && matched["session"] && matched["page"]
+	})
+	err := page.c.Write(t.Context(), websocket.MessageText, []byte(`{"id":9001,"method":"Runtime.evaluate","params":{"expression":"new Promise(() => {})","awaitPromise":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ack int
+	page.evaluate(t, "42", "", &ack)
+	if ack != 42 {
+		t.Fatal("pending command fixture failed")
+	}
+	_ = page.c.CloseNow()
+	until(t, 3*time.Second, func() bool {
+		for len(logs) > 0 {
+			e := <-logs
+			if bytes.Contains(e.RequestRaw, []byte(`"id":9001`)) {
+				return e.ResponseAt.IsZero() && e.ResponseRaw == nil && e.PageID == 1
+			}
+		}
+		return false
+	})
+	sandboxID := root.target(t, "chrome://sandbox")
+	sandbox := devtools{c: dial(t, base+"/devtools/page/"+sandboxID+query)}
+	var status string
+	until(t, 5*time.Second, func() bool {
+		sandbox.evaluate(t, `document.body?.innerText || ""`, "", &status)
+		return strings.Contains(status, "Seccomp")
+	})
+	t.Logf("chrome://sandbox\n%s", status)
+	words := strings.Join(strings.Fields(status), " ")
+	for _, want := range []string{"PID namespaces Yes", "Network namespaces Yes", "Seccomp-BPF sandbox Yes"} {
+		if !strings.Contains(words, want) {
+			t.Fatalf("sandbox missing %q", want)
+		}
+	}
+	for _, id := range []string{id, sandboxID} {
+		root.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
+	}
+	state := mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-ec", `cat /proc/1/comm; awk '/^CapEff:|^NoNewPrivs:|^Seccomp:/{print $1,$2}' /proc/1/status; ps -eo stat,comm | awk '$1 ~ /^Z/ {print "zombie", $2}'`)
+	if !strings.Contains(state, "tini") || !strings.Contains(state, "CapEff: 0000000000000000") || !strings.Contains(state, "NoNewPrivs: 1") || !strings.Contains(state, "Seccomp: 2") || strings.Contains(state, "zombie") {
+		t.Fatalf("container processes:\n%s", state)
+	}
+	t.Log(state)
+	// Inspect only names in the two service process environments. Never print values.
+	mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-ec", `for f in /proc/1/environ /proc/$(pidof openbase-agent)/environ; do
+		test -r "$f"
+		if tr '\000' '\n' < "$f" | cut -d= -f1 | grep -qx OPENBASE_AGENT_TOKEN; then exit 1; fi
+	done`)
+	code, data, err := s.request(t.Context(), b, contract.AgentPathInfo, s.token)
+	var info contract.AgentInfo
+	if err != nil || code != 200 || json.Unmarshal(data, &info) != nil || info.SessionID != "live" || info.AgentVersion == "" || len(info.Pages) == 0 {
+		t.Fatal("invalid /v1/info")
+	}
+}
+
+func (s *stack) checkAuth(t *testing.T, b browser) {
+	_, base := s.gateway(t, b, 0, nil, nil)
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"?signingKey=invalid", 401}, {"?apiKey=" + s.apiKey + "&sessionId=missing", 404}, {"?apiKey=" + s.apiKey + "&sessionId=finished", 410},
+		{"?signingKey=invalid&apiKey=" + s.apiKey + "&sessionId=live", 401}, {"", 401},
+	} {
+		conn, resp, err := websocket.Dial(t.Context(), base+"/"+tc.query, nil)
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+		if err == nil || resp == nil || resp.StatusCode != tc.want {
+			t.Fatalf("expected status %d", tc.want)
+		}
+		var body struct {
+			Status         int `json:"statusCode"`
+			Error, Message string
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		if err != nil || body.Status != tc.want || body.Error != http.StatusText(tc.want) || body.Message == "" {
+			t.Fatalf("invalid error body for %d", tc.want)
+		}
+	}
+	for _, path := range []string{"/", "/connect", "/devtools/browser", "/devtools/browser/test", "/devtools/page/test"} {
+		r, err := http.Get("http" + strings.TrimPrefix(base, "ws") + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Fatalf("%s non-upgrade = %d", path, r.StatusCode)
+		}
+	}
+	header := http.Header{"X-Bb-Api-Key": []string{s.apiKey}}
+	c, _, err := websocket.Dial(t.Context(), base+"/devtools/browser?sessionId=live", &websocket.DialOptions{HTTPHeader: header}) //nolint:bodyclose // Dial owns the response body.
+	if err != nil {
+		t.Fatal("legacy key header unsuccessful")
+	}
+	_ = c.CloseNow()
+	for _, path := range []string{"/healthz", "/v1/info", "/cdp", "/cdp/page/abc", "/unknown"} {
+		code, _, err := s.request(t.Context(), b, path, "")
+		if err != nil || code != 401 {
+			t.Fatalf("%s missing agent token: %d %v", path, code, err)
+		}
+	}
+	u, err := url.Parse(b.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposed, err := net.DialTimeout("tcp", net.JoinHostPort(u.Hostname(), "9222"), time.Second)
+	if err == nil {
+		_ = exposed.Close()
+		t.Fatal("raw Chromium CDP reachable across session network")
+	}
+	t.Log("upgrade status 400; signing key 401; unknown session 404; ended session 410; all agent routes 401 without token")
+}
+
+func (s *stack) checkLifecycle(t *testing.T, b browser) {
+	query := "?signingKey=" + s.signingKey
+	e := newEvents()
+	g, base := s.gateway(t, b, 0, e, nil)
+	clients := []*websocket.Conn{dial(t, base+"/"+query), dial(t, base+"/connect?apiKey="+s.apiKey+"&sessionId=live")}
+	for _, c := range clients {
+		d := devtools{c: c}
+		d.call(t, "Browser.getVersion", map[string]any{}, "", nil)
+	}
+	if g.ActiveConnections("live") != 2 {
+		t.Fatal("active count is not two")
+	}
+	g.CloseSession("live", contract.DisconnectSessionEnded)
+	for _, c := range clients {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		_, _, err := c.Read(ctx)
+		cancel()
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.StatusGoingAway || ce.Reason != "session_ended" {
+			t.Fatalf("release close: %v", err)
+		}
+	}
+	until(t, 3*time.Second, func() bool { return e.matches(2, contract.DisconnectSessionEnded) && g.ActiveConnections("live") == 0 })
+	e = newEvents()
+	_, base = s.gateway(t, b, 2*time.Second, e, nil)
+	idle := devtools{c: dial(t, base+"/"+query)}
+	time.Sleep(1200 * time.Millisecond)
+	idle.call(t, "Browser.getVersion", map[string]any{}, "", nil)
+	// The client reader also processes control frames. A peer ping just before
+	// the deadline must refresh inactivity, even with no following data reply.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	closed := make(chan error, 1)
+	go func() { _, _, err := idle.c.Read(ctx); closed <- err }()
+	time.Sleep(1100 * time.Millisecond)
+	if err := idle.c.Ping(ctx); err != nil {
+		t.Fatalf("peer ping: %v", err)
+	}
+	start := time.Now()
+	err := <-closed
+	if websocket.CloseStatus(err) != websocket.StatusGoingAway || time.Since(start) < 1800*time.Millisecond {
+		t.Fatalf("idle timer after peer ping: %v", err)
+	}
+	until(t, 2*time.Second, func() bool { return e.matches(1, contract.DisconnectIdleTimeout) })
+	e = newEvents()
+	_, base = s.gateway(t, b, 0, e, nil)
+	reconnected := devtools{c: dial(t, base+"/"+query)}
+	reconnected.call(t, "Browser.getVersion", map[string]any{}, "", nil)
+	_ = reconnected.c.CloseNow()
+	until(t, 2*time.Second, func() bool { return e.matches(1, contract.DisconnectClientClosed) })
+	t.Log("two clients closed with 1001 session_ended; idle_timeout after 2s; fresh gateway reconnected; observers exactly once")
+}
+
+func (s *stack) checkFailures(t *testing.T, cfg contract.SessionConfig) {
+	cfg.Extensions = []contract.ExtensionRef{{ID: "bad", ArchiveURL: s.site + "/unsafe.zip"}}
+	bad := s.browser(t, cfg)
+	s.waitExit(t, bad, 64, 8*time.Second)
+	cfg.Extensions = nil
+	cfg.Headless = true
+	brokenDir := t.TempDir()
+	// The immutable image normally resolves Chromium directly. Substitute a wrapper
+	// that passes an invalid CDP port to the real binary to exercise the startup deadline.
+	err := os.WriteFile(filepath.Join(brokenDir, "chromium"), []byte("#!/bin/sh\nexec /usr/lib/chromium/chromium \"$@\" --remote-debugging-port=-1\n"), 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(brokenDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	broken := s.browser(t, cfg, "--mount", "type=bind,src="+brokenDir+",dst=/fixture-bin,readonly", "-e", "PATH=/fixture-bin:/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin")
+	until(t, 4*time.Second, func() bool {
+		status, _, _ := s.request(t.Context(), broken, contract.AgentPathHealth, s.token)
+		return status == 503
+	})
+	s.waitExit(t, broken, 69, 22*time.Second)
+	good := s.browser(t, cfg)
+	s.ready(t, good)
+	_, base := s.gateway(t, good, 0, nil, nil)
+	query := "?signingKey=" + s.signingKey
+	root := devtools{c: dial(t, base+"/"+query)}
+	id := root.target(t, "about:blank")
+	page := devtools{c: dial(t, base+"/devtools/page/"+id+query)}
+	var view struct {
+		Width, Height int
+		Webdriver     *bool
+	}
+	page.evaluate(t, `({width:innerWidth,height:innerHeight,webdriver:navigator.webdriver})`, "", &view)
+	if view.Width != cfg.Viewport.Width || view.Height != cfg.Viewport.Height || view.Webdriver == nil || *view.Webdriver {
+		t.Fatalf("headless viewport: %+v", view)
+	}
+	t.Logf("headless viewport=%dx%d native webdriver=%t", view.Width, view.Height, *view.Webdriver)
+	start := time.Now()
+	mustRun(t, "", nil, "docker", "kill", "--signal=TERM", good.name)
+	s.waitExit(t, good, 0, 7*time.Second)
+	t.Logf("headless SIGTERM completed in %v", time.Since(start).Round(time.Millisecond))
+	stuck := s.browser(t, cfg)
+	s.ready(t, stuck)
+	mustRun(t, "", nil, "docker", "exec", stuck.name, "sh", "-ec", `kill -STOP "$(readlink /tmp/openbase-*/profile/SingletonLock | sed 's/.*-//')"`)
+	start = time.Now()
+	mustRun(t, "", nil, "docker", "kill", "--signal=TERM", stuck.name)
+	s.waitExit(t, stuck, 0, 7*time.Second)
+	if elapsed := time.Since(start); elapsed < 5*time.Second || elapsed > 7*time.Second {
+		t.Fatalf("stalled Chromium escalation took %v", elapsed)
+	}
+	t.Logf("stalled Chromium SIGKILL escalation completed in %v", time.Since(start).Round(time.Millisecond))
+	limited := s.browser(t, cfg, "--memory", "32m", "--memory-swap", "32m")
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	exit, err := command(ctx, "", nil, "", "docker", "wait", limited.name)
+	if err != nil || (exit != "69" && exit != "137" && exit != "70") {
+		t.Fatalf("memory-limited browser exit %q %v", exit, err)
+	}
+	oom := mustRun(t, "", nil, "docker", "inspect", "--format", "{{.State.OOMKilled}}", limited.name)
+	if oom != "true" {
+		t.Fatalf("expected Docker OOMKilled, got %s (exit %s)", oom, exit)
+	}
+	t.Logf("32 MiB cgroup: Docker OOMKilled=%s, exit=%s", oom, exit)
+	cfg.Headless = false
+	display := s.browser(t, cfg)
+	s.ready(t, display)
+	mustRun(t, "", nil, "docker", "exec", display.name, "sh", "-ec", `kill -KILL "$(cat /tmp/.X99-lock)"`)
+	s.waitExit(t, display, 70, 7*time.Second)
+}

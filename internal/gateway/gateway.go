@@ -1,18 +1,22 @@
-// Package gateway is the CDP WebSocket gateway: it authenticates connect
-// requests, proxies CDP frames between clients and session agents, records the
-// CDP log and reports connection lifecycle to the session service.
-//
-// This file fixes the constructor the control plane wires against. The
-// implementation is delivered by the gateway track (see docs/ARCHITECTURE.md);
-// until then every connect request is refused with 503.
+// Package gateway authenticates CDP connections and bridges them to session agents.
 package gateway
 
 import (
+	"context"
+	"crypto/rand"
+
+	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/coder/websocket"
 )
 
 // Options configures a Gateway.
@@ -21,39 +25,232 @@ type Options struct {
 	Observer  contract.ConnectionObserver
 	Logs      contract.LogSink
 	Logger    *slog.Logger
-	// IdleTimeout closes a client connection after this long without a frame
-	// in either direction. Zero means 10 minutes, Browserbase's limit.
+	// IdleTimeout limits inactivity in either direction. Zero selects ten minutes.
 	IdleTimeout time.Duration
 }
 
 // Gateway implements contract.Gateway.
 type Gateway struct {
-	opts Options
+	opts     Options
+	mu       sync.Mutex
+	sessions map[string]map[*connection]bool // false during the upstream handshake
+	releases uint64
+	logs     logQueue
 }
 
 var _ contract.Gateway = (*Gateway)(nil)
 
-// New returns a Gateway. It does not start goroutines until a client connects.
+type connection struct {
+	started    time.Time
+	activity   atomic.Int64
+	stopOnce   sync.Once
+	done       chan struct{}
+	reason     contract.DisconnectReason
+	cancelDial context.CancelFunc
+}
+
+func (c *connection) touch() { c.activity.Store(int64(time.Since(c.started))) }
+
+func (c *connection) onPing(context.Context, []byte) bool { c.touch(); return true }
+
+func (c *connection) stop(reason contract.DisconnectReason) {
+	c.stopOnce.Do(func() {
+		c.reason = reason
+		close(c.done)
+		c.cancelDial()
+	})
+}
+
+// New returns a gateway. Workers run only while there is traffic or queued work.
 func New(opts Options) *Gateway {
-	if opts.IdleTimeout == 0 {
+	if opts.IdleTimeout <= 0 {
 		opts.IdleTimeout = 10 * time.Minute
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Gateway{opts: opts}
+	return &Gateway{opts: opts, sessions: make(map[string]map[*connection]bool), logs: logQueue{sink: opts.Logs}}
 }
 
-// ServeHTTP handles connect requests on "/", "/connect" and
-// "/devtools/page/{targetId}".
-func (g *Gateway) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte(`{"statusCode":503,"error":"Service Unavailable","message":"CDP gateway is not available in this build"}`))
+func route(path string) (string, bool) {
+	switch path {
+	case "/", "/connect", "/devtools/browser":
+		return contract.AgentPathBrowserCDP, true
+	}
+	if id, ok := strings.CutPrefix(path, "/devtools/browser/"); ok && wsrelay.TargetID(id) {
+		return contract.AgentPathBrowserCDP, true
+	}
+	if id, ok := strings.CutPrefix(path, "/devtools/page/"); ok && wsrelay.TargetID(id) {
+		return contract.AgentPathPageCDP + id, true
+	}
+	return "", false
 }
 
-// CloseSession ends every client connection to a session.
-func (g *Gateway) CloseSession(string, contract.DisconnectReason) {}
+func (g *Gateway) resolve(r *http.Request) (contract.SessionTarget, error) {
+	q := r.URL.Query()
+	if g.opts.Directory == nil {
+		return contract.SessionTarget{}, errors.New("session directory unavailable")
+	}
+	if q.Has("signingKey") {
+		if key := q.Get("signingKey"); key != "" {
+			return g.opts.Directory.ResolveSigningKey(r.Context(), key)
+		}
+	} else {
+		key := q.Get("apiKey")
+		if key == "" {
+			key = r.Header.Get("X-BB-API-Key")
+		}
+		if key != "" && q.Get("sessionId") != "" {
+			return g.opts.Directory.ResolveAPIKey(r.Context(), key, q.Get("sessionId"))
+		}
+	}
+	return contract.SessionTarget{}, contract.ErrUnauthorized
+}
 
-// ActiveConnections reports open client connections for a session.
-func (g *Gateway) ActiveConnections(string) int { return 0 }
+func directoryError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, contract.ErrUnauthorized):
+		wsrelay.HTTPError(w, 401, "Invalid connection credentials")
+	case errors.Is(err, contract.ErrNotFound):
+		wsrelay.HTTPError(w, 404, "Session not found")
+	case errors.Is(err, contract.ErrNotRunning):
+		wsrelay.HTTPError(w, 410, "Session is no longer running")
+	default:
+		wsrelay.HTTPError(w, 502, "Session directory unavailable")
+	}
+}
+
+// reserve registers pending dials too. If release raced credential resolution,
+// read the directory again so a stale target cannot slip through CloseSession.
+func (g *Gateway) reserve(r *http.Request, c *connection) (contract.SessionTarget, error) {
+	g.mu.Lock()
+	epoch := g.releases
+	g.mu.Unlock()
+	target, err := g.resolve(r)
+	if err != nil {
+		return target, err
+	}
+	g.mu.Lock()
+	if g.sessions[target.SessionID] == nil {
+		g.sessions[target.SessionID] = make(map[*connection]bool)
+	}
+	g.sessions[target.SessionID][c] = false
+	recheck := epoch != g.releases
+	g.mu.Unlock()
+	if recheck {
+		fresh, err := g.resolve(r)
+		if err == nil && fresh.SessionID == target.SessionID {
+			return fresh, nil
+		}
+		g.remove(target.SessionID, c)
+		if err == nil {
+			err = contract.ErrUnauthorized
+		}
+		return contract.SessionTarget{}, err
+	}
+	return target, nil
+}
+
+func (g *Gateway) remove(id string, c *connection) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.sessions[id], c)
+	if len(g.sessions[id]) == 0 {
+		delete(g.sessions, id)
+	}
+}
+
+// ServeHTTP authenticates each WebSocket upgrade before contacting the session.
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path, ok := route(r.URL.EscapedPath())
+	if !ok {
+		wsrelay.HTTPError(w, 404, "Unknown CDP endpoint")
+		return
+	}
+	if !wsrelay.Upgrade(r) {
+		wsrelay.HTTPError(w, 400, "A WebSocket upgrade is required")
+		return
+	}
+	dialCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &connection{started: time.Now(), done: make(chan struct{}), cancelDial: cancel}
+	target, err := g.reserve(r.WithContext(dialCtx), c)
+	if err != nil {
+		select {
+		case <-c.done:
+			directoryError(w, contract.ErrNotRunning)
+		default:
+			directoryError(w, err)
+		}
+		return
+	}
+	var id string
+	defer func() {
+		g.remove(target.SessionID, c)
+		// The observer may query the count or synchronously release this session.
+		if id != "" && g.opts.Observer != nil {
+			g.opts.Observer.ClientDisconnected(target.SessionID, id, c.reason)
+		}
+	}()
+	endpoint, err := url.Parse(target.AgentURL)
+	if err != nil || endpoint.Host == "" || endpoint.User != nil || target.AgentToken == "" ||
+		(endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+		wsrelay.HTTPError(w, 502, "Invalid session agent endpoint")
+		return
+	}
+	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
+	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.Fragment = strings.TrimRight(endpoint.Path, "/")+path, "", "", ""
+	up, err := wsrelay.Dial(dialCtx, endpoint.String(), target.AgentToken, c.onPing)
+	if err != nil {
+		select {
+		case <-c.done:
+			directoryError(w, contract.ErrNotRunning)
+		default:
+			wsrelay.HTTPError(w, 502, "Session agent unavailable")
+		}
+		return
+	}
+	defer up.CloseNow() //nolint:errcheck // teardown
+	// Web clients on other origins can use an explicit connect URL. The gateway
+	// never authenticates using ambient cookies or browser credentials.
+	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, OnPingReceived: c.onPing})
+	if err != nil {
+		return
+	}
+	defer client.CloseNow() //nolint:errcheck // teardown
+	client.SetReadLimit(wsrelay.ReadLimit)
+	g.mu.Lock()
+	g.sessions[target.SessionID][c] = true
+	g.mu.Unlock()
+	id = rand.Text()
+	if g.opts.Observer != nil {
+		g.opts.Observer.ClientConnected(target.SessionID, id)
+	}
+	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")})
+}
+
+// CloseSession also cancels handshakes still contacting the agent.
+func (g *Gateway) CloseSession(id string, reason contract.DisconnectReason) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.releases++
+	for c := range g.sessions[id] {
+		c.stop(reason)
+	}
+}
+
+// ActiveConnections counts upgraded clients of this session.
+func (g *Gateway) ActiveConnections(id string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, active := range g.sessions[id] {
+		if active {
+			n++
+		}
+	}
+	return n
+}
+
+// DroppedLogs counts log records discarded by bounded capture or storage queues.
+func (g *Gateway) DroppedLogs() uint64 { return g.logs.dropped.Load() }
