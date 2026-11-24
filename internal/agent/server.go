@@ -35,6 +35,7 @@ type api struct {
 	id    string
 	auth  [sha256.Size]byte
 	ready atomic.Pointer[browserVersion]
+	state *state
 }
 
 func readJSON(ctx context.Context, path string, out any) error {
@@ -77,6 +78,9 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if subtle.ConstantTimeCompare(presented[:], s.auth[:]) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		wsrelay.HTTPError(w, 401, "Unauthorized")
+		return
+	}
+	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
 		return
 	}
 	if r.Method != http.MethodGet {

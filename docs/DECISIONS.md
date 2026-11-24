@@ -127,3 +127,12 @@ Browserbase paths cannot collide with ours.
 ## 2026-11-20: License
 
 Apache License 2.0 for the whole repository.
+
+## 2026-11-24: contexts, uploads and downloads stay in the control plane's blob store
+
+- **Contexts** are a tar of the Chromium profile, without caches, locks or crash data. As a persisting session ends, the control plane asks the agent to close Chromium (so cookies and storage are flushed), streams the tar and seals it with AES-256-GCM in 64 KiB records under a key derived from `OPENBASE_SECRET_KEY`. A new blob replaces the old only after it is fully written, so a failed save keeps the previous version. Chromium never writes session cookies to disk; the agent copies them through CDP into the tar and replays them at the next launch, matching Browserbase.
+- One live session at a time may persist to a context (admission returns 409 otherwise); any number may read it. Locks held by sessions that ended while the server was down are cleared at startup.
+- **Downloads**: Chromium runs with the session work directory as its cwd and a default download directory beside it, so both the default and a relative CDP `downloadPath` of `downloads` land where the agent collects. The agent pushes finished files to the internal listener every second and once more as the session ends.
+- **Uploads** stream from the public API through the control plane to the agent, which writes `/tmp/.uploads/<name>` atomically.
+- **Certificates** must be CA certificates. A session that names them gets an NSS database under its home with each one trusted for TLS, so the browser image now carries `certutil` (libnss3-tools).
+

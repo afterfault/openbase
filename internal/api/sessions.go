@@ -43,10 +43,10 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 		name string
 		set  bool
 	}{
-		{"browserSettings.context", b.Context != nil}, {"proxies", v.Proxies != nil && string(v.Proxies) != "false"},
+		{"proxies", v.Proxies != nil && string(v.Proxies) != "false"},
 		{"browserSettings.blockAds", b.BlockAds}, {"browserSettings.solveCaptchas", b.SolveCaptchas}, {"browserSettings.advancedStealth", b.AdvancedStealth},
 		{"browserSettings.verified", b.Verified}, {"browserSettings.os", b.OS != nil}, {"browserSettings.allowedDomains", len(b.AllowedDomains) > 0},
-		{"proxySettings.caCertificates", len(v.ProxySettings.CACertificates) > 0}, {"browserSettings.riskPolicyId", b.RiskPolicyID != nil}, {"riskPolicyId", v.RiskPolicyID != nil},
+		{"browserSettings.riskPolicyId", b.RiskPolicyID != nil}, {"riskPolicyId", v.RiskPolicyID != nil},
 		{"browserSettings.ignoreCertificateErrors", b.IgnoreCertificateErrors}, {"browserSettings.captchaImageSelector", b.CaptchaImageSelector != nil}, {"browserSettings.captchaInputSelector", b.CaptchaInputSelector != nil},
 	} {
 		if opt.set {
@@ -87,6 +87,9 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 			return in, bad("extensionId and browserSettings.extensionId disagree")
 		}
 		in.ExtensionID = b.ExtensionID
+	}
+	if err := stateParams(&in, b.Context, v.ProxySettings.CACertificates); err != nil {
+		return in, err
 	}
 	if b.RecordSession != nil {
 		in.RecordSession = *b.RecordSession

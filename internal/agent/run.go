@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,10 +27,11 @@ type child struct {
 	done chan struct{}
 }
 
-func start(env []string, binary string, args ...string) (*child, error) {
+func start(env []string, dir, binary string, args ...string) (*child, error) {
 	// Both executable paths are image-owned constants. No session input is a command.
 	cmd := exec.Command(binary, args...) //nolint:gosec,noctx // supervised with a CDP close and bounded signal escalation
 	cmd.Env = env
+	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -96,24 +95,6 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	return append(args, "about:blank")
 }
 
-func profileDir(dir, locale string) (string, error) {
-	profile := filepath.Join(dir, "profile")
-	def := filepath.Join(profile, "Default")
-	if err := os.MkdirAll(def, 0700); err != nil {
-		return "", err
-	}
-	if locale != "" {
-		b, err := json.Marshal(map[string]any{"intl": map[string]string{"accept_languages": locale, "selected_languages": locale}})
-		if err != nil {
-			return "", err
-		}
-		if err = os.WriteFile(filepath.Join(def, "Preferences"), b, 0600); err != nil {
-			return "", err
-		}
-	}
-	return profile, nil
-}
-
 func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bool {
 	tick := time.NewTicker(75 * time.Millisecond)
 	defer tick.Stop()
@@ -141,7 +122,8 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	defer os.RemoveAll(work) //nolint:errcheck // ephemeral container storage
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
-	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token))}
+	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work)}
+	api.state.log = logger
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
 	if err != nil {
 		logger.Error("agent listener unavailable")
@@ -181,12 +163,21 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("extension archive unavailable or invalid")
 		return contract.AgentExitConfigInvalid
 	}
-	profile, err := profileDir(work, cfg.Browser.Locale)
-	if err != nil {
+	st := api.state
+	if err := st.restoreProfile(ctx); err != nil {
+		logger.Error("saved context unavailable or invalid")
+		return contract.AgentExitConfigInvalid
+	}
+	if err := st.preferences(cfg.Browser.Locale); err != nil {
 		logger.Error("cannot initialize browser profile")
 		return contract.AgentExitBrowserStart
 	}
+	profile := st.profile
 	env := childEnv(cfg, work)
+	if err := st.installCertificates(ctx, env); err != nil {
+		logger.Error("CA certificates could not be installed")
+		return contract.AgentExitConfigInvalid
+	}
 	startup, finishStartup := context.WithTimeout(ctx, 20*time.Second)
 	defer finishStartup()
 	var children []*child
@@ -201,7 +192,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	var displayDone <-chan struct{}
 	if !cfg.Browser.Headless {
 		v := cfg.Browser.Viewport
-		x, err := start(env, "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
+		x, err := start(env, "", "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
 		if err != nil {
 			logger.Error("display failed to start")
 			return contract.AgentExitBrowserStart
@@ -213,12 +204,15 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitBrowserStart
 		}
 	}
-	chrome, err := start(env, "chromium", flags(cfg, profile, ext, extra...)...)
+	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
+	// "downloads" lands in the directory the agent collects from.
+	chrome, err := start(env, work, "chromium", flags(cfg, profile, ext, extra...)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
 		return contract.AgentExitBrowserStart
 	}
 	children = append(children, chrome)
+	st.chrome.Store(chrome)
 	var ready *browserVersion
 	if !waitFor(startup, chrome.done, func() bool {
 		probe, cancel := context.WithTimeout(startup, time.Second)
@@ -230,15 +224,25 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("Chromium failed its startup probe")
 		return contract.AgentExitBrowserStart
 	}
+	if err := restoreSessionCookies(startup, ready.Endpoint, profile); err != nil {
+		logger.Warn("saved session cookies could not be restored")
+	}
 	finishStartup()
 	api.ready.Store(ready)
 	defer api.ready.Store(nil)
 	logger.Info("Chromium ready", "browser", ready.Browser)
+	go st.watch(ctx)
 	select {
 	case <-ctx.Done():
 		closeBrowser(ready.Endpoint)
 		return contract.AgentExitOK
 	case <-chrome.done:
+		if st.exporting.Load() {
+			// The control plane closed Chromium to save the context and removes
+			// the sandbox next.
+			<-ctx.Done()
+			return contract.AgentExitOK
+		}
 		logger.Error("Chromium exited unexpectedly")
 	case <-displayDone:
 		logger.Error("display exited unexpectedly")

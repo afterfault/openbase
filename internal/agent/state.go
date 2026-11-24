@@ -1,0 +1,443 @@
+package agent
+
+import (
+	"archive/tar"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+)
+
+const (
+	uploadDir     = "/tmp/.uploads"
+	profileLimit  = 2 << 30
+	profileFiles  = 100000
+	uploadLimit   = 2 << 30
+	downloadsName = "downloads"
+)
+
+// state holds what the state endpoints share with the supervisor.
+type state struct {
+	cfg       config.Agent
+	work      string
+	profile   string
+	downloads string
+	chrome    atomic.Pointer[child]
+	exporting atomic.Bool
+	scan      sync.Mutex
+	sent      map[string]stamp
+	log       *slog.Logger
+}
+
+type stamp struct {
+	size int64
+	mod  time.Time
+}
+
+func newState(cfg config.Agent, work string) *state {
+	return &state{cfg: cfg, work: work, profile: filepath.Join(work, "profile"),
+		downloads: filepath.Join(work, downloadsName), sent: map[string]stamp{}, log: slog.New(slog.DiscardHandler)}
+}
+
+// controlURL accepts only URLs on the control plane the agent was configured with.
+func (st *state) controlURL(raw string) (string, error) {
+	u, err := st.cfg.Control.Parse(raw)
+	if err != nil || raw == "" || u.Scheme != st.cfg.Control.Scheme || !strings.EqualFold(u.Host, st.cfg.Control.Host) || u.User != nil {
+		return "", errors.New("state URL must belong to the control plane")
+	}
+	return u.String(), nil
+}
+
+// restoreProfile unpacks a saved profile into the empty profile directory.
+func (st *state) restoreProfile(ctx context.Context) error {
+	if err := os.MkdirAll(st.profile, 0700); err != nil {
+		return err
+	}
+	ref := st.cfg.Browser.Context
+	if ref == nil {
+		return nil
+	}
+	target, err := st.controlURL(ref.ArchiveURL)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	resp, err := wsrelay.PrivateHTTP.Do(req)
+	if err != nil {
+		return errors.New("context download failed")
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only body
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("context download returned HTTP %d", resp.StatusCode)
+	}
+	return untar(resp.Body, st.profile)
+}
+
+func untar(src io.Reader, dest string) error {
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close() //nolint:errcheck // directory handle
+	tr := tar.NewReader(src)
+	var total int64
+	for n := 0; ; n++ {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil || n >= profileFiles {
+			return errors.New("invalid or oversized context archive")
+		}
+		name := strings.TrimSuffix(h.Name, "/")
+		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\\x00") {
+			return errors.New("unsafe context archive entry")
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(name, 0700); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if h.Size < 0 || h.Size > profileLimit-total {
+				return errors.New("context archive exceeds the size limit")
+			}
+			total += h.Size
+			if err := root.MkdirAll(path.Dir(name), 0700); err != nil {
+				return err
+			}
+			w, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.CopyN(w, tr, h.Size)
+			if err := errors.Join(copyErr, w.Close()); err != nil {
+				return err
+			}
+		default:
+			// Links and devices are never part of a saved profile.
+		}
+	}
+}
+
+// skipProfile names profile entries that are caches, locks or per-process
+// state. They are rebuilt on launch and would only bloat the saved context.
+func skipProfile(rel string, d fs.DirEntry) bool {
+	base := d.Name()
+	switch {
+	case strings.HasPrefix(base, "Singleton"), base == "DevToolsActivePort", base == "lockfile", base == "LOCK":
+		return true
+	case d.IsDir() && (strings.HasSuffix(base, "Cache") || base == "Crashpad" || base == "BrowserMetrics" ||
+		base == "component_crx_cache" || base == "CacheStorage" || base == "ScriptCache" || base == "Safe Browsing"):
+		return true
+	}
+	return rel == "Default/Preferences.bak"
+}
+
+func writeProfile(w io.Writer, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close() //nolint:errcheck // read-only directory handle
+	tw := tar.NewWriter(w)
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // A file Chromium removed during shutdown.
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if skipProfile(rel, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: rel + "/", Mode: 0700})
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return nil
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		info, err := f.Stat()
+		if err != nil {
+			return nil
+		}
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Mode: 0600, Size: info.Size(), ModTime: info.ModTime()}); err != nil {
+			return err
+		}
+		_, err = io.CopyN(tw, f, info.Size())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// preferences merges the settings OpenBase owns into the profile's Preferences,
+// keeping everything a restored profile already holds.
+func (st *state) preferences(locale string) error {
+	def := filepath.Join(st.profile, "Default")
+	if err := os.MkdirAll(def, 0700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(st.downloads, 0700); err != nil {
+		return err
+	}
+	file := filepath.Join(def, "Preferences")
+	prefs := map[string]any{}
+	if b, err := os.ReadFile(file); err == nil { // #nosec G304 -- the agent's own profile.
+		if json.Unmarshal(b, &prefs) != nil || prefs == nil {
+			prefs = map[string]any{}
+		}
+	}
+	section := func(name string) map[string]any {
+		m, ok := prefs[name].(map[string]any)
+		if !ok {
+			m = map[string]any{}
+			prefs[name] = m
+		}
+		return m
+	}
+	dl := section("download")
+	dl["default_directory"], dl["prompt_for_download"], dl["directory_upgrade"] = st.downloads, false, true
+	section("savefile")["default_directory"] = st.downloads
+	if locale != "" {
+		intl := section("intl")
+		intl["accept_languages"], intl["selected_languages"] = locale, locale
+	}
+	b, err := json.Marshal(prefs)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, b, 0600)
+}
+
+// installCertificates trusts the session's CA certificates in Chromium's NSS
+// database under HOME.
+func (st *state) installCertificates(ctx context.Context, env []string) error {
+	pems := st.cfg.Browser.CACertificates
+	if len(pems) == 0 {
+		return nil
+	}
+	db := filepath.Join(st.work, ".pki", "nssdb")
+	if err := os.MkdirAll(db, 0700); err != nil {
+		return err
+	}
+	certutil := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/usr/bin/certutil", append([]string{"-d", "sql:" + db}, args...)...) // #nosec G204 -- fixed binary, agent-owned paths.
+		cmd.Env = env
+		return cmd.Run()
+	}
+	if err := certutil("-N", "--empty-password"); err != nil {
+		return err
+	}
+	for i, pem := range pems {
+		file := filepath.Join(st.work, "ca-"+strconv.Itoa(i)+".pem")
+		if err := os.WriteFile(file, []byte(pem), 0600); err != nil {
+			return err
+		}
+		if err := certutil("-A", "-t", "C,,", "-n", "openbase-ca-"+strconv.Itoa(i), "-i", file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// collect pushes finished downloads that are new or changed since the last scan.
+func (st *state) collect(ctx context.Context) error {
+	st.scan.Lock()
+	defer st.scan.Unlock()
+	entries, err := os.ReadDir(st.downloads)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || strings.HasSuffix(name, ".crdownload") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		s := stamp{info.Size(), info.ModTime()}
+		if st.sent[name] == s {
+			continue
+		}
+		if err := st.push(ctx, name, info.Size()); err != nil {
+			failed = err
+			continue
+		}
+		st.sent[name] = s
+	}
+	return failed
+}
+
+func (st *state) push(ctx context.Context, name string, size int64) error {
+	f, err := os.Open(filepath.Join(st.downloads, name)) // #nosec G304 -- entry of the agent's download directory.
+	if err != nil {
+		return err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	target, err := st.controlURL("/internal/v1/sessions/" + url.PathEscape(st.cfg.ID) + "/downloads?filename=" + url.QueryEscape(name))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, f)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := wsrelay.PrivateHTTP.Do(req)
+	if err != nil {
+		return errors.New("download upload failed")
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download upload returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (st *state) watch(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			_ = st.collect(ctx)
+		}
+	}
+}
+
+// serve handles the state endpoints; it reports whether the request was one.
+func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bool {
+	st := s.state
+	switch {
+	case path == contract.AgentPathFlushDownloads:
+		if r.Method != http.MethodPost {
+			wsrelay.HTTPError(w, 405, "POST required")
+		} else if st.collect(r.Context()) != nil {
+			wsrelay.HTTPError(w, 502, "Some downloads were not collected")
+		} else {
+			w.WriteHeader(200)
+		}
+	case strings.HasPrefix(path, contract.AgentPathUploads):
+		if r.Method != http.MethodPut {
+			wsrelay.HTTPError(w, 405, "PUT required")
+			return true
+		}
+		name, err := url.PathUnescape(strings.TrimPrefix(path, contract.AgentPathUploads))
+		if err != nil || name == "" || name == "." || name == ".." || len(name) > 255 || strings.ContainsAny(name, "/\x00") {
+			wsrelay.HTTPError(w, 400, "Invalid file name")
+			return true
+		}
+		if err := saveUpload(http.MaxBytesReader(w, r.Body, uploadLimit), name); err != nil {
+			wsrelay.HTTPError(w, 500, "Upload could not be stored")
+			return true
+		}
+		w.WriteHeader(200)
+	case path == contract.AgentPathProfile:
+		if r.Method != http.MethodGet {
+			wsrelay.HTTPError(w, 405, "GET required")
+			return true
+		}
+		s.exportProfile(w, r)
+	default:
+		return false
+	}
+	return true
+}
+
+func saveUpload(body io.Reader, name string) error {
+	if err := os.MkdirAll(uploadDir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(uploadDir, ".part-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after the rename
+	_, err = io.Copy(tmp, body)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(uploadDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close() //nolint:errcheck // directory handle
+	return root.Rename(filepath.Base(tmp.Name()), name)
+}
+
+// exportProfile closes Chromium so it flushes cookies and storage, then streams
+// the profile. The session ends after this, so the browser stays closed.
+func (s *api) exportProfile(w http.ResponseWriter, r *http.Request) {
+	st := s.state
+	chrome := st.chrome.Load()
+	v := s.ready.Load()
+	if chrome == nil || v == nil {
+		wsrelay.HTTPError(w, 503, "Chromium unavailable")
+		return
+	}
+	st.exporting.Store(true)
+	if err := saveSessionCookies(v.Endpoint, st.profile); err != nil {
+		st.log.Warn("session cookies were not saved with the context")
+	}
+	closeBrowser(v.Endpoint)
+	select {
+	case <-chrome.done:
+	case <-time.After(15 * time.Second):
+		chrome.stop()
+	case <-r.Context().Done():
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-tar")
+	_ = writeProfile(w, st.profile)
+}

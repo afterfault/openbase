@@ -33,6 +33,11 @@ type CreateParams struct {
 	Viewport                                       contract.Viewport
 	Metadata                                       json.RawMessage
 	Labels                                         []string
+	// State track: a context to restore (and save when ContextPersist) and CA
+	// certificates to install.
+	ContextID      string
+	ContextPersist bool
+	CACertificates []string
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -57,6 +62,9 @@ type Session struct {
 	Viewport                contract.Viewport      `json:"-"`
 	FailureReason           contract.FailureReason `json:"-"`
 	FailureDetail           string                 `json:"-"`
+	ContextID               string                 `json:"-"`
+	ContextPersist          bool                   `json:"-"`
+	CACertificates          []string               `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -71,11 +79,12 @@ func (s Session) Original() Session {
 }
 
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
-	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base`
+	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
+	coalesce(context_id,''),context_persist,ca_certificates`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -120,6 +129,9 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 				return missing(err)
 			}
 		}
+		if err := admitState(ctx, tx, p); err != nil {
+			return err
+		}
 		var count int
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE project_id=$1 AND status IN ('PENDING','RUNNING')", p.ProjectID).Scan(&count); err != nil {
 			return err
@@ -133,12 +145,19 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if p.Labels == nil {
 			p.Labels = []string{}
 		}
+		if p.CACertificates == nil {
+			p.CACertificates = []string{}
+		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base)
-			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14) RETURNING `+sessionCols,
-			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase))
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates)
+			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17) RETURNING `+sessionCols,
+			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
+			p.ContextID, p.ContextPersist, p.CACertificates))
 		fresh = e == nil
+		if e == nil && p.ContextPersist {
+			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
+		}
 		return e
 	})
 	return record, fresh, err
