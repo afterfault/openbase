@@ -77,7 +77,9 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
 		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		// Pages must not see navigator.webdriver or other automation markers.
+		"--disable-blink-features=AutomationControlled"}
 	if cfg.Browser.Headless {
 		args = append(args, "--headless=new")
 	}
@@ -147,6 +149,21 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 			logger.Error("invalid self-connect settings")
 			return contract.AgentExitConfigInvalid
 		}
+	}
+	if eg := cfg.Browser.Egress; eg != nil {
+		proxy, err := newEgress(eg)
+		if err != nil {
+			logger.Error("invalid egress settings")
+			return contract.AgentExitConfigInvalid
+		}
+		more, err := startEgress(session, cfg.Browser, proxy, logger)
+		if err != nil {
+			logger.Error("egress proxy unavailable")
+			return contract.AgentExitBrowserStart
+		}
+		extra = append(extra, more...)
+		api.state.egress = proxy
+		go api.state.reportUsage(session)
 	}
 	code := supervise(session, cancel, cfg, work, api, logger, extra)
 	if ctx.Err() != nil {

@@ -170,3 +170,10 @@ func (s *Store) Query(ctx context.Context, project, status string, matches []Met
 	}
 	return s.querySessions(ctx, where, args...)
 }
+
+// SetProxyBytes records a live or just-ended session's cumulative upstream
+// proxy bytes. Counters only grow.
+func (s *Store) SetProxyBytes(ctx context.Context, session string, n int64) error {
+	_, err := s.db.Exec(ctx, "UPDATE sessions SET proxy_bytes=greatest(proxy_bytes,$2) WHERE id=$1", session, n)
+	return err
+}

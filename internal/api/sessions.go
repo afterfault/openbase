@@ -43,11 +43,10 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 		name string
 		set  bool
 	}{
-		{"proxies", v.Proxies != nil && string(v.Proxies) != "false"},
 		{"browserSettings.blockAds", b.BlockAds}, {"browserSettings.solveCaptchas", b.SolveCaptchas}, {"browserSettings.advancedStealth", b.AdvancedStealth},
-		{"browserSettings.verified", b.Verified}, {"browserSettings.os", b.OS != nil}, {"browserSettings.allowedDomains", len(b.AllowedDomains) > 0},
+		{"browserSettings.verified", b.Verified}, {"browserSettings.os", b.OS != nil},
 		{"browserSettings.riskPolicyId", b.RiskPolicyID != nil}, {"riskPolicyId", v.RiskPolicyID != nil},
-		{"browserSettings.ignoreCertificateErrors", b.IgnoreCertificateErrors}, {"browserSettings.captchaImageSelector", b.CaptchaImageSelector != nil}, {"browserSettings.captchaInputSelector", b.CaptchaInputSelector != nil},
+		{"browserSettings.captchaImageSelector", b.CaptchaImageSelector != nil}, {"browserSettings.captchaInputSelector", b.CaptchaInputSelector != nil},
 	} {
 		if opt.set {
 			return in, unsupported(opt.name)
@@ -95,6 +94,15 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 	}
 	if err := stateParams(&in, b.Context, v.ProxySettings.CACertificates); err != nil {
 		return in, err
+	}
+	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors)
+	if err != nil {
+		return in, err
+	}
+	if egress != nil {
+		if in.Egress, err = sealEgress(cfg.SecretKey, egress); err != nil {
+			return in, err
+		}
 	}
 	if b.RecordSession != nil {
 		in.RecordSession = *b.RecordSession

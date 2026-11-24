@@ -160,6 +160,33 @@ type SessionConfig struct {
 	// certificates to trust (proxySettings.caCertificates).
 	Context        *ContextRef `json:"context,omitempty"`
 	CACertificates []string    `json:"caCertificates,omitempty"`
+	// Egress sends all browser traffic through the agent's proxy (platform
+	// track). Nil leaves Chromium on direct connections.
+	Egress *Egress `json:"egress,omitempty"`
+}
+
+// Egress configures the session's forward proxy.
+type Egress struct {
+	// Allow lists CIDR ranges exempt from the private-range deny.
+	Allow []string `json:"allow,omitempty"`
+	// AllowedDomains, when set, is the only set of hosts (and subdomains) pages may reach.
+	AllowedDomains          []string     `json:"allowedDomains,omitempty"`
+	Routes                  []ProxyRoute `json:"routes,omitempty"`
+	IgnoreCertificateErrors bool         `json:"ignoreCertificateErrors,omitempty"`
+	// UsageURL receives the cumulative bytes sent through upstream proxies.
+	UsageURL string `json:"usageUrl,omitempty"`
+}
+
+// ProxyRoute sends hosts matching DomainPattern (a regular expression matched
+// against the whole host name; empty matches all) through Server, an http,
+// https or socks5 proxy URL. An empty Server connects directly.
+type ProxyRoute struct {
+	Server        string `json:"server,omitempty"`
+	Username      string `json:"username,omitempty"`
+	Password      string `json:"password,omitempty"`
+	DomainPattern string `json:"domainPattern,omitempty"`
+	// Trusted marks the operator's own pool, which may sit on a private address.
+	Trusted bool `json:"trusted,omitempty"`
 }
 
 // ContextRef points the agent at a saved browser profile, a tar stream served by

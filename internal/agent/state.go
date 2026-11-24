@@ -45,6 +45,8 @@ type state struct {
 	scan      sync.Mutex
 	sent      map[string]stamp
 	log       *slog.Logger
+	egress    *egress
+	reported  atomic.Int64
 }
 
 type stamp struct {
@@ -363,7 +365,7 @@ func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bo
 	case path == contract.AgentPathFlushDownloads:
 		if r.Method != http.MethodPost {
 			wsrelay.HTTPError(w, 405, "POST required")
-		} else if st.collect(r.Context()) != nil {
+		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context())); err != nil {
 			wsrelay.HTTPError(w, 502, "Some downloads were not collected")
 		} else {
 			w.WriteHeader(200)
@@ -440,4 +442,50 @@ func (s *api) exportProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	_ = writeProfile(w, st.profile)
+}
+
+// sendUsage reports the bytes sent through upstream proxies when they changed.
+func (st *state) sendUsage(ctx context.Context) error {
+	if st.egress == nil || st.cfg.Browser.Egress.UsageURL == "" {
+		return nil
+	}
+	n := st.egress.bytes.Load()
+	if n == st.reported.Load() {
+		return nil
+	}
+	target, err := st.controlURL(st.cfg.Browser.Egress.UsageURL)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(`{"proxyBytes":`+strconv.FormatInt(n, 10)+"}"))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := wsrelay.PrivateHTTP.Do(req)
+	if err != nil {
+		return errors.New("usage report failed")
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("usage report returned HTTP %d", resp.StatusCode)
+	}
+	st.reported.Store(n)
+	return nil
+}
+
+func (st *state) reportUsage(ctx context.Context) {
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			_ = st.sendUsage(ctx)
+		}
+	}
 }
