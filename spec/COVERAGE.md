@@ -23,8 +23,8 @@ returns `404` like an unknown route).
 | `GET /v1/sessions/{id}/debug` | 0 | partial | Returns the live agent page list and CDP URL. Signed debugger links point to the Phase 1 live view. Custom `expiresIn` is unsupported. |
 | `GET /v1/sessions/{id}/logs` | 0 | partial | Gateway CDP entries in observation order. Keeps the newest 50,000 and counts dropped entries. |
 | `PUT /v1/sessions/{id}/labels` | 1 | planned | |
-| `POST /v1/sessions/{id}/uploads` | 1 | planned | |
-| `GET /v1/sessions/{id}/downloads` *SDK* | 1 | planned | Zip of the session's downloads. |
+| `POST /v1/sessions/{id}/uploads` | 1 | done | Streams the `file` field to `/tmp/.uploads/<name>` in the session (OPENBASE_UPLOAD_MAX_BYTES, default 100 MiB). |
+| `GET /v1/sessions/{id}/downloads` *SDK* | 1 | done | Zip of the session's downloads. |
 | `GET /v1/sessions/{id}/recording` *SDK* | 1 | planned | rrweb events, the format the SDK types describe. |
 | `GET /v1/sessions/{id}/replays` | 1 | planned | Page metadata with HLS playlist URLs, rendered from screencast frames. |
 | `GET /v1/sessions/{id}/replays/{pageId}` | 1 | planned | HLS VOD playlist. |
@@ -38,17 +38,17 @@ returns `404` like an unknown route).
 | `POST /v1/extensions` | 0 | partial | Validates the upload and expanded zip (50 MiB each), including a root or single-folder extension manifest. |
 | `GET /v1/extensions/{id}` | 0 | partial | Project-scoped extension metadata. |
 | `DELETE /v1/extensions/{id}` | 0 | partial | Returns 204. Accepts requests without Content-Type. Archives remain available to an attached live agent until it ends. |
-| `POST /v1/contexts` | 1 | planned | Returns the encryption fields for compatibility; `uploadUrl` is a non-functional sentinel, as on Browserbase. |
-| `GET /v1/contexts/{id}` | 1 | planned | |
-| `PUT /v1/contexts/{id}` *SDK* | 1 | planned | Same deprecated upload response as create. |
-| `DELETE /v1/contexts/{id}` | 1 | planned | |
-| `GET /v1/downloads` | 1 | planned | |
-| `GET /v1/downloads/{id}` | 1 | planned | Metadata or file content, chosen by `Accept`. |
-| `DELETE /v1/downloads/{id}` | 1 | planned | |
-| `POST /v1/certificates` | 1 | planned | CA certificates for proxies that intercept TLS. |
-| `GET /v1/certificates` | 1 | planned | |
-| `GET /v1/certificates/{id}` | 1 | planned | |
-| `DELETE /v1/certificates/{id}` | 1 | planned | |
+| `POST /v1/contexts` | 1 | done | Returns the encryption fields for compatibility. Profiles are saved server-side by `browserSettings.context.persist`, encrypted at rest with AES-256-GCM. |
+| `GET /v1/contexts/{id}` | 1 | done | |
+| `PUT /v1/contexts/{id}` *SDK* | 1 | done | Deprecated upload response; its `uploadUrl` answers 410. |
+| `DELETE /v1/contexts/{id}` | 1 | done | 409 while a live session persists to it. |
+| `GET /v1/downloads` | 1 | done | The agent collects finished files every second and once more as the session ends. |
+| `GET /v1/downloads/{id}` | 1 | done | Metadata or file content, chosen by `Accept`. |
+| `DELETE /v1/downloads/{id}` | 1 | done | |
+| `POST /v1/certificates` | 1 | done | One PEM or DER CA certificate. Sessions trust it through `proxySettings.caCertificates` (NSS database). |
+| `GET /v1/certificates` | 1 | done | |
+| `GET /v1/certificates/{id}` | 1 | done | |
+| `DELETE /v1/certificates/{id}` | 1 | done | |
 
 ## Organization
 

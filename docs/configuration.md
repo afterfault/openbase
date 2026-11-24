@@ -22,7 +22,10 @@
 | `OPENBASE_SESSION_SHM` | `1g` | Size of Chromium's private `/dev/shm`, e.g. `256m`. |
 | `OPENBASE_SESSION_START_TIMEOUT` | `30s` | Maximum time from admission until a healthy agent, e.g. `45s`. |
 | `OPENBASE_DISCONNECT_GRACE` | `5s` | Time for a last disconnected client to reconnect before a non-keepAlive session ends, e.g. `10s`. Restart adds 60 seconds. Absolute expiration still applies. |
-| `OPENBASE_BLOB_DIR` | `./data/blobs`, `/var/lib/openbase/blobs` in the image | Private filesystem directory for uploaded extension archives, e.g. `/srv/openbase/blobs`. |
+| `OPENBASE_BLOB_DIR` | `./data/blobs`, `/var/lib/openbase/blobs` in the image | Private filesystem directory for extension archives, encrypted contexts and downloads, e.g. `/srv/openbase/blobs`. |
+| `OPENBASE_CONTEXT_MAX_BYTES` | `512m` | Largest saved browser profile. A larger profile is not saved and the context keeps its previous version, e.g. `1g`. |
+| `OPENBASE_UPLOAD_MAX_BYTES` | `100m` | Largest file accepted by the session uploads API, e.g. `25m`. |
+| `OPENBASE_DOWNLOAD_MAX_BYTES` | `500m` | Largest browser download the control plane stores, e.g. `2g`. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_BOOTSTRAP_API_KEY` | Unset | Installs this exact key for the default project on startup. Supply a privately generated value, e.g. the output of `openssl rand -hex 32`. |
 | `OPENBASE_LOG_LEVEL` | `info` | Structured server logging level, e.g. `debug`, `warn` or `error`. |
