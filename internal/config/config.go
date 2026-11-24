@@ -1,0 +1,172 @@
+// Package config loads the control plane's environment.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds validated settings. Internal addresses can depend on Docker IPAM.
+type Config struct {
+	ListenAddr, InternalListenAddr, InternalURL, PublicURL, ConnectURL           string
+	DatabaseURL, SecretKey, BootstrapKey                                         string
+	Region, BrowserImage, SessionNetwork, DockerRuntime, SeccompProfile, BlobDir string
+	Memory, NanoCPUs, PIDs, Shm                                                  int64
+	StartTimeout, DisconnectGrace                                                time.Duration
+	DefaultConcurrency                                                           int
+	LogLevel                                                                     slog.Level
+}
+
+// IsRegion recognizes the closed Browserbase region enum.
+func IsRegion(s string) bool {
+	switch s {
+	case "us-west-2", "us-east-1", "eu-central-1", "ap-southeast-1":
+		return true
+	}
+	return false
+}
+
+func setting(name, fallback string) string {
+	if s := os.Getenv("OPENBASE_" + name); s != "" {
+		return s
+	}
+	return fallback
+}
+
+// Database reads the sole setting needed for migrations and administrative commands.
+func Database() (string, error) {
+	s := setting("DATABASE_URL", "")
+	if s == "" {
+		return "", errors.New("OPENBASE_DATABASE_URL is required")
+	}
+	return s, nil
+}
+
+// Concurrency returns the limit used when creating a project.
+func Concurrency() (int, error) {
+	n, err := strconv.Atoi(setting("DEFAULT_CONCURRENCY", "25"))
+	if err != nil || n < 1 || n > math.MaxInt32 {
+		return 0, errors.New("OPENBASE_DEFAULT_CONCURRENCY must be a positive 32-bit integer")
+	}
+	return n, nil
+}
+
+// IntegrationImage selects the image built by the integration runner.
+func IntegrationImage() string {
+	return setting("TEST_BROWSER_IMAGE", setting("BROWSER_IMAGE", "openbase/browser:dev"))
+}
+
+func byteSize(name, fallback string) (int64, error) {
+	s := strings.ToLower(setting(name, fallback))
+	s = strings.TrimSuffix(s, "b")
+	var mult int64 = 1
+	for i, suffix := range []string{"k", "m", "g", "t"} {
+		if strings.HasSuffix(s, suffix) {
+			mult = 1 << (10 * (i + 1))
+			s = strings.TrimSuffix(s, suffix)
+			break
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("OPENBASE_%s must be a positive byte size", name)
+	}
+	return n * mult, nil
+}
+
+func baseURL(name, s string, schemes ...string) (string, error) {
+	u, err := url.Parse(s)
+	if err == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
+		for _, scheme := range schemes {
+			if u.Scheme == scheme {
+				return strings.TrimRight(s, "/"), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("OPENBASE_%s requires an absolute %s URL without credentials, query or fragment", name, strings.Join(schemes, "/"))
+}
+
+// Load reads and validates the settings needed by serve.
+func Load() (Config, error) {
+	c := Config{
+		ListenAddr: setting("LISTEN_ADDR", "127.0.0.1:8080"), InternalListenAddr: setting("INTERNAL_LISTEN_ADDR", ""),
+		Region: setting("REGION", "us-west-2"), BrowserImage: setting("BROWSER_IMAGE", "openbase/browser:dev"),
+		SessionNetwork: setting("SESSION_NETWORK", "openbase-sessions"), DockerRuntime: setting("DOCKER_RUNTIME", "runc"),
+		SeccompProfile: setting("SECCOMP_PROFILE", "images/browser/seccomp-chromium.json"), BlobDir: setting("BLOB_DIR", "./data/blobs"),
+		SecretKey: setting("SECRET_KEY", ""), BootstrapKey: setting("BOOTSTRAP_API_KEY", ""),
+	}
+	var err error
+	if c.DatabaseURL, err = Database(); err != nil {
+		return c, err
+	}
+	if len(c.SecretKey) < 32 {
+		return c, errors.New("OPENBASE_SECRET_KEY requires at least 32 bytes")
+	}
+	if !IsRegion(c.Region) {
+		return c, errors.New("invalid OPENBASE_REGION")
+	}
+	if c.PublicURL, err = baseURL("PUBLIC_URL", setting("PUBLIC_URL", "http://127.0.0.1:8080"), "http", "https"); err != nil {
+		return c, err
+	}
+	if c.ConnectURL, err = baseURL("CONNECT_URL", setting("CONNECT_URL", "ws"+strings.TrimPrefix(c.PublicURL, "http")), "ws", "wss"); err != nil {
+		return c, err
+	}
+	if s := setting("INTERNAL_URL", ""); s != "" {
+		if c.InternalURL, err = baseURL("INTERNAL_URL", s, "http", "https"); err != nil {
+			return c, err
+		}
+	}
+	if c.DefaultConcurrency, err = Concurrency(); err != nil {
+		return c, err
+	}
+	if c.Memory, err = byteSize("SESSION_MEMORY", "2g"); err != nil {
+		return c, err
+	}
+	if c.Shm, err = byteSize("SESSION_SHM", "1g"); err != nil {
+		return c, err
+	}
+	cpus, err := strconv.ParseFloat(setting("SESSION_CPUS", "2"), 64)
+	if err != nil || math.IsNaN(cpus) || cpus < 0.001 || cpus >= float64(math.MaxInt64)/1e9 {
+		return c, errors.New("invalid OPENBASE_SESSION_CPUS")
+	}
+	c.NanoCPUs = int64(cpus * 1e9)
+	if c.PIDs, err = strconv.ParseInt(setting("SESSION_PIDS", "1024"), 10, 64); err != nil || c.PIDs < 1 {
+		return c, errors.New("invalid OPENBASE_SESSION_PIDS")
+	}
+	if c.StartTimeout, err = time.ParseDuration(setting("SESSION_START_TIMEOUT", "30s")); err != nil || c.StartTimeout <= 0 {
+		return c, errors.New("invalid OPENBASE_SESSION_START_TIMEOUT")
+	}
+	if c.DisconnectGrace, err = time.ParseDuration(setting("DISCONNECT_GRACE", "5s")); err != nil || c.DisconnectGrace < 0 {
+		return c, errors.New("invalid OPENBASE_DISCONNECT_GRACE")
+	}
+	if err = c.LogLevel.UnmarshalText([]byte(setting("LOG_LEVEL", "info"))); err != nil {
+		return c, errors.New("invalid OPENBASE_LOG_LEVEL")
+	}
+	return c, nil
+}
+
+// SetNetworkDefaults fills the addresses after the session network exists.
+func (c *Config) SetNetworkDefaults(gateway string) error {
+	if c.InternalListenAddr == "" {
+		c.InternalListenAddr = net.JoinHostPort(gateway, "8081")
+	}
+	host, port, err := net.SplitHostPort(c.InternalListenAddr)
+	if err != nil {
+		return fmt.Errorf("OPENBASE_INTERNAL_LISTEN_ADDR: %w", err)
+	}
+	if c.InternalURL == "" {
+		if host == "" || net.ParseIP(host).IsUnspecified() {
+			host = gateway
+		}
+		c.InternalURL = "http://" + net.JoinHostPort(host, port)
+	}
+	return nil
+}

@@ -1,0 +1,128 @@
+# Browser image and CDP gateway
+
+The image ships Debian 13 Chromium `156.0.8078.79-1~deb13u1`, Xvfb, tini,
+Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
+security updates and its open-source build supports unpacked extensions.
+The build pins both base-image digests, the Debian archive timestamp and the
+Chromium package version. The Go compiler runs in the builder stage. On amd64,
+Docker Engine 29.1.3 reported 403 MB of image content and 1.35 GB of disk usage.
+[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.79-1~deb13u1/)
+· [Chromium extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)
+
+## Browser startup
+
+The default session uses an Xvfb display at the requested resolution.
+`headless: true` selects `--headless=new` and omits Xvfb. The agent launches
+the packaged Chromium executable directly with a fresh, private profile.
+Browser and display processes receive a separate environment containing the
+display, private home and locale settings. The entrypoint transfers the session bearer token through a one-use pipe
+before executing tini. The token is absent from the initial environments of
+both long-lived service processes.
+
+| Setting | Purpose |
+| --- | --- |
+| `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222` | Expose raw CDP only inside the container. The gateway reaches the authenticated agent. |
+| `--user-data-dir` | Isolate profiles, cookies and preferences per session. |
+| `--window-size` and `Browser.setContentsSize` | Set the window at startup, then size its content area in CSS pixels before publishing readiness. |
+| `--no-first-run --no-default-browser-check` | Keep startup dialogs off the initial page. Chromium uses its native CDP behavior and receives no automation switch. |
+| `--disable-sync --disable-background-networking` | Limit browser-initiated background traffic. |
+| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Limit WebRTC UDP to proxied connections. |
+| `--lang`, profile language preferences, `TZ`, `--user-agent` | Apply the session's locale, timezone and requested user agent. |
+| `--load-extension` and `--disable-extensions-except` | Load the session's unpacked extensions. |
+
+The agent fetches each archive from the configured control-plane origin with
+its bearer token. Redirects fail. Each compressed archive and its total
+uncompressed contents are limited to 50 MiB and 5,000 entries. Extraction
+uses a private directory, rooted file operations and exclusive file creation.
+The agent rejects traversal, absolute paths, symbolic links and special files.
+A wrapping folder around the manifest is supported.
+
+## Sandbox boundary
+
+In the integration configuration the browser runs as UID 10001 with all
+container capabilities dropped, a read-only root filesystem and
+`no-new-privileges`. The private tmpfs mounts and resource limits are listed in
+the image run instructions. [Runtime settings](../images/browser/README.md)
+
+The seccomp profile starts with Moby's `seccomp/v0.1.0` default. It adds
+`clone` filters for user, PID and network namespaces with the correct flags
+argument on s390, permits `unshare(CLONE_NEWUSER)`, and permits the kernel to
+evaluate `chroot`. Chromium uses its child user namespace to relinquish
+filesystem access. The outer container has zero effective capabilities.
+Moby's existing filters still govern `clone3`, `setns` and mounts.
+[Moby default](https://github.com/moby/profiles/blob/seccomp/v0.1.0/seccomp/default.json)
+· [Chromium namespace sandbox](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/linux/services/namespace_sandbox.cc)
+· [Chromium filesystem sandbox](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/linux/services/credentials.cc)
+
+On Ubuntu 24.04, kernel `6.8.0-138-generic`, Docker 29.1.3 applied
+`docker-default (enforce)`. The host reported
+`kernel.apparmor_restrict_unprivileged_userns=0`. With Docker's built-in
+seccomp profile and the same capability restrictions, Chromium exited 1
+and reported “No usable sandbox!” With the image's profile, a real page at
+`chrome://sandbox` reported the following.
+
+```text
+Layer 1 Sandbox       Namespace
+PID namespaces        Yes
+Network namespaces    Yes
+Seccomp-BPF sandbox   Yes
+Seccomp-BPF sandbox supports TSYNC   Yes
+```
+
+PID 1 was `tini`. Its process status reported `CapEff: 0000000000000000`,
+`NoNewPrivs: 1` and `Seccomp: 2`. The integration test checks those values,
+checks the renderer sandbox and looks for zombie processes after closing pages.
+On a host that restricts user namespaces through AppArmor, verify the local
+profile permits the browser's user namespace before admitting sessions. A
+startup failure leaves the agent unhealthy and the sandbox stays enabled.
+
+## Lifecycle and traffic
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | SIGTERM or SIGINT. The agent requests `Browser.close`, signals the children and escalates to SIGKILL after five seconds if needed. |
+| 64 | Invalid session configuration or an extension download or archive failure. |
+| 69 | Display or Chromium startup failed, including the 20-second readiness deadline. |
+| 70 | A running browser or display exited unexpectedly. |
+
+For a cgroup OOM, the runtime should check Docker's `OOMKilled` flag. A 32 MiB
+session in the integration suite set the flag and reported exit 69 during
+browser startup. The higher-level session status belongs to the control plane.
+
+The gateway authenticates the upgrade, opens the agent connection with its
+own bearer token and reports the connected client to the session service.
+Data messages retain their type and payload, with a 256 MiB read limit on
+each hop. Idle time defaults to ten minutes. Incoming data and peer pings
+refresh it. The gateway's own keepalive probes check link health independently.
+Releasing a session closes current clients with WebSocket status 1001 and
+the supplied disconnect reason.
+
+CDP logging correlates command IDs within their CDP session on each client
+connection. Browser commands use page index zero. The first page or flattened
+session uses one. Unanswered commands carry a zero response time. A slow sink
+cannot stall the relay. The default capture budget across a gateway is 160 MiB,
+with 64 pending capture events per connection, 1,024 outstanding commands per
+connection and 128 completed entries waiting for storage. `Gateway.DroppedLogs`
+reports discarded captures or entries when a limit is reached.
+
+## Updating Chromium
+
+1. Select the Debian stable security version and a signed Debian snapshot that
+   contains it for the deployment architectures. Update `CHROMIUM` and
+   `SNAPSHOT` in the Dockerfile. Refresh the pinned base digests when changing
+   the base images. Snapshot dates preserve the dependency versions available
+   to APT at build time. [Debian Chromium tracker](https://tracker.debian.org/pkg/chromium)
+2. From the repository root, run the commands below on a Docker host. The
+   integration suite creates its own network, browser, fixture HTTP server
+   and Postgres instance. Its Node clients use the committed Bun lockfile.
+3. Check the sandbox output, both extension content scripts, headful and
+   headless dimensions, PNG byte counts and supervision exit codes before
+   publishing the updated image. Record the tested versions and image size.
+
+```sh
+make lint test
+make image BROWSER_IMAGE=openbase/browser:b-test
+OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:b-test go test -race -count=1 -tags integration -timeout 15m -v ./internal/gateway
+docker image ls --filter reference=openbase/browser:b-test
+docker image rm openbase/browser:b-test
+```

@@ -1,0 +1,6 @@
+{
+  "files": {
+    "includes": ["**", "!**/.results", "!**/bun.lock", "!**/python/.venv"]
+  },
+  "formatter": { "indentStyle": "space" }
+}

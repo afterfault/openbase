@@ -1,0 +1,211 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/version"
+	"github.com/coder/websocket"
+)
+
+// debugPort is Chromium's remote debugging port, bound to loopback.
+const debugPort = 9222
+
+const debugHTTP = "http://127.0.0.1:9222"
+const debugWS = "ws://127.0.0.1:9222"
+
+type browserVersion struct {
+	Browser   string
+	UserAgent string `json:"User-Agent"`
+	Endpoint  string `json:"webSocketDebuggerUrl"`
+}
+
+type api struct {
+	id    string
+	auth  [sha256.Size]byte
+	ready atomic.Pointer[browserVersion]
+}
+
+func readJSON(ctx context.Context, path string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, debugHTTP+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := wsrelay.PrivateHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only body
+	if resp.StatusCode != 200 {
+		return errors.New("browser discovery unavailable")
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+}
+
+func pages(ctx context.Context) ([]contract.PageTarget, error) {
+	var list []struct {
+		contract.PageTarget
+		Type string `json:"type"`
+	}
+	if err := readJSON(ctx, "/json/list", &list); err != nil {
+		return nil, err
+	}
+	result := make([]contract.PageTarget, 0, len(list))
+	for _, p := range list {
+		if p.Type == "page" {
+			result = append(result, p.PageTarget)
+		}
+	}
+	return result, nil
+}
+
+func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	presented := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+	if subtle.ConstantTimeCompare(presented[:], s.auth[:]) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		wsrelay.HTTPError(w, 401, "Unauthorized")
+		return
+	}
+	if r.Method != http.MethodGet {
+		wsrelay.HTTPError(w, 405, "GET required")
+		return
+	}
+	v := s.ready.Load()
+	if v == nil {
+		wsrelay.HTTPError(w, 503, "Chromium unavailable")
+		return
+	}
+	path := r.URL.EscapedPath()
+	switch path {
+	case contract.AgentPathHealth:
+		var current browserVersion
+		if err := readJSON(r.Context(), "/json/version", &current); err != nil || current.Endpoint != v.Endpoint {
+			wsrelay.HTTPError(w, 503, "Chromium unavailable")
+			return
+		}
+		w.WriteHeader(200)
+	case contract.AgentPathInfo:
+		list, err := pages(r.Context())
+		if err != nil {
+			wsrelay.HTTPError(w, 503, "Chromium unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.AgentInfo{SessionID: s.id, AgentVersion: version.Version,
+			BrowserVersion: v.Browser, UserAgent: v.UserAgent, Pages: list})
+	case contract.AgentPathBrowserCDP:
+		s.proxy(w, r, v.Endpoint, nil)
+	default:
+		id, ok := strings.CutPrefix(path, contract.AgentPathPageCDP)
+		if !ok || !wsrelay.TargetID(id) {
+			wsrelay.HTTPError(w, http.StatusNotFound, "Unknown agent endpoint")
+			return
+		}
+		s.proxy(w, r, debugWS+"/devtools/page/"+id, nil)
+	}
+}
+
+func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, accept *websocket.AcceptOptions) {
+	if !wsrelay.Upgrade(r) {
+		wsrelay.HTTPError(w, 400, "WebSocket upgrade required")
+		return
+	}
+	up, err := wsrelay.Dial(r.Context(), endpoint, "", nil)
+	if err != nil {
+		wsrelay.HTTPError(w, 502, "Chromium target unavailable")
+		return
+	}
+	defer up.CloseNow() //nolint:errcheck // teardown
+	client, err := websocket.Accept(w, r, accept)
+	if err != nil {
+		return
+	}
+	client.SetReadLimit(wsrelay.ReadLimit)
+	defer client.CloseNow() //nolint:errcheck // teardown
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	var workers sync.WaitGroup
+	for _, pair := range [][2]*websocket.Conn{{up, client}, {client, up}} {
+		workers.Go(func() {
+			_, _ = wsrelay.Copy(ctx, pair[0], pair[1], nil, nil)
+			cancel()
+		})
+	}
+	workers.Wait()
+}
+
+// call performs one command on the supervisor's private browser connection.
+func call(ctx context.Context, conn *websocket.Conn, id int, method string, params any, out any) error {
+	msg, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	if err = conn.Write(ctx, websocket.MessageText, msg); err != nil {
+		return err
+	}
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			ID     int
+			Result json.RawMessage
+			Error  json.RawMessage
+		}
+		if err := json.Unmarshal(data, &reply); err != nil {
+			return err
+		}
+		if reply.ID != id {
+			continue
+		}
+		if reply.Error != nil {
+			return errors.New("Chromium rejected " + method)
+		}
+		if out != nil {
+			return json.Unmarshal(reply.Result, out)
+		}
+		return nil
+	}
+}
+
+func prepareBrowser(ctx context.Context, viewport contract.Viewport) (*browserVersion, error) {
+	var v browserVersion
+	if err := readJSON(ctx, "/json/version", &v); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(v.Endpoint, debugWS+"/devtools/browser/") {
+		return nil, errors.New("invalid Chromium endpoint")
+	}
+	conn, err := wsrelay.Dial(ctx, v.Endpoint, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.CloseNow() //nolint:errcheck // private startup probe
+	list, err := pages(ctx)
+	if err != nil || len(list) == 0 {
+		return nil, errors.New("waiting for first page")
+	}
+	var window struct {
+		WindowID int `json:"windowId"`
+	}
+	if err := call(ctx, conn, 1, "Browser.getWindowForTarget", map[string]any{"targetId": list[0].ID}, &window); err != nil {
+		return nil, err
+	}
+	// Set the content area in CSS pixels; browser decorations differ across releases.
+	err = call(ctx, conn, 2, "Browser.setContentsSize", map[string]any{"windowId": window.WindowID, "width": viewport.Width, "height": viewport.Height}, nil)
+	return &v, err
+}

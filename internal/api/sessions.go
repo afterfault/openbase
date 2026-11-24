@@ -1,0 +1,277 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+type settings struct {
+	ExtensionID                                                                 string
+	Viewport                                                                    *struct{ Width, Height *int }
+	BlockAds, SolveCaptchas, AdvancedStealth, Verified, IgnoreCertificateErrors bool
+	RecordSession, LogSession                                                   *bool
+	Context, OS, RiskPolicyID, CaptchaImageSelector, CaptchaInputSelector       json.RawMessage
+	AllowedDomains                                                              []string
+}
+type createRequest struct {
+	ProjectID             *string
+	ExtensionID           string
+	BrowserSettings       settings
+	Timeout               *int
+	KeepAlive             bool
+	Region                *string
+	UserMetadata          json.RawMessage
+	Labels                []string
+	Proxies, RiskPolicyID json.RawMessage
+	ProxySettings         struct{ CACertificates []string }
+}
+
+func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateParams, error) {
+	b := v.BrowserSettings
+	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, Viewport: contract.Viewport{Width: 1024, Height: 768}}
+	if v.ProjectID != nil && *v.ProjectID != p.ID {
+		return in, contract.ErrUnauthorized
+	}
+	for _, opt := range []struct {
+		name string
+		set  bool
+	}{
+		{"browserSettings.context", b.Context != nil}, {"proxies", v.Proxies != nil && string(v.Proxies) != "false"},
+		{"browserSettings.blockAds", b.BlockAds}, {"browserSettings.solveCaptchas", b.SolveCaptchas}, {"browserSettings.advancedStealth", b.AdvancedStealth},
+		{"browserSettings.verified", b.Verified}, {"browserSettings.os", b.OS != nil}, {"browserSettings.allowedDomains", len(b.AllowedDomains) > 0},
+		{"proxySettings.caCertificates", len(v.ProxySettings.CACertificates) > 0}, {"browserSettings.riskPolicyId", b.RiskPolicyID != nil}, {"riskPolicyId", v.RiskPolicyID != nil},
+		{"browserSettings.ignoreCertificateErrors", b.IgnoreCertificateErrors}, {"browserSettings.captchaImageSelector", b.CaptchaImageSelector != nil}, {"browserSettings.captchaInputSelector", b.CaptchaInputSelector != nil},
+	} {
+		if opt.set {
+			return in, unsupported(opt.name)
+		}
+	}
+	if len(v.Labels) > 1000 {
+		return in, bad("labels accepts at most 1000 items")
+	}
+	if v.Timeout != nil {
+		in.Timeout = *v.Timeout
+		if in.Timeout < 60 || in.Timeout > 21600 {
+			return in, bad("timeout must be between 60 and 21600 seconds")
+		}
+	}
+	if v.Region != nil {
+		in.Region = *v.Region
+		if !config.IsRegion(in.Region) {
+			return in, bad("invalid region")
+		}
+	}
+	if b.Viewport != nil {
+		if b.Viewport.Width != nil {
+			in.Viewport.Width = *b.Viewport.Width
+		}
+		if b.Viewport.Height != nil {
+			in.Viewport.Height = *b.Viewport.Height
+		}
+	}
+	if in.Viewport.Width < 100 || in.Viewport.Width > 7680 || in.Viewport.Height < 100 || in.Viewport.Height > 4320 {
+		return in, bad("browserSettings.viewport requires width 100..7680 and height 100..4320")
+	}
+	if v.UserMetadata != nil && v.UserMetadata[0] != '{' {
+		return in, bad("userMetadata must be an object")
+	}
+	if b.ExtensionID != "" {
+		if in.ExtensionID != "" && in.ExtensionID != b.ExtensionID {
+			return in, bad("extensionId and browserSettings.extensionId disagree")
+		}
+		in.ExtensionID = b.ExtensionID
+	}
+	if b.RecordSession != nil {
+		in.RecordSession = *b.RecordSession
+	}
+	if b.LogSession != nil {
+		in.LogSession = *b.LogSession
+	}
+	return in, nil
+}
+
+type sessionResponse struct {
+	store.Session
+	ConnectURL        string      `json:"connectUrl,omitempty"`
+	SeleniumRemoteURL string      `json:"seleniumRemoteUrl,omitempty"`
+	SigningKey        string      `json:"signingKey,omitempty"`
+	Labels            *[]struct{} `json:"labels,omitempty"`
+}
+
+func (a *API) response(r store.Session, original bool) sessionResponse {
+	v := sessionResponse{Session: r}
+	if r.Status == store.Running {
+		public, connect := a.cfg.PublicURL, a.cfg.ConnectURL
+		if original && r.PublicBase != "" && r.ConnectBase != "" {
+			public, connect = r.PublicBase, r.ConnectBase
+		}
+		v.SigningKey = a.signer.SigningKey(r.ID)
+		v.ConnectURL = connect + "/?" + url.Values{"signingKey": {v.SigningKey}}.Encode()
+		v.SeleniumRemoteURL = public + "/webdriver"
+	}
+	return v
+}
+func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	var v createRequest
+	if err := body(w, r, &v, true); err != nil {
+		return err
+	}
+	if v.ProjectID != nil && *v.ProjectID != p.ID {
+		return contract.ErrUnauthorized
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" {
+		record, err := a.service.Replay(r.Context(), p.ID, key)
+		if err == nil {
+			write(w, 201, a.response(record, true))
+			return nil
+		}
+		if !errors.Is(err, contract.ErrNotFound) {
+			return err
+		}
+	}
+	in, err := v.params(a.cfg, p)
+	if err != nil {
+		return err
+	}
+	in.IdempotencyKey = key
+	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
+	record, err := a.service.Create(r.Context(), in)
+	if err != nil {
+		return err
+	}
+	write(w, 201, a.response(record, true))
+	return nil
+}
+func (a *API) list(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	q := r.URL.Query()
+	if q.Has("q") {
+		return unsupported("q")
+	}
+	filter := q.Get("status")
+	switch filter {
+	case "", store.Pending, store.Running, store.Failed, store.Completed, store.TimedOut:
+	default:
+		return bad("invalid status filter")
+	}
+	list, err := a.db.List(r.Context(), p.ID, filter)
+	if err != nil {
+		return err
+	}
+	write(w, 200, list)
+	return nil
+}
+func (a *API) get(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	v := a.response(record, false)
+	if r.URL.Query().Has("includeLabels") {
+		include, err := strconv.ParseBool(r.URL.Query().Get("includeLabels"))
+		if err != nil {
+			return bad("invalid includeLabels")
+		}
+		if include {
+			labels := []struct{}{}
+			v.Labels = &labels
+		}
+	}
+	write(w, 200, v)
+	return nil
+}
+func (a *API) release(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	var v struct {
+		ProjectID *string
+		Status    string
+	}
+	if err := body(w, r, &v, false); err != nil {
+		return err
+	}
+	if v.ProjectID != nil && *v.ProjectID != p.ID {
+		return contract.ErrUnauthorized
+	}
+	if v.Status != "REQUEST_RELEASE" {
+		return bad("status must be REQUEST_RELEASE")
+	}
+	record, err := a.service.Release(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	write(w, 200, record)
+	return nil
+}
+
+type debugPage struct {
+	contract.PageTarget
+	DebuggerURL           string `json:"debuggerUrl"`
+	DebuggerFullscreenURL string `json:"debuggerFullscreenUrl"`
+}
+
+func (a *API) debug(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if record.Status != store.Running {
+		return contract.ErrNotRunning
+	}
+	if r.URL.Query().Has("expiresIn") {
+		return unsupported("expiresIn")
+	}
+	info, err := a.service.Info(r.Context(), record)
+	if err != nil {
+		return err
+	}
+	links := a.response(record, false)
+	query := url.Values{"signingKey": {links.SigningKey}}
+	base := a.cfg.PublicURL + "/live/" + record.ID + "?"
+	top := base + query.Encode()
+	pages := make([]debugPage, 0, len(info.Pages))
+	for _, target := range info.Pages {
+		target.FaviconURL = favicon(target.URL, target.FaviconURL)
+		query.Set("pageId", target.ID)
+		page := base + query.Encode()
+		pages = append(pages, debugPage{target, page, page})
+	}
+	write(w, 200, map[string]any{"debuggerUrl": top, "debuggerFullscreenUrl": top, "wsUrl": links.ConnectURL, "pages": pages})
+	return nil
+}
+
+// Chromium omits the icon on pages such as about:blank. Browserbase requires
+// a URI even for those pages, so represent an absent icon as an empty data URI.
+func favicon(page, icon string) string {
+	u, err := url.Parse(icon)
+	if icon != "" && err == nil {
+		if u.IsAbs() {
+			return u.String()
+		}
+		if base, err := url.Parse(page); err == nil && base.IsAbs() {
+			return base.ResolveReference(u).String()
+		}
+	}
+	return "data:,"
+}
+func (a *API) getLogs(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	entries, err := a.db.Logs(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	write(w, 200, entries)
+	return nil
+}
+func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	v, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"id": v.ID, "status": v.Status, "failureReason": v.FailureReason, "failureDetail": v.FailureDetail, "endedAt": v.EndedAt})
+	return nil
+}

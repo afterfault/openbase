@@ -1,0 +1,43 @@
+# Control-plane configuration
+
+`openbase serve` migrates Postgres, reconciles the session network, then opens separate public and internal listeners. `openbase migrate` and the project/key administration commands require only the database connection. `projects create` also reads the default concurrency.
+
+| Variable | Default | Meaning and example |
+| --- | --- | --- |
+| `OPENBASE_LISTEN_ADDR` | `127.0.0.1:8080` | Bind address for REST and WebSocket upgrades, e.g. `127.0.0.1:8090`. |
+| `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. |
+| `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. |
+| `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. |
+| `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. Stagehand 4 requires this address to be reachable from its browser extension as well as the SDK client. |
+| `OPENBASE_DATABASE_URL` | Required | Postgres DSN, e.g. `postgres://openbase@127.0.0.1/openbase`. Compose uses its private Unix socket. |
+| `OPENBASE_SECRET_KEY` | Required, at least 32 bytes | Stable HMAC secret for session signing keys and per-session agent tokens. Generate with `openssl rand -hex 32`. Compose generates and persists it when omitted. |
+| `OPENBASE_REGION` | `us-west-2` | Default reported region. Also accepts `us-east-1`, `eu-central-1` and `ap-southeast-1`. |
+| `OPENBASE_BROWSER_IMAGE` | `openbase/browser:dev` | Local Docker image containing Chromium and the agent, e.g. `openbase/browser:release`. Build or pull it before admitting sessions. |
+| `OPENBASE_SESSION_NETWORK` | `openbase-sessions` | Dedicated Docker bridge, e.g. `browsers-west`. The driver creates it if missing. Each single-node installation owns one bridge. |
+| `OPENBASE_DOCKER_RUNTIME` | `runc` | Installed OCI runtime, e.g. `runsc`. |
+| `OPENBASE_SECCOMP_PROFILE` | `images/browser/seccomp-chromium.json` in a checkout, `/etc/openbase/seccomp-chromium.json` in the server image | Path to the Docker seccomp JSON for every session, e.g. `/etc/openbase/chromium.json`. |
+| `OPENBASE_SESSION_MEMORY` | `2g` | Hard memory limit per sandbox. Swap is bounded to the same combined limit. Example `768m`. |
+| `OPENBASE_SESSION_CPUS` | `2` | CPU quota, including fractional cores, e.g. `1.5`. |
+| `OPENBASE_SESSION_PIDS` | `1024` | Maximum tasks per container, e.g. `512`. |
+| `OPENBASE_SESSION_SHM` | `1g` | Size of Chromium's private `/dev/shm`, e.g. `256m`. |
+| `OPENBASE_SESSION_START_TIMEOUT` | `30s` | Maximum time from admission until a healthy agent, e.g. `45s`. |
+| `OPENBASE_DISCONNECT_GRACE` | `5s` | Time for a last disconnected client to reconnect before a non-keepAlive session ends, e.g. `10s`. Restart adds 60 seconds. Absolute expiration still applies. |
+| `OPENBASE_BLOB_DIR` | `./data/blobs`, `/var/lib/openbase/blobs` in the image | Private filesystem directory for uploaded extension archives, e.g. `/srv/openbase/blobs`. |
+| `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
+| `OPENBASE_BOOTSTRAP_API_KEY` | Unset | Installs this exact key for the default project on startup. Supply a privately generated value, e.g. the output of `openssl rand -hex 32`. |
+| `OPENBASE_LOG_LEVEL` | `info` | Structured server logging level, e.g. `debug`, `warn` or `error`. |
+| `OPENBASE_PORT` | `8080` | Compose host port on loopback, e.g. `18080`. |
+| `OPENBASE_TEST_BROWSER_IMAGE` | Configured browser image | Integration-only image selection, e.g. `openbase/browser:control-a-test`. |
+
+## Session container environment
+
+The Docker driver supplies these values to the session image. The operator configures them through the sessions API and the control plane.
+
+| Variable | Source | Meaning and example |
+| --- | --- | --- |
+| `OPENBASE_SESSION_ID` | Assigned UUID | Identity of this session, e.g. `9f37e706-6d19-480e-a392-bae9b1c54cfc`. |
+| `OPENBASE_AGENT_TOKEN` | HMAC of the session ID | Hex bearer token for this agent's private requests. |
+| `OPENBASE_CONTROL_URL` | `OPENBASE_INTERNAL_URL` | Base URL for the control plane, e.g. `http://openbase:8081`. |
+| `OPENBASE_SESSION_CONFIG` | Validated create request | JSON launch settings, e.g. `{"viewport":{"width":1024,"height":768}}`. Attached extensions carry private download URLs. |
+
+Clients authenticate REST requests with `X-BB-API-Key` or `Authorization: Bearer`. Use `openbase projects create --name NAME` and `openbase keys create --project ID --name NAME` to provision new credentials. The latter writes the plaintext key once. Keep the signing secret, Postgres data and blob volume across restarts.

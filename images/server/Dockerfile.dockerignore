@@ -1,0 +1,14 @@
+**
+!go.mod
+!go.sum
+!internal/
+!internal/**
+!cmd/
+!cmd/openbase/
+!cmd/openbase/**
+!images/
+!images/browser/
+!images/browser/seccomp-chromium.json
+!deploy/
+!deploy/compose/
+!deploy/compose/entrypoint.sh

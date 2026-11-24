@@ -130,6 +130,12 @@ that are idle for 10 minutes (Browserbase's documented limit), and reports
 connects and disconnects to the session service through
 `contract.ConnectionObserver`. Logging never blocks the proxy path.
 
+Software inside the browser can also connect to the session's own
+`connectUrl`: Stagehand 4's extension does. The session agent serves that URL on
+loopback inside the container (`SessionConfig.SelfConnect`), accepting only the
+session's signing key, and Chromium resolves the connect host to it. These
+connections never reach the gateway and do not count as clients.
+
 ## Isolation and security boundaries
 
 | Boundary | How it holds (Phase 0) | What would break it | Hardening planned |

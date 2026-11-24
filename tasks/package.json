@@ -1,0 +1,30 @@
+{
+  "name": "openbase-tasks",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && biome ci .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "latest",
+    "@ai-sdk/google": "latest",
+    "@ai-sdk/openai": "latest",
+    "@browserbasehq/sdk": "2.28.0",
+    "@browserbasehq/stagehand": "4.4.0",
+    "ai": "latest",
+    "fflate": "^0.8.3",
+    "playwright": "latest",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "latest",
+    "@types/node": "^22",
+    "tsx": "latest",
+    "typescript": "^5",
+    "vitest": "4.1.12"
+  }
+}

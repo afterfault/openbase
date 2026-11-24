@@ -1,0 +1,9 @@
+{
+  "name": "openbase-cdp-clients",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.65.1",
+    "puppeteer-core": "25.18.1"
+  }
+}
