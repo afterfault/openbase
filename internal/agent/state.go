@@ -46,6 +46,7 @@ type state struct {
 	sent      map[string]stamp
 	log       *slog.Logger
 	egress    *egress
+	recorder  atomic.Pointer[recorder]
 	reported  atomic.Int64
 }
 
@@ -365,7 +366,7 @@ func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bo
 	case path == contract.AgentPathFlushDownloads:
 		if r.Method != http.MethodPost {
 			wsrelay.HTTPError(w, 405, "POST required")
-		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context())); err != nil {
+		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context()), st.flushRecorder(r.Context())); err != nil {
 			wsrelay.HTTPError(w, 502, "Some downloads were not collected")
 		} else {
 			w.WriteHeader(200)
@@ -488,4 +489,11 @@ func (st *state) reportUsage(ctx context.Context) {
 			_ = st.sendUsage(ctx)
 		}
 	}
+}
+
+func (st *state) flushRecorder(ctx context.Context) error {
+	if rec := st.recorder.Load(); rec != nil {
+		return rec.flush(ctx)
+	}
+	return nil
 }

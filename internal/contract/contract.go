@@ -163,6 +163,15 @@ type SessionConfig struct {
 	// Egress sends all browser traffic through the agent's proxy (platform
 	// track). Nil leaves Chromium on direct connections.
 	Egress *Egress `json:"egress,omitempty"`
+	// Observe runs the agent's recorder (observe track). Nil records nothing.
+	Observe *Observe `json:"observe,omitempty"`
+}
+
+// Observe selects what the session agent records and uploads.
+type Observe struct {
+	// Recording injects rrweb into every page; console and network capture
+	// always run when Observe is set.
+	Recording bool `json:"recording,omitempty"`
 }
 
 // Egress configures the session's forward proxy.

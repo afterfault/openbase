@@ -20,12 +20,12 @@ returns `404` like an unknown route).
 | `GET /v1/sessions` | 0 | done | Newest first, scoped to the key's project. Filters by status and by `q`: `user_metadata['key']['nested']:'value'` clauses joined by AND, compared as JSON equality. |
 | `GET /v1/sessions/{id}` | 0 | done | Returns connection fields while running; `includeLabels=true` adds `{id, name}` labels. |
 | `POST /v1/sessions/{id}` | 0 | partial | REQUEST_RELEASE persists COMPLETED before closing connections and stopping the browser. Repeated releases return the final session. |
-| `GET /v1/sessions/{id}/debug` | 0 | partial | Returns the live agent page list and CDP URL. Signed debugger links point to the Phase 1 live view. Custom `expiresIn` is unsupported. |
+| `GET /v1/sessions/{id}/debug` | 0 | partial | Returns the live agent page list and CDP URL. Signed debugger links open the live view (screencast with input, no script access). Custom `expiresIn` is unsupported. |
 | `GET /v1/sessions/{id}/logs` | 0 | partial | Gateway CDP entries in observation order. Keeps the newest 50,000 and counts dropped entries. |
 | `PUT /v1/sessions/{id}/labels` | 1 | done | Replaces the session's labels by name, creating names the project lacks. |
 | `POST /v1/sessions/{id}/uploads` | 1 | done | Streams the `file` field to `/tmp/.uploads/<name>` in the session (OPENBASE_UPLOAD_MAX_BYTES, default 100 MiB). |
 | `GET /v1/sessions/{id}/downloads` *SDK* | 1 | done | Zip of the session's downloads. |
-| `GET /v1/sessions/{id}/recording` *SDK* | 1 | planned | rrweb events, the format the SDK types describe. |
+| `GET /v1/sessions/{id}/recording` *SDK* | 1 | done | rrweb events, the format the SDK types describe, captured in an isolated world. See [observability](../docs/observability.md). |
 | `GET /v1/sessions/{id}/replays` | 1 | planned | Page metadata with HLS playlist URLs, rendered from screencast frames. |
 | `GET /v1/sessions/{id}/replays/{pageId}` | 1 | planned | HLS VOD playlist. |
 | `POST /v1/sessions/{id}/recording/downloads` | 1 | planned | MP4 per page, assembled asynchronously. |

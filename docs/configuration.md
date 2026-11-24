@@ -30,6 +30,8 @@
 | `OPENBASE_EGRESS_ALLOW` | Unset | Comma-separated CIDR ranges sessions may reach despite the deny list, e.g. `10.20.0.0/16` for an internal staging app. |
 | `OPENBASE_PROXY_POOL` | Unset | Comma-separated upstream proxies (`http`, `https` or `socks5` URLs, credentials allowed) used for `proxies: true` and `type: "browserbase"` entries, e.g. `http://user:pass@proxy.internal:3128`. Each session picks one at random. Without a pool those requests return 400. |
 | `OPENBASE_ADMIN_KEY` | Unset | Enables the operator API under `/v1/x/admin` (projects, concurrency, API keys), see [admin-api.md](admin-api.md). At least 32 bytes, e.g. `openssl rand -hex 32`. |
+| `OPENBASE_OBSERVE_MAX_BYTES` | `256m` | Recording, console and network data one session may store, e.g. `1g`. See [observability.md](observability.md). |
+| `OPENBASE_RETENTION_DAYS` | `30` | Days after a session ends before its recording, logs and downloads are removed; `0` keeps them, e.g. `7`. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_BOOTSTRAP_API_KEY` | Unset | Installs this exact key for the default project on startup. Supply a privately generated value, e.g. the output of `openssl rand -hex 32`. |
 | `OPENBASE_LOG_LEVEL` | `info` | Structured server logging level, e.g. `debug`, `warn` or `error`. |

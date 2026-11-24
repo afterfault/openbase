@@ -68,6 +68,7 @@ type Session struct {
 	ContextPersist          bool                   `json:"-"`
 	CACertificates          []string               `json:"-"`
 	Egress                  []byte                 `json:"-"`
+	RecordSession           bool                   `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -83,11 +84,11 @@ func (s Session) Original() Session {
 
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
-	coalesce(context_id,''),context_persist,ca_certificates,egress`
+	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }

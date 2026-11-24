@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenBase live view</title>
+<style>
+  :root { --bg:#111214; --bar:#1a1b1e; --tab:#1a1b1e; --tab-on:#2a2c31; --text:#e6e6e3; --muted:#8b8d93; --line:#26282c; }
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:4px; padding:6px 8px; background:var(--bar); border-bottom:1px solid var(--line); min-height:38px; }
+  header.hidden { display:none; }
+  #tabs { display:flex; gap:2px; overflow-x:auto; flex:1; }
+  #tabs button { all:unset; cursor:pointer; padding:5px 10px; border-radius:4px; background:var(--tab); color:var(--muted); max-width:220px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #tabs button[aria-selected=true] { background:var(--tab-on); color:var(--text); }
+  #tabs button:hover { color:var(--text); }
+  #status { color:var(--muted); padding:0 6px; white-space:nowrap; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; outline:none; } /* slop-ok: focus is shown by the fill change below */
+  main:focus-visible { background:#16171a; }
+  #screen { max-width:100%; max-height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; background:var(--bar); }
+  #empty { color:var(--muted); }
+</style>
+</head>
+<body>
+<header id="bar"><div id="tabs" role="tablist"></div><span id="status">Connecting</span></header>
+<main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main>
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  const key = q.get("signingKey") || "";
+  const id = location.pathname.split("/")[2];
+  let pageId = q.get("pageId") || "";
+  if (q.get("navbar") === "false") document.getElementById("bar").classList.add("hidden");
+  const img = document.getElementById("screen"), stage = document.getElementById("stage");
+  const status = document.getElementById("status"), empty = document.getElementById("empty"), tabs = document.getElementById("tabs");
+  let ws = null, seq = 0, meta = null, ended = false;
+  const auth = "signingKey=" + encodeURIComponent(key);
+  const send = (method, params) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ id: ++seq, method, params: params || {} }));
+  const say = (t) => { status.textContent = t; };
+
+  async function refresh() {
+    if (ended) return;
+    const res = await fetch("/live/" + id + "/pages?" + auth).catch(() => null);
+    if (!res || !res.ok) { if (res && (res.status === 404 || res.status === 409)) end(); return; }
+    const pages = await res.json();
+    if (!pageId && pages.length) connect(pages[0].id);
+    tabs.replaceChildren(...pages.map((p) => {
+      const b = document.createElement("button");
+      b.role = "tab"; b.textContent = p.title || p.url || "New tab"; b.title = p.url;
+      b.setAttribute("aria-selected", String(p.id === pageId));
+      b.onclick = () => connect(p.id);
+      return b;
+    }));
+  }
+  function end() { ended = true; say("Session ended"); if (ws) ws.close(); }
+  function connect(target) {
+    if (ws) { ws.onclose = null; ws.close(); }
+    pageId = target; meta = null;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(proto + "//" + location.host + "/live/" + id + "/ws?" + auth + "&pageId=" + encodeURIComponent(target));
+    say("Connecting");
+    ws.onopen = () => { say("Live"); send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }); refresh(); };
+    ws.onclose = () => { if (!ended) { say("Reconnecting"); setTimeout(() => !ended && connect(pageId), 1500); } };
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.method === "Page.screencastFrame") {
+        meta = m.params.metadata;
+        img.src = "data:image/jpeg;base64," + m.params.data;
+        img.hidden = false; empty.hidden = true;
+        send("Page.screencastFrameAck", { sessionId: m.params.sessionId });
+      }
+    };
+  }
+  function point(e) {
+    const r = img.getBoundingClientRect();
+    if (!meta) return null;
+    const scale = Math.min(r.width / meta.deviceWidth, r.height / meta.deviceHeight);
+    const w = meta.deviceWidth * scale, h = meta.deviceHeight * scale;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / scale, y = (e.clientY - r.top - (r.height - h) / 2) / scale;
+    return { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
+  }
+  const buttons = ["left", "middle", "right"];
+  const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+  img.addEventListener("mousedown", (e) => { e.preventDefault(); stage.focus(); const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: buttons[e.button] || "left", clickCount: e.detail || 1, modifiers: mods(e) }); });
+  img.addEventListener("mouseup", (e) => { const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p, button: buttons[e.button] || "left", clickCount: e.detail || 1, modifiers: mods(e) }); });
+  let last = 0;
+  img.addEventListener("mousemove", (e) => { const now = Date.now(); if (now - last < 40) return; last = now; const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p, modifiers: mods(e) }); });
+  img.addEventListener("wheel", (e) => { e.preventDefault(); const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseWheel", ...p, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: mods(e) }); }, { passive: false });
+  img.addEventListener("contextmenu", (e) => e.preventDefault());
+  stage.addEventListener("keydown", (e) => {
+    if (!ws) return;
+    e.preventDefault();
+    const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+    const base = { modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode };
+    send("Input.dispatchKeyEvent", printable ? { type: "keyDown", text: e.key, ...base } : { type: "rawKeyDown", ...base });
+    if (e.key === "Enter") send("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
+  });
+  stage.addEventListener("keyup", (e) => { if (ws) send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode }); });
+  stage.addEventListener("paste", (e) => { const t = e.clipboardData.getData("text"); if (t) send("Input.insertText", { text: t }); });
+  if (pageId) connect(pageId);
+  refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>

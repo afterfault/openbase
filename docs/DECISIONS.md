@@ -144,3 +144,12 @@ Apache License 2.0 for the whole repository.
 - Proxy settings can hold credentials, so the control plane stores them sealed (AES-256-GCM, key derived from `OPENBASE_SECRET_KEY`) and clears them when the session ends. Upstream bytes are counted for `proxyBytes`.
 - Chromium never gets `--enable-automation`, so `navigator.webdriver` is false (a conformance case checks it); disabling the AutomationControlled blink feature as well changed the window's content height, so it is not used. Sessions are headful on Xvfb, so the user agent never says HeadlessChrome. Fingerprint randomization (`advancedStealth`, `os`) is not offered.
 
+## Observability (Phase 1)
+
+- The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.
+- rrweb runs in an isolated world (`openbase-recorder`) with a binding visible only there: page scripts cannot read, stop or forge the recording. It records the top frame only; cross-origin iframes appear as placeholders. `Page.enable` is required, or scripts registered for new documents stop after the first navigation.
+- The page sends the full snapshot at once and the rest in batches of up to 100 events or 1 second. The agent's end-of-session flush pulls each page's pending batch first, so short sessions still have a snapshot.
+- Uploads are NDJSON chunks stored as blobs, with an index table and a per-session byte cap. Queues are bounded and drop with a counter rather than slow the browser.
+- The live view relays to the agent's page socket from the control plane, with a method allowlist, instead of reusing the gateway. Viewers must not keep sessions alive or see cookies, storage or script results.
+- HLS replays and MP4 downloads (screencast-based) are not built yet; their endpoints remain planned.
+
