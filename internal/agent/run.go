@@ -148,6 +148,21 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 			return contract.AgentExitConfigInvalid
 		}
 	}
+	if eg := cfg.Browser.Egress; eg != nil {
+		proxy, err := newEgress(eg)
+		if err != nil {
+			logger.Error("invalid egress settings")
+			return contract.AgentExitConfigInvalid
+		}
+		more, err := startEgress(session, cfg.Browser, proxy, logger)
+		if err != nil {
+			logger.Error("egress proxy unavailable")
+			return contract.AgentExitBrowserStart
+		}
+		extra = append(extra, more...)
+		api.state.egress = proxy
+		go api.state.reportUsage(session)
+	}
 	code := supervise(session, cancel, cfg, work, api, logger, extra)
 	if ctx.Err() != nil {
 		code = contract.AgentExitOK

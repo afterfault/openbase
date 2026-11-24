@@ -343,4 +343,43 @@ export const phaseOne = [
       );
     },
   ),
+  phaseOneCase(
+    "Browser does not report automation (navigator.webdriver is false)",
+    cover(...sessions),
+    async (f) => {
+      const session = await f.api.sessions.create({ api_timeout: 60 });
+      await withPlaywright(f, session.connectUrl, async (page) => {
+        await navigate(page);
+        const webdriver = await page.evaluate(() => navigator.webdriver);
+        check(webdriver === false, "navigator.webdriver was not false");
+        await f.release(session.id);
+      });
+    },
+  ),
+  {
+    ...phaseOneCase(
+      "Egress proxy blocks metadata and private addresses (OpenBase only)",
+      cover(...sessions),
+      async (f) => {
+        const session = await f.api.sessions.create({ api_timeout: 60 });
+        await withPlaywright(f, session.connectUrl, async (page) => {
+          for (const target of [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.255.255.1/",
+          ]) {
+            const response = await page
+              .goto(target, { timeout: 15_000 })
+              .catch(() => null);
+            check(
+              !response || response.status() === 403,
+              `${target} was reachable from the session`,
+            );
+          }
+          await navigate(page);
+          await f.release(session.id);
+        });
+      },
+    ),
+    openbaseOnly: true,
+  },
 ];

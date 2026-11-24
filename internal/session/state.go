@@ -57,6 +57,9 @@ func (s *Service) stateLaunch(ctx context.Context, r store.Session, cfg *contrac
 			cfg.Context = &contract.ContextRef{ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/context"}
 		}
 	}
+	if err := s.egressLaunch(r, cfg); err != nil {
+		return err
+	}
 	if len(r.CACertificates) > 0 {
 		pems, err := s.db.CertificatePEMs(ctx, r.CACertificates)
 		if err != nil {

@@ -38,6 +38,8 @@ type CreateParams struct {
 	ContextID      string
 	ContextPersist bool
 	CACertificates []string
+	// Egress is the sealed per-session proxy configuration, cleared at the end.
+	Egress []byte
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -65,6 +67,7 @@ type Session struct {
 	ContextID               string                 `json:"-"`
 	ContextPersist          bool                   `json:"-"`
 	CACertificates          []string               `json:"-"`
+	Egress                  []byte                 `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -80,11 +83,11 @@ func (s Session) Original() Session {
 
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
-	coalesce(context_id,''),context_persist,ca_certificates`
+	coalesce(context_id,''),context_persist,ca_certificates,egress`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -150,13 +153,16 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates)
-			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress)
+			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
+		}
+		if e == nil && len(p.Labels) > 0 {
+			e = assignLabels(ctx, tx, p.ProjectID, record.ID, p.Labels)
 		}
 		return e
 	})
@@ -209,6 +215,6 @@ func (s *Store) Ready(ctx context.Context, id, agentURL string) (Session, error)
 
 // Finish makes terminal state immutable at the database boundary.
 func (s *Store) Finish(ctx context.Context, id, status string, reason contract.FailureReason, detail string) (Session, error) {
-	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4
+	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4,egress=NULL
 		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') RETURNING `+sessionCols, id, status, reason, detail))
 }

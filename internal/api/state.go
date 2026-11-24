@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -424,6 +425,7 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.Copy(w, f)
 	})
+	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/usage", a.reportUsage)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/downloads", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("sessionId")
 		if !a.signer.VerifyAgent(id, bearer(r)) {
@@ -450,6 +452,26 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		}
 		write(w, 200, map[string]string{"status": "stored"})
 	})
+}
+
+func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("sessionId")
+	if !a.signer.VerifyAgent(id, bearer(r)) {
+		fail(w, contract.ErrUnauthorized)
+		return
+	}
+	var v struct {
+		ProxyBytes int64 `json:"proxyBytes"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&v) != nil || v.ProxyBytes < 0 {
+		fail(w, bad("invalid usage report"))
+		return
+	}
+	if err := a.db.SetProxyBytes(r.Context(), id, v.ProxyBytes); err != nil {
+		fail(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"status": "recorded"})
 }
 
 func (a *API) storeDownload(r *http.Request, sessionID, name string) error {

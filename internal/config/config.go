@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -23,7 +24,13 @@ type Config struct {
 	StartTimeout, DisconnectGrace                                                time.Duration
 	DefaultConcurrency                                                           int
 	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes                            int64
-	LogLevel                                                                     slog.Level
+	// ProxyPool is the operator's managed proxy pool (proxies: true); EgressAllow
+	// lists CIDR ranges sessions may reach despite the private-range deny.
+	ProxyPool, EgressAllow []string
+	EgressDisabled         bool
+	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
+	AdminKey string
+	LogLevel slog.Level
 }
 
 // IsRegion recognizes the closed Browserbase region enum.
@@ -143,6 +150,12 @@ func Load() (Config, error) {
 	if c.DownloadMaxBytes, err = byteSize("DOWNLOAD_MAX_BYTES", "500m"); err != nil {
 		return c, err
 	}
+	if err = egressSettings(&c); err != nil {
+		return c, err
+	}
+	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
+		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
+	}
 	cpus, err := strconv.ParseFloat(setting("SESSION_CPUS", "2"), 64)
 	if err != nil || math.IsNaN(cpus) || cpus < 0.001 || cpus >= float64(math.MaxInt64)/1e9 {
 		return c, errors.New("invalid OPENBASE_SESSION_CPUS")
@@ -177,6 +190,41 @@ func (c *Config) SetNetworkDefaults(gateway string) error {
 			host = gateway
 		}
 		c.InternalURL = "http://" + net.JoinHostPort(host, port)
+	}
+	return nil
+}
+
+func list(name string) []string {
+	var out []string
+	for _, s := range strings.Split(setting(name, ""), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func egressSettings(c *Config) error {
+	switch setting("EGRESS_PROXY", "on") {
+	case "on":
+	case "off":
+		c.EgressDisabled = true
+	default:
+		return errors.New("OPENBASE_EGRESS_PROXY must be on or off")
+	}
+	for _, s := range list("EGRESS_ALLOW") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return fmt.Errorf("OPENBASE_EGRESS_ALLOW: %q is not a CIDR range", s)
+		}
+		c.EgressAllow = append(c.EgressAllow, p.Masked().String())
+	}
+	for _, s := range list("PROXY_POOL") {
+		u, err := url.Parse(s)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			return errors.New("OPENBASE_PROXY_POOL entries must be http, https or socks5 proxy URLs")
+		}
+		c.ProxyPool = append(c.ProxyPool, s)
 	}
 	return nil
 }

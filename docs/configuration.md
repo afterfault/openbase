@@ -26,6 +26,10 @@
 | `OPENBASE_CONTEXT_MAX_BYTES` | `512m` | Largest saved browser profile. A larger profile is not saved and the context keeps its previous version, e.g. `1g`. |
 | `OPENBASE_UPLOAD_MAX_BYTES` | `100m` | Largest file accepted by the session uploads API, e.g. `25m`. |
 | `OPENBASE_DOWNLOAD_MAX_BYTES` | `500m` | Largest browser download the control plane stores, e.g. `2g`. |
+| `OPENBASE_EGRESS_PROXY` | `on` | Routes every session's browser traffic through the agent's egress proxy, which refuses loopback, private, link-local (cloud metadata), carrier-grade NAT and other special ranges. `off` gives browsers direct connections and disables `proxies`, `allowedDomains` and `ignoreCertificateErrors`. |
+| `OPENBASE_EGRESS_ALLOW` | Unset | Comma-separated CIDR ranges sessions may reach despite the deny list, e.g. `10.20.0.0/16` for an internal staging app. |
+| `OPENBASE_PROXY_POOL` | Unset | Comma-separated upstream proxies (`http`, `https` or `socks5` URLs, credentials allowed) used for `proxies: true` and `type: "browserbase"` entries, e.g. `http://user:pass@proxy.internal:3128`. Each session picks one at random. Without a pool those requests return 400. |
+| `OPENBASE_ADMIN_KEY` | Unset | Enables the operator API under `/v1/x/admin` (projects, concurrency, API keys), see [admin-api.md](admin-api.md). At least 32 bytes, e.g. `openssl rand -hex 32`. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_BOOTSTRAP_API_KEY` | Unset | Installs this exact key for the default project on startup. Supply a privately generated value, e.g. the output of `openssl rand -hex 32`. |
 | `OPENBASE_LOG_LEVEL` | `info` | Structured server logging level, e.g. `debug`, `warn` or `error`. |

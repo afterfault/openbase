@@ -1,0 +1,123 @@
+package api
+
+import (
+	"encoding/json"
+	"math/rand/v2"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+)
+
+// egressParams reads proxies, browserSettings.allowedDomains and
+// browserSettings.ignoreCertificateErrors. It returns nil when none is set.
+func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, ignoreCerts bool) (*contract.Egress, error) {
+	e := &contract.Egress{IgnoreCertificateErrors: ignoreCerts}
+	set := ignoreCerts
+	if len(domains) > 0 {
+		if len(domains) > 100 {
+			return nil, bad("browserSettings.allowedDomains accepts at most 100 domains")
+		}
+		for _, d := range domains {
+			host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "*.")
+			if host == "" || len(host) > 253 || strings.ContainsAny(host, "/:@ ") {
+				return nil, bad("browserSettings.allowedDomains entries must be host names such as example.com")
+			}
+			e.AllowedDomains = append(e.AllowedDomains, host)
+		}
+		set = true
+	}
+	routes, err := proxyRoutes(cfg, proxies)
+	if err != nil {
+		return nil, err
+	}
+	if len(routes) > 0 {
+		e.Routes, set = routes, true
+	}
+	if !set {
+		return nil, nil
+	}
+	if cfg.EgressDisabled {
+		return nil, bad("proxies, allowedDomains and ignoreCertificateErrors need the egress proxy, which this server disables")
+	}
+	return e, nil
+}
+
+func proxyRoutes(cfg config.Config, raw json.RawMessage) ([]contract.ProxyRoute, error) {
+	if len(raw) == 0 || string(raw) == "null" || string(raw) == "false" {
+		return nil, nil
+	}
+	pool := func(pattern string) (contract.ProxyRoute, error) {
+		if len(cfg.ProxyPool) == 0 {
+			return contract.ProxyRoute{}, bad("managed proxies need OPENBASE_PROXY_POOL on this server; pass type external proxies instead")
+		}
+		u, _ := url.Parse(cfg.ProxyPool[rand.IntN(len(cfg.ProxyPool))]) // #nosec G404 -- load spreading, not security.
+		r := contract.ProxyRoute{DomainPattern: pattern, Trusted: true}
+		if u.User != nil {
+			r.Username = u.User.Username()
+			r.Password, _ = u.User.Password()
+			u.User = nil
+		}
+		r.Server = u.String()
+		return r, nil
+	}
+	if string(raw) == "true" {
+		r, err := pool("")
+		return []contract.ProxyRoute{r}, err
+	}
+	var list []struct {
+		Type, Server, Username, Password, DomainPattern string
+		ProxyID                                         *string
+		Geolocation                                     json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, bad("proxies must be a boolean or an array of proxy configurations")
+	}
+	if len(list) > 20 {
+		return nil, bad("proxies accepts at most 20 entries")
+	}
+	routes := make([]contract.ProxyRoute, 0, len(list))
+	for _, p := range list {
+		if p.DomainPattern != "" {
+			if len(p.DomainPattern) > 500 {
+				return nil, bad("proxies domainPattern is too long")
+			}
+			if _, err := regexp.Compile("^(?:" + p.DomainPattern + ")$"); err != nil {
+				return nil, bad("proxies domainPattern is not a valid regular expression")
+			}
+		}
+		switch p.Type {
+		case "browserbase":
+			if p.ProxyID != nil || len(p.Geolocation) > 0 {
+				return nil, unsupported("proxies geolocation and proxyId")
+			}
+			r, err := pool(p.DomainPattern)
+			if err != nil {
+				return nil, err
+			}
+			routes = append(routes, r)
+		case "external":
+			server := p.Server
+			if !strings.Contains(server, "://") {
+				server = "http://" + server
+			}
+			u, err := url.Parse(server)
+			if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" ||
+				(u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+				return nil, bad("external proxy server must be host:port or an http, https or socks5 URL without credentials")
+			}
+			u.Path = ""
+			if len(p.Username) > 255 || len(p.Password) > 255 {
+				return nil, bad("proxy credentials are too long")
+			}
+			routes = append(routes, contract.ProxyRoute{Server: u.String(), Username: p.Username, Password: p.Password, DomainPattern: p.DomainPattern})
+		case "none":
+			routes = append(routes, contract.ProxyRoute{DomainPattern: p.DomainPattern})
+		default:
+			return nil, bad("proxies type must be browserbase, external or none")
+		}
+	}
+	return routes, nil
+}
