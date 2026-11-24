@@ -567,11 +567,26 @@ func (b *Browser) Navs(tabID string) int {
 	return tab.navs
 }
 
-// Page describes a tab: ID, title and URL, and any open dialog.
-func (b *Browser) Page(tabID string) (id, title, url string, dialog *Dialog) {
+// Page describes a tab: ID, title and URL, and any open dialog. The title
+// and URL are read from the document, since target events can lag behind a
+// load; with a dialog open (which blocks scripts) the last known ones are used.
+func (b *Browser) Page(ctx context.Context, tabID string) (id, title, url string, dialog *Dialog) {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return "", "", "", nil
+	}
+	b.mu.Lock()
+	open := tab.dialog != nil
+	b.mu.Unlock()
+	if !open {
+		ectx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var doc [2]string
+		if b.eval(ectx, tab, "[document.title, location.href]", &doc) == nil {
+			b.mu.Lock()
+			tab.Title, tab.URL = doc[0], doc[1]
+			b.mu.Unlock()
+		}
+		cancel()
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

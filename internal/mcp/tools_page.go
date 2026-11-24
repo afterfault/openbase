@@ -187,8 +187,8 @@ func target(ref, selector string) (browser.Target, error) {
 }
 
 // pageLine summarises a tab after an action, with any open dialog.
-func pageLine(b *browser.Browser, tab string) string {
-	id, title, url, dialog := b.Page(tab)
+func pageLine(ctx context.Context, b *browser.Browser, tab string) string {
+	id, title, url, dialog := b.Page(ctx, tab)
 	line := fmt.Sprintf("tab %s: %q %s", id, clip(title, 100), url)
 	if dialog != nil {
 		line += fmt.Sprintf("\na %s dialog is open: %q; answer it with handle_dialog", dialog.Type, clip(dialog.Message, 300))
@@ -216,7 +216,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 		return result{}, err
 	}
 	settle := b.Settle(ctx, tab, navs, 10*time.Second)
-	text := pageLine(b, tab)
+	text := pageLine(ctx, b, tab)
 	if note != "" {
 		text = note + "\n" + text
 	}
@@ -238,7 +238,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
-			return result{text: withNote(pageLine(b, in.Tab), note), step: true}, nil
+			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
@@ -486,7 +486,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
-			return result{text: withNote(pageLine(b, in.Tab), note), step: true}, nil
+			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "handle_dialog", Description: "Accept or dismiss the open alert, confirm or prompt dialog."},
@@ -537,7 +537,7 @@ func (s *Server) pageTools() {
 			if err := b.SetFiles(ctx, in.Tab, t, paths); err != nil {
 				return result{}, err
 			}
-			return result{text: fmt.Sprintf("set %d file(s) on %s\n%s", len(paths), t, pageLine(b, in.Tab)), step: true}, nil
+			return result{text: fmt.Sprintf("set %d file(s) on %s\n%s", len(paths), t, pageLine(ctx, b, in.Tab)), step: true}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "downloads", Description: "List files the session downloaded (it collects finished downloads first).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
