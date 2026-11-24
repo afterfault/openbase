@@ -2,12 +2,13 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { fixtureEnv, fixtureTasks } from "./fixture-tasks.js";
 import { isPricedModel, pricing } from "./pricing.js";
 import { providerConfig } from "./provider.js";
 import { readResults, report } from "./report.js";
 import { providerSchema, resultSchema, runnerSchema } from "./result.js";
 import { missingRequirements, runTask, schedule } from "./run.js";
-import { tasks } from "./tasks.js";
+import { tasks as publicTasks } from "./tasks.js";
 
 const help = `Usage
   bunx tsx src/cli.ts run --provider <openbase|browserbase|local> --runner <oracle|stagehand|browser-use>
@@ -72,6 +73,9 @@ async function main([command, ...args]: string[]) {
     );
   }
 
+  const fixture = fixtureEnv();
+  const tasks = [...publicTasks, ...(fixture ? fixtureTasks(fixture) : [])];
+  if (!fixture) console.log("Fixture tasks skipped: set TASKS_FIXTURE_URL to include them");
   const selected = new Set(values.task ?? tasks.map((task) => task.id));
   for (const selection of selected) {
     if (!tasks.some((task) => task.id === selection)) throw new Error(`Unknown task: ${selection}`);

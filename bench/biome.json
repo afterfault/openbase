@@ -1,0 +1,7 @@
+{
+  "files": {
+    "includes": ["**", "!.results", "!.state", "!bun.lock", "!fixtures/assets"]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "linter": { "rules": { "style": { "noNonNullAssertion": "off", "useTemplate": "off" } } }
+}

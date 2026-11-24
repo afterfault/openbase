@@ -22,6 +22,29 @@ The four The Internet tasks use [the public Render mirror](https://the-internet.
 because all four requested Heroku endpoints returned HTTP 503 during verification. The mirror
 serves the same paths and preserves the form, nested frames and shadow-slot behavior.
 
+## Fixture tasks
+
+Six harder tasks run against the bench fixture server (`bench/fixtures/server.ts`)
+instead of a public site, so their graders read exact server-side state and nothing
+outside the repository can change the answer. They are added when
+`TASKS_FIXTURE_URL` is set: the origin the browser opens, for example
+`http://fixa.test:18110` on the bench session network. `TASKS_FIXTURE_API` is the
+same server as the harness reaches it, for example `http://127.0.0.1:18110`. Each
+run gets its own id from an `evrun` cookie, so runs do not share state.
+
+| Task | Requires | What makes it hard | Grader |
+| --- | --- | --- | --- |
+| `fx-cheapest-multitab` | - | Product details open in new tabs; the price is only on the details page. | The reported SKU and price match the cheapest product and the server saw every details page. |
+| `fx-login-otp-context` | contexts | Sign in with a one-time code, then change the display name in a second session that reuses the saved context. | The server records exactly one sign-in and the new display name. |
+| `fx-report-download-verify` | downloads | Download a CSV over plain HTTP, confirm it with a code shown after the download, and count its rows. | The server checks the downloaded file's SHA-256 and the confirmation; the answer must give the row count. |
+| `fx-crash-recovery` | - | The renderer crashes on the first visit to the review step; the agent must reload and finish. | An order exists with the requested name and city. |
+| `fx-blocked-popup-invoice` | - | The invoice opens in a popup after 5.5 seconds; a direct link is the fallback. | The reported invoice id and total match the server. |
+| `fx-iframe-shadow-checkout` | - | Checkout runs in a cross-site iframe with a shadow-DOM quantity stepper. | The server records 3 Teal Mugs and the reported order number. |
+
+Local runs need the fixture host names to resolve: pass
+`TASKS_LOCAL_CHROMIUM_ARGS='--host-resolver-rules=MAP fixa.test 127.0.0.1,MAP fixb.test 127.0.0.1'`
+(newline-separated for several flags).
+
 ## Run the suite
 
 Use Node 22.18 or newer, Bun, and uv. From the repository root:
@@ -58,6 +81,14 @@ for a tool-calling agent loop. Its estimated cost includes both the agent loop
 and Stagehand's metrics. browser-use is pinned to
 [1.0.3](https://pypi.org/project/browser-use/1.0.3/) and supplies its usage counts
 from the run result.
+
+Some models charge more for a call whose prompt exceeds a size threshold
+(`longContext` in pricing.ts; for `anthropic/claude-haiku-5-5`, 5x above 100K input
+tokens). The Stagehand runner sees each model call and counts the tokens of calls
+over the threshold separately; the estimate charges them the multiplied rate on
+uncached input, which overstates cost when part of a long prompt was a cache read.
+browser-use reports only aggregate usage, so its estimate cannot apply the surcharge
+and understates the cost of runs with long prompts.
 
 The budget caps scheduling based on completed runs. Runs already in flight finish,
 so estimated spend can exceed the cap. The harness stops scheduling if a runner

@@ -2,6 +2,7 @@ import type { Stagehand } from "@browserbasehq/stagehand";
 import { generateText, type LanguageModel, type LanguageModelUsage, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import { classify } from "../failure.js";
+import { longContextThreshold } from "../pricing.js";
 import { addUsage, type Failure, type Usage, zeroUsage } from "../result.js";
 import type { AgentReply } from "./protocol.js";
 
@@ -12,13 +13,17 @@ type BrowserTools = {
   attach?: () => Promise<void>;
 };
 
-function usageFromAI(usage: LanguageModelUsage): Usage {
+export function usageFromAI(usage: LanguageModelUsage): Usage {
+  const inputTokens = usage.inputTokens ?? 0;
+  const outputTokens = usage.outputTokens ?? 0;
+  const long = inputTokens > longContextThreshold;
   return {
-    inputTokens: usage.inputTokens ?? 0,
-    outputTokens: usage.outputTokens ?? 0,
+    inputTokens,
+    outputTokens,
     cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
     cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
     reasoningTokens: usage.outputTokenDetails.reasoningTokens ?? 0,
+    ...(long ? { longContextInputTokens: inputTokens, longContextOutputTokens: outputTokens } : {}),
   };
 }
 

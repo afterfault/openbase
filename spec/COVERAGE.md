@@ -42,7 +42,7 @@ returns `404` like an unknown route).
 | `GET /v1/contexts/{id}` | 1 | done | |
 | `PUT /v1/contexts/{id}` *SDK* | 1 | done | Deprecated upload response; its `uploadUrl` answers 410. |
 | `DELETE /v1/contexts/{id}` | 1 | done | 409 while a live session persists to it. |
-| `GET /v1/downloads` | 1 | done | The agent collects finished files every second and once more as the session ends. |
+| `GET /v1/downloads` | 1 | done | The agent collects finished files every second and once more as the session ends. Downloads are allowed without a prompt, including plain-HTTP files and repeated automatic downloads, unless a connected client sets its own `Browser.setDownloadBehavior`. |
 | `GET /v1/downloads/{id}` | 1 | done | Metadata or file content, chosen by `Accept`. |
 | `DELETE /v1/downloads/{id}` | 1 | done | |
 | `POST /v1/certificates` | 1 | done | One PEM or DER CA certificate. Sessions trust it through `proxySettings.caCertificates` (NSS database). |

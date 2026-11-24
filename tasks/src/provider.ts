@@ -19,6 +19,11 @@ export const uploadName = "report-q3.csv";
 const uploadContent = "quarter,total\nQ3,42\n";
 const remoteUpload = `/tmp/.uploads/${uploadName}`;
 const allRequirements: Requirement[] = ["contexts", "uploads", "downloads", "keepAlive"];
+// Extra Chromium flags for local runs, e.g. --host-resolver-rules for the fixture hosts.
+const localArgs = (process.env.TASKS_LOCAL_CHROMIUM_ARGS ?? "")
+  .split("\n")
+  .map((arg) => arg.trim())
+  .filter(Boolean);
 
 export type RemoteOptions = { apiKey: string; baseUrl: string };
 export type Lease = {
@@ -171,7 +176,8 @@ async function localAttempt(
         preserveUserDataDir: true,
         acceptDownloads: true,
         downloadsPath: downloadsDir,
-        args: ["--restore-last-session"],
+        // Playwright adds this itself; without it the first cookie read waits ~25 s for a D-Bus keyring.
+        args: ["--restore-last-session", "--password-store=basic", ...localArgs],
         ...(process.env.STAGEHAND_CHROME_PATH
           ? { executablePath: process.env.STAGEHAND_CHROME_PATH }
           : {}),
@@ -181,14 +187,16 @@ async function localAttempt(
         await browser.close();
         throw new Error("Stagehand local browser did not expose a CDP URL");
       }
-      let detached = false;
+      // Stagehand's extension serves one client at a time and the runner subprocess
+      // must be that client, so the harness gives up its launch handle at once. The
+      // browser keeps running; release closes it over plain CDP.
+      await browser.disconnect();
       return localLease(
         randomUUID(),
         cdpUrl,
         downloadsDir,
         uploadPath,
         async () => {
-          if (!detached) return browser.close();
           const connection = await attach(cdpUrl, true, true);
           try {
             const session = await connection.newBrowserCDPSession();
@@ -199,10 +207,7 @@ async function localAttempt(
             await connection.close();
           }
         },
-        async () => {
-          await browser.disconnect();
-          detached = true;
-        },
+        async () => {},
       );
     }
 
@@ -211,6 +216,7 @@ async function localAttempt(
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
         "--restore-last-session",
+        ...localArgs,
       ],
       locale: "en-US",
       acceptDownloads: true,

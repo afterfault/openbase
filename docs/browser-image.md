@@ -27,8 +27,17 @@ both long-lived service processes.
 | `--no-first-run --no-default-browser-check` | Keep startup dialogs off the initial page. Chromium uses its native CDP behavior and receives no automation switch. |
 | `--disable-sync --disable-background-networking` | Limit browser-initiated background traffic. |
 | `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Limit WebRTC UDP to proxied connections. |
+| `--enable-unsafe-swiftshader` | Allow Chromium's SwiftShader software renderer, so pages get WebGL and WebGL2 in a container without a GPU. The renderer runs in Chromium's GPU process inside the same container sandbox. |
 | `--lang`, profile language preferences, `TZ`, `--user-agent` | Apply the session's locale, timezone and requested user agent. |
 | `--load-extension` and `--disable-extensions-except` | Load the session's unpacked extensions. |
+
+Downloads land in the session's `downloads/` directory. Once Chromium is
+ready, the agent sets `Browser.setDownloadBehavior` to `allow` on a private
+CDP connection. Without that, Chromium holds a file fetched over plain HTTP as
+an unconfirmed `.crdownload`, and it blocks a page's later automatic downloads
+behind a prompt. Chromium resets the behavior when the connection that set it
+closes, so the agent applies it again after the last client disconnects. A
+client that sets its own behavior keeps it while it stays connected.
 
 The agent fetches each archive from the configured control-plane origin with
 its bearer token. Redirects fail. Each compressed archive and its total

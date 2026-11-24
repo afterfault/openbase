@@ -19,8 +19,17 @@ export const usageSchema = z
     cachedInputTokens: z.int().nonnegative(),
     cacheWriteTokens: z.int().nonnegative(),
     reasoningTokens: z.int().nonnegative(),
+    // Tokens from model calls whose prompt exceeded a long-context threshold
+    // (see pricing.ts). They are already included in the totals above.
+    longContextInputTokens: z.int().nonnegative().optional(),
+    longContextOutputTokens: z.int().nonnegative().optional(),
   })
-  .refine((usage) => usage.cachedInputTokens + usage.cacheWriteTokens <= usage.inputTokens);
+  .refine(
+    (usage) =>
+      usage.cachedInputTokens + usage.cacheWriteTokens <= usage.inputTokens &&
+      (usage.longContextInputTokens ?? 0) <= usage.inputTokens &&
+      (usage.longContextOutputTokens ?? 0) <= usage.outputTokens,
+  );
 
 export type Usage = z.infer<typeof usageSchema>;
 export const zeroUsage: Usage = {
@@ -32,13 +41,19 @@ export const zeroUsage: Usage = {
 };
 
 export function addUsage(a: Usage, b: Usage): Usage {
-  return {
+  const sum: Usage = {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
     cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
     cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
     reasoningTokens: a.reasoningTokens + b.reasoningTokens,
   };
+  if (a.longContextInputTokens !== undefined || b.longContextInputTokens !== undefined) {
+    sum.longContextInputTokens = (a.longContextInputTokens ?? 0) + (b.longContextInputTokens ?? 0);
+    sum.longContextOutputTokens =
+      (a.longContextOutputTokens ?? 0) + (b.longContextOutputTokens ?? 0);
+  }
+  return sum;
 }
 
 export const resultSchema = z
