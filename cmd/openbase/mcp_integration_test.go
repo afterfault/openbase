@@ -239,8 +239,9 @@ func TestMCP(t *testing.T) {
 	tctx, stopTunnel := context.WithCancel(t.Context())
 	tunnelDone := make(chan error, 1)
 	var tunnelOut bytes.Buffer
+	tw := &syncWriter{w: &tunnelOut}
 	go func() {
-		tunnelDone <- tunnel.Run(tctx, tunnel.ClientOptions{BaseURL: f.base, APIKey: f.key, Port: fx.port, Out: &syncWriter{w: &tunnelOut}})
+		tunnelDone <- tunnel.Run(tctx, tunnel.ClientOptions{BaseURL: f.base, APIKey: f.key, Port: fx.port, Out: tw})
 	}()
 	t.Cleanup(func() {
 		stopTunnel()
@@ -271,7 +272,7 @@ func TestMCP(t *testing.T) {
 	home := fmt.Sprintf("http://localhost:%d/", fx.port)
 	nav, _ := a.call("navigate", map[string]any{"url": home})
 	if !strings.Contains(nav, "Fixture home") {
-		t.Fatalf("navigate through the tunnel: %s", nav)
+		t.Fatalf("navigate through the tunnel: %s\ntunnel client:\n%s\nsession logs:\n%s", nav, tw.String(), sessionLogs(f))
 	}
 
 	t.Run("snapshot and screenshot", func(t *testing.T) {
@@ -521,8 +522,31 @@ type syncWriter struct {
 	w  io.Writer
 }
 
+func (s *syncWriter) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprint(s.w)
+}
+
 func (s *syncWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w.Write(p)
+}
+
+// sessionLogs returns the tail of every session container's log, for failure
+// messages.
+func sessionLogs(f *stack) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ids, err := exec.CommandContext(ctx, "docker", "ps", "-aq", "--filter", "label=openbase.network="+f.network).Output()
+	if err != nil {
+		return err.Error()
+	}
+	var b strings.Builder
+	for _, id := range strings.Fields(string(ids)) {
+		out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "80", id).CombinedOutput()
+		b.WriteString("== " + id + "\n" + string(out))
+	}
+	return b.String()
 }

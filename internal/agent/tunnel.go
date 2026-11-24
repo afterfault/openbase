@@ -190,7 +190,7 @@ func (t *tunnels) carry(ctx context.Context, conn net.Conn, tunnelID string) {
 		if tcp, ok := conn.(*net.TCPConn); ok {
 			_ = tcp.SetLinger(0)
 		}
-		t.log.Debug("developer tunnel unavailable", "tunnelId", tunnelID)
+		t.log.Warn("developer tunnel unavailable", "tunnelId", tunnelID, "error", err)
 		return
 	}
 	defer ws.CloseNow() //nolint:errcheck // teardown
