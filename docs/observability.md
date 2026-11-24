@@ -14,6 +14,16 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 With `browserSettings.recordSession: true` the session agent injects rrweb 1.1.3 into every top-level page in an isolated world, where page scripts cannot see or tamper with it. `GET /v1/sessions/{id}/recording` returns the events in the SDK's legacy shape: `[{data, sessionId, timestamp, type}]`. Replay them with `rrweb-player`.
 
+## Replays and MP4 downloads
+
+Recorded sessions also capture each page as screencast frames (JPEG, up to 1280 px, at most 5 per second). After the session ends, the control plane renders every page to H.264 HLS with ffmpeg and deletes the frames.
+
+- `GET /v1/sessions/{id}/replays` lists rendered pages: `{pages: [{pageId, url, startTimeMs, endTimeMs}], pageCount}`. It is empty until rendering finishes, usually within seconds.
+- `GET /v1/sessions/{id}/replays/{pageId}` returns the page's HLS VOD playlist. Segment URLs carry a signed token, so a standard player (Safari, hls.js, ffplay) can fetch them without the API key.
+- `POST /v1/sessions/{id}/recording/downloads` asks for one MP4 per page and returns 202. `GET /v1/sessions/{id}/recording/downloads` shows each page's status (`PENDING`, `COMPLETED`, `FAILED`) and a signed `downloadUrl`. It returns 409 while the session runs and 422 if the session was not recorded.
+
+Signed media links stay valid until retention removes the session's data, so share them only as you would the data itself. Rendering runs in one worker per control plane; interrupted renders resume after a restart.
+
 ## Console and network logs
 
 Every session records console calls and finished network requests (URL up to 2 KB, method, status, MIME type, timing, encoded size, error). `data:` URLs and bodies are not recorded.

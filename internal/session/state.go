@@ -155,6 +155,13 @@ func (s *Service) saveState(id string, end ending) {
 			s.logger.Warn("final download collection did not complete", "session_id", id)
 		}
 	}
+	if r.RecordSession {
+		if err := s.db.QueueReplay(ctx, id); err != nil {
+			s.logger.Warn("replay was not queued", "session_id", id)
+		} else {
+			s.nudgeReplays()
+		}
+	}
 	if r.ContextID == "" || !r.ContextPersist {
 		return
 	}

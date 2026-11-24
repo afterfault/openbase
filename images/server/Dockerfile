@@ -7,7 +7,7 @@ COPY cmd/openbase ./cmd/openbase
 RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/openbase ./cmd/openbase
 
 FROM alpine:3.23
-RUN apk add --no-cache ca-certificates su-exec && \
+RUN apk add --no-cache ca-certificates su-exec ffmpeg && \
     addgroup -g 65532 openbase && adduser -D -H -u 65532 -G openbase openbase && \
     mkdir -p /var/lib/openbase/blobs && chown -R openbase:openbase /var/lib/openbase
 COPY --from=build /out/openbase /usr/local/bin/openbase

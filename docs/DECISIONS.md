@@ -151,5 +151,6 @@ Apache License 2.0 for the whole repository.
 - The page sends the full snapshot at once and the rest in batches of up to 100 events or 1 second. The agent's end-of-session flush pulls each page's pending batch first, so short sessions still have a snapshot.
 - Uploads are NDJSON chunks stored as blobs, with an index table and a per-session byte cap. Queues are bounded and drop with a counter rather than slow the browser.
 - The live view relays to the agent's page socket from the control plane, with a method allowlist, instead of reusing the gateway. Viewers must not keep sessions alive or see cookies, storage or script results.
-- HLS replays and MP4 downloads (screencast-based) are not built yet; their endpoints remain planned.
+- Replays come from the agent's own screencast (5 fps cap, JPEG) rather than re-rendering rrweb, so they show exactly what Chromium painted, including canvas and video. Frames are encoded once, after the session, by a single worker that claims sessions with `FOR UPDATE SKIP LOCKED`; the frames are deleted once segments exist. MP4 downloads are a `-c copy` remux of those segments, so a request costs seconds, not a re-encode.
+- Segment and MP4 URLs carry an HMAC token per session (`replay:` prefix) because HLS players cannot attach the API key header.
 

@@ -27,3 +27,6 @@ func (s *Service) retain(ctx context.Context) error {
 	}
 	return err
 }
+
+// NudgeReplays wakes the replay worker, e.g. after MP4 downloads are requested.
+func (s *Service) NudgeReplays() { s.nudgeReplays() }

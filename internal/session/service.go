@@ -40,6 +40,7 @@ type Service struct {
 	mu      sync.Mutex
 	live    map[string]*live
 	logs    *logBuffer
+	renders chan struct{}
 }
 
 type live struct {
@@ -55,7 +56,7 @@ type live struct {
 // New constructs the directory and observer before the gateway is wired.
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
-	return &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(),
+	return &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -113,6 +114,7 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.wg.Go(s.watchEvents)
 	s.wg.Go(s.maintenance)
 	s.wg.Go(s.writeLogs)
+	s.wg.Go(s.renderReplays)
 	return nil
 }
 

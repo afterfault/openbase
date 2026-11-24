@@ -34,7 +34,9 @@ type Config struct {
 	// data; RetentionDays removes it and downloads after the session ends.
 	ObserveMaxBytes int64
 	RetentionDays   int
-	LogLevel        slog.Level
+	// FFmpeg renders replays and MP4 downloads of recorded sessions.
+	FFmpeg   string
+	LogLevel slog.Level
 }
 
 // IsRegion recognizes the closed Browserbase region enum.
@@ -163,6 +165,7 @@ func Load() (Config, error) {
 	if c.RetentionDays, err = strconv.Atoi(setting("RETENTION_DAYS", "30")); err != nil || c.RetentionDays < 0 || c.RetentionDays > 36500 {
 		return c, errors.New("OPENBASE_RETENTION_DAYS must be 0 (keep forever) to 36500")
 	}
+	c.FFmpeg = setting("FFMPEG", "ffmpeg")
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
 	}

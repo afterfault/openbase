@@ -26,10 +26,10 @@ returns `404` like an unknown route).
 | `POST /v1/sessions/{id}/uploads` | 1 | done | Streams the `file` field to `/tmp/.uploads/<name>` in the session (OPENBASE_UPLOAD_MAX_BYTES, default 100 MiB). |
 | `GET /v1/sessions/{id}/downloads` *SDK* | 1 | done | Zip of the session's downloads. |
 | `GET /v1/sessions/{id}/recording` *SDK* | 1 | done | rrweb events, the format the SDK types describe, captured in an isolated world. See [observability](../docs/observability.md). |
-| `GET /v1/sessions/{id}/replays` | 1 | planned | Page metadata with HLS playlist URLs, rendered from screencast frames. |
-| `GET /v1/sessions/{id}/replays/{pageId}` | 1 | planned | HLS VOD playlist. |
-| `POST /v1/sessions/{id}/recording/downloads` | 1 | planned | MP4 per page, assembled asynchronously. |
-| `GET /v1/sessions/{id}/recording/downloads` | 1 | planned | |
+| `GET /v1/sessions/{id}/replays` | 1 | done | Pages rendered from 5 fps screencast frames after the session ends, with HLS playlist URLs. |
+| `GET /v1/sessions/{id}/replays/{pageId}` | 1 | done | HLS VOD playlist (H.264, 10 fps). Segment URLs carry a signed token, so players need no API key. |
+| `POST /v1/sessions/{id}/recording/downloads` | 1 | done | MP4 per page, remuxed from the replay. 409 while running, 422 when not recorded. |
+| `GET /v1/sessions/{id}/recording/downloads` | 1 | done | Statuses and signed download URLs. |
 
 ## State, files and extensions
 
