@@ -4,6 +4,31 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-24: The session agent answers its own connect URL (stagehand-gate)
+
+Stagehand 4.4 tells the extension it runs inside Chromium to open a second CDP
+connection to the session's `connectUrl`. Inside a session container that URL
+points at the container itself (loopback installs) or at a host the session
+network may not reach, so `browserbase.launch` failed with "CDP websocket failed
+to open". Stagehand gives the server no way to substitute another URL for the
+browserbase provider.
+
+The control plane now sends the connect URL and the SHA-256 of the session's
+signing key in `SessionConfig.SelfConnect`. The agent listens on the connect
+port on loopback, accepts only that signing key, and proxies to the local
+Chromium. Chromium resolves a host-name connect host to loopback
+(`--host-resolver-rules`); for `wss` the agent serves an ephemeral certificate
+that Chromium trusts by SPKI pin (`--ignore-certificate-errors-spki-list`), so no
+public certificate enters the container. These connections bypass the gateway,
+so they are not counted as clients: a session without keepAlive still ends when
+its real client leaves. The signing key itself never enters the container.
+
+Limits: a non-loopback IP literal cannot be remapped inside Chromium, and a
+connect port equal to the agent (9223) or debugging (9222) port cannot be bound.
+The agent logs a warning and the session runs without the path. The earlier
+workaround of pointing `OPENBASE_CONNECT_URL` at the session-bridge address is
+no longer needed. Revisit if Stagehand adds a server-provided extension URL.
+
 ## 2026-11-20: Reconnect grace on a single node
 
 After the last client leaves a non-keepAlive session, the control plane allows
