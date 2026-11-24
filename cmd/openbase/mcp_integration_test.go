@@ -426,6 +426,9 @@ func TestMCP(t *testing.T) {
 		if code, _, _ := fetch(t, f.base+state.LiveURL); code != 200 {
 			t.Fatalf("live view through handoff: %d", code)
 		}
+		if code, _, body := fetch(t, f.base+strings.Replace(state.LiveURL, "?", "/pages?", 1)); code != 200 {
+			t.Fatalf("live pages through handoff: %d %.200s", code, body)
+		}
 		if msg := a.fail("wait_for_human", map[string]any{"handoffId": hid, "timeoutSeconds": 1}); !strings.Contains(msg, "no one pressed Done") {
 			t.Fatalf("wait timeout: %s", msg)
 		}
@@ -437,7 +440,19 @@ func TestMCP(t *testing.T) {
 		if !strings.Contains(done, "note: looks good") {
 			t.Fatalf("wait_for_human: %s", done)
 		}
-		f.json(t.Context(), "POST", "/handoff/"+hid+"/done?token="+token, "", `{}`).expect(t, 404, nil)
+		// Done is idempotent and keeps the first note; the live view ends.
+		var again struct{ Done bool }
+		f.json(t.Context(), "POST", "/handoff/"+hid+"/done?token="+token, "", `{"note":"changed"}`).expect(t, 200, &again)
+		if !again.Done {
+			t.Fatal("second Done did not report done")
+		}
+		pages := f.base + strings.Replace(state.LiveURL, "?", "/pages?", 1)
+		if code, _, body := fetch(t, pages); code != 401 {
+			t.Fatalf("live pages after Done: %d %.200s, want 401", code, body)
+		}
+		if h, _ := a.call("wait_for_human", map[string]any{"handoffId": hid, "timeoutSeconds": 1}); !strings.Contains(h, "note: looks good") {
+			t.Fatalf("note after a second Done: %s", h)
+		}
 	})
 
 	t.Run("project isolation", func(t *testing.T) {
