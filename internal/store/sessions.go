@@ -158,6 +158,9 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
 		}
+		if e == nil && len(p.Labels) > 0 {
+			e = assignLabels(ctx, tx, p.ProjectID, record.ID, p.Labels)
+		}
 		return e
 	})
 	return record, fresh, err

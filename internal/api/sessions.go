@@ -56,6 +56,11 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 	if len(v.Labels) > 1000 {
 		return in, bad("labels accepts at most 1000 items")
 	}
+	labels, err := uniqueLabels(v.Labels)
+	if err != nil {
+		return in, err
+	}
+	in.Labels = labels
 	if v.Timeout != nil {
 		in.Timeout = *v.Timeout
 		if in.Timeout < 60 || in.Timeout > 21600 {
@@ -105,7 +110,13 @@ type sessionResponse struct {
 	ConnectURL        string      `json:"connectUrl,omitempty"`
 	SeleniumRemoteURL string      `json:"seleniumRemoteUrl,omitempty"`
 	SigningKey        string      `json:"signingKey,omitempty"`
-	Labels            *[]struct{} `json:"labels,omitempty"`
+	Labels            *[]labelRef `json:"labels,omitempty"`
+}
+
+// labelRef is the label shape embedded in a session response.
+type labelRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func (a *API) response(r store.Session, original bool) sessionResponse {
@@ -155,8 +166,12 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 }
 func (a *API) list(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	q := r.URL.Query()
+	var matches []store.MetadataMatch
 	if q.Has("q") {
-		return unsupported("q")
+		var err error
+		if matches, err = parseMetadataQuery(q.Get("q")); err != nil {
+			return err
+		}
 	}
 	filter := q.Get("status")
 	switch filter {
@@ -164,7 +179,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request, p store.Project) erro
 	default:
 		return bad("invalid status filter")
 	}
-	list, err := a.db.List(r.Context(), p.ID, filter)
+	list, err := a.db.Query(r.Context(), p.ID, filter, matches)
 	if err != nil {
 		return err
 	}
@@ -183,8 +198,15 @@ func (a *API) get(w http.ResponseWriter, r *http.Request, p store.Project) error
 			return bad("invalid includeLabels")
 		}
 		if include {
-			labels := []struct{}{}
-			v.Labels = &labels
+			labels, err := a.db.SessionLabels(r.Context(), record.ID)
+			if err != nil {
+				return err
+			}
+			refs := make([]labelRef, len(labels))
+			for i, l := range labels {
+				refs[i] = labelRef{l.ID, l.Name}
+			}
+			v.Labels = &refs
 		}
 	}
 	write(w, 200, v)

@@ -55,6 +55,8 @@ func fail(w http.ResponseWriter, err error) {
 		p = problem{409, "session is not running"}
 	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate):
 		p = problem{400, err.Error()}
+	case errors.Is(err, store.ErrLabelExists):
+		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrContextInUse):
 		p = problem{409, "context is in use by another session that persists it"}
 	case errors.Is(err, store.ErrCapacity):
@@ -137,6 +139,9 @@ func (a *API) Public() http.Handler {
 		"POST /v1/extensions":     a.upload, "GET /v1/extensions/{id}": a.getExtension, "DELETE /v1/extensions/{id}": a.removeExtension,
 		"GET /v1/projects": a.projects, "GET /v1/projects/{id}": a.getProject,
 	} {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	for pattern, fn := range a.platformRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	for pattern, fn := range a.stateRoutes() {
