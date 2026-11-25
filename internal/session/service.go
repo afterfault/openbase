@@ -2,6 +2,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,8 +58,15 @@ type Service struct {
 	leaderMu       sync.Mutex
 	leaderStop     context.CancelFunc
 	leaderDone     chan struct{}
-	pools          *pools
-	events         Events
+	// leaseUntil is how long the leader lease is known to be held; lastDone
+	// is the latest leader term's, which the next term waits for.
+	leaseUntil time.Time
+	lastDone   chan struct{}
+	// lease and lead replace the store's Lease and the leader work in tests.
+	lease  func(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+	lead   func(ctx context.Context)
+	pools  *pools
+	events Events
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -122,20 +130,23 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 		if i.Pool != "" {
 			continue
 		}
+		// One sandbox that cannot be looked up or removed must not keep the
+		// control plane down: the leader's sweep retries it.
 		r, err := s.db.Lookup(ctx, i.SessionID)
 		if err != nil && !errors.Is(err, contract.ErrNotFound) {
-			return err
+			s.logger.Warn("sandbox left for the cleanup sweep: session lookup failed", "session_id", i.SessionID, "error", err.Error())
+			continue
 		}
 		if !r.Live() {
 			if err := s.rt.Remove(ctx, i.ID); err != nil {
-				return err
+				s.logger.Warn("sandbox of an ended session left for the cleanup sweep", "session_id", i.SessionID, "error", err.Error())
 			}
 		}
 	}
 	if err := s.adopt(ctx, true); err != nil {
 		return err
 	}
-	s.elect(ctx)
+	s.elect()
 	s.wg.Go(s.watchEvents)
 	s.wg.Go(s.maintenance)
 	s.wg.Go(s.writeLogs)
@@ -188,7 +199,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 			s.ended(r.ID)
 			if ok {
 				if err := s.rt.Remove(ctx, i.ID); err != nil {
-					return err
+					s.logger.Warn("sandbox of an ended session left for the cleanup sweep", "session_id", r.ID, "error", err.Error())
 				}
 			}
 			continue
@@ -471,6 +482,7 @@ func (s *Service) clean(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failed error
 	for _, i := range list {
 		if i.Pool != "" {
 			continue // the pool manager owns unclaimed pooled sandboxes
@@ -481,13 +493,16 @@ func (s *Service) clean(ctx context.Context) error {
 		if active {
 			continue
 		}
+		// One sandbox that fails does not hold up the rest; the error is
+		// returned at the end and the sweep retries.
 		r, err := s.db.Lookup(ctx, i.SessionID)
 		if err != nil && !errors.Is(err, contract.ErrNotFound) {
-			return err
+			failed = cmp.Or(failed, err)
+			continue
 		}
 		if !r.Live() {
 			if err := s.rt.Remove(ctx, i.ID); err != nil {
-				return err
+				failed = cmp.Or(failed, err)
 			}
 		}
 	}
@@ -497,5 +512,8 @@ func (s *Service) clean(ctx context.Context) error {
 	if err := s.retain(ctx); err != nil {
 		return err
 	}
-	return s.db.CollectExtensions(ctx, s.blobs.Remove)
+	if err := s.db.CollectExtensions(ctx, s.blobs.Remove); err != nil {
+		return err
+	}
+	return failed
 }

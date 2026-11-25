@@ -90,7 +90,7 @@ func (s *Service) heartbeat() {
 			cancel()
 			continue
 		}
-		s.elect(ctx)
+		s.elect()
 		s.mu.Lock()
 		reclaim := s.reclaim
 		s.reclaim = false
@@ -127,40 +127,97 @@ func (s *Service) fence(why string) {
 }
 
 // elect acquires or renews the leader lease and starts or stops leader work.
-func (s *Service) elect(ctx context.Context) {
-	ok, err := s.db.Lease(ctx, leaderLease, s.replica, s.cfg.Replica.Lease)
-	if err != nil {
-		return // the heartbeat fences if Postgres stays away
+// It has its own deadline, shorter than the heartbeat's, and the lease is
+// trusted only until leaseUntil: the time the call started plus the lease,
+// less a tick of margin. Postgres sets the expiry after the call starts, so
+// no other replica can take the lease before then. Leadership ends at that
+// time whatever happens to the renewals (errors, stalls), see watchLease.
+func (s *Service) elect() {
+	ctx, cancel := context.WithTimeout(s.ctx, s.tick())
+	defer cancel()
+	lease := s.lease
+	if lease == nil {
+		lease = s.db.Lease
 	}
-	s.leaderMu.Lock()
-	leading := s.leaderStop != nil
-	s.leaderMu.Unlock()
+	started := time.Now()
+	ok, err := lease(ctx, leaderLease, s.replica, s.cfg.Replica.Lease)
 	switch {
-	case ok && !leading:
+	case err != nil:
+		if s.leaseExpired() {
+			s.stopLeading()
+		}
+	case ok:
+		s.leaderMu.Lock()
+		s.leaseUntil = started.Add(s.cfg.Replica.Lease - s.tick())
+		s.leaderMu.Unlock()
 		s.startLeading()
-	case !ok && leading:
+	default:
 		s.stopLeading()
 	}
+}
+
+func (s *Service) leaseExpired() bool {
+	s.leaderMu.Lock()
+	defer s.leaderMu.Unlock()
+	return !time.Now().Before(s.leaseUntil)
 }
 
 func (s *Service) startLeading() {
 	s.leaderMu.Lock()
 	defer s.leaderMu.Unlock()
-	if s.leaderStop != nil || s.ctx.Err() != nil {
+	if s.leaderStop != nil || s.ctx.Err() != nil || !time.Now().Before(s.leaseUntil) {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	done := make(chan struct{})
-	s.leaderStop, s.leaderDone = cancel, done
+	prev := s.lastDone
+	s.leaderStop, s.leaderDone, s.lastDone = cancel, done, done
 	s.logger.Info("replica is the leader", "replica", s.replica)
 	s.wg.Go(func() {
 		defer close(done)
+		if prev != nil {
+			<-prev // a term that expired on its own may still be winding down
+		}
 		var w sync.WaitGroup
-		w.Go(func() { s.leaderSweep(ctx) })
-		w.Go(func() { s.renderReplays(ctx) })
-		w.Go(func() { s.pools.run(ctx) })
+		w.Go(func() { s.watchLease(ctx, done) })
+		if s.lead != nil {
+			w.Go(func() { s.lead(ctx) })
+		} else {
+			w.Go(func() { s.leaderSweep(ctx) })
+			w.Go(func() { s.renderReplays(ctx) })
+			w.Go(func() { s.pools.run(ctx) })
+		}
 		w.Wait()
 	})
+}
+
+// watchLease ends the leader term done the moment its lease may have
+// expired, without waiting for a renewal to fail.
+func (s *Service) watchLease(ctx context.Context, done chan struct{}) {
+	for {
+		s.leaderMu.Lock()
+		if s.leaderDone != done {
+			s.leaderMu.Unlock()
+			return
+		}
+		left := time.Until(s.leaseUntil)
+		if left <= 0 {
+			stop := s.leaderStop
+			s.leaderStop, s.leaderDone = nil, nil
+			s.leaderMu.Unlock()
+			stop()
+			s.logger.Warn("replica stopped leading: the leader lease was not renewed in time", "replica", s.replica)
+			return
+		}
+		s.leaderMu.Unlock()
+		t := time.NewTimer(left)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (s *Service) stopLeading() {

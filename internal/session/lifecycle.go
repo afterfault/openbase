@@ -243,7 +243,9 @@ func (s *Service) finish(l *live, container string, end ending) {
 		s.saveState(id, end)
 	}
 	if container != "" {
-		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		// Not cancelled by Close: shutdown waits for the removal (Close waits
+		// on wg) rather than abandoning it to dockerd half done.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 8*time.Second)
 		defer cancel()
 		if err := s.rt.Remove(ctx, container); err != nil && ctx.Err() == nil {
 			s.logger.Warn("sandbox cleanup will retry", "session_id", id)

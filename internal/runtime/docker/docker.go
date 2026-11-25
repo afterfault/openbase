@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
@@ -253,15 +254,32 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	if err != nil && !errdefs.IsNotFound(err) {
 		// dockerd answers 409 when another caller (a replica shutting down,
 		// say) is already removing the container; that removal finishes it.
-		if errdefs.IsConflict(err) && strings.Contains(err.Error(), "already in progress") {
-			return nil
+		if !errdefs.IsConflict(err) || !strings.Contains(err.Error(), "already in progress") {
+			return err
 		}
-		return err
+		if err := d.waitGone(ctx, i.ID); err != nil {
+			return err
+		}
 	}
 	if i.functionVolume != "" {
 		return d.removeFunctionVolume(ctx, i.functionVolume)
 	}
 	return nil
+}
+
+// waitGone waits for a removal another caller started to finish, so the
+// function volume can be removed after it.
+func (d *Driver) waitGone(ctx context.Context, id string) error {
+	for {
+		if _, err := d.c.ContainerInspect(ctx, id, client.ContainerInspectOptions{}); errdefs.IsNotFound(err) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // Watch delivers relevant notifications. Reconnect and the periodic inventory

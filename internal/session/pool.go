@@ -240,11 +240,15 @@ func (p *pools) run(ctx context.Context) {
 
 func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) error {
 	s := p.s
-	rows, err := s.db.Warms(ctx)
+	// Instances first, rows second: a start writes its row (AddWarm) before
+	// it creates the sandbox, so every listed sandbox whose start is still
+	// running already has its row, and only a sandbox with no row at all is
+	// an orphan.
+	list, err := s.rt.List(ctx)
 	if err != nil {
 		return err
 	}
-	list, err := s.rt.List(ctx)
+	rows, err := s.db.Warms(ctx)
 	if err != nil {
 		return err
 	}
