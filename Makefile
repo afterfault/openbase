@@ -3,6 +3,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/afterfault/openbase/internal/version.Version=$(VERSION)
 BROWSER_IMAGE ?= openbase/browser:dev
 SERVER_IMAGE ?= openbase/openbase:dev
+FUNCTION_IMAGE ?= $(subst /browser:,/functions:,$(BROWSER_IMAGE))
 
 CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 HELM_CHART := deploy/helm/openbase
@@ -10,7 +11,7 @@ HELM_CHART := deploy/helm/openbase
 HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-0000 \
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 
-.PHONY: web build test test-integration lint fmt image image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance
+.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance
 
 web:
 	cd web && bun install --frozen-lockfile && bun run build
@@ -35,8 +36,11 @@ lint:
 fmt:
 	gofmt -w $$(git ls-files '*.go')
 
-image:
+image: image-functions
 	docker build -f images/browser/Dockerfile -t $(BROWSER_IMAGE) .
+
+image-functions:
+	docker build -f images/functions/Dockerfile -t $(FUNCTION_IMAGE) .
 
 image-server:
 	docker build -f images/server/Dockerfile -t $(SERVER_IMAGE) .

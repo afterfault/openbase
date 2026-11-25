@@ -32,11 +32,13 @@ type API struct {
 	blobs   blob.Store
 	gateway contract.Gateway
 	signer  auth.Signer
+	// platform holds the phase 4 services (SetPlatform).
+	platform Platform
 }
 
 // New builds the handlers after reconciliation.
 func New(cfg config.Config, db *store.Store, svc *session.Service, rt runtime.Runtime, b blob.Store, g contract.Gateway) *API {
-	return &API{cfg, db, svc, rt, b, g, auth.NewSigner(cfg.SecretKey)}
+	return &API{cfg: cfg, db: db, service: svc, rt: rt, blobs: b, gateway: g, signer: auth.NewSigner(cfg.SecretKey)}
 }
 
 type problem struct {
@@ -64,6 +66,10 @@ func Problem(err error) (int, string) {
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}
 	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate):
+		p = problem{400, err.Error()}
+	case errors.Is(err, store.ErrSecretExists):
+		p = problem{409, err.Error()}
+	case errors.Is(err, store.ErrBadCursor):
 		p = problem{400, err.Error()}
 	case errors.Is(err, store.ErrLabelExists):
 		p = problem{409, err.Error()}
@@ -190,6 +196,9 @@ func (a *API) Public() http.Handler {
 	a.replayRoutes(m)
 	a.runRoutes(m)
 	a.mcpRoutes(m)
+	for pattern, fn := range a.phase4Routes() {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
 	for pattern, fn := range a.platformRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}

@@ -59,6 +59,12 @@ services:
       OPENBASE_EGRESS_ALLOW: ${OPENBASE_EGRESS_ALLOW:-}
       OPENBASE_PROXY_POOL: ${OPENBASE_PROXY_POOL:-}
       OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY:-}
+      OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE:-ghcr.io/afterfault/openbase-functions:latest}
+      OPENBASE_FUNCTION_MEMORY: ${OPENBASE_FUNCTION_MEMORY:-512m}
+      OPENBASE_FUNCTION_MAX_DURATION: ${OPENBASE_FUNCTION_MAX_DURATION:-15m}
+      OPENBASE_FETCH_MAX_BYTES: ${OPENBASE_FETCH_MAX_BYTES:-5m}
+      OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL:-}
+      OPENBASE_WEBHOOK_ALLOW_HTTP: ${OPENBASE_WEBHOOK_ALLOW_HTTP:-false}
       OPENBASE_LOG_LEVEL: ${OPENBASE_LOG_LEVEL:-info}
       OPENBASE_INBOX_SMTP_ADDR: ${OPENBASE_INBOX_SMTP_ADDR:-0.0.0.0:2525}
       OPENBASE_INBOX_DOMAIN: ${OPENBASE_INBOX_DOMAIN:-inbox.openbase.test}
@@ -69,14 +75,32 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - pgsocket:/var/run/postgresql:ro
       - data:/var/lib/openbase
-    networks: [backend, sessions]
+    networks: [backend, backend-search, sessions]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
       interval: 3s
       timeout: 3s
       retries: 30
 
+  # Opt-in search backend: docker compose --profile search up, then set
+  # OPENBASE_SEARCH_URL=http://searxng:8080.
+  searxng:
+    profiles: [search]
+    image: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$SEARXNG_SECRET" ]; then SEARXNG_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); export SEARXNG_SECRET; fi
+        exec /usr/local/searxng/entrypoint.sh
+    volumes:
+      - ./searxng:/etc/searxng:ro
+    networks: [backend-search]
+
 networks:
+  backend-search: {}
   backend:
     internal: true
   sessions:

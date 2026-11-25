@@ -61,6 +61,13 @@ func cli(t *testing.T, args ...string) string {
 
 func newStack(t *testing.T) *stack {
 	t.Helper()
+	return newStackOn(t, "openbase-a-"+uuid.NewString())
+}
+
+// newStackOn starts a control plane whose sessions join network, which may
+// already exist (the platform tests put fixture containers on it first).
+func newStackOn(t *testing.T, network string) *stack {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +83,7 @@ func newStack(t *testing.T) *stack {
 	if err = ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := &stack{ctx: t.Context(), db: db, base: "http://" + addr, network: "openbase-a-" + uuid.NewString(), secret: uuid.NewString()}
+	f := &stack{ctx: t.Context(), db: db, base: "http://" + addr, network: network, secret: uuid.NewString()}
 	f.key, err = auth.NewAPIKey()
 	if err != nil {
 		t.Fatal(err)

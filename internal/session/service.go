@@ -41,6 +41,21 @@ type Service struct {
 	live    map[string]*live
 	logs    *logBuffer
 	renders chan struct{}
+	events  Events
+}
+
+// Events receives session lifecycle events for webhooks. Emit must return quickly.
+type Events interface {
+	Emit(ctx context.Context, project, eventType string, data any)
+}
+
+// SetEvents installs the event sink before Start.
+func (s *Service) SetEvents(e Events) { s.events = e }
+
+func (s *Service) emit(project, eventType string, data any) {
+	if s.events != nil {
+		s.events.Emit(s.ctx, project, eventType, data)
+	}
 }
 
 type live struct {
@@ -159,6 +174,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (store.Sessi
 		return r, err
 	}
 	if fresh {
+		s.emit(r.ProjectID, "session.created", map[string]any{"sessionId": r.ID, "status": r.Status, "createdAt": r.CreatedAt})
 		s.attach(r, runtime.Instance{}, true)
 	}
 	return s.createResult(ctx, r)

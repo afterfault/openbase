@@ -1,0 +1,24 @@
+# SearXNG settings for the OpenBase search profile. OpenBase calls
+# /search?format=json, so the JSON format must stay enabled.
+use_default_settings:
+  engines:
+    keep_only:
+      - wikipedia
+      - duckduckgo
+      - bing
+      - mojeek
+general:
+  instance_name: openbase-search
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+server:
+  # SEARXNG_SECRET overrides this at start-up.
+  secret_key: "change-me"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 5.0

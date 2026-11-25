@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -44,7 +45,12 @@ func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, 
 	if err := s.stateLaunch(ctx, r, &cfg); err != nil {
 		return runtime.Launch{}, err
 	}
-	return runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}, nil
+	l := runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}
+	if r.FunctionBridge {
+		l.Config.FunctionSocket = contract.FunctionSocketPath
+		l.FunctionVolume = "openbase-fn-" + r.ID
+	}
+	return l, nil
 }
 
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
@@ -154,6 +160,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 				cancel()
 				if e == nil {
 					r = updated
+					s.emit(r.ProjectID, "session.started", map[string]any{"sessionId": r.ID, "startedAt": r.RunningAt})
 				} else if errors.Is(e, contract.ErrNotFound) {
 					return
 				}
@@ -190,8 +197,15 @@ func (s *Service) inspect(id string) (runtime.Instance, error) {
 func (s *Service) finish(id, container string, end ending) {
 	for s.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-		_, err := s.db.Finish(ctx, id, end.status, end.reason, end.detail)
+		done, err := s.db.Finish(ctx, id, end.status, end.reason, end.detail)
 		cancel()
+		if err == nil {
+			reason := string(end.reason)
+			if reason == "" {
+				reason = strings.ToLower(end.status)
+			}
+			s.emit(done.ProjectID, "session.ended", map[string]any{"sessionId": id, "status": end.status, "reason": reason, "detail": end.detail, "endedAt": done.EndedAt})
+		}
 		if err == nil || errors.Is(err, contract.ErrNotFound) {
 			break
 		}
