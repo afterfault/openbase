@@ -21,6 +21,7 @@ tag="${OPENBASE_CI_TAG:-conformance-$(random_hex)}"
 [[ "$tag" =~ ^[a-z0-9][a-z0-9_-]{0,95}$ ]] || fail "OPENBASE_CI_TAG must be 1–96 lowercase letters, digits, hyphens or underscores"
 project="openbase-conformance-$tag"
 browser_image="openbase/browser:$tag"
+function_image="openbase/functions:$tag"
 server_image="openbase/openbase:$tag"
 project_label="label=com.docker.compose.project=$project"
 for kind in container network volume; do
@@ -30,7 +31,7 @@ for kind in container network volume; do
     fail "could not check for existing resources for Compose project $project"
   [[ -z "$existing" ]] || fail "Compose project resources already exist: $project"
 done
-for image in "$browser_image" "$server_image"; do
+for image in "$browser_image" "$function_image" "$server_image"; do
   if docker image inspect "$image" >/dev/null 2>&1; then
     fail "test image tag already exists: $image"
   fi
@@ -53,6 +54,9 @@ cleanup() {
     }
   fi
   if (( built_browser )); then
+    docker image rm "$function_image" >/dev/null 2>&1 || {
+      if docker image inspect "$function_image" >/dev/null 2>&1; then printf 'conformance-local: could not remove %s\n' "$function_image" >&2; fi
+    }
     docker image rm "$browser_image" >/dev/null 2>&1 || {
       if docker image inspect "$browser_image" >/dev/null 2>&1; then printf 'conformance-local: could not remove %s\n' "$browser_image" >&2; fi
     }
@@ -67,11 +71,11 @@ trap 'exit 143' TERM
 OPENBASE_SECRET_KEY="$(random_hex)"
 OPENBASE_BOOTSTRAP_API_KEY="ob_ci_$(random_hex)"
 export OPENBASE_SECRET_KEY OPENBASE_BOOTSTRAP_API_KEY
-export OPENBASE_BROWSER_IMAGE="$browser_image" OPENBASE_SERVER_IMAGE="$server_image"
+export OPENBASE_BROWSER_IMAGE="$browser_image" OPENBASE_FUNCTION_IMAGE="$function_image" OPENBASE_SERVER_IMAGE="$server_image"
 export BROWSER_IMAGE="$browser_image" SERVER_IMAGE="$server_image"
-printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_BROWSER_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\nBROWSER_IMAGE=%s\nSERVER_IMAGE=%s\n' \
-  "$OPENBASE_SECRET_KEY" "$OPENBASE_BOOTSTRAP_API_KEY" "$browser_image" "$server_image" "$browser_image" "$server_image" > "$scratch/.env"
-printf 'services:\n  openbase:\n    image: %s\n    environment:\n      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}\n      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}\n      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}\n' "$server_image" > "$scratch/images.yml"
+printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_BROWSER_IMAGE=%s\nOPENBASE_FUNCTION_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\nBROWSER_IMAGE=%s\nSERVER_IMAGE=%s\n' \
+  "$OPENBASE_SECRET_KEY" "$OPENBASE_BOOTSTRAP_API_KEY" "$browser_image" "$function_image" "$server_image" "$browser_image" "$server_image" > "$scratch/.env"
+printf 'services:\n  openbase:\n    image: %s\n    environment:\n      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}\n      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}\n      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}\n      OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE}\n      OPENBASE_FUNCTIONS_ENABLED: "true"\n' "$server_image" > "$scratch/images.yml"
 
 # Preflight the resolved stack without emitting any interpolated secret values.
 base_url="$("${compose[@]}" config --format json 2>/dev/null | node -e '

@@ -130,6 +130,9 @@ func (s *Service) renderReplay(ctx context.Context, id string) error {
 	for _, b := range frames {
 		_ = s.blobs.Remove(ctx, b)
 	}
+	if r, err := s.db.Lookup(ctx, id); err == nil {
+		s.emit(r.ProjectID, "recording.ready", map[string]any{"sessionId": id, "pages": len(out)})
+	}
 	return nil
 }
 

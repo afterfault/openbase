@@ -44,7 +44,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | version"
+	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -66,6 +66,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return mcpBridge(ctx, args[1:], usage)
 	case "tunnel":
 		return runTunnel(ctx, args[1:], out, usage)
+	case "functions":
+		return functionsCommand(ctx, args[1:], out, usage)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -194,6 +196,11 @@ func serve(ctx context.Context) error {
 		public.Handle("/v1/x/inboxes", mail.Public())
 		public.Handle("/v1/x/inboxes/", mail.Public())
 	}
+	platform, err := startPlatform(ctx, cfg, db, svc, rt, blobs, a, logger)
+	if err != nil {
+		return err
+	}
+	defer platform.Wait()
 	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())

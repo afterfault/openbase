@@ -22,23 +22,15 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/netguard"
 )
 
 // errDenied means the destination is in a range sessions may not reach.
 var errDenied = errors.New("destination address is not allowed")
 
 // deniedRanges are never reached directly from a session unless the operator
-// allows them: loopback, private, link-local (including cloud metadata),
-// carrier-grade NAT, benchmarking, documentation, multicast and NAT64.
-var deniedRanges = func() []netip.Prefix {
-	var out []netip.Prefix
-	for _, s := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
-		"::/127", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8"} {
-		out = append(out, netip.MustParsePrefix(s))
-	}
-	return out
-}()
+// allows them (see netguard.Ranges).
+var deniedRanges = netguard.Ranges
 
 type route struct {
 	pattern  *regexp.Regexp

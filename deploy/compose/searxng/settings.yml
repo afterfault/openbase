@@ -1,0 +1,37 @@
+# SearXNG settings for the OpenBase search profile. OpenBase calls
+# /search?format=json, so the JSON format must stay enabled. DuckDuckGo and
+# Brave are left out: the first answers datacenter addresses with a CAPTCHA,
+# the second returns redirect links without a host.
+use_default_settings:
+  engines:
+    keep_only:
+      - wikipedia
+      - bing
+      - mojeek
+      - startpage
+general:
+  instance_name: openbase-search
+  # Wikipedia's API policy asks for a contact address; set your own.
+  contact_url: "mailto:operator@example.invalid"
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+server:
+  # SEARXNG_SECRET overrides this at start-up.
+  secret_key: "change-me"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 5.0
+engines:
+  - name: wikipedia
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: startpage
+    disabled: false

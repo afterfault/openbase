@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,13 @@ func cli(t *testing.T, args ...string) string {
 
 func newStack(t *testing.T) *stack {
 	t.Helper()
+	return newStackOn(t, "openbase-a-"+uuid.NewString())
+}
+
+// newStackOn starts a control plane whose sessions join network, which may
+// already exist (the platform tests put fixture containers on it first).
+func newStackOn(t *testing.T, network string) *stack {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +84,7 @@ func newStack(t *testing.T) *stack {
 	if err = ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := &stack{ctx: t.Context(), db: db, base: "http://" + addr, network: "openbase-a-" + uuid.NewString(), secret: uuid.NewString()}
+	f := &stack{ctx: t.Context(), db: db, base: "http://" + addr, network: network, secret: uuid.NewString()}
 	f.key, err = auth.NewAPIKey()
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +175,7 @@ type result struct {
 	status int
 	data   []byte
 	err    error
+	header http.Header
 }
 
 func (f *stack) call(ctx context.Context, method, path, key string, body io.Reader, headers map[string]string) result {
@@ -186,7 +195,7 @@ func (f *stack) call(ctx context.Context, method, path, key string, body io.Read
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return result{resp.StatusCode, b, err}
+	return result{status: resp.StatusCode, data: b, err: err, header: resp.Header}
 }
 func (f *stack) json(ctx context.Context, method, path, key, body string) result {
 	return f.call(ctx, method, path, key, strings.NewReader(body), map[string]string{"Content-Type": "application/json"})
@@ -317,6 +326,11 @@ func TestControlPlane(t *testing.T) {
 		f.json(ctx, "GET", "/", "", "").expect(t, 404, nil)
 		f.json(ctx, "GET", "/internal/v1/sessions/one/extensions/two", f.key, "").expect(t, 404, nil)
 		f.json(ctx, "POST", "/webdriver/session", f.key, "{}").expect(t, 501, nil)
+		// Functions run customer code, so on Docker's default runc runtime
+		// they stay off unless OPENBASE_FUNCTIONS_ENABLED turns them on.
+		if rt := os.Getenv("OPENBASE_DOCKER_RUNTIME"); (rt == "" || rt == "runc") && os.Getenv("OPENBASE_FUNCTIONS_ENABLED") == "" {
+			f.json(ctx, "POST", "/v1/functions/builds", f.key, "{}").expect(t, 501, nil)
+		}
 	})
 	t.Run("extension delivery and project boundaries", func(t *testing.T) {
 		archive, body, content := extension(t)

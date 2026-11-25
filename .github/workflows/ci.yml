@@ -83,10 +83,11 @@ jobs:
       - name: Integration tests
         env:
           OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
+          OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
         run: make test-integration
       - name: Remove CI image
         if: always()
-        run: docker image rm -f openbase/browser:ci-${{ github.run_id }} || true
+        run: docker image rm -f openbase/browser:ci-${{ github.run_id }} openbase/functions:ci-${{ github.run_id }} || true
 
   conformance:
     name: Conformance suite

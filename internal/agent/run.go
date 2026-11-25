@@ -166,6 +166,9 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 		api.state.egress = proxy
 		go api.state.reportUsage(session)
 	}
+	if path := cfg.Browser.FunctionSocket; path != "" {
+		defer serveFunction(session, path, api, logger)()
+	}
 	code := supervise(session, cancel, cfg, work, api, logger, extra)
 	if ctx.Err() != nil {
 		code = contract.AgentExitOK

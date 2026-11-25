@@ -47,6 +47,7 @@ type Config struct {
 	// holds that driver's settings.
 	Runtime    string
 	Kubernetes Kubernetes
+	Platform
 }
 
 // Client holds the settings of CLI commands that talk to a running control
@@ -188,6 +189,9 @@ func Load() (Config, error) {
 		return c, err
 	}
 	if err = egressSettings(&c); err != nil {
+		return c, err
+	}
+	if err = platformSettings(&c); err != nil {
 		return c, err
 	}
 	if c.ObserveMaxBytes, err = byteSize("OBSERVE_MAX_BYTES", "256m"); err != nil {

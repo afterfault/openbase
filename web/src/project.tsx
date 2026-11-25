@@ -1,9 +1,10 @@
 import { type FormEvent, useState } from "react";
-import { api, type Key, type Project } from "./api";
+import { api, type Fn, type Key, type Project } from "./api";
 import { bytes, Copy, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
 
 const tabs = [
   ["sessions", "Sessions"],
+  ["functions", "Functions"],
   ["keys", "API keys"],
   ["usage", "Usage"],
   ["settings", "Settings"],
@@ -27,6 +28,7 @@ export function ProjectView({ id, tab }: { id: string; tab: string }) {
       <ErrorLine error={error} />
       {projects && !project && <Empty>This project does not exist.</Empty>}
       {project && tab === "sessions" && <Sessions project={id} />}
+      {project && tab === "functions" && <Functions project={id} />}
       {project && tab === "keys" && <Keys project={id} />}
       {project && tab === "usage" && <UsageView project={id} />}
       {project && tab === "settings" && <Settings project={project} />}
@@ -79,6 +81,82 @@ function Sessions({ project }: { project: string }) {
                 <td className="num">{duration(s.startedAt, s.endedAt)}</td>
                 <td>{s.region}</td>
                 <td className="num">{bytes(s.proxyBytes)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function Functions({ project }: { project: string }) {
+  const fns = useData(() => api.functions(project), [project], 10000);
+  const runs = useData(() => api.invocations(project), [project], 5000);
+  const names = new Map((fns.data?.data ?? []).map((f: Fn) => [f.id, f.name]));
+  return (
+    <>
+      <div className="head">
+        <h2>Functions</h2>
+      </div>
+      <ErrorLine error={fns.error} />
+      {fns.data && fns.data.data.length === 0 && (
+        <Empty>
+          No functions yet. Deploy with <code>openbase functions deploy</code>.
+        </Empty>
+      )}
+      {fns.data && fns.data.data.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Function</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {fns.data.data.map((f) => (
+              <tr key={f.id}>
+                <td>{f.name}</td>
+                <td className="mono">
+                  {f.id.slice(0, 8)} <Copy text={f.id} />
+                </td>
+                <td>{when(f.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="head">
+        <h2>Recent invocations</h2>
+      </div>
+      <ErrorLine error={runs.error} />
+      {runs.data && runs.data.results.length === 0 && <Empty>No invocations yet.</Empty>}
+      {runs.data && runs.data.results.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Function</th>
+              <th>Session</th>
+              <th>Started</th>
+              <th>Duration</th>
+              <th>Cause</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs.data.results.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <Status value={r.status} />
+                </td>
+                <td>{names.get(r.functionId) ?? r.functionId.slice(0, 8)}</td>
+                <td className="mono">
+                  <a href={"#/p/" + project + "/s/" + r.sessionId}>{r.sessionId.slice(0, 8)}</a>
+                </td>
+                <td>{when(r.startedAt ?? r.createdAt)}</td>
+                <td className="num">{duration(r.startedAt, r.endedAt)}</td>
+                <td>{r.cause ? r.cause.code + ": " + r.cause.message : ""}</td>
               </tr>
             ))}
           </tbody>

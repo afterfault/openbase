@@ -182,7 +182,18 @@ type SessionConfig struct {
 	// runtimes such as gVisor get the time the control plane allows. Zero
 	// keeps the agent's 20 second default.
 	StartTimeoutMS int64 `json:"startTimeoutMs,omitempty"`
+	// FunctionSocket makes the agent serve a function container on this unix
+	// socket in the volume both containers share (FunctionMount): CDP on
+	// AgentPathBrowserCDP and the egress proxy for absolute-URI and CONNECT
+	// requests. No credential is needed; only that container can reach it.
+	FunctionSocket string `json:"functionSocket,omitempty"`
 }
+
+// FunctionMount is where a function session's shared volume is mounted.
+const FunctionMount = "/run/openbase-fn"
+
+// FunctionSocketPath is the agent's socket for the session's function container.
+const FunctionSocketPath = FunctionMount + "/agent.sock"
 
 // Observe selects what the session agent records and uploads.
 type Observe struct {

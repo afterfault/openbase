@@ -13,6 +13,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
@@ -94,6 +95,14 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 		return runtime.Instance{}, err
 	}
 	labels := map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: cfg.SessionNetwork}
+	var mounts []mount.Mount
+	if l.FunctionVolume != "" {
+		if err := d.createFunctionVolume(ctx, l.FunctionVolume); err != nil {
+			return runtime.Instance{}, err
+		}
+		labels[volumeLabel] = l.FunctionVolume
+		mounts = []mount.Mount{{Type: mount.TypeVolume, Source: l.FunctionVolume, Target: contract.FunctionMount}}
+	}
 	result, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "openbase-session-" + l.SessionID,
 		Config: &container.Config{Image: cfg.BrowserImage, Labels: labels, Env: []string{
@@ -104,12 +113,15 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 			NetworkMode: container.NetworkMode(cfg.SessionNetwork), CapDrop: []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
 			Tmpfs:   map[string]string{"/tmp": "rw,nosuid,nodev,mode=1777", "/home/openbase": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000"},
-			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm,
+			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts,
 			Resources: container.Resources{Memory: cfg.Memory, MemorySwap: cfg.Memory, NanoCPUs: cfg.NanoCPUs, PidsLimit: &cfg.PIDs},
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{cfg.SessionNetwork: {}}},
 	})
 	if err != nil {
+		if l.FunctionVolume != "" {
+			_ = d.removeFunctionVolume(context.WithoutCancel(ctx), l.FunctionVolume)
+		}
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: l.SessionID}
@@ -170,12 +182,19 @@ func (d *Driver) List(ctx context.Context) ([]runtime.Instance, error) {
 
 // Remove stops then removes an owned container and any anonymous volumes.
 func (d *Driver) Remove(ctx context.Context, id string) error {
-	i, err := d.Inspect(ctx, id)
+	found, err := d.Inspect(ctx, id)
 	if errors.Is(err, contract.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	i := struct {
+		runtime.Instance
+		functionVolume string
+	}{Instance: found}
+	if v, err := d.c.ContainerInspect(ctx, i.ID, client.ContainerInspectOptions{}); err == nil && v.Container.Config != nil {
+		i.functionVolume = v.Container.Config.Labels[volumeLabel]
 	}
 	if i.Running {
 		seconds := 2
@@ -185,10 +204,13 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 		}
 	}
 	_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-	if errdefs.IsNotFound(err) {
-		return nil
+	if err != nil && !errdefs.IsNotFound(err) {
+		return err
 	}
-	return err
+	if i.functionVolume != "" {
+		return d.removeFunctionVolume(ctx, i.functionVolume)
+	}
+	return nil
 }
 
 // Watch delivers relevant notifications. Reconnect and the periodic inventory

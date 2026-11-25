@@ -44,7 +44,7 @@ const browser = await browserbase.launch({
 | 1 | Contexts, uploads and downloads, proxies, live view with takeover, replay, logs, dashboard, `docker compose up` install | 10 real-world agent tasks succeed within 5 points of Browserbase with Stagehand and browser-use |
 | 2 | Kubernetes operator and Helm chart, warm pools, autoscaling, gVisor isolation, navigation policies, OpenTelemetry | Load and chaos tests on a reference cluster |
 | 3 | MCP server, eval hooks for agent runs | Agents drive sessions directly |
-| 4 | Functions, Fetch, Search, webhooks | |
+| 4 | Functions, Fetch, Search, webhooks, secrets: see [`docs/functions.md`](docs/functions.md), [`docs/fetch.md`](docs/fetch.md), [`docs/search.md`](docs/search.md), [`docs/webhooks.md`](docs/webhooks.md) | Each runs end to end in the integration suite |
 
 The full endpoint-by-endpoint plan is in [`spec/COVERAGE.md`](spec/COVERAGE.md).
 
