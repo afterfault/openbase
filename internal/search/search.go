@@ -69,7 +69,7 @@ func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
 				break
 			}
 			u, err := url.Parse(h.URL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || seen[h.URL] || !keep(u.Hostname(), req) || !inRange(h.Published, req) {
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || seen[h.URL] || !keep(u.Hostname(), req) || !inRange(h.Published, req) {
 				continue
 			}
 			seen[h.URL] = true

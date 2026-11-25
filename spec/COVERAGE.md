@@ -66,39 +66,39 @@ returns `404` like an unknown route).
 | `GET /v1/navigation-policies/{id}` | 2 | planned | |
 | `PATCH /v1/navigation-policies/{id}` | 2 | planned | |
 | `DELETE /v1/navigation-policies/{id}` | 2 | planned | |
-| `POST /v1/webhooks` | 4 | planned | Ships with Functions. |
-| `GET /v1/webhooks` | 4 | planned | |
-| `GET /v1/webhooks/{id}` | 4 | planned | |
-| `PATCH /v1/webhooks/{id}` | 4 | planned | |
-| `DELETE /v1/webhooks/{id}` | 4 | planned | |
-| `POST /v1/webhooks/{id}/secret` | 4 | planned | |
+| `POST /v1/webhooks` | 4 | done | HTTPS endpoints (`OPENBASE_WEBHOOK_ALLOW_HTTP` for http), SSRF-checked at create and on every delivery. Event types beyond Browserbase's: `session.*`, `recording.ready`, `run.completed` (reserved). See `docs/webhooks.md`. |
+| `GET /v1/webhooks` | 4 | done | Cursor pagination; secrets are never listed. |
+| `GET /v1/webhooks/{id}` | 4 | done | |
+| `PATCH /v1/webhooks/{id}` | 4 | done | `{"enabled": true}` re-enables an endpoint disabled after repeated failures. |
+| `DELETE /v1/webhooks/{id}` | 4 | done | |
+| `POST /v1/webhooks/{id}/secret` | 4 | done | 24 h overlap with both signatures; 429 inside it unless `revokeImmediately`. |
 
 ## Layers above the browser
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `POST /v1/fetch` | 4 | planned | |
-| `POST /v1/search` | 4 | planned | Needs a search backend the operator configures. |
-| `GET /v1/functions` | 4 | planned | |
-| `GET /v1/functions/builds` | 4 | planned | |
-| `GET /v1/functions/builds/{id}` | 4 | planned | |
-| `GET /v1/functions/builds/{id}/logs` | 4 | planned | |
-| `GET /v1/functions/invocations/{id}` | 4 | planned | |
-| `GET /v1/functions/invocations/{id}/logs` | 4 | planned | |
-| `GET /v1/functions/versions/{id}` | 4 | planned | |
-| `GET /v1/functions/versions/{id}/invocations` | 4 | planned | |
-| `GET /v1/functions/{id}` | 4 | planned | |
-| `POST /v1/functions/{id}/invoke` | 4 | planned | |
-| `POST /v1/functions/{id}/secrets` | 4 | planned | |
-| `GET /v1/functions/{id}/secrets` | 4 | planned | |
-| `DELETE /v1/functions/{id}/secrets/{secretId}` | 4 | planned | |
-| `GET /v1/functions/{id}/versions` | 4 | planned | |
-| `POST /v1/secrets` | 4 | planned | Only meaningful with Functions. |
-| `GET /v1/secrets` | 4 | planned | Only meaningful with Functions. |
-| `GET /v1/secrets/keypair` | 4 | planned | Only meaningful with Functions. |
-| `DELETE /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
-| `GET /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
-| `PATCH /v1/secrets/{id}` | 4 | planned | Only meaningful with Functions. |
+| `POST /v1/fetch` | 4 | done | `format` `json` and `schema` answer 501 (no model calls). Extensions: `engine` (`browser` default, `http`), `timeout`, `screenshot`, `contextId`. See `docs/fetch.md`. |
+| `POST /v1/search` | 4 | done | SearXNG via `OPENBASE_SEARCH_URL` (501 without it). `category`, `userLocation`, `moderation`, `objective`, `provider` and `mode` answer 400. See `docs/search.md`. |
+| `GET /v1/functions` | 4 | done | |
+| `GET /v1/functions/builds` | 4 | done | Also `POST /v1/functions/builds` (multipart upload, as the Browserbase CLI sends) and `openbase functions deploy`. |
+| `GET /v1/functions/builds/{id}` | 4 | done | Extra cause codes: `BUILD_FAILED`, `TIMED_OUT`, `INTERNAL_ERROR`. |
+| `GET /v1/functions/builds/{id}/logs` | 4 | done | |
+| `GET /v1/functions/invocations/{id}` | 4 | done | |
+| `GET /v1/functions/invocations/{id}/logs` | 4 | done | Secret values are redacted. |
+| `GET /v1/functions/versions/{id}` | 4 | done | |
+| `GET /v1/functions/versions/{id}/invocations` | 4 | done | Cross-function history at `GET /v1/x/functions/invocations`. |
+| `GET /v1/functions/{id}` | 4 | done | |
+| `POST /v1/functions/{id}/invoke` | 4 | done | Isolated container, no network; CDP and HTTP only through the session agent. See `docs/functions.md`. |
+| `POST /v1/functions/{id}/secrets` | 4 | done | |
+| `GET /v1/functions/{id}/secrets` | 4 | done | |
+| `DELETE /v1/functions/{id}/secrets/{secretId}` | 4 | done | |
+| `GET /v1/functions/{id}/versions` | 4 | done | |
+| `POST /v1/secrets` | 4 | done | HPKE-sealed by the client; re-encrypted at rest; never returned. |
+| `GET /v1/secrets` | 4 | done | |
+| `GET /v1/secrets/keypair` | 4 | done | |
+| `DELETE /v1/secrets/{id}` | 4 | done | |
+| `GET /v1/secrets/{id}` | 4 | done | |
+| `PATCH /v1/secrets/{id}` | 4 | done | |
 | `POST /v1/agents` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
 | `GET /v1/agents` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |
 | `GET /v1/agents/runs` | - | won't | Browserbase's hosted agent product. Stagehand and browser-use run on top of OpenBase instead. |

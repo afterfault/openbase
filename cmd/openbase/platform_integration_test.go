@@ -81,7 +81,7 @@ defineFn("visit", async (ctx, params) => {
 
 defineFn("boom", async () => { throw new TypeError("kaboom"); });
 
-defineFn("hang", async () => { await new Promise(() => {}); });
+defineFn("hang", async () => { await new Promise(() => setInterval(() => {}, 1000)); });
 
 defineFn("hog", async () => {
   const keep = [];

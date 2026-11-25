@@ -129,7 +129,7 @@ func (m *Manager) SealSecret(value []byte) ([]byte, error) { return blob.SealByt
 
 // Deploy stores an archive and queues its build.
 func (m *Manager) Deploy(ctx context.Context, project, entrypoint string, archive []byte) (store.FunctionBuild, error) {
-	id := "fn-archive-" + uuid.NewString()
+	id := uuid.NewString()
 	if err := m.put(ctx, id, archive); err != nil {
 		return store.FunctionBuild{}, err
 	}
@@ -340,7 +340,7 @@ func (m *Manager) build(b store.FunctionBuild) {
 		failed("BUILD_FAILED", "the bundle is unreadable")
 		return
 	}
-	bundleID := "fn-bundle-" + b.ID
+	bundleID := uuid.NewString()
 	manifests := make([]store.Manifest, 0, len(out.Manifests))
 	seen := map[string]bool{}
 	for _, mf := range out.Manifests {

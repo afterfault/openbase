@@ -83,6 +83,18 @@ export type NetworkEntry = {
 };
 export type FileDownload = { id: string; filename: string; size: number; sessionId: string; createdAt: string };
 
+export type Fn = { id: string; name: string; createdAt: string; updatedAt: string };
+export type Invocation = {
+  id: string;
+  functionId: string;
+  sessionId: string;
+  status: string;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  cause?: { code: string; message: string };
+};
+
 export const api = {
   projects: () => json<Project[]>("/v1/x/admin/projects"),
   createProject: (name: string, concurrency?: number) =>
@@ -108,6 +120,8 @@ export const api = {
     json<{ downloads: Download[] }>("/v1/sessions/" + id + "/recording/downloads", { project, method: "POST" }),
   console: (project: string, id: string) => json<{ entries: ConsoleEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/console", { project }),
   network: (project: string, id: string) => json<{ entries: NetworkEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/network", { project }),
+  functions: (project: string) => json<{ data: Fn[]; total: number }>("/v1/functions?limit=100", { project }),
+  invocations: (project: string) => json<{ results: Invocation[]; total: number }>("/v1/x/functions/invocations?limit=50", { project }),
   files: (project: string, id: string) => json<{ data: FileDownload[] } | FileDownload[]>("/v1/downloads?sessionId=" + id, { project }),
 };
 export type RunCost = { usd?: number; inputTokens?: number; outputTokens?: number };
