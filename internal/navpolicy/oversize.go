@@ -18,8 +18,9 @@ var (
 // downloads). The check is fed the message in order, piece by piece, and
 // then nil once the message is complete. It returns false, and keeps
 // returning false, once the message is not a single valid JSON value in
-// UTF-8, or once any of its strings (keys included), decoded, contains
-// chrome: or chrome-untrusted:.
+// UTF-8, once any of its strings (keys included), decoded, contains chrome:
+// or chrome-untrusted:, or, at the end, when its decoded top-level method is
+// one the filter must read whole (see inspected).
 func (f *CDPFilter) Oversize() func(piece []byte) bool {
 	if f.full {
 		return nil
@@ -78,7 +79,18 @@ type streamScanner struct {
 	window []byte // the decoded tail of the current string
 	bad    bool
 	found  bool
+	// The decoded text of a top-level string (up to maxName bytes), the last
+	// top-level key, and the method, to judge the command by name at the end.
+	top       bool
+	cur       []byte
+	long      bool
+	lastKey   string
+	method    string
+	hasMethod bool
 }
+
+// maxName is longer than any method name the filter inspects.
+const maxName = 64
 
 func (s *streamScanner) feed(piece []byte) bool {
 	if s.bad || s.found {
@@ -101,6 +113,8 @@ func (s *streamScanner) finish() {
 	switch {
 	case len(s.stack) != 0:
 		s.bad = true
+	case inspected[s.method]:
+		s.bad = true // a command the filter must read whole
 	case s.state == stAfter:
 	case s.state == stNumber && s.numberDone():
 	default:
@@ -261,6 +275,45 @@ func (s *streamScanner) numberDone() bool {
 func (s *streamScanner) startString(key bool) {
 	s.state, s.key = stString, key
 	s.window = s.window[:0]
+	s.top = len(s.stack) == 1 && s.stack[0] == '{'
+	s.cur, s.long = s.cur[:0], false
+}
+
+// endString records top-level keys and the method value.
+func (s *streamScanner) endString() {
+	if !s.top {
+		return
+	}
+	text := string(s.cur)
+	if s.long {
+		text = ""
+	}
+	switch {
+	case s.key:
+		s.lastKey = text
+		if s.long {
+			s.lastKey = "\x00" // matches no key
+		}
+	case s.lastKey == "method":
+		if s.hasMethod {
+			s.bad = true // duplicate key: Chromium and the filter could disagree
+			return
+		}
+		s.method, s.hasMethod = text, true
+	}
+}
+
+// capture keeps the exact decoded text of a top-level string; c is 0 for a
+// character that is not ASCII, which no method name contains.
+func (s *streamScanner) capture(c byte) {
+	if !s.top || s.long {
+		return
+	}
+	if len(s.cur) == maxName {
+		s.long = true
+		return
+	}
+	s.cur = append(s.cur, c)
 }
 
 func (s *streamScanner) stringByte(b byte) {
@@ -280,6 +333,7 @@ func (s *streamScanner) stringByte(b byte) {
 	}
 	switch {
 	case b == '"':
+		s.endString()
 		s.state = stAfter
 		if s.key {
 			s.state = stColon
@@ -301,6 +355,7 @@ func (s *streamScanner) escape(b byte) {
 	case 'b', 'f':
 		s.emit(0)
 	case 'n', 'r', 't': // a URL parser drops them
+		s.capture(0)
 	case 'u':
 		s.state, s.hexN, s.hex, s.low = stUnicode, 0, 0, 0
 	default:
@@ -321,6 +376,7 @@ func (s *streamScanner) unicode(b byte) {
 	s.state = stString
 	switch {
 	case s.hex == '\t' || s.hex == '\n' || s.hex == '\r':
+		s.capture(0)
 	case s.hex < 0x20:
 		s.emit(0)
 	case s.hex < utf8.RuneSelf:
@@ -331,6 +387,7 @@ func (s *streamScanner) unicode(b byte) {
 }
 
 func (s *streamScanner) emit(c byte) {
+	s.capture(c)
 	if c >= 'A' && c <= 'Z' {
 		c += 'a' - 'A'
 	}

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -271,51 +270,5 @@ func (g *downloadGuard) limit() {
 		if err := g.apply(false, 0); err != nil {
 			g.log.Warn("download behavior could not be set to deny")
 		}
-	}
-}
-
-// watchCommands returns a wsrelay tap for client-to-Chromium traffic that
-// reports each setDownloadBehavior call to the guard.
-func (g *downloadGuard) watchCommands() func() wsrelay.Tap {
-	return func() wsrelay.Tap { return &commandTap{g: g} }
-}
-
-// commandTap keeps the start of one client message; CDP download commands are
-// small, so longer messages are not inspected.
-type commandTap struct {
-	g    *downloadGuard
-	buf  bytes.Buffer
-	skip bool
-}
-
-const commandTapLimit = 4 << 10
-
-func (t *commandTap) Write(p []byte) (int, error) {
-	if !t.skip {
-		if t.buf.Len()+len(p) > commandTapLimit {
-			t.skip = true
-			t.buf.Reset()
-		} else {
-			t.buf.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func (t *commandTap) Abort() { t.skip = true }
-
-func (t *commandTap) Finish() {
-	if t.skip || !bytes.Contains(t.buf.Bytes(), []byte("etDownloadBehavior")) {
-		return
-	}
-	var msg struct {
-		Method string
-		Params struct{ Behavior string }
-	}
-	if json.Unmarshal(t.buf.Bytes(), &msg) != nil {
-		return
-	}
-	if msg.Method == "Browser.setDownloadBehavior" || msg.Method == "Page.setDownloadBehavior" {
-		t.g.clientBehavior(msg.Params.Behavior)
 	}
 }

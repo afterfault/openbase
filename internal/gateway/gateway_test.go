@@ -77,9 +77,9 @@ func TestAuthenticatedRelayPreservesTypes(t *testing.T) {
 		t.Fatal("authenticated upgrade failed")
 	}
 	defer func() { _ = c.CloseNow() }()
-	// Text is relayed as it is; binary frames (CBOR the CDP filter cannot
-	// read) end the connection in every session.
-	for _, data := range [][]byte{[]byte("hello"), []byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://a.test/"}}`)} {
+	// CDP commands are relayed as they are; binary frames (CBOR the CDP
+	// filter cannot read) end the connection in every session.
+	for _, data := range [][]byte{[]byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://a.test/"}}`), []byte(`{"id":2,"method":"Runtime.evaluate","params":{"expression":"'chrome'"}}`)} {
 		if err := c.Write(t.Context(), websocket.MessageText, data); err != nil {
 			t.Fatal(err)
 		}

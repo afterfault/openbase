@@ -194,21 +194,38 @@ func (n *navigator) cancel(guid, rule string) {
 	n.hooks.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: contract.ViolationDownload, Source: contract.SourceDownload, Target: name, Rule: rule})
 }
 
-// cdpFilter returns the command filter for CDP clients when the policy in
-// force at connect time needs one. Each message is then checked against the
-// policy current when it arrives.
-func (st *state) cdpFilter() wsrelay.Filter {
-	if st == nil || st.egress == nil || st.egress.rules.Load().filter == nil {
-		return nil
-	}
-	return func(msg []byte) ([]byte, []byte) {
-		f := st.egress.rules.Load().filter
-		if f == nil {
-			return msg, nil
+// defaultCDPFilter applies the rules every session gets (chrome: pages and the
+// refused methods) when the policy has none of its own, or there is no egress
+// proxy to hold one.
+var defaultCDPFilter, _ = navpolicy.NewCDPFilter(nil)
+
+// currentCDPFilter is the filter for the policy in force now. A capped
+// session's downloads are pointed at the directory the agent collects from.
+func (st *state) currentCDPFilter() *navpolicy.CDPFilter {
+	f := defaultCDPFilter
+	if st != nil && st.egress != nil {
+		if r := st.egress.rules.Load(); r != nil && r.filter != nil {
+			f = r.filter
 		}
-		forward, reply, refused := f.Message(msg)
-		if refused != nil {
+	}
+	if st != nil && st.downloads != "" {
+		f = f.WithDownloadDir(st.downloads)
+	}
+	return f
+}
+
+// cdpFilter returns the command filter for CDP clients. Every session gets
+// one, egress proxy or not. Each message is checked against the policy current
+// when it arrives; onDownload, when set, hears the download behavior each
+// forwarded setDownloadBehavior command sets, as the filter decoded it.
+func (st *state) cdpFilter(onDownload func(string)) wsrelay.Filter {
+	return func(msg []byte) ([]byte, []byte) {
+		forward, reply, refused, download := st.currentCDPFilter().Inspect(msg)
+		if refused != nil && st != nil && st.violations != nil {
 			st.violations.add(contract.NavigationViolation{At: time.Now().UTC(), Kind: refused.Kind, Source: contract.SourceBrowser, Target: reportURL(refused.Target), Rule: refused.Rule})
+		}
+		if download != "" && onDownload != nil {
+			onDownload(download)
 		}
 		return forward, reply
 	}
@@ -217,10 +234,7 @@ func (st *state) cdpFilter() wsrelay.Filter {
 // cdpOversize checks a client message too large to parse against the policy
 // current when it arrives (see navpolicy.CDPFilter.Oversize).
 func (st *state) cdpOversize() func([]byte) bool {
-	if f := st.egress.rules.Load().filter; f != nil {
-		return f.Oversize()
-	}
-	return func([]byte) bool { return true }
+	return st.currentCDPFilter().Oversize()
 }
 
 // reportURL drops credentials, query and fragment, which can carry secrets.

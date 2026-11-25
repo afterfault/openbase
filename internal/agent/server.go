@@ -158,9 +158,9 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var workers sync.WaitGroup
-	var watch func() wsrelay.Tap
+	var onDownload func(string)
 	if s.downloads != nil {
-		watch = s.downloads.watchCommands()
+		onDownload = s.downloads.clientBehavior
 	}
 	workers.Go(func() {
 		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
@@ -170,11 +170,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		// Every CDP client reaches Chromium here, through the gateway or as a
 		// self-connect client, so commands that would bypass the navigation
 		// policy are checked here.
-		if filter := s.state.cdpFilter(); filter != nil {
-			_, _ = wsrelay.FilterCopy(ctx, up, client, nil, watch, filter, s.state.cdpOversize)
-		} else {
-			_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
-		}
+		_, _ = wsrelay.FilterCopy(ctx, up, client, nil, nil, s.state.cdpFilter(onDownload), s.state.cdpOversize)
 		cancel()
 	})
 	workers.Wait()
