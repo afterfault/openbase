@@ -80,6 +80,9 @@ func compileLayer(r contract.NavigationRules) (layer, error) {
 		}
 		for _, s := range list.in {
 			p, err := parsePattern(s)
+			if err == nil {
+				err = enforceable(list.name, p)
+			}
 			if err != nil {
 				return l, fmt.Errorf("%s entry %q %s", list.name, s, err.Error())
 			}
@@ -95,6 +98,23 @@ func compileLayer(r contract.NavigationRules) (layer, error) {
 		return l, errors.New("maxDownloadBytes must be between 0 and 1099511627776")
 	}
 	return l, nil
+}
+
+// enforceable refuses URL patterns the session cannot enforce as written.
+// Chromium sends a WebSocket (ws or wss) through the egress proxy as a tunnel
+// to host:port, and the request interceptor never pauses one, so only the
+// host and port of a WebSocket can be checked: never its path, and a wss
+// tunnel looks the same as an https one.
+func enforceable(list string, p pattern) error {
+	switch {
+	case p.scheme == "ws" || p.scheme == "wss":
+		return errors.New("uses a WebSocket scheme; WebSockets are checked by host only. " +
+			"To refuse WebSockets to a host, block the whole host (*://host/* or https://host/*), which refuses every scheme")
+	case list == "allowedUrls" && p.scheme != "":
+		return errors.New("must use *:// as its scheme: WebSockets reach the proxy as a tunnel to host:port, " +
+			"so an allowed https host cannot be told apart from wss on the same host. To refuse plain http, add http://* to blockedUrls")
+	}
+	return nil
 }
 
 // URLRules reports whether any layer has URL patterns, which only a request
@@ -132,6 +152,25 @@ func (p *Policy) Host(host string) Decision {
 		}
 		for _, u := range l.blockURLs {
 			if u.hostOnly() && (u.anyHost || u.host.match(host)) {
+				return Decision{contract.ViolationURL, u.raw}
+			}
+		}
+	}
+	return Decision{}
+}
+
+// Tunnel decides a proxy tunnel (CONNECT) to host:port. A tunnel carries
+// https or a WebSocket (ws or wss), which the proxy cannot tell apart, so on
+// top of Host, a blockedUrls entry that covers a whole host refuses tunnels to
+// it whatever its scheme, unless the entry names only plain http or another
+// port.
+func (p *Policy) Tunnel(host string, port int) Decision {
+	if d := p.Host(host); !d.Allowed() || p == nil {
+		return d
+	}
+	for _, l := range p.layers {
+		for _, u := range l.blockURLs {
+			if u.scheme != "http" && u.wholeHost() && (u.port == 0 || u.port == port) && (u.anyHost || u.host.match(host)) {
 				return Decision{contract.ViolationURL, u.raw}
 			}
 		}

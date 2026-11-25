@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -571,4 +572,82 @@ func mkdownload(st *state, name string, size int) error {
 func exists(st *state, name string) bool {
 	_, err := os.Stat(filepath.Join(st.downloads, name))
 	return err == nil
+}
+
+// connect opens a CONNECT tunnel through the proxy and returns the status
+// line and the connection.
+func connect(t *testing.T, proxy, target string) (string, net.Conn) {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", proxy, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		t.Fatalf("%s: %v", target, err)
+	}
+	_ = c.SetDeadline(time.Time{})
+	return strings.TrimSpace(line), c
+}
+
+// WebSockets reach the proxy as CONNECT host:port, like https: a blocked
+// whole host is refused for every tunnel to it.
+func TestEgressTunnelBlocksWholeHostsForEveryScheme(t *testing.T) {
+	port := loopbackTarget(t)
+	e, s := navEgress(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Navigation: policy(contract.NavigationRules{BlockedURLs: []string{"https://evil.test/*", "*://other.test/*", "https://evil.test/only/this"}})})
+	e.lookup = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	srv := httptest.NewServer(e)
+	defer srv.Close()
+	proxy := strings.TrimPrefix(srv.URL, "http://")
+	for _, target := range []string{"evil.test:443", "evil.test:80", "evil.test:" + port, "other.test:" + port} {
+		if line, _ := connect(t, proxy, target); !strings.Contains(line, " 403") {
+			t.Errorf("%s: %s, want 403", target, line)
+		}
+	}
+	if line, _ := connect(t, proxy, "good.test:"+port); !strings.Contains(line, " 200") {
+		t.Errorf("good.test: %s", line)
+	}
+	if got := s.list(); len(got) != 4 || got[0].Rule != "https://evil.test/*" || got[3].Rule != "*://other.test/*" {
+		t.Fatalf("violations %+v", got)
+	}
+}
+
+// A tunnel opened under a warm sandbox's rules must not outlive them.
+func TestEgressConfigureClosesOpenTunnels(t *testing.T) {
+	port := loopbackTarget(t)
+	e, _ := navEgress(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}})
+	srv := httptest.NewServer(e)
+	defer srv.Close()
+	line, c := connect(t, strings.TrimPrefix(srv.URL, "http://"), "127.0.0.1:"+port)
+	if !strings.Contains(line, " 200") {
+		t.Fatal(line)
+	}
+	if err := e.configure(&contract.Egress{Allow: []string{"127.0.0.0/8"}, Navigation: policy(contract.NavigationRules{BlockedDomains: []string{"127.0.0.1"}})}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 64)
+	for {
+		_, err := c.Read(buf)
+		if err == nil {
+			continue
+		}
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Fatal("the tunnel stayed open after configure")
+		}
+		break
+	}
+	e.liveMu.Lock()
+	n := len(e.live)
+	e.liveMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d connections still tracked", n)
+	}
 }

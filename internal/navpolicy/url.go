@@ -255,10 +255,16 @@ func (p pattern) match(u URL) bool {
 	return glob(p.path, target)
 }
 
+// wholeHost reports whether the pattern covers every path and query of its
+// hosts ("*" and "/*" both do).
+func (p pattern) wholeHost() bool {
+	return (p.path == "*" || p.path == "/*") && !p.query
+}
+
 // hostOnly reports whether the pattern covers every URL of its hosts, so the
-// proxy can enforce it on tunnels whose path it cannot see.
+// proxy can enforce it where it sees only the host.
 func (p pattern) hostOnly() bool {
-	return p.scheme == "" && p.port == 0 && p.path == "*"
+	return p.scheme == "" && p.port == 0 && p.wholeHost()
 }
 
 // glob matches "*" against any run of characters. Literal segments are found

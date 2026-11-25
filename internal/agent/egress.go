@@ -53,6 +53,16 @@ type egress struct {
 	loopback func(port int) bool
 	// report records a refused destination. Nil drops it.
 	report func(contract.NavigationViolation)
+
+	// live holds the open connections and the rules each was opened under;
+	// configure closes those opened under older rules.
+	liveMu sync.Mutex
+	live   map[*liveConn]struct{}
+}
+
+type liveConn struct {
+	rules *egressRules
+	close func()
 }
 
 // egressRules is one immutable configuration of the proxy.
@@ -77,9 +87,10 @@ func newEgress(cfg *contract.Egress) (*egress, error) {
 }
 
 // configure validates cfg and then replaces the routes, operator ranges,
-// allowed domains and navigation policy in one step. Connections already
-// open keep the rules they were opened under; new ones use cfg. On error the
-// previous rules stay in force.
+// allowed domains and navigation policy in one step. Connections opened
+// under the previous rules (a warm sandbox's tunnels, at claim) are closed,
+// so none outlives the rules it was checked against; Chromium reconnects
+// under cfg. On error the previous rules stay in force.
 func (e *egress) configure(cfg *contract.Egress) error {
 	if cfg == nil {
 		return errors.New("missing egress settings")
@@ -88,8 +99,37 @@ func (e *egress) configure(cfg *contract.Egress) error {
 	if err != nil {
 		return err
 	}
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
 	e.rules.Store(rules)
+	for c := range e.live {
+		if c.rules != rules {
+			c.close()
+			delete(e.live, c)
+		}
+	}
 	return nil
+}
+
+// track registers a connection opened under rules until release is called.
+// It reports false, having closed nothing, when the rules were replaced
+// since the connection was opened: the caller must close it.
+func (e *egress) track(rules *egressRules, closeFn func()) (release func(), ok bool) {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	if e.rules.Load() != rules {
+		return nil, false
+	}
+	if e.live == nil {
+		e.live = map[*liveConn]struct{}{}
+	}
+	c := &liveConn{rules: rules, close: closeFn}
+	e.live[c] = struct{}{}
+	return func() {
+		e.liveMu.Lock()
+		delete(e.live, c)
+		e.liveMu.Unlock()
+	}, true
 }
 
 func compileRules(cfg *contract.Egress) (*egressRules, error) {
@@ -232,11 +272,25 @@ func (e *egress) refused(kind, target, rule string) {
 // the same checks as their plain spelling. Bytes through an upstream proxy
 // are counted for usage.
 func (e *egress) open(ctx context.Context, addr string) (net.Conn, error) {
+	c, _, err := e.dial(ctx, addr, false)
+	return c, err
+}
+
+// dial is open that also returns the rules the connection was checked
+// against. A tunnel (CONNECT) is checked with navpolicy.Policy.Tunnel, since
+// it may carry https or a WebSocket; a plain request with Policy.Host, its
+// URL having been checked already.
+func (e *egress) dial(ctx context.Context, addr string, tunnel bool) (net.Conn, *egressRules, error) {
+	rules := e.rules.Load()
+	c, err := e.dialWith(ctx, rules, addr, tunnel)
+	return c, rules, err
+}
+
+func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, tunnel bool) (net.Conn, error) {
 	rawHost, rawPort, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
-	rules := e.rules.Load()
 	host, herr := navpolicy.Host(rawHost)
 	n, perr := strconv.Atoi(rawPort)
 	if herr != nil || perr != nil || n < 1 || n > 65535 || strings.TrimLeft(rawPort, "0123456789") != "" {
@@ -252,7 +306,11 @@ func (e *egress) open(ctx context.Context, addr string) (net.Conn, error) {
 		e.refused(contract.ViolationDomain, addr, "allowedDomains")
 		return nil, errDenied
 	}
-	if d := rules.nav.Host(host); !d.Allowed() {
+	d := rules.nav.Host(host)
+	if tunnel {
+		d = rules.nav.Tunnel(host, n)
+	}
+	if !d.Allowed() {
 		e.refused(d.Kind, addr, d.Rule)
 		return nil, errDenied
 	}
@@ -467,7 +525,7 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	upstream, err := e.open(r.Context(), hostPort(r.URL))
+	upstream, rules, err := e.dial(r.Context(), hostPort(r.URL), false)
 	if err != nil {
 		e.refuse(w, err)
 		return
@@ -496,6 +554,11 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close() //nolint:errcheck // per request
+	release, ok := e.track(rules, func() { _ = client.Close(); _ = upstream.Close() })
+	if !ok {
+		return
+	}
+	defer release()
 	_ = buf.Flush()
 	// The upstream answers on the raw connection; relay it, including any
 	// upgrade, until either side closes. Each request uses a fresh connection.
@@ -503,7 +566,7 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
-	upstream, err := e.open(r.Context(), r.Host)
+	upstream, rules, err := e.dial(r.Context(), r.Host, true)
 	if err != nil {
 		e.refuse(w, err)
 		return
@@ -521,6 +584,11 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()   //nolint:errcheck // per tunnel
 	defer upstream.Close() //nolint:errcheck // per tunnel
+	release, ok := e.track(rules, func() { _ = client.Close(); _ = upstream.Close() })
+	if !ok {
+		return
+	}
+	defer release()
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}

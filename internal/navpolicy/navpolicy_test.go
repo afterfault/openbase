@@ -137,9 +137,9 @@ func TestURLPatterns(t *testing.T) {
 	if p.Host("example.com") != (Decision{}) || p.Host("tracker.example").Allowed() {
 		t.Error("only a whole-host pattern applies to a bare host")
 	}
-	allow := mustCompile(t, contract.NavigationRules{AllowedURLs: []string{"https://docs.example.com/guide/*", "https://*.cdn.example/*"}})
+	allow := mustCompile(t, contract.NavigationRules{AllowedURLs: []string{"*://docs.example.com/guide/*", "*://*.cdn.example/*"}})
 	for raw, ok := range map[string]bool{
-		"https://docs.example.com/guide/a": true, "https://docs.example.com/other": false, "http://docs.example.com/guide/a": false,
+		"https://docs.example.com/guide/a": true, "https://docs.example.com/other": false, "http://docs.example.com/guide/a": true,
 		"https://a.cdn.example/x.js": true, "https://cdn.example/x.js": false, "https://evil.example/": false,
 	} {
 		if got := allow.Check(raw).Allowed(); got != ok {
@@ -290,4 +290,55 @@ func mustCompile(t *testing.T, r contract.NavigationRules) *Policy {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// TestWebSocketRules pins what the proxy can enforce on a tunnel: WebSockets
+// arrive as CONNECT host:port, the same as https.
+func TestWebSocketRules(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"blockedUrls":["wss://evil.example/*"]}`: "WebSocket scheme",
+		`{"blockedUrls":["ws://*"]}`:               "WebSocket scheme",
+		`{"allowedUrls":["wss://a.example/*"]}`:    "WebSocket scheme",
+		`{"allowedUrls":["https://*"]}`:            "must use *://",
+		`{"allowedUrls":["http://a.example/x"]}`:   "must use *://",
+	} {
+		if _, err := Decode([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Decode(%s) = %v, want %q", raw, err, want)
+		}
+	}
+	for _, raw := range []string{`{"allowedUrls":["*://*"]}`, `{"blockedUrls":["https://evil.example/*","http://*"]}`} {
+		if _, err := Decode([]byte(raw)); err != nil {
+			t.Errorf("Decode(%s): %v", raw, err)
+		}
+	}
+	block := mustCompile(t, contract.NavigationRules{BlockedURLs: []string{"https://evil.example/*", "*://bad.example:8443", "http://plain.example/*", "https://part.example/x/*"}})
+	for _, tc := range []struct {
+		host string
+		port int
+		ok   bool
+	}{
+		{"evil.example", 443, false}, // https or wss
+		{"evil.example", 80, false},  // ws: over-blocked, never under
+		{"evil.example", 9000, false},
+		{"bad.example", 8443, false},
+		{"bad.example", 443, true},
+		{"plain.example", 443, true}, // an http-only entry leaves tunnels alone
+		{"part.example", 443, true},  // a path entry is left to the interceptor
+		{"good.example", 443, true},
+	} {
+		if got := block.Tunnel(tc.host, tc.port).Allowed(); got != tc.ok {
+			t.Errorf("Tunnel(%s:%d) allowed=%v, want %v", tc.host, tc.port, got, tc.ok)
+		}
+	}
+	if !block.Host("evil.example").Allowed() {
+		t.Error("an https entry must not refuse plain http by host")
+	}
+	allow := mustCompile(t, contract.NavigationRules{AllowedURLs: []string{"*://docs.example/*"}})
+	if !allow.Tunnel("docs.example", 443).Allowed() || allow.Tunnel("other.example", 443).Allowed() {
+		t.Error("allowedUrls hosts at the tunnel")
+	}
+	var none *Policy
+	if !none.Tunnel("a.example", 443).Allowed() {
+		t.Error("nil policy")
+	}
 }
