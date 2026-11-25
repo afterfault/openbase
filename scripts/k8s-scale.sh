@@ -353,7 +353,7 @@ heal_postgres() {
 }
 
 chaos() {
-  local lease=5 id id2 t0 owner pod code ms path node i burst warm cold errs
+  local lease=5 id id2 t0 owner pod code ms path node i burst warm cold errs cid pid
   install "" "$pool" "$replicas" "${lease}s"
   wait_pool "$pool" 300 || fail "warm pool did not fill"
 
@@ -361,10 +361,20 @@ chaos() {
   read -r _ code id _ < <(create '{"keepAlive":true,"timeout":600}')
   [[ "$code" == 201 ]] || fail "create failed: HTTP $code"
   owner="$(owner_of "$id")"
+  # SIGKILL the process inside the node first: deleting the Pod, even with
+  # --force, lets the kubelet send SIGTERM, and the replica would then hand
+  # its sessions over cleanly instead of letting its lease lapse.
+  # jsonpath prints no trailing newline, so read returns 1 at EOF.
+  read -r node cid < <(kubectl -n "$ns" get pod "$owner" -o jsonpath='{.spec.nodeName} {.status.containerStatuses[0].containerID}') || true
+  [[ -n "$node" && -n "$cid" ]] || fail "no node or container for replica $owner"
+  pid="$(docker exec "$node" crictl inspect -o go-template --template '{{.info.pid}}' "${cid#containerd://}")"
   t0="$(now_ms)"
+  docker exec "$node" kill -9 "$pid"
   kubectl -n "$ns" delete pod "$owner" --grace-period=0 --force >/dev/null 2>&1
   if wait_until 90 owner_is_not "$id" "$owner"; then
-    measure "replica killed: session adopted after" "$(($(now_ms) - t0)) ms (lease ${lease}s)"
+    ms=$(($(now_ms) - t0))
+    measure "replica killed: session adopted after" "$ms ms (lease ${lease}s)"
+    check "replica killed: adopted only once the lease lapsed" yes "$( ((ms >= lease * 1000)) && echo yes || echo "no: $ms ms")"
   else
     check "replica killed: session adopted" yes no
   fi

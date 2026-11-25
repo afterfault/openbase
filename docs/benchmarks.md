@@ -366,36 +366,44 @@ Two replicas (lease 5 s), runc, warm pool of 2: `scripts/k8s-scale.sh chaos`.
 
 | case | result | detail |
 |---|---|---|
-| replica killed: session adopted after | measured | 1379 ms (lease 5s) |
+| replica killed: session adopted after | measured | 5045 ms (lease 5s) |
+| replica killed: adopted only once the lease lapsed | ok | yes |
 | replica killed: session still RUNNING | ok | RUNNING |
 | replica killed: CDP debug answers | ok | yes |
 | replica killed: released -> COMPLETED | ok | COMPLETED |
-| session Pod deleted: ended after | measured | 421 ms |
+| session Pod deleted: ended after | measured | 180 ms |
 | session Pod deleted -> ERROR session_lost | ok | ERROR session_lost |
 | pool drained: every create succeeded | ok | 0 |
 | pool drained: 1..pool warm claims | ok | yes |
 | pool drained: the rest started cold:pool_empty | ok | 3 |
-| pool drained: refilled after | measured | 260 ms |
+| pool drained: refilled after | measured | 627 ms |
 | partition: API refuses creates | ok | yes |
-| partition healed: API answers after | measured | 1033 ms |
-| partition healed: session owned again after | measured | 1237 ms |
+| partition healed: API answers after | measured | 2885 ms |
+| partition healed: session owned again after | measured | 3150 ms |
 | partition healed: creates work | ok | 201 |
 | partition: keepAlive session survived | ok | RUNNING |
 | partition: CDP debug answers | ok | yes |
-| node restarted: API ready after | measured | 27369 ms |
-| node restarted: lost session ended after | measured | 27441 ms |
+| node restarted: API ready after | measured | 140999 ms |
+| node restarted: lost session ended after | measured | 141046 ms |
 | node restarted: session -> ERROR session_lost | ok | ERROR session_lost |
-| node restarted: pool refilled after | measured | 317 ms |
+| node restarted: pool refilled after | measured | 186 ms |
 | node restarted: creates work | ok | 201 |
 | no leaked Pods, Secrets or pool rows | ok | ok |
 | exactly one leader | ok | 1 |
 
-- **Replica kill:** the surviving replica adopts the dead one's sessions after
-  the lease plus a fifth, keeps them RUNNING and serving CDP, and finishes them
-  normally.
+- **Replica kill:** the replica that owns a live session is killed with
+  SIGKILL inside its node, so it cannot hand its sessions over. The survivor
+  adopts them once the dead replica's lease lapses (5.0 s with a 5 s lease),
+  keeps them RUNNING and serving CDP, and finishes them normally. (A
+  graceful stop hands them over at once, in about 1 s.)
 - **Partition:** a replica cut off from Postgres refuses creates; once healed
-  it answers within about a second and keepAlive sessions survive.
+  it answers within a few seconds (1.0-3.6 s over four runs) and keepAlive
+  sessions survive.
 - **Node restart:** sessions on the restarted node end as `ERROR
   session_lost` once the API is back (the kubelet reports their containers
-  as `Unknown`), and the pool refills.
+  as `Unknown`), and the pool refills. The 141 s is a test-cluster
+  artefact: the control plane was Ready about 20 s after the kill (its Pod
+  status and its "control plane ready" log), but kind's NodePort, mapped on
+  the control-plane node, kept failing to reach the restarted worker's new
+  Pod IPs for about two minutes. One earlier run measured 27 s end to end.
 - Exactly one leader before and after every case.
