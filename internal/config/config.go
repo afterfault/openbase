@@ -60,10 +60,12 @@ type Config struct {
 	InboxSMTPAddr, InboxDomain string
 	// InboxMaxBytes caps one received message.
 	InboxMaxBytes int64
-	// Runtime selects the session driver (docker or kubernetes); Kubernetes
+	// Runtime selects the session driver (docker, kubernetes or modal); Kubernetes
 	// holds that driver's settings.
 	Runtime    string
 	Kubernetes Kubernetes
+	// Modal holds the modal driver's settings.
+	Modal Modal
 	// Replica and Warm configure horizontal scaling and warm sandbox pools.
 	Replica Replica
 	Warm    Pools
@@ -287,7 +289,12 @@ func Load() (Config, error) {
 	if c.PIDs, err = strconv.ParseInt(setting("SESSION_PIDS", "1024"), 10, 64); err != nil || c.PIDs < 1 {
 		return c, errors.New("invalid OPENBASE_SESSION_PIDS")
 	}
-	if c.StartTimeout, err = time.ParseDuration(setting("SESSION_START_TIMEOUT", "30s")); err != nil || c.StartTimeout <= 0 {
+	startTimeout := "30s"
+	if c.Runtime == RuntimeModal {
+		// A Modal sandbox's tunnel takes seconds to answer after create.
+		startTimeout = "120s"
+	}
+	if c.StartTimeout, err = time.ParseDuration(setting("SESSION_START_TIMEOUT", startTimeout)); err != nil || c.StartTimeout <= 0 {
 		return c, errors.New("invalid OPENBASE_SESSION_START_TIMEOUT")
 	}
 	if c.DisconnectGrace, err = time.ParseDuration(setting("DISCONNECT_GRACE", "5s")); err != nil || c.DisconnectGrace < 0 {
@@ -301,6 +308,9 @@ func Load() (Config, error) {
 	}
 	if err = scaleSettings(&c); err != nil {
 		return c, err
+	}
+	if c.Runtime == RuntimeModal && len(c.Warm.Pools) > 0 {
+		return c, errors.New("OPENBASE_WARM_POOLS is not supported with the modal runtime")
 	}
 	if c.Telemetry, err = LoadTelemetry(); err != nil {
 		return c, err

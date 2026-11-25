@@ -3,6 +3,8 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
@@ -106,4 +108,22 @@ type Runtime interface {
 	List(context.Context) ([]Instance, error)
 	Remove(context.Context, string) error
 	Watch(context.Context, func(Event)) error
+}
+
+// ErrUnsupported marks a session setting the runtime cannot enforce or
+// provide. Such a session is refused instead of started with less isolation
+// than it asked for.
+var ErrUnsupported = errors.New("unsupported by the session runtime")
+
+// Checkpointer is a Runtime that can snapshot a running sandbox's memory and
+// start copies of it (the experimental checkpoint and fork API).
+type Checkpointer interface {
+	// Checkpoint snapshots the sandbox's memory and returns the snapshot ID.
+	// The sandbox ends as part of it.
+	Checkpoint(ctx context.Context, id string) (string, error)
+	// Persist saves the sandbox's filesystem, kept for ttl, and returns its
+	// image ID; the sandbox keeps running.
+	Persist(ctx context.Context, id string, ttl time.Duration) (string, error)
+	// Restore starts a sandbox from a memory snapshot, labelled as session's.
+	Restore(ctx context.Context, snapshot, session string) (Instance, error)
 }
