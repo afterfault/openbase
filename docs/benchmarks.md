@@ -282,7 +282,10 @@ Results land as Markdown tables in `$OPENBASE_SCALE_OUT`.
 ### Create latency, cold vs warm
 
 `POST /v1/sessions` until the session is RUNNING, 20 sequential creates per
-row, warm pool of 2. "cold" bypasses the pool; "warm" claims from it.
+row, warm pool of 2. "cold" bypasses the pool; "warm" claims from it. Before
+each warm sample the script waits until the pool is full again, so the warm
+rows are the latency of a claim from a full pool with no concurrency; the
+load tables below show what happens when clients outrun the pool.
 
 | runtime | path | samples | p50 ms | p95 ms | p99 ms | max ms | errors |
 |---|---|---|---|---|---|---|---|
@@ -389,15 +392,16 @@ Two replicas (lease 5 s), runc, warm pool of 2: `scripts/k8s-scale.sh chaos`.
 | node restarted: pool refilled after | measured | 186 ms |
 | node restarted: creates work | ok | 201 |
 | no leaked Pods, Secrets or pool rows | ok | ok |
-| exactly one leader | ok | 1 |
 
 - **Replica kill:** the replica that owns a live session is killed with
   SIGKILL inside its node, so it cannot hand its sessions over. The survivor
   adopts them once the dead replica's lease lapses (5.0 s with a 5 s lease),
-  keeps them RUNNING and serving CDP, and finishes them normally. (A
-  graceful stop hands them over at once, in about 1 s.)
+  keeps them RUNNING and serving CDP, and finishes them normally. The
+  current script does not measure a graceful stop. The earlier version of
+  the script, which deleted the replica's Pod instead (`kubectl delete
+  --force`), measured a handover in 0.9-1.4 s.
 - **Partition:** a replica cut off from Postgres refuses creates; once healed
-  it answers within a few seconds (1.0-3.6 s over four runs) and keepAlive
+  it answers within a few seconds (1.0-3.6 s over five runs) and keepAlive
   sessions survive.
 - **Node restart:** sessions on the restarted node end as `ERROR
   session_lost` once the API is back (the kubelet reports their containers
@@ -406,4 +410,6 @@ Two replicas (lease 5 s), runc, warm pool of 2: `scripts/k8s-scale.sh chaos`.
   status and its "control plane ready" log), but kind's NodePort, mapped on
   the control-plane node, kept failing to reach the restarted worker's new
   Pod IPs for about two minutes. One earlier run measured 27 s end to end.
-- Exactly one leader before and after every case.
+- The chaos run does not check how many replicas lead. That two replicas
+  never lead at once, including when one stops reaching Postgres, is checked
+  by `TestLeaderStepsDownWhenRenewalsStall` in `internal/session`.

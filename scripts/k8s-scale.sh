@@ -451,7 +451,7 @@ chaos() {
 
   drain 120 || true
   check "no leaked Pods, Secrets or pool rows" ok "$(leak_free 90)"
-  check "exactly one leader" 1 "$(psql "SELECT count(*) FROM leader_leases WHERE name='leader' AND expires_at > now()")"
+  check "leader lease held" 1 "$(psql "SELECT count(*) FROM leader_leases WHERE name='leader' AND expires_at > now()")"
   {
     printf '| case | result | detail |\n|---|---|---|\n'
     printf '%s\n' "${results[@]}"

@@ -331,7 +331,9 @@ func TestReplicas(t *testing.T) {
 		f.waitStatus(t, s, store.Completed, "", 15*time.Second)
 	})
 
-	t.Run("exactly one leader", func(t *testing.T) {
+	// leader_leases.name is the primary key, so this only shows the lease is
+	// held; TestLeaderStepsDownWhenRenewalsStall checks a single leader.
+	t.Run("leader lease held", func(t *testing.T) {
 		var holders int
 		conn, err := pgx.Connect(t.Context(), f.dsn)
 		if err != nil {
