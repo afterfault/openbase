@@ -639,7 +639,7 @@ func TestEgressConfigureClosesOpenTunnels(t *testing.T) {
 		if err == nil {
 			continue
 		}
-		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		if ne := net.Error(nil); errors.As(err, &ne) && ne.Timeout() {
 			t.Fatal("the tunnel stayed open after configure")
 		}
 		break
