@@ -170,11 +170,11 @@ export function fixtureTasks(fx: FixtureEnv): Task[] {
             await page.locator("#gen").click();
             const link = page.locator("#out a[download]");
             await link.waitFor();
-            const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
-            const path = await download.path();
-            const text = path
-              ? await (await import("node:fs/promises")).readFile(path, "utf8")
-              : "";
+            // Playwright's download.path() is unavailable over a remote CDP connection, so the
+            // provider keeps the file and the oracle counts rows from the same URL in the page.
+            const href = await link.evaluate((a) => (a as HTMLAnchorElement).href);
+            await link.click();
+            const text = await page.evaluate((url) => fetch(url).then((r) => r.text()), href);
             await page.goto(at("/reports/confirm"));
             const code = (await page.locator("b").textContent()) ?? "";
             await page.locator("input[name=code]").fill(code);

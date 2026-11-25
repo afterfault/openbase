@@ -1,6 +1,14 @@
 {
   "files": {
-    "includes": ["**", "!.results", "!.state", "!bun.lock", "!fixtures/assets"]
+    "includes": [
+      "**",
+      "!.results",
+      "!.state",
+      "!bun.lock",
+      "!fixtures/assets",
+      "!RESULTS.md",
+      "!results-raw.jsonl"
+    ]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "linter": { "rules": { "style": { "noNonNullAssertion": "off", "useTemplate": "off" } } }
