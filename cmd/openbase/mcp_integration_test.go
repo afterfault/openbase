@@ -255,14 +255,8 @@ func TestMCP(t *testing.T) {
 
 	created, _ := a.call("session_create", map[string]any{"viewport": "desktop"})
 	sid := sessionPattern.FindStringSubmatch(created)[1]
-	t.Cleanup(func() {
-		// t.Context() is already canceled when cleanups run.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := a.cs.CallTool(ctx, &sdk.CallToolParams{Name: "session_release", Arguments: map[string]any{"sessionId": sid}}); err != nil {
-			t.Errorf("session_release: %v", err)
-		}
-	})
+	// The stack's cleanup removes the session's container if a step fails
+	// before the release at the end.
 
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -539,6 +533,12 @@ func TestMCP(t *testing.T) {
 			t.Fatalf("run: %+v", info)
 		}
 		a.fail("run_end", nil)
+	})
+
+	t.Run("release", func(t *testing.T) {
+		if out, _ := a.call("session_release", map[string]any{"sessionId": sid}); !strings.Contains(out, "session "+sid+" released") {
+			t.Fatalf("session_release: %s", out)
+		}
 	})
 }
 
