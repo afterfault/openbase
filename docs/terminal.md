@@ -19,7 +19,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o openbase.exe ./cmd/openbase
 
 ```sh
 export OPENBASE_API_KEY=...                       # or BROWSERBASE_API_KEY
-export OPENBASE_BASE_URL=https://openbase.example # or BROWSERBASE_BASE_URL; default http://localhost:8080
+export OPENBASE_BASE_URL=https://openbase.example # or OPENBASE_URL, or BROWSERBASE_BASE_URL; default http://localhost:8080
 
 openbase term https://example.com         # create a session, open the URL, release it on exit
 openbase term --session SESSION_ID        # attach to a running session (left running on exit)
@@ -42,7 +42,10 @@ The client talks to the session through the live-view endpoints
 the dashboard's live view. A viewer is never counted as a session client, so
 attaching or detaching does not keep a session alive or end it. A session the
 command created is released when you quit unless you pass `--keep`; with
-`--keep` it runs until its timeout or until something releases it.
+`--keep` it runs until its timeout or until something releases it. The release
+also happens when the terminal goes away (SIGHUP: a closed window or tmux pane,
+a dropped ssh connection), on SIGINT and SIGTERM, and after an internal error;
+the terminal is always restored first.
 
 ### Keys
 
@@ -61,6 +64,15 @@ terminals and shells leave alone:
 | `Ctrl+]` `c` | Take control of a watched session, or give it back |
 | `Ctrl+]` `]` | Send Ctrl+] to the page |
 | `Ctrl+]` `q` | Quit and restore the terminal |
+| `Ctrl+C` or `Ctrl+]` `q` while starting | Stop waiting for the session; a created one is released |
+
+The mouse's back and forward buttons go back and forward in the page's
+history. Pasted text goes to the page as one insertion, in pieces of at most
+1 MiB. If a terminal loses the end of a bracketed paste, the paste ends after
+half a second without input, on a mouse report, or on `Ctrl+]`, so the client
+never gets stuck in it. Page titles, URLs and server messages are cleaned before
+they are shown: control characters become spaces, and bidi overrides and other
+invisible format characters show as U+FFFD, so a page cannot spoof its URL.
 
 ## How it draws
 

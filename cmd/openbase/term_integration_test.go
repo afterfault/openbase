@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -335,6 +336,93 @@ func TestTerminalClient(t *testing.T) {
 		f.json(t.Context(), "GET", "/v1/sessions/"+s.ID, f.key, "").expect(t, 200, &got)
 		if got.Status == "RUNNING" {
 			t.Fatal("created session still running after quit")
+		}
+	})
+
+	t.Run("hangup releases a created session", func(t *testing.T) {
+		p, cmd := start(t, "--renderer", "blocks", page)
+		rendered(t, p, term.RendererBlocks, 0, false)
+		var list []browser
+		eventually(t, "the created session", 20*time.Second, func() bool {
+			f.json(t.Context(), "GET", "/v1/sessions?status=RUNNING", f.key, "").expect(t, 200, &list)
+			return len(list) == 1
+		})
+		id := list[0].ID
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Fatalf("exit after SIGHUP: %v", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the client did not exit on SIGHUP")
+		}
+		var got browser
+		f.json(t.Context(), "GET", "/v1/sessions/"+id, f.key, "").expect(t, 200, &got)
+		if got.Status == "RUNNING" {
+			t.Fatalf("session still running after SIGHUP: %q", tail(p.since(0)))
+		}
+		if !strings.Contains(string(p.since(0)), "released session "+id) {
+			t.Fatalf("no release message: %q", tail(p.since(0)))
+		}
+	})
+
+	t.Run("Ctrl+C stops a slow start", func(t *testing.T) {
+		// A server that accepts connections and never answers.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close() //nolint:errcheck // test listener
+		var conns []net.Conn
+		var mu sync.Mutex
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				conns = append(conns, c)
+				mu.Unlock()
+			}
+		}()
+		defer func() {
+			mu.Lock()
+			for _, c := range conns {
+				_ = c.Close()
+			}
+			mu.Unlock()
+		}()
+		p := openPTY(t, 100, 40, 1000, 800)
+		cmd := exec.CommandContext(t.Context(), bin, "term", "--cell-size", "10x20", page)
+		cmd.Env = append(os.Environ(), "OPENBASE_API_KEY="+f.key, "OPENBASE_BASE_URL=http://"+l.Addr().String(), "TERM=xterm-256color")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = p.slave, p.slave, p.slave
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = p.slave.Close()
+		go p.read()
+		eventually(t, "the start message", 10*time.Second, func() bool { return bytes.Contains(p.since(0), []byte("Starting a")) })
+		_, _ = p.master.WriteString("\x03")
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Fatalf("exit: %v %q", err, tail(p.since(0)))
+			}
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatal("Ctrl+C did not stop the start")
+		}
+		if out := string(p.since(0)); !strings.Contains(out, "\x1b[?1049l") {
+			t.Fatalf("terminal not restored: %q", tail(p.since(0)))
 		}
 	})
 

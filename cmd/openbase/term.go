@@ -20,10 +20,11 @@ const termUsage = `usage: openbase term [flags] [url]
 Shows an OpenBase browser session in this terminal and forwards mouse and
 keyboard input to it. Without --session it creates a session and releases it
 on exit. Needs OPENBASE_API_KEY (or BROWSERBASE_API_KEY) and OPENBASE_BASE_URL
-(or BROWSERBASE_BASE_URL, default http://localhost:8080).
+(or OPENBASE_URL, or BROWSERBASE_BASE_URL; default http://localhost:8080).
 
 Keys: Ctrl+] then l (URL bar), b/f (back/forward), r (reload), t (tabs),
 n/p (next/previous tab), 1-9 (tab), c (take or give control), q (quit).
+While the session starts, Ctrl+C also quits.
 
 flags:
 `

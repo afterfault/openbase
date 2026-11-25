@@ -80,6 +80,7 @@ func (a *API) do(ctx context.Context, method, path string, body any, dst any) (i
 		if e.Message == "" {
 			e.Message = http.StatusText(res.StatusCode)
 		}
+		e.Message = Clean(e.Message)
 		return res.StatusCode, fmt.Errorf("%s %s: %d %s", method, strings.SplitN(path, "?", 2)[0], res.StatusCode, e.Message)
 	}
 	if dst != nil {

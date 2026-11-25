@@ -87,7 +87,7 @@ func (t *winTTY) poll() {
 	}
 }
 
-func (t *winTTY) Read(p []byte) (int, error)  { return t.in.Read(p) }
+func (t *winTTY) Read(p []byte) (int, error)  { return readConsole(t.in, p) }
 func (t *winTTY) Write(p []byte) (int, error) { return t.out.Write(p) }
 func (t *winTTY) Resized() <-chan struct{}    { return t.resized }
 

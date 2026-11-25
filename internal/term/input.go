@@ -47,13 +47,25 @@ type InputEvent struct {
 	Text string
 	// Mouse: X and Y are 1-based cells, or pixels when Pixels is set.
 	X, Y        int
-	Button      int // 0 left, 1 middle, 2 right; wheel: 0 up, 1 down, 2 left, 3 right
+	Button      int // 0 left, 1 middle, 2 right, 8 back, 9 forward; wheel: 0 up, 1 down, 2 left, 3 right
 	Action      int
 	Pixels      bool
 	FocusIn     bool
 	ReplyKind   byte // final byte of a CSI reply, 'P' for DCS, 'G' for kitty APC
 	ReplyParams string
 }
+
+// pasteLimit bounds the bracketed paste buffer: a longer paste is delivered
+// in pieces of at most this size.
+const pasteLimit = 1 << 20
+
+var pasteEnd = []byte("\x1b[201~")
+
+// pasteBreaks end a bracketed paste early: Ctrl+] (plain or in the kitty
+// keyboard protocol) so the leader always works, and a mouse report, which
+// only arrives when the terminal has left paste mode and its end marker was
+// lost.
+var pasteBreaks = [][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[<")}
 
 // Parser decodes terminal input incrementally.
 type Parser struct {
@@ -66,23 +78,77 @@ type Parser struct {
 // Flush after a short quiet period to resolve it as keys.
 func (p *Parser) Pending() bool { return len(p.buf) > 0 && p.paste == nil }
 
-// Flush resolves buffered bytes that never completed a sequence.
+// Pasting reports whether a bracketed paste has started and not ended; call
+// Flush after a quiet period to end it, in case its end marker was lost.
+func (p *Parser) Pasting() bool { return p.paste != nil }
+
+// Flush ends a paste in progress and resolves buffered bytes that never
+// completed a sequence.
 func (p *Parser) Flush() []InputEvent {
-	if len(p.buf) == 0 || p.paste != nil {
-		return nil
+	var out []InputEvent
+	if p.paste != nil {
+		// What is held back belongs to the paste: its end marker was lost.
+		p.paste.Write(p.buf)
+		p.buf = nil
+		out = p.endPaste(false)
+	}
+	if len(p.buf) == 0 {
+		return out
 	}
 	b := p.buf
 	p.buf = nil
-	var out []InputEvent
 	if b[0] == 0x1b {
 		if len(b) == 1 {
-			return []InputEvent{{Kind: KeyPress, Key: "Escape"}}
+			return append(out, InputEvent{Kind: KeyPress, Key: "Escape"})
 		}
-		out = append(out, InputEvent{Kind: KeyPress, Key: "Escape"})
-		b = b[1:]
+		if b[1] == 'P' || b[1] == '_' || b[1] == ']' {
+			// An Alt key that looked like the start of a terminal reply.
+			out = append(out, text(rune(b[1]), ModAlt))
+			b = b[2:]
+		} else {
+			out = append(out, InputEvent{Kind: KeyPress, Key: "Escape"})
+			b = b[1:]
+		}
 	}
 	p.buf = append(p.buf[:0], b...)
 	return append(out, p.Feed(nil)...)
+}
+
+// endPaste delivers the buffered paste and leaves paste mode; an empty paste
+// is delivered only when the terminal ended it.
+func (p *Parser) endPaste(marked bool) []InputEvent {
+	s := p.paste.String()
+	p.paste = nil
+	if s == "" && !marked {
+		return nil
+	}
+	return []InputEvent{{Kind: Paste, Text: s}}
+}
+
+// pastePieces delivers full pieces of a long paste, cut between characters.
+func (p *Parser) pastePieces() []InputEvent {
+	var out []InputEvent
+	for p.paste.Len() > pasteLimit {
+		b := p.paste.Bytes()
+		i := pasteLimit
+		for i > pasteLimit-utf8.UTFMax && !utf8.RuneStart(b[i]) {
+			i--
+		}
+		out = append(out, InputEvent{Kind: Paste, Text: string(b[:i])})
+		p.paste.Next(i)
+	}
+	return out
+}
+
+// pasteBreak returns the index of the first pasteBreaks sequence, or -1.
+func pasteBreak(b []byte) int {
+	at := -1
+	for _, s := range pasteBreaks {
+		if i := bytes.Index(b, s); i >= 0 && (at < 0 || i < at) {
+			at = i
+		}
+	}
+	return at
 }
 
 // Feed adds input bytes and returns the complete events they finish.
@@ -91,17 +157,24 @@ func (p *Parser) Feed(data []byte) []InputEvent {
 	var out []InputEvent
 	for len(p.buf) > 0 {
 		if p.paste != nil {
-			end := bytes.Index(p.buf, []byte("\x1b[201~"))
+			end := bytes.Index(p.buf, pasteEnd)
+			if brk := pasteBreak(p.buf); brk >= 0 && (end < 0 || brk < end) {
+				p.paste.Write(p.buf[:brk])
+				out = append(out, p.endPaste(false)...)
+				p.buf = p.buf[brk:]
+				continue
+			}
 			if end < 0 {
-				keep := max(0, len(p.buf)-5)
+				// Keep a tail that could be the start of the end marker or a break.
+				keep := max(0, len(p.buf)-(len(pasteEnd)+1))
 				p.paste.Write(p.buf[:keep])
 				p.buf = append(p.buf[:0], p.buf[keep:]...)
-				return out
+				return append(out, p.pastePieces()...)
 			}
 			p.paste.Write(p.buf[:end])
-			out = append(out, InputEvent{Kind: Paste, Text: p.paste.String()})
-			p.paste = nil
-			p.buf = p.buf[end+6:]
+			out = append(out, p.pastePieces()...)
+			out = append(out, p.endPaste(true)...)
+			p.buf = p.buf[end+len(pasteEnd):]
 			continue
 		}
 		ev, n := p.next(p.buf)
@@ -176,7 +249,13 @@ func (p *Parser) next(b []byte) (InputEvent, int) {
 		}
 		return text('O', ModAlt), 2
 	case 'P', '_', ']':
-		return stringSeq(b)
+		switch replyStart(b) {
+		case 0:
+			return InputEvent{}, 0
+		case 1:
+			return stringSeq(b)
+		}
+		// Otherwise it is Alt+Shift+P, Alt+_ or Alt+], decoded below.
 	case 0x1b:
 		return key("Escape", ModAlt), 2
 	}
@@ -296,6 +375,10 @@ func (p *Parser) mouse(params string, press bool) InputEvent {
 		return InputEvent{}
 	}
 	ev := InputEvent{Kind: Mouse, X: x, Y: y, Pixels: p.Pixels, Button: cb & 3}
+	if cb&128 != 0 {
+		// Buttons 8-11: 8 is back and 9 is forward on most mice.
+		ev.Button = 8 + cb&3
+	}
 	if cb&4 != 0 {
 		ev.Mods |= ModShift
 	}
@@ -319,6 +402,39 @@ func (p *Parser) mouse(params string, press bool) InputEvent {
 		ev.Action = Release
 	}
 	return ev
+}
+
+// replyPrefixes start the DCS and APC replies the client asks for: XTVERSION,
+// DECRQSS and XTGETTCAP, and kitty graphics.
+var replyPrefixes = map[byte][]string{'P': {">|", "1$r", "0$r", "1+r", "0+r"}, '_': {"G"}}
+
+// replyStart tells whether ESC P, ESC _ or ESC ] at the start of b begins a
+// terminal reply (1), is a key press with Alt (-1), or needs more bytes (0).
+// OSC replies start with a number.
+func replyStart(b []byte) int {
+	rest := string(b[2:])
+	if b[1] == ']' {
+		switch {
+		case rest == "":
+			return 0
+		case rest[0] >= '0' && rest[0] <= '9':
+			return 1
+		}
+		return -1
+	}
+	wait := false
+	for _, pfx := range replyPrefixes[b[1]] {
+		if strings.HasPrefix(rest, pfx) {
+			return 1
+		}
+		if strings.HasPrefix(pfx, rest) {
+			wait = true
+		}
+	}
+	if wait {
+		return 0
+	}
+	return -1
 }
 
 // stringSeq consumes DCS, APC and OSC strings, which end with ST or BEL.

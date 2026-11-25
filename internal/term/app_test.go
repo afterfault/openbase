@@ -1,6 +1,9 @@
 package term
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestToPageMapsCellsAndPixels(t *testing.T) {
 	// Page drawn in columns 10-89 and rows 2-41 of 10x20 cells: 800x800 px for a 1600x1600 page.
@@ -59,6 +62,19 @@ func TestNormalizeURL(t *testing.T) {
 func TestCleanAndFit(t *testing.T) {
 	if got := Clean("a\x1b]0;evil\x07b\u009bc"); got != "a ]0;evil b c" {
 		t.Fatalf("Clean %q", got)
+	}
+	for _, r := range []rune{0x061c, 0x200b, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff, 0x00ad, 0xe0001} {
+		in := "https://a" + string(r) + "b/"
+		if got := Clean(in); got != "https://a\ufffdb/" {
+			t.Errorf("Clean(%q) = %q", in, got)
+		}
+		if w := Width(Fit(in, 20)); w != 20 {
+			t.Errorf("Fit(%q) is %d cells wide", in, w)
+		}
+	}
+	spoof := "https://evil.example/\u202emoc.knab.www//:sptth"
+	if got := Fit(spoof, 60); strings.ContainsRune(got, 0x202e) {
+		t.Fatalf("bidi override kept: %q", got)
 	}
 	if got := Fit("hello world", 6); got != "hello…" {
 		t.Fatalf("Fit %q", got)

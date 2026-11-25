@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"math"
@@ -110,6 +111,8 @@ type app struct {
 	rate         int64
 	statsAt      time.Time
 	lastInput    time.Time
+	pendingAt    time.Time
+	drawn        bool
 	pagesAt      time.Time
 	readonly     bool
 	leader       bool
@@ -160,6 +163,28 @@ func Run(ctx context.Context, tty TTY, o Options) (err error) {
 	a := &app{o: o, tty: tty, readonly: o.ReadOnly, input: make(chan []byte, 64), inputErr: make(chan error, 1), full: true}
 	a.counter = &countingWriter{w: tty}
 	a.out = bufio.NewWriterSize(a.counter, 1<<20)
+	// Whatever ends Run, a panic included, puts the terminal back, closes the
+	// page connection and releases a session this client created. The
+	// terminal comes first, so a stalled network never leaves it raw.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error: %v", r)
+		}
+		if a.drawn {
+			a.teardown()
+		}
+		if rerr := tty.Restore(); err == nil && rerr != nil {
+			err = rerr
+		}
+		if a.conn != nil {
+			a.conn.Close()
+		}
+		a.finish(err)
+		if errors.Is(err, errAborted) {
+			err = nil
+		}
+		err = safeError(err)
+	}()
 	// The reader cannot be interrupted portably while blocked on the
 	// terminal; it ends with the process, and nothing reads its channel then.
 	go func() {
@@ -177,20 +202,66 @@ func Run(ctx context.Context, tty TTY, o Options) (err error) {
 	}()
 	pending := a.probe(ctx)
 	a.setup()
-	defer func() {
-		a.teardown()
-		if rerr := tty.Restore(); err == nil && rerr != nil {
-			err = rerr
-		}
-		a.finish(err)
-	}()
+	pending, err = a.startWatching(ctx, pending)
+	if err != nil {
+		return err
+	}
 	for _, ev := range pending {
 		a.onInput(ctx, ev)
 	}
-	if err = a.start(ctx); err != nil {
-		return err
-	}
 	return a.loop(ctx)
+}
+
+// errAborted reports that the user quit while the session was starting.
+var errAborted = errors.New("aborted")
+
+// startWatching runs start while reading the keyboard, so Ctrl+C or Ctrl+] q
+// stop a slow start (raw mode turns Ctrl+C into a plain key). Other keys are
+// returned to be handled once the page is connected.
+func (a *app) startWatching(ctx context.Context, kept []InputEvent) ([]InputEvent, error) {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.start(sctx) }()
+	leader, aborted := false, false
+	var readErr error
+	abort := func() {
+		aborted = true
+		cancel()
+	}
+	for {
+		select {
+		case err := <-done:
+			switch {
+			case readErr != nil:
+				return nil, fmt.Errorf("reading the terminal: %w", readErr)
+			case aborted:
+				return nil, errAborted
+			}
+			return kept, err
+		case readErr = <-a.inputErr:
+			abort()
+		case b := <-a.input:
+			for _, ev := range a.parser.Feed(b) {
+				if ev.Kind != KeyPress && ev.Kind != Paste {
+					continue
+				}
+				switch {
+				case ev.Kind == KeyPress && ev.Rune == 'c' && ev.Mods == ModCtrl:
+					abort()
+				case leader && ev.Rune == 'q':
+					abort()
+				case leader:
+					leader = false
+					kept = append(kept, InputEvent{Kind: KeyPress, Key: "]", Rune: ']', Mods: ModCtrl}, ev)
+				case isLeader(ev):
+					leader = true
+				default:
+					kept = append(kept, ev)
+				}
+			}
+		}
+	}
 }
 
 // probe asks the terminal what it supports and returns any key presses that
@@ -220,6 +291,7 @@ func (a *app) probe(ctx context.Context) []InputEvent {
 }
 
 func (a *app) setup() {
+	a.drawn = true
 	a.quality = levels[0].quality
 	a.render = NewRenderer(a.caps.Choose(a.o.Renderer), a.caps.Tmux, &a.quality)
 	a.parser.Pixels = a.caps.MousePixels
@@ -239,7 +311,9 @@ func (a *app) setup() {
 }
 
 func (a *app) teardown() {
-	_ = a.render.Clear(a.out)
+	if a.render != nil {
+		_ = a.render.Clear(a.out)
+	}
 	var b strings.Builder
 	if a.caps.KittyKeyboard {
 		b.WriteString("\x1b[<u")
@@ -247,9 +321,6 @@ func (a *app) teardown() {
 	b.WriteString("\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[2J\x1b[?25h\x1b[?1049l")
 	_, _ = a.out.WriteString(b.String())
 	_ = a.out.Flush()
-	if a.conn != nil {
-		a.conn.Close()
-	}
 }
 
 func (a *app) finish(err error) {
@@ -268,10 +339,26 @@ func (a *app) finish(err error) {
 	}
 }
 
+// say prints a line for the user. It may carry server text, so it is
+// cleaned like page text.
 func (a *app) say(format string, args ...any) {
 	if a.o.Status != nil {
-		_, _ = fmt.Fprintf(a.o.Status, format+"\n", args...)
+		_, _ = fmt.Fprintln(a.o.Status, Clean(fmt.Sprintf(format, args...)))
 	}
+}
+
+// cleanError shows an error with the characters Clean removes replaced; the
+// error may carry text from the server.
+type cleanError struct{ err error }
+
+func (e cleanError) Error() string { return Clean(e.err.Error()) }
+func (e cleanError) Unwrap() error { return e.err }
+
+func safeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return cleanError{err}
 }
 
 // resize reads the terminal size and recomputes where the page is drawn.
@@ -360,7 +447,7 @@ func (a *app) start(ctx context.Context) error {
 			return err
 		}
 		if a.session.Status != "RUNNING" || a.session.SigningKey == "" {
-			return fmt.Errorf("session %s is %s, not RUNNING: %w", a.session.ID, a.session.Status, ErrEnded)
+			return fmt.Errorf("session %s is %s, not RUNNING: %w", Clean(a.session.ID), Clean(a.session.Status), ErrEnded)
 		}
 	} else {
 		w, h := a.o.Width, a.o.Height
@@ -480,6 +567,7 @@ func (a *app) loop(ctx context.Context) error {
 			for _, ev := range a.parser.Feed(b) {
 				a.onInput(ctx, ev)
 			}
+			a.notePending()
 		case ev := <-events:
 			a.onEvent(ctx, ev)
 		case <-done:
@@ -493,10 +581,11 @@ func (a *app) loop(ctx context.Context) error {
 			a.restartScreencast(ctx)
 		case <-a.renderTimer.C:
 		case <-tick.C:
-			if a.parser.Pending() && time.Since(a.lastInput) > 40*time.Millisecond {
+			if a.flushDue(time.Now()) {
 				for _, ev := range a.parser.Flush() {
 					a.onInput(ctx, ev)
 				}
+				a.notePending()
 			}
 			if time.Since(a.pagesAt) > 2*time.Second {
 				if err := a.refreshPages(ctx); err != nil {
@@ -514,6 +603,36 @@ func (a *app) loop(ctx context.Context) error {
 		a.paint(ctx)
 	}
 	return nil
+}
+
+// Input flush timing. A partial sequence is resolved as keys escapeWait after
+// it started, not after the last input, so constant mouse motion cannot hold
+// it back. A paste whose end marker never comes ends after pasteQuiet without
+// input, or pasteMax after it started.
+const (
+	escapeWait = 40 * time.Millisecond
+	pasteQuiet = 500 * time.Millisecond
+	pasteMax   = 30 * time.Second
+)
+
+// notePending records when the parser started holding unfinished input.
+func (a *app) notePending() {
+	switch {
+	case !a.parser.Pending() && !a.parser.Pasting():
+		a.pendingAt = time.Time{}
+	case a.pendingAt.IsZero():
+		a.pendingAt = time.Now()
+	}
+}
+
+func (a *app) flushDue(now time.Time) bool {
+	switch {
+	case a.pendingAt.IsZero():
+		return false
+	case a.parser.Pasting():
+		return now.Sub(a.lastInput) > pasteQuiet || now.Sub(a.pendingAt) > pasteMax
+	}
+	return a.parser.Pending() && now.Sub(a.pendingAt) > escapeWait
 }
 
 func (a *app) reconnect(ctx context.Context) error {
@@ -590,6 +709,10 @@ func (a *app) onEvent(ctx context.Context, ev Event) {
 	if json.Unmarshal(ev.Params, &p) != nil {
 		return
 	}
+	if len(p.Data) > maxFrameBase64 {
+		a.send(ctx, "Page.screencastFrameAck", map[string]int{"sessionId": p.SessionID})
+		return
+	}
 	if a.latest != nil {
 		a.send(ctx, "Page.screencastFrameAck", map[string]int{"sessionId": a.latest.session})
 	}
@@ -614,11 +737,7 @@ func (a *app) paint(ctx context.Context) {
 }
 
 func (a *app) drawFrame(ctx context.Context, f *frame) {
-	data, err := base64.StdEncoding.DecodeString(f.data)
-	if err != nil {
-		return
-	}
-	img, err := jpeg.Decode(bytes.NewReader(data))
+	img, err := decodeFrame(f.data)
 	if err != nil {
 		return
 	}
@@ -648,6 +767,37 @@ func (a *app) drawFrame(ctx context.Context, f *frame) {
 	a.adapt(ctx, time.Since(start), err)
 	fps := min(a.o.FPS, lv.fps)
 	a.nextFrame = time.Now().Add(time.Second / time.Duration(fps))
+}
+
+// Frame limits: no screencast the client asks for comes near them, and they
+// keep a hostile or broken server from making the decoder allocate gigabytes.
+const (
+	maxFrameBase64 = 24 << 20
+	maxFrameSide   = 8192
+	maxFramePixels = 7680 * 4320
+)
+
+// decodeFrame decodes a screencast frame after checking its declared size.
+func decodeFrame(b64 string) (image.Image, error) {
+	if len(b64) > maxFrameBase64 {
+		return nil, errors.New("frame too large")
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, fmt.Errorf("frame: %w", err)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("frame: %w", err)
+	}
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxFrameSide || cfg.Height > maxFrameSide || cfg.Width*cfg.Height > maxFramePixels {
+		return nil, fmt.Errorf("frame is %dx%d, larger than any requested", cfg.Width, cfg.Height)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("frame: %w", err)
+	}
+	return img, nil
 }
 
 // adapt moves along the quality ladder: a terminal or link that cannot keep
@@ -1022,6 +1172,12 @@ func (a *app) cell(ev InputEvent) (int, int) {
 
 func (a *app) onMouse(ctx context.Context, ev InputEvent) {
 	col, row := a.cell(ev)
+	if ev.Button >= 8 {
+		if ev.Action == Press && a.mode == modePage && !a.readonly && ev.Button <= 9 {
+			a.history(ctx, 2*(ev.Button-8)-1)
+		}
+		return
+	}
 	if row == 1 && ev.Action == Press && ev.Button == 0 {
 		a.onToolbar(ctx, col)
 		return

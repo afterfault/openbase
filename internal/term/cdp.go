@@ -169,9 +169,11 @@ func (c *Conn) send(ctx context.Context, method string, params any, wait bool) (
 	return ch, nil
 }
 
-// Close ends the connection and waits for its reader.
+// Close ends the connection at once and waits for its reader. It skips the
+// close handshake, which can wait up to 10 s on a stalled network and would
+// freeze tab switches and quitting.
 func (c *Conn) Close() {
-	_ = c.ws.Close(websocket.StatusNormalClosure, "")
 	c.cancel()
+	_ = c.ws.CloseNow()
 	c.wg.Wait()
 }

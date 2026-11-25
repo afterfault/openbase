@@ -3,11 +3,12 @@
 # See scripts/vm/README.md. All subcommands are idempotent.
 set -euo pipefail
 
-VOL="${TERM_VM_VOLUME:-/mnt/volume_blr1_1795277818626}" # data volume for the VM, media, logs and the lock
+# Every path can be set from the environment; the defaults keep everything under one data directory.
+VOL="${TERM_VM_VOLUME:-${XDG_DATA_HOME:-$HOME/.local/share}/openbase-term-vm}" # VM, media, logs and the lock
 VMROOT="${TERM_WIN_VMROOT:-$VOL/vms}"
 D="${TERM_WIN_DIR:-$VMROOT/term-win}"
-LOGS="${TERM_WIN_LOGS:-$VOL/ob-logs-term}"
-LOCK="${TERM_WIN_LOCK:-$VOL/openbase-docker.lock}"
+LOGS="${TERM_WIN_LOGS:-$VOL/logs}"
+LOCK="${TERM_WIN_LOCK:-$VOL/vm.lock}" # held while the VM runs; point it at a lock other heavy jobs share
 WIN_ISO="${TERM_WIN_ISO:-$VMROOT/win11-eval.iso}"
 VIRTIO_ISO="${TERM_WIN_VIRTIO_ISO:-$VMROOT/virtio-win.iso}"
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.ms.fd
@@ -19,7 +20,6 @@ QMP_PY="$HERE/windows-qmp.py"
 NAME=term-win
 GUEST_USER=obterm
 SSH_PORT=18422            # 127.0.0.1:18422 -> guest:22
-VNC_DISPLAY=12510         # 5900 + 12510 = 127.0.0.1:18410
 MEM_MB=4096               # hard limit: <= 4 GB
 CPUS=4                    # hard limit: <= 4 vCPU
 RES_W=1600; RES_H=900
@@ -32,7 +32,7 @@ KEY="$D/id_ed25519"; PWFILE="$D/password"; DISK="$D/disk.qcow2"; VARS="$D/OVMF_V
 # so its few KB of state, socket, pid and log live there instead of the VM dir.
 SWTPM_DIR="${TERM_WIN_SWTPM_DIR:-/var/lib/swtpm/term-win}"
 TPMDIR="$SWTPM_DIR/state"; TPMSOCK="$SWTPM_DIR/swtpm.sock"; SWTPM_PID="$SWTPM_DIR/swtpm.pid"
-QMP="$D/qmp.sock"; PIDFILE="$D/qemu.pid"
+QMP="$D/qmp.sock"; VNC="$D/vnc.sock"; PIDFILE="$D/qemu.pid"
 KNOWN="$D/known_hosts"; MEDIA_ISO="$D/autounattend.iso"; CACHE="$D/cache"
 QEMU_LOG="$LOGS/term-win-qemu.log"
 
@@ -80,7 +80,7 @@ qemu_cmd() { # $1 = normal|install
     -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22 -device virtio-net-pci,netdev=net0
     -device virtio-vga,xres=$RES_W,yres=$RES_H
     -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0
-    -display none -vnc 127.0.0.1:$VNC_DISPLAY
+    -display none -vnc unix:"$VNC"
     -qmp unix:"$QMP",server=on,wait=off -pidfile "$PIDFILE" -rtc base=utc)
   if [ "$mode" = install ]; then
     QEMU+=(-drive file="$WIN_ISO",media=cdrom,if=none,id=cd0,readonly=on -device ide-cd,drive=cd0,bus=ide.0,bootindex=2
@@ -93,7 +93,8 @@ qemu_cmd() { # $1 = normal|install
 cmd__run() {
   local mode="${1:-normal}"
   echo "=== $(date '+%F %T') lock acquired, starting $NAME ($mode)"
-  rm -f "$QMP" "$TPMSOCK" "$PIDFILE"
+  rm -f "$QMP" "$VNC" "$TPMSOCK" "$PIDFILE"
+  chmod 700 "$D" # the VNC and QMP sockets give the desktop to whoever can open them
   mkdir -p "$TPMDIR"; chmod 700 "$SWTPM_DIR"
   swtpm socket --tpm2 --tpmstate dir="$TPMDIR" --ctrl type=unixio,path="$TPMSOCK" \
     --terminate --daemon --pid file="$SWTPM_PID" --log file="$SWTPM_DIR/swtpm.log",level=1
@@ -117,7 +118,7 @@ launch() { # $1 = normal|install ; returns once qemu is running
     if [ $t -ge "$LOCK_TIMEOUT" ]; then pkill -f "windows.sh _run" || true; die "timed out waiting for the shared lock"; fi
   done
   for _ in $(seq 50); do [ -S "$QMP" ] && break; sleep 0.2; done
-  log "qemu running (pid $(qemu_pid)); VNC 127.0.0.1:18410, ssh 127.0.0.1:$SSH_PORT"
+  log "qemu running (pid $(qemu_pid)); VNC unix:$VNC, ssh 127.0.0.1:$SSH_PORT"
 }
 
 wait_ssh() { # $1 timeout
@@ -154,7 +155,7 @@ cmd_down() {
     if [ $t -ge 240 ]; then log "graceful shutdown timed out; killing qemu $pid"; kill "$pid" 2>/dev/null || true; sleep 5; kill -9 "$pid" 2>/dev/null || true; break; fi
   done
   if [ -f "$SWTPM_PID" ]; then local sp; sp="$(cat "$SWTPM_PID")"; if [ -r "/proc/$sp/cmdline" ] && tr '\0' ' ' <"/proc/$sp/cmdline" | grep -q "$TPMDIR"; then kill "$sp" 2>/dev/null || true; fi; fi
-  rm -f "$PIDFILE" "$QMP" "$TPMSOCK"
+  rm -f "$PIDFILE" "$QMP" "$VNC" "$TPMSOCK"
   log "down (lock released)"
 }
 
@@ -164,7 +165,7 @@ cmd_status() {
   if vm_running; then
     echo "state:      running (qemu pid $(qemu_pid))"
     echo "ssh:        127.0.0.1:$SSH_PORT  $(gssh 'echo ok' 2>/dev/null | tr -d '\r' || echo '(not answering)')"
-    echo "vnc:        127.0.0.1:18410"
+    echo "vnc:        unix:$VNC (owner only)"
   elif launcher_pending; then echo "state:      waiting for shared lock $LOCK"
   else echo "state:      stopped"; fi
 }

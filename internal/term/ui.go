@@ -19,11 +19,18 @@ func runeWidth(r rune) int {
 }
 
 // Clean removes characters a terminal would interpret, so page titles and
-// URLs can never inject escape sequences into the user's terminal.
+// URLs can never inject escape sequences into the user's terminal. Format
+// characters (Unicode Cf: bidi overrides and isolates, direction marks, zero
+// width characters, BOM, soft hyphen) become U+FFFD: they can reorder or hide
+// text on bidi-aware terminals and take no cell, which would spoof a URL or
+// shift the layout.
 func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) || r == 0x2028 || r == 0x2029 {
+		switch {
+		case r < 0x20 || (r >= 0x7f && r < 0xa0) || r == 0x2028 || r == 0x2029:
 			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return unicode.ReplacementChar
 		}
 		return r
 	}, s)
