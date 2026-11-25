@@ -73,6 +73,27 @@ Later phases add the screencast for live view, rrweb injection for replay,
 download capture and the egress proxy to the agent; the agent is the one place
 that touches the browser, so those features do not need control-plane changes.
 
+Observability extras run in the agent too, each off unless the session asks for it
+(see [observability.md](observability.md) and [deterministic-runs.md](deterministic-runs.md)):
+
+- **Resource maps.** The agent downloads the session's map from the internal listener
+  before Chromium takes its first client and answers matching requests with
+  `Fetch.fulfillRequest`, after the navigation policy's own check on the same
+  interception. Record mode reads each response body at the response stage and uploads
+  it as a stream. Maps never add a network path, so they cannot widen egress.
+- **Wire timing.** The recorder keeps Chromium's resource timing per request and a
+  tap on the CDP relay times each client command from the agent's side; the control
+  plane pairs those with the gateway's CDP journal to separate gateway overhead
+  (`internal/wire`).
+- **Stats timeline.** A one-second sampler reads the sandbox's cgroup (memory, CPU),
+  `Performance.getMetrics` and the target count onto one monotonic clock with a wall
+  anchor.
+- **Crash reports.** The recorder watches `Target.targetCrashed`, the agent watches
+  Chromium's exit and the cgroup's `oom_kill` count, and a ring of the last 50 CDP
+  method names (names only) goes with each report to
+  `POST /internal/v1/sessions/{id}/crashes`. When the sandbox itself is lost, the
+  control plane writes the report from the runtime's exit status.
+
 ### Browser image (`images/browser`)
 
 Chromium (the open-source build, which still honors `--load-extension`), the
@@ -229,7 +250,9 @@ the reason is the setting that ruled out the first pool (`extension`,
 
 Postgres is required and is the system of record. Blob storage holds anything
 large or binary: extension archives, context profiles (encrypted at rest),
-uploads, downloads and recordings. The `fs` driver suits single-node installs and replicas
+uploads, downloads, recordings, observability streams and resource-map archives (tar.gz,
+one per map, rows in `resource_maps`). Crash reports are rows (`crash_reports`), trimmed to
+the newest `OPENBASE_CRASH_REPORTS_KEEP` per project. The `fs` driver suits single-node installs and replicas
 sharing one volume; the `s3` driver works with AWS S3, MinIO and other compatible stores.
 
 ## API surface

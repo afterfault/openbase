@@ -200,7 +200,16 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		onDownload = s.downloads.clientBehavior
 	}
 	workers.Go(func() {
-		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
+		var observe func() wsrelay.Tap
+		if s.state != nil {
+			observe = func() wsrelay.Tap {
+				if t := s.state.timer.Load(); t != nil {
+					return t.tap()
+				}
+				return nil
+			}
+		}
+		_, _ = wsrelay.Copy(ctx, client, up, nil, observe)
 		cancel()
 	})
 	workers.Go(func() {

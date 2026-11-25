@@ -15,6 +15,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/resmap"
 )
 
 // navHooks connects applyNavigation to the session: where to report refused
@@ -50,6 +51,7 @@ var interceptTypes = map[string]bool{"page": true, "iframe": true, "worker": tru
 // downloads.
 type navigator struct {
 	policy    *navpolicy.Policy
+	pin       *pinned
 	block     bool
 	max       int64
 	hooks     navHooks
@@ -68,13 +70,21 @@ type navigator struct {
 // the previous one, to apply a new policy. A nil p, or one with nothing for
 // the browser to enforce, connects nothing.
 func applyNavigation(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy) error {
+	return applyInterception(ctx, cdpEndpoint, p, nil)
+}
+
+// applyInterception is applyNavigation with a resource map: the same Fetch
+// interceptor checks the policy first, then answers mapped requests from pin
+// (or records responses in record mode). One interceptor keeps the order of
+// the two fixed; two CDP clients pausing the same request would not.
+func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy, pin *pinned) error {
 	policy, err := navpolicy.Compile(p)
 	if err != nil {
 		return err
 	}
-	n := &navigator{policy: policy, block: p.BlockDownloads(), max: p.MaxDownloadBytes(), hooks: hooksFrom(ctx), ctx: ctx,
+	n := &navigator{policy: policy, pin: pin, block: p.BlockDownloads(), max: p.MaxDownloadBytes(), hooks: hooksFrom(ctx), ctx: ctx,
 		downloads: map[string]string{}, canceled: map[string]bool{}}
-	if !policy.URLRules() && !n.block && n.max == 0 {
+	if !policy.URLRules() && !n.block && n.max == 0 && pin == nil {
 		return nil
 	}
 	conn, err := wsrelay.Dial(ctx, cdpEndpoint, "", nil)
@@ -100,7 +110,7 @@ func applyNavigation(ctx context.Context, cdpEndpoint string, p *contract.Naviga
 				return err
 			}
 		}
-		if policy.URLRules() {
+		if policy.URLRules() || pin != nil {
 			return n.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil)
 		}
 		return nil
@@ -126,12 +136,9 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 			go n.attach(v.SessionID, v.TargetInfo.TargetID, v.TargetInfo.Type, v.WaitingForDebugger)
 		}
 	case "Fetch.requestPaused":
-		var v struct {
-			RequestID string
-			Request   struct{ URL string }
-		}
+		var v pausedRequest
 		if json.Unmarshal(params, &v) == nil {
-			go n.paused(session, v.RequestID, v.Request.URL)
+			go n.paused(session, v)
 		}
 	case "Browser.downloadWillBegin":
 		var v struct{ GUID, URL, SuggestedFilename string }
@@ -157,7 +164,13 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 
 func (n *navigator) attach(session, target, kind string, waiting bool) {
 	if interceptTypes[kind] {
-		patterns := []map[string]string{{"urlPattern": "*", "requestStage": "Request"}}
+		var patterns []map[string]string
+		if n.policy.URLRules() || n.pin.serving() {
+			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+		}
+		if n.pin.recording() {
+			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Response"})
+		}
 		if err := n.mux.call(n.ctx, session, "Fetch.enable", map[string]any{"patterns": patterns}, nil); err != nil {
 			// A target that refused interception must not run unchecked. One
 			// that already closed makes no requests, and closing fails then.
@@ -171,14 +184,40 @@ func (n *navigator) attach(session, target, kind string, waiting bool) {
 	}
 }
 
-func (n *navigator) paused(session, id, raw string) {
-	d := n.policy.Check(raw)
-	if d.Allowed() {
+// pausedRequest is the part of Fetch.requestPaused the interceptor reads.
+// A response-stage pause carries the response status or error.
+type pausedRequest struct {
+	RequestID string
+	Request   struct {
+		URL, Method     string
+		HasPostData     bool
+		PostDataEntries []struct{ Bytes string }
+	}
+	ResourceType        string
+	ResponseStatusCode  int
+	ResponseErrorReason string
+	ResponseHeaders     []resmap.Header
+}
+
+func (n *navigator) paused(session string, v pausedRequest) {
+	id, raw := v.RequestID, v.Request.URL
+	if v.ResponseStatusCode != 0 || v.ResponseErrorReason != "" {
+		// Response stage: only record mode asks for it.
+		n.pin.capture(n.ctx, n.mux, session, v)
 		_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
 		return
 	}
-	_ = n.mux.call(n.ctx, session, "Fetch.failRequest", map[string]any{"requestId": id, "errorReason": "BlockedByClient"}, nil)
-	n.hooks.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: d.Kind, Source: contract.SourceBrowser, Target: reportURL(raw), Rule: d.Rule})
+	if n.policy.URLRules() {
+		if d := n.policy.Check(raw); !d.Allowed() {
+			_ = n.mux.call(n.ctx, session, "Fetch.failRequest", map[string]any{"requestId": id, "errorReason": "BlockedByClient"}, nil)
+			n.hooks.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: d.Kind, Source: contract.SourceBrowser, Target: reportURL(raw), Rule: d.Rule})
+			return
+		}
+	}
+	if n.pin.serving() && n.pin.answer(n.ctx, n.mux, session, v) {
+		return
+	}
+	_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
 }
 
 func (n *navigator) cancel(guid, rule string) {
@@ -220,6 +259,14 @@ func (st *state) currentCDPFilter() *navpolicy.CDPFilter {
 // forwarded setDownloadBehavior command sets, as the filter decoded it.
 func (st *state) cdpFilter(onDownload func(string)) wsrelay.Filter {
 	return func(msg []byte) ([]byte, []byte) {
+		if st != nil {
+			if name := cdpMethod(msg); name != "" {
+				st.methods.add(name)
+			}
+			if t := st.timer.Load(); t != nil {
+				t.command(msg)
+			}
+		}
 		forward, reply, refused, download := st.currentCDPFilter().Inspect(msg)
 		if refused != nil && st != nil && st.violations != nil {
 			st.violations.add(contract.NavigationViolation{At: time.Now().UTC(), Kind: refused.Kind, Source: contract.SourceBrowser, Target: reportURL(refused.Target), Rule: refused.Rule})

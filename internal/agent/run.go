@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 type child struct {
 	cmd  *exec.Cmd
 	done chan struct{}
+	// state is the process's exit status, set before done closes.
+	state atomic.Pointer[os.ProcessState]
 }
 
 func start(env []string, dir, binary string, args ...string) (*child, error) {
@@ -38,7 +41,11 @@ func start(env []string, dir, binary string, args ...string) (*child, error) {
 		return nil, err
 	}
 	p := &child{cmd: cmd, done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(p.done) }()
+	go func() {
+		_ = cmd.Wait()
+		p.state.Store(cmd.ProcessState)
+		close(p.done)
+	}()
 	return p, nil
 }
 
@@ -271,6 +278,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	displayed := time.Now()
 	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
 	// "downloads" lands in the directory the agent collects from.
+	st.oomBase.Store(oomKills())
 	chrome, err := start(env, work, binary, flags(cfg, profile, ext, extra...)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
@@ -278,6 +286,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	}
 	children = append(children, chrome)
 	st.chrome.Store(chrome)
+	st.began = time.Now()
 	var ready *browserVersion
 	if !waitFor(startup, chrome.done, func() bool {
 		probe, cancel := context.WithTimeout(startup, time.Second)
@@ -295,10 +304,26 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if err := api.downloads.start(ctx, ready.Endpoint); err != nil {
 		logger.Warn("download behavior unavailable; some downloads will wait for confirmation")
 	}
+	st.browserVersion.Store(&ready.Browser)
+	// A resource map is loaded before the interceptor starts, so no request
+	// reaches the network unanswered by it.
+	var pin *pinned
+	if obs := cfg.Browser.Observe; obs != nil && obs.ResourceMap != nil {
+		var err error
+		if pin, err = loadPinned(startup, st, obs.ResourceMap); err != nil {
+			logger.Error("resource map could not be loaded", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+		st.pinned.Store(pin)
+	}
 	// The policy is in force before any client can connect.
 	navLost := st.navLost
-	if eg := cfg.Browser.Egress; eg != nil && eg.Navigation != nil {
-		if err := applyNavigation(withNavHooks(ctx, st.navHooks()), ready.Endpoint, eg.Navigation); err != nil {
+	var navigation *contract.NavigationPolicy
+	if eg := cfg.Browser.Egress; eg != nil {
+		navigation = eg.Navigation
+	}
+	if navigation != nil || pin != nil {
+		if err := applyInterception(withNavHooks(ctx, st.navHooks()), ready.Endpoint, navigation, pin); err != nil {
 			logger.Error("navigation policy could not be applied")
 			return contract.AgentExitBrowserStart
 		}
@@ -332,6 +357,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitOK
 		}
 		logger.Error("Chromium exited unexpectedly")
+		st.browserExit(chrome)
 	case <-displayDone:
 		logger.Error("display exited unexpectedly")
 	case <-navLost:

@@ -45,6 +45,8 @@ func termCommand(ctx context.Context, args []string, out io.Writer) error {
 	timeout := f.Int("timeout", 3600, "timeout of a created session in seconds (60-21600)")
 	viewport := f.String("viewport", "", "viewport of a created session as WIDTHxHEIGHT (default: fits the terminal)")
 	cell := f.String("cell-size", "", "cell size in pixels as WIDTHxHEIGHT when the terminal does not report it")
+	var obs observeFlags
+	obs.register(f)
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -65,6 +67,12 @@ func termCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	o := term.Options{Session: *session, Renderer: *renderer, ReadOnly: *readonly, Keep: *keep, FPS: *fps, Timeout: *timeout, URL: f.Arg(0), Env: config.TerminalHint, Status: os.Stderr}
 	var err error
+	if o.BrowserSettings, err = obs.settings(); err != nil {
+		return err
+	}
+	if *session != "" && len(o.BrowserSettings) > 0 {
+		return errors.New("--resource-map, --wire-timing and --stats apply to a created session, not --session")
+	}
 	if *viewport != "" {
 		if o.Width, o.Height, err = size(*viewport); err != nil || o.Width < 100 || o.Height < 100 || o.Width > 7680 || o.Height > 4320 {
 			return errors.New("--viewport must be WIDTHxHEIGHT between 100x100 and 7680x4320")

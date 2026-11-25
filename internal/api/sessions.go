@@ -10,6 +10,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -25,6 +26,13 @@ type settings struct {
 	// BlockResources is an OpenBase extension: resource types Chromium must not
 	// load in this session (image, font, media, stylesheet). Off by default.
 	BlockResources []string
+
+	// OpenBase observability extensions, all off by default: a resource map
+	// to answer requests from (or record), per-phase wire timing, and the
+	// stats timeline.
+	ResourceMap   *struct{ ID, Mode string }
+	WireTiming    bool
+	StatsTimeline bool
 }
 type createRequest struct {
 	ProjectID             *string
@@ -128,7 +136,31 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if in.BlockResources, err = blockResources(b.BlockResources); err != nil {
 		return in, err
 	}
+	if in.Observe, err = observeParams(b); err != nil {
+		return in, err
+	}
 	return in, nil
+}
+
+// observeParams validates the observability extensions.
+func observeParams(b settings) (store.ObserveOptions, error) {
+	o := store.ObserveOptions{WireTiming: b.WireTiming, Stats: b.StatsTimeline}
+	if m := b.ResourceMap; m != nil {
+		switch m.Mode {
+		case resmap.ModeRecord:
+			if m.ID != "" {
+				return o, bad("browserSettings.resourceMap: record mode takes no id; it creates a new map")
+			}
+		case resmap.ModeStrict, resmap.ModePassthrough:
+			if m.ID == "" {
+				return o, bad("browserSettings.resourceMap.id is required in " + m.Mode + " mode")
+			}
+		default:
+			return o, bad("browserSettings.resourceMap.mode must be record, strict or passthrough")
+		}
+		o.ResourceMapID, o.ResourceMapMode = m.ID, m.Mode
+	}
+	return o, nil
 }
 
 // blockableResources are the resource types browserSettings.blockResources
@@ -352,6 +384,13 @@ func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) err
 	if err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"id": v.ID, "status": v.Status, "failureReason": v.FailureReason, "failureDetail": v.FailureDetail, "endedAt": v.EndedAt, "startPath": v.StartPath})
+	out := map[string]any{"id": v.ID, "status": v.Status, "failureReason": v.FailureReason, "failureDetail": v.FailureDetail, "endedAt": v.EndedAt, "startPath": v.StartPath}
+	if v.CrashReportID != "" {
+		out["crashReportId"] = v.CrashReportID
+	}
+	if v.Observe != (store.ObserveOptions{}) {
+		out["observe"] = v.Observe
+	}
+	write(w, 200, out)
 	return nil
 }

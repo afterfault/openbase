@@ -120,6 +120,11 @@ export const api = {
   requestMp4: (project: string, id: string) =>
     json<{ downloads: Download[] }>("/v1/sessions/" + id + "/recording/downloads", { project, method: "POST" }),
   console: (project: string, id: string) => json<{ entries: ConsoleEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/console", { project }),
+  stats: (project: string, id: string) =>
+    json<{ enabled: boolean; samples: { t: number; wall: number; event?: string; rssBytes?: number; cpuPercent?: number; jsHeapBytes?: number; targets?: number }[]; dropped: number }>(
+      "/v1/x/sessions/" + id + "/stats",
+      { project },
+    ),
   network: (project: string, id: string) => json<{ entries: NetworkEntry[]; dropped: number }>("/v1/x/sessions/" + id + "/network", { project }),
   violations: (project: string, id: string) =>
     json<{ violations: NavigationViolation[]; dropped: number }>("/v1/x/sessions/" + id + "/navigation-violations", { project }),

@@ -230,6 +230,55 @@ type Observe struct {
 	// Recording injects rrweb into every page; console and network capture
 	// always run when Observe is set.
 	Recording bool `json:"recording,omitempty"`
+	// WireTiming adds the per-phase timing of every request (queue, DNS,
+	// connect, TLS, send, wait, receive and the longest stall) to the network
+	// stream, samples the main thread's task time, and times each client CDP
+	// command inside the sandbox (browserSettings.wireTiming).
+	WireTiming bool `json:"wireTiming,omitempty"`
+	// Stats samples browser memory, CPU, JS heap and open targets once a
+	// second into the stats stream (browserSettings.statsTimeline).
+	Stats bool `json:"stats,omitempty"`
+	// ResourceMap answers requests from stored responses or records them
+	// (browserSettings.resourceMap). Nil uses the network as usual.
+	ResourceMap *ResourceMap `json:"resourceMap,omitempty"`
+}
+
+// ResourceMap is a session's resource map setting.
+type ResourceMap struct {
+	// Mode is record, strict or passthrough (see package resmap).
+	Mode string `json:"mode"`
+	// ArchiveURL is where the agent downloads the map (serving modes).
+	ArchiveURL string `json:"archiveUrl,omitempty"`
+	// MaxBytes caps the map's bodies: what the agent loads, or records.
+	MaxBytes int64 `json:"maxBytes,omitempty"`
+}
+
+// CrashContext is what the agent knows when its browser or one of its
+// renderers dies. It carries no page content: no URLs, titles, cookies or
+// CDP parameters, only method names.
+type CrashContext struct {
+	// Kind is renderer (one target crashed) or browser (Chromium exited).
+	Kind string `json:"kind"`
+	// TargetType is the crashed target's type (page, iframe, worker).
+	TargetType string `json:"targetType,omitempty"`
+	// Status is Chromium's termination status (crashed, killed, oom) for a
+	// renderer, or exited/signaled for the browser.
+	Status   string `json:"status,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Signal   string `json:"signal,omitempty"`
+	// OOM is true when the kernel's OOM killer acted in the sandbox's cgroup
+	// or Chromium reported an out-of-memory termination.
+	OOM bool `json:"oom"`
+	// MemoryBytes and MemoryPeakBytes are the sandbox cgroup's usage at the
+	// time and its high-water mark; MemoryLimitBytes is its limit.
+	MemoryBytes      int64 `json:"memoryBytes,omitempty"`
+	MemoryPeakBytes  int64 `json:"memoryPeakBytes,omitempty"`
+	MemoryLimitBytes int64 `json:"memoryLimitBytes,omitempty"`
+	// LastMethods are the names of the last (up to 50) CDP methods clients sent.
+	LastMethods    []string  `json:"lastMethods"`
+	UptimeMS       int64     `json:"uptimeMs"`
+	BrowserVersion string    `json:"browserVersion,omitempty"`
+	At             time.Time `json:"at"`
 }
 
 // Egress configures the session's forward proxy.

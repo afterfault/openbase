@@ -9,9 +9,18 @@ import (
 )
 
 // observeLaunch turns on the agent's recorder: rrweb when the session records,
-// console and network capture always.
+// console and network capture always, and the opt-in extras: wire timing, the
+// stats timeline and a resource map (recorded, or served from a stored one).
 func (s *Service) observeLaunch(r store.Session, cfg *contract.SessionConfig) {
-	cfg.Observe = &contract.Observe{Recording: r.RecordSession}
+	o := &contract.Observe{Recording: r.RecordSession, WireTiming: r.Observe.WireTiming, Stats: r.Observe.Stats}
+	if mode := r.Observe.ResourceMapMode; mode != "" {
+		m := &contract.ResourceMap{Mode: mode, MaxBytes: s.cfg.ResourceMapMaxBytes}
+		if r.Observe.ResourceMapID != "" {
+			m.ArchiveURL = s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/resource-map"
+		}
+		o.ResourceMap = m
+	}
+	cfg.Observe = o
 }
 
 // retain removes observability data, downloads and CDP logs of sessions that

@@ -19,6 +19,10 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		return "function"
 	case cfg.Context != nil:
 		return "context"
+	case cfg.Observe != nil && cfg.Observe.ResourceMap != nil:
+		// The map is loaded and its interceptor attached before Chromium is
+		// reported ready, so no request escapes it.
+		return "resource_map"
 	case len(cfg.CACertificates) > 0:
 		return "ca_certificates"
 	case launch.UserAgent != cfg.UserAgent, launch.Locale != cfg.Locale, launch.Timezone != cfg.Timezone:

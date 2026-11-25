@@ -91,9 +91,14 @@ func (a *API) do(ctx context.Context, method, path string, body any, dst any) (i
 	return res.StatusCode, nil
 }
 
-// Create starts a session with the given viewport and timeout in seconds.
-func (a *API) Create(ctx context.Context, width, height, timeout int) (Session, error) {
-	body := map[string]any{"browserSettings": map[string]any{"viewport": map[string]int{"width": width, "height": height}}}
+// Create starts a session with the given viewport and timeout in seconds,
+// plus any extra browserSettings.
+func (a *API) Create(ctx context.Context, width, height, timeout int, extra map[string]any) (Session, error) {
+	bs := map[string]any{"viewport": map[string]int{"width": width, "height": height}}
+	for k, v := range extra {
+		bs[k] = v
+	}
+	body := map[string]any{"browserSettings": bs}
 	if timeout > 0 {
 		body["timeout"] = timeout
 	}

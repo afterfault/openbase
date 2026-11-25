@@ -98,6 +98,7 @@ func New(d Deps) *Server {
 	s.pageTools()
 	s.devTools()
 	s.runTools()
+	s.observeTools()
 	ctx, stop := context.WithCancel(context.Background())
 	s.stop, s.done = stop, make(chan struct{})
 	go s.sweepRuns(ctx)

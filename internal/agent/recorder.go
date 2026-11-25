@@ -17,6 +17,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/wire"
 )
 
 // rrwebRecord is rrweb 1.1.3's record bundle (MIT), see rrweb/README.md.
@@ -146,6 +147,28 @@ func (s *stream) add(line []byte) {
 	s.size += len(line) + 1
 }
 
+// tryAdd queues line if it fits now and reports whether it did; it does not
+// count a drop, so the caller may wait and retry.
+func (s *stream) tryAdd(line []byte) bool {
+	if s.refused.Load() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.size+len(line) > s.limit {
+		return len(line) > s.limit && s.drop()
+	}
+	s.lines = append(s.lines, line)
+	s.size += len(line) + 1
+	return true
+}
+
+// drop counts a line that can never fit and reports true (handled).
+func (s *stream) drop() bool {
+	s.dropped.Add(1)
+	return true
+}
+
 func (s *stream) take() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -171,6 +194,11 @@ type recorder struct {
 	shots   sync.Map // CDP session ID -> time of the last kept frame (ms)
 	reqs    sync.Map // session+request ID -> *netEntry
 	send    sync.Mutex
+	// kinds maps target IDs to their type, for crash reports.
+	kinds   sync.Map
+	crashed sync.Map // target IDs already reported as crashed
+	// began is the recorder's monotonic origin for the stats stream.
+	began time.Time
 }
 
 type netEntry struct {
@@ -186,12 +214,73 @@ type netEntry struct {
 	Bytes        float64 `json:"encodedBytes,omitempty"`
 	Failed       string  `json:"errorText,omitempty"`
 	FromCache    bool    `json:"fromCache,omitempty"`
-	wallStart    float64
-	monoStart    float64
+	// Wire timing (browserSettings.wireTiming): the host, the protocol, the
+	// per-phase breakdown and the longest time no bytes arrived.
+	Host      string       `json:"host,omitempty"`
+	Protocol  string       `json:"protocol,omitempty"`
+	Timing    *wire.Phases `json:"timing,omitempty"`
+	StallMS   float64      `json:"stallMs,omitempty"`
+	wallStart float64
+	monoStart float64
+	timing    *cdpTiming
+	lastData  float64
+}
+
+// cdpTiming is Network.ResourceTiming: requestTime in seconds, the rest in
+// milliseconds after it, -1 when a phase did not happen.
+type cdpTiming struct {
+	RequestTime                                float64
+	DNSStart, DNSEnd, ConnectStart, ConnectEnd float64
+	SSLStart, SSLEnd, SendStart, SendEnd       float64
+	ReceiveHeadersStart, ReceiveHeadersEnd     float64
+}
+
+// phases turns Chromium's resource timing into the HAR-style breakdown, in
+// milliseconds. issued and finished are the request's monotonic start and end
+// (seconds). Connect excludes TLS; blocked is queueing plus the stall before
+// the first network phase.
+func phases(t *cdpTiming, issued, finished float64) *wire.Phases {
+	span := func(a, b float64) float64 {
+		if a < 0 || b < a {
+			return 0
+		}
+		return b - a
+	}
+	p := &wire.Phases{}
+	first := t.SendStart
+	for _, v := range []float64{t.ConnectStart, t.DNSStart} {
+		if v >= 0 {
+			first = v
+		}
+	}
+	p.Blocked = max(0, (t.RequestTime-issued)*1000) + max(0, first)
+	p.DNS = span(t.DNSStart, t.DNSEnd)
+	p.TLS = span(t.SSLStart, t.SSLEnd)
+	p.Connect = max(0, span(t.ConnectStart, t.ConnectEnd)-p.TLS)
+	p.Send = span(t.SendStart, t.SendEnd)
+	p.Wait = span(t.SendEnd, t.ReceiveHeadersEnd)
+	if finished > 0 && t.ReceiveHeadersEnd >= 0 {
+		p.Receive = max(0, (finished-t.RequestTime)*1000-t.ReceiveHeadersEnd)
+	}
+	return p
 }
 
 func newRecorder(st *state, cfg contract.Observe) *recorder {
-	r := &recorder{st: st, cfg: cfg, streams: map[string]*stream{}}
+	r := &recorder{st: st, cfg: cfg, streams: map[string]*stream{}, began: time.Now()}
+	if st != nil {
+		for _, s := range st.pinned.Load().streams() {
+			r.streams[s.kind] = s
+		}
+	}
+	if cfg.WireTiming {
+		r.streams[cdpTimingKind] = &stream{kind: cdpTimingKind, limit: 4 << 20}
+		if st != nil {
+			st.timer.Store(&cdpTimer{out: r.streams[cdpTimingKind]})
+		}
+	}
+	if cfg.WireTiming || cfg.Stats {
+		r.streams[statsKind] = &stream{kind: statsKind, limit: 4 << 20}
+	}
 	if cfg.Recording {
 		r.streams["recording"] = &stream{kind: "recording", limit: 32 << 20}
 		r.streams["frames"] = &stream{kind: "frames", limit: 48 << 20}
@@ -215,6 +304,9 @@ func (r *recorder) run(ctx context.Context, endpoint string) {
 	if err := r.mux.call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
 		r.st.log.Warn("recorder target discovery failed")
 	}
+	if r.streams[statsKind] != nil {
+		go r.sample(ctx)
+	}
 	<-ctx.Done()
 }
 
@@ -224,8 +316,37 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 		var v struct {
 			TargetInfo struct{ TargetID, Type string }
 		}
-		if json.Unmarshal(params, &v) == nil && v.TargetInfo.Type == "page" {
-			go r.attach(v.TargetInfo.TargetID)
+		if json.Unmarshal(params, &v) == nil {
+			r.kinds.Store(v.TargetInfo.TargetID, v.TargetInfo.Type)
+			if v.TargetInfo.Type == "page" {
+				r.agentEvent("page_opened")
+				go r.attach(v.TargetInfo.TargetID)
+			}
+		}
+	case "Target.targetDestroyed":
+		var v struct{ TargetID string }
+		if json.Unmarshal(params, &v) == nil {
+			if kind, ok := r.kinds.LoadAndDelete(v.TargetID); ok && kind == "page" {
+				r.agentEvent("page_closed")
+			}
+		}
+	case "Target.targetCrashed":
+		var v struct {
+			TargetID  string
+			Status    string
+			ErrorCode int
+		}
+		if json.Unmarshal(params, &v) == nil {
+			go r.crash(v.TargetID, v.Status, v.ErrorCode)
+		}
+	case "Inspector.targetCrashed":
+		// Older browsers only tell the attached session; Target.targetCrashed,
+		// which carries the termination status, wins when both arrive.
+		if target := r.page(session); target != "" {
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				r.crash(target, "crashed", -1)
+			}()
 		}
 	case "Target.detachedFromTarget":
 		var v struct{ SessionID string }
@@ -273,6 +394,10 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 		r.console(session, params)
 	case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed":
 		r.network(session, method, params)
+	case "Network.dataReceived":
+		if r.cfg.WireTiming {
+			r.dataReceived(session, params)
+		}
 	}
 }
 
@@ -300,6 +425,11 @@ func (r *recorder) attach(target string) {
 	}
 	_ = r.mux.call(ctx, s, "Runtime.enable", map[string]any{}, nil)
 	_ = r.mux.call(ctx, s, "Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}, nil)
+	if r.cfg.WireTiming || r.cfg.Stats {
+		_ = r.mux.call(ctx, s, "Performance.enable", map[string]any{"timeDomain": "timeTicks"}, nil)
+	}
+	// Inspector.targetCrashed reaches only sessions that enabled Inspector.
+	_ = r.mux.call(ctx, s, "Inspector.enable", map[string]any{}, nil)
 }
 
 func (r *recorder) page(session string) string {
@@ -382,6 +512,8 @@ func (r *recorder) network(session, method string, params json.RawMessage) {
 			MimeType          string
 			FromDiskCache     bool
 			FromServiceWorker bool
+			Protocol          string
+			Timing            *cdpTiming
 		}
 		EncodedDataLength float64
 		ErrorText         string
@@ -399,24 +531,77 @@ func (r *recorder) network(session, method string, params json.RawMessage) {
 		if len(u) > 2048 {
 			u = u[:2048]
 		}
-		r.reqs.Store(key, &netEntry{PageID: r.page(session), RequestID: v.RequestID, URL: u, Method: v.Request.Method,
-			ResourceType: v.Type, Started: v.WallTime * 1000, wallStart: v.WallTime, monoStart: v.Timestamp})
+		e := &netEntry{PageID: r.page(session), RequestID: v.RequestID, URL: u, Method: v.Request.Method,
+			ResourceType: v.Type, Started: v.WallTime * 1000, wallStart: v.WallTime, monoStart: v.Timestamp}
+		if prev, ok := r.reqs.Load(key); ok && r.cfg.WireTiming {
+			// A redirect reuses the request ID: keep the hop that ended.
+			r.finish(prev.(*netEntry), v.Timestamp, 0, "")
+		}
+		if r.cfg.WireTiming {
+			e.Host = hostOf(u)
+		}
+		r.reqs.Store(key, e)
 	case "Network.responseReceived":
 		if e, ok := r.reqs.Load(key); ok {
 			n := e.(*netEntry)
 			n.Status, n.MimeType, n.FromCache = v.Response.Status, v.Response.MimeType, v.Response.FromDiskCache || v.Response.FromServiceWorker
+			if r.cfg.WireTiming {
+				n.timing, n.Protocol, n.lastData = v.Response.Timing, v.Response.Protocol, v.Timestamp
+			}
 		}
 	case "Network.loadingFinished", "Network.loadingFailed":
 		e, ok := r.reqs.LoadAndDelete(key)
 		if !ok {
 			return
 		}
-		n := e.(*netEntry)
-		n.Duration = (v.Timestamp - n.monoStart) * 1000
-		n.Bytes, n.Failed = v.EncodedDataLength, v.ErrorText
-		line, _ := json.Marshal(n)
-		r.streams["network"].add(line)
+		r.finish(e.(*netEntry), v.Timestamp, v.EncodedDataLength, v.ErrorText)
 	}
+}
+
+// finish completes a request's entry at the monotonic time end (seconds).
+func (r *recorder) finish(n *netEntry, end, bytes float64, failed string) {
+	n.Duration = (end - n.monoStart) * 1000
+	n.Bytes, n.Failed = bytes, failed
+	if n.timing != nil {
+		n.Timing = phases(n.timing, n.monoStart, end)
+		if n.lastData > 0 {
+			n.StallMS = max(n.StallMS, (end-n.lastData)*1000)
+		}
+	}
+	line, _ := json.Marshal(n)
+	r.streams["network"].add(line)
+}
+
+// dataReceived tracks the longest gap between a response's bytes.
+func (r *recorder) dataReceived(session string, params json.RawMessage) {
+	var v struct {
+		RequestID string
+		Timestamp float64
+	}
+	if json.Unmarshal(params, &v) != nil {
+		return
+	}
+	if e, ok := r.reqs.Load(session + "/" + v.RequestID); ok {
+		n := e.(*netEntry)
+		if n.lastData > 0 {
+			n.StallMS = max(n.StallMS, (v.Timestamp-n.lastData)*1000)
+		}
+		n.lastData = v.Timestamp
+	}
+}
+
+func hostOf(raw string) string {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return rest
 }
 
 func (r *recorder) upload(ctx context.Context) {

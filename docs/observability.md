@@ -40,8 +40,64 @@ Every session records console calls and finished network requests (URL up to 2 K
 
 Both are authenticated like the rest of the API and limited to the caller's project. Each returns at most 50,000 entries.
 
+## Wire timing and "explain slow"
+
+With `browserSettings.wireTiming: true` the network log gains a per-request breakdown, in milliseconds, with HAR's phase names:
+
+| Phase | Meaning |
+| --- | --- |
+| `blocked` | Queued in the browser, plus any stall before the first network phase |
+| `dns` | DNS lookup |
+| `connect` | TCP connect, without TLS |
+| `tls` | TLS handshake |
+| `send` | Sending the request |
+| `wait` | Time to first byte after sending |
+| `receive` | Reading the body |
+
+Phases a reused connection skipped are `0`. Each entry also gets `stallMs`, the longest gap between body chunks. The session also times every CDP command the agent and Chromium answer, so the gateway's own share can be told apart.
+
+`GET /v1/x/sessions/{id}/explain-slow` explains where a session's time went. With no parameters it covers the whole session; `from` and `to` (RFC 3339 or Unix milliseconds) narrow the window, and `step=N` (1-based) or `step=slowest` covers one journaled CDP command (needs `logSession`, on by default). It returns:
+
+- `network`: request count, how long at least one request was in flight (`busyMs`), summed phases, the same per host, and the slowest requests;
+- `mainThread`: task and script time in the page's renderer, from the stats sampler (when `wireTiming` or `statsTimeline` is on);
+- `browser`: time the agent and Chromium spent answering CDP commands;
+- `gateway`: total time of journaled commands and `overheadMs`, OpenBase's own share (gateway time minus agent time, for commands measured at both ends);
+- `flags`: `stall` (no bytes for over 1 s), `burst` (20 requests starting within 100 ms), `long_ttfb` (over 1 s) and `slow_dns` (over 200 ms), each with time, host and value.
+
+The MCP tool `explain_slow` and `openbase explain-slow SESSION_ID [--step N|slowest] [--from T] [--to T] [--json]` print the same report as text. Without `wireTiming` the report still splits time by host and request, with a note that phases are missing.
+
+`GET /v1/x/sessions/{id}/har` returns the network log as HAR 1.2 with these timings (`-1` for requests without them), plus `_resourceType`, `_error` and `_fromCache`. It holds no bodies, cookies or request headers.
+
+When `wireTiming` is off nothing extra runs: no timing stream, no per-command timer. The cost when on is in [benchmarks](benchmarks.md#wire-timing-overhead).
+
+## Session stats timeline
+
+With `browserSettings.statsTimeline: true` the agent samples the sandbox once a second: browser memory (`rssBytes`, the sandbox cgroup's usage), `cpuPercent`, the page's `jsHeapBytes`, open `targets`, and the renderer's task and script time. Agent events (a crash, the browser exiting) are marked in the same stream. Every line carries `t`, milliseconds on the agent's monotonic clock since the session started, and `wall`, the Unix milliseconds of that instant, so samples line up with gateway commands and network requests.
+
+`GET /v1/x/sessions/{id}/stats` returns `{enabled, samples: [...], gateway: [{wall, method, gatewayMs}], dropped}` (up to 100,000 samples and 20,000 gateway commands). The dashboard's session page draws it under **Stats**.
+
+## Crash reports
+
+OpenBase writes a private crash report when:
+
+- a renderer crashes (`Target.targetCrashed` or `Inspector.targetCrashed`): kind `renderer`, and the session keeps running;
+- Chromium exits on its own: kind `browser`;
+- the sandbox is lost, killed for memory or fails (`BROWSER_CRASHED`, `OOM`, `LOST`, `RUNTIME` endings): kind `sandbox`, or the agent's `browser` report is completed with the ending.
+
+A report holds the signal or exit code, Chromium's termination status, whether the kernel's OOM killer acted (`oom`), the sandbox's memory in use, peak and limit, the names of the last 50 CDP methods clients sent (names only), uptime, the browser image and the Chromium version. It never holds page content, URLs, cookies or command parameters.
+
+- `GET /v1/x/crash-reports?sessionId=&limit=` lists the project's reports, newest first; `GET /v1/x/crash-reports/{id}` returns one.
+- A session with a report shows the newest one's id as `crashReportId` in `GET /v1/x/sessions/{id}`, and the `session.ended` event of a session that ended badly carries it.
+- The MCP tool `crash_reports` lists a session's reports.
+- `OPENBASE_CRASH_REPORTS_KEEP` (default `100`) keeps the newest reports per project; older ones are deleted as new ones arrive. A sandbox can file at most 20 reports.
+
+A sandbox report's method names come from the gateway's CDP log, so a session created with `logSession: false` has them only if a renderer report came first.
+
 ## Limits and retention
 
 - The agent buffers up to 32 MB of recording and 4 MB each of console and network data between uploads, which happen every 2 seconds and when the session ends. Beyond that it drops events and reports the count as `dropped`.
 - `OPENBASE_OBSERVE_MAX_BYTES` (default `256m`) caps what one session stores. Once reached, the agent stops collecting.
-- `OPENBASE_RETENTION_DAYS` (default `30`, `0` keeps data forever) removes recordings, console and network logs, downloads and CDP logs of sessions that ended earlier. Session records stay.
+- The wire-timing, stats and resource-map streams have 4 MB queues each (60 MB for responses a record-mode session stores), uploaded on the same schedule and under the same per-session cap.
+- `OPENBASE_RETENTION_DAYS` (default `30`, `0` keeps data forever) removes recordings, console and network logs, timing and stats streams, downloads and CDP logs of sessions that ended earlier. Session records, resource maps and crash reports stay.
+
+Pinning a session's responses for repeatable runs is described in [deterministic-runs.md](deterministic-runs.md).

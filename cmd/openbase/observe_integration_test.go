@@ -1,0 +1,291 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
+)
+
+// pinnedSite is a small site whose answers change on every request, so a page
+// that shows the recorded answers after the site is gone was served from the
+// resource map.
+func pinnedSite(t *testing.T, host string) (string, func()) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/page", http.StatusFound)
+	})
+	mux.HandleFunc("GET /page", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<title>Pinned %d</title><link rel="icon" href="data:,"><div id="out">waiting</div><script src="/app.js"></script>`, time.Now().UnixNano())
+	})
+	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`fetch("/data", {method: "POST", body: JSON.stringify({q: 1})}).then(r => r.json()).then(j => {
+  document.getElementById("out").textContent = "answer " + j.a + " in " + document.title
+  document.body.dataset.done = "1"
+})`))
+	})
+	mux.HandleFunc("POST /data", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"a":"%d"}`, time.Now().UnixNano())
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	stop := func() { _ = srv.Close() }
+	t.Cleanup(stop)
+	return "http://" + ln.Addr().String(), stop
+}
+
+// openPage creates a tab and returns the flattened CDP session attached to it.
+func openPage(t *testing.T, c *websocket.Conn) string {
+	t.Helper()
+	raw, msg := cdpTry(t, c, 1, "Target.createTarget", map[string]any{"url": "about:blank"}, "")
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	var target struct{ TargetID string }
+	_ = json.Unmarshal(raw, &target)
+	raw, msg = cdpTry(t, c, 2, "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, "")
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	var attach struct{ SessionID string }
+	_ = json.Unmarshal(raw, &attach)
+	return attach.SessionID
+}
+
+// loadPinned opens site/start and returns the page's DOM and text once the
+// page's script has finished.
+func loadPinned(t *testing.T, c *websocket.Conn, session, site string) (string, string) {
+	t.Helper()
+	raw, msg := cdpTry(t, c, 3, "Page.navigate", map[string]any{"url": site + "/start"}, session)
+	var nav struct{ ErrorText string }
+	_ = json.Unmarshal(raw, &nav)
+	if msg != "" || nav.ErrorText != "" {
+		t.Fatalf("navigate: %s %s", msg, nav.ErrorText)
+	}
+	js := `new Promise((done, fail) => { const t0 = Date.now(); const tick = () => document.body && document.body.dataset.done ? done(JSON.stringify([document.documentElement.outerHTML, document.body.innerText, location.href])) : Date.now() - t0 > 15000 ? fail(new Error("page did not finish")) : setTimeout(tick, 50); tick() })`
+	raw, msg = cdpTry(t, c, 4, "Runtime.evaluate", map[string]any{"expression": js, "awaitPromise": true, "returnByValue": true}, session)
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	var v struct {
+		Result           struct{ Value string }
+		ExceptionDetails *struct{ Text string }
+	}
+	_ = json.Unmarshal(raw, &v)
+	if v.ExceptionDetails != nil {
+		t.Fatalf("page: %s", raw)
+	}
+	var page []string
+	if err := json.Unmarshal([]byte(v.Result.Value), &page); err != nil || len(page) != 3 {
+		t.Fatalf("page result %s", raw)
+	}
+	if page[2] != site+"/page" {
+		t.Fatalf("location %s, want the redirect followed with the original URL", page[2])
+	}
+	return page[0], page[1]
+}
+
+func TestObserve(t *testing.T) {
+	network := "openbase-observe-it-" + uuid.NewString()[:8]
+	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=observe", network)
+	gw := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
+	site, stopSite := pinnedSite(t, gw)
+	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
+	f := newStackOn(t, network)
+	ctx := t.Context()
+	logs := func(t *testing.T, id string) {
+		if t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "80", "openbase-session-"+id).CombinedOutput()
+			t.Logf("agent log:\n%s", out)
+		}
+	}
+
+	var recordID, mapID, recordedDOM, recordedText string
+	t.Run("record", func(t *testing.T) {
+		b := f.create(t, f.key, `{"keepAlive":true,"browserSettings":{"resourceMap":{"mode":"record"},"wireTiming":true,"statsTimeline":true}}`)
+		recordID = b.ID
+		defer logs(t, b.ID)
+		c := dial(t, b.ConnectURL)
+		s := openPage(t, c)
+		recordedDOM, recordedText = loadPinned(t, c, s, site)
+		if !strings.Contains(recordedText, "answer ") {
+			t.Fatalf("page text %q", recordedText)
+		}
+		time.Sleep(3 * time.Second) // one upload tick of the agent's streams
+		_ = c.CloseNow()
+		f.release(t, f.key, b.ID)
+		var m struct {
+			ID      string
+			Entries int
+			Source  string
+		}
+		f.json(ctx, "POST", "/v1/x/resource-maps", f.key, `{"sessionId":"`+b.ID+`","name":"pinned site"}`).expect(t, 201, &m)
+		if m.ID == "" || m.Entries < 4 || m.Source != "session" {
+			t.Fatalf("map %+v", m)
+		}
+		mapID = m.ID
+		f.json(ctx, "GET", "/v1/x/resource-maps/"+m.ID, f.otherKey, "").expect(t, 404, nil)
+		f.json(ctx, "POST", "/v1/sessions", f.otherKey, `{"browserSettings":{"resourceMap":{"id":"`+m.ID+`","mode":"strict"}}}`).expect(t, 400, nil)
+	})
+	if mapID == "" {
+		t.FailNow()
+	}
+	stopSite()
+
+	t.Run("strict run matches without the site", func(t *testing.T) {
+		b := f.create(t, f.key, `{"keepAlive":true,"browserSettings":{"resourceMap":{"id":"`+mapID+`","mode":"strict"}}}`)
+		defer f.release(t, f.key, b.ID)
+		defer logs(t, b.ID)
+		c := dial(t, b.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		s := openPage(t, c)
+		dom, text := loadPinned(t, c, s, site)
+		if dom != recordedDOM || text != recordedText {
+			t.Fatalf("strict run differs:\n%s\n%s\nrecorded:\n%s\n%s", dom, text, recordedDOM, recordedText)
+		}
+		raw, msg := cdpTry(t, c, 9, "Page.navigate", map[string]any{"url": site + "/missing?token=secret"}, s)
+		var nav struct{ ErrorText string }
+		_ = json.Unmarshal(raw, &nav)
+		if msg != "" || !strings.Contains(nav.ErrorText, "ERR_INTERNET_DISCONNECTED") {
+			t.Fatalf("unmapped navigation: %q %s", nav.ErrorText, msg)
+		}
+		var report struct {
+			Mode           string
+			Served, Failed int
+			Unmapped       []json.RawMessage
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			f.json(ctx, "GET", "/v1/x/sessions/"+b.ID+"/resource-map", f.key, "").expect(t, 200, &report)
+			if report.Failed > 0 {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if report.Served < 4 || report.Failed < 1 || !slices.ContainsFunc(report.Unmapped, func(e json.RawMessage) bool { return strings.Contains(string(e), "/missing") }) {
+			t.Fatalf("map report %+v", report)
+		}
+	})
+
+	t.Run("wire timing, HAR and stats", func(t *testing.T) {
+		var rep struct {
+			Network struct {
+				Requests, Timed int
+				ByHost          []struct{ Host string }
+			}
+			Gateway struct{ Commands, Measured int }
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/explain-slow", f.key, "").expect(t, 200, &rep)
+		if rep.Network.Requests < 4 || rep.Network.Timed < 1 || len(rep.Network.ByHost) == 0 {
+			t.Fatalf("explain-slow %+v", rep)
+		}
+		var har struct {
+			Log struct {
+				Entries []struct {
+					Request struct{ URL string }
+					Timings struct{ Wait, Receive float64 }
+				}
+			}
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/har", f.key, "").expect(t, 200, &har)
+		timed := 0
+		for _, e := range har.Log.Entries {
+			if e.Timings.Wait >= 0 && strings.HasPrefix(e.Request.URL, site) {
+				timed++
+			}
+		}
+		if timed < 3 {
+			t.Fatalf("HAR has %d timed entries of %d", timed, len(har.Log.Entries))
+		}
+		var stats struct {
+			Enabled bool
+			Samples []json.RawMessage
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/stats", f.key, "").expect(t, 200, &stats)
+		if !stats.Enabled || len(stats.Samples) == 0 {
+			t.Fatalf("stats enabled=%v samples=%d", stats.Enabled, len(stats.Samples))
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/stats", f.otherKey, "").expect(t, 404, nil)
+	})
+
+	crashes := func(t *testing.T, id string, want func(map[string]any) bool) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(60 * time.Second)
+		var list []map[string]any
+		for time.Now().Before(deadline) {
+			f.json(ctx, "GET", "/v1/x/crash-reports?sessionId="+id, f.key, "").expect(t, 200, &list)
+			for _, r := range list {
+				if want(r) {
+					return r
+				}
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatalf("no matching crash report in %v", list)
+		return nil
+	}
+
+	t.Run("renderer crash", func(t *testing.T) {
+		b := f.create(t, f.key, `{"keepAlive":true}`)
+		defer f.release(t, f.key, b.ID)
+		defer logs(t, b.ID)
+		c := dial(t, b.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		s := openPage(t, c)
+		if err := wsjson.Write(ctx, c, map[string]any{"id": 5, "method": "Page.crash", "params": map[string]any{}, "sessionId": s}); err != nil {
+			t.Fatal(err)
+		}
+		r := crashes(t, b.ID, func(r map[string]any) bool { return r["kind"] == "renderer" })
+		raw, _ := json.Marshal(r)
+		methods, _ := r["lastMethods"].([]any)
+		if !slices.Contains(methods, any("Target.attachToTarget")) || r["browserVersion"] == "" || strings.Contains(string(raw), gw) {
+			t.Fatalf("report %s", raw)
+		}
+		f.json(ctx, "GET", "/v1/x/crash-reports/"+r["id"].(string), f.key, "").expect(t, 200, nil)
+		f.json(ctx, "GET", "/v1/x/crash-reports/"+r["id"].(string), f.otherKey, "").expect(t, 404, nil)
+	})
+
+	t.Run("out of memory", func(t *testing.T) {
+		b := f.create(t, f.key, `{"keepAlive":true}`)
+		defer logs(t, b.ID)
+		c := dial(t, b.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		s := openPage(t, c)
+		// Committed memory past the session's 384 MiB limit.
+		js := `(() => { const a = []; for (;;) { const b = new Uint8Array(16 << 20); b.fill(7); a.push(b) } })()`
+		if err := wsjson.Write(ctx, c, map[string]any{"id": 5, "method": "Runtime.evaluate", "params": map[string]any{"expression": js}, "sessionId": s}); err != nil {
+			t.Fatal(err)
+		}
+		r := crashes(t, b.ID, func(r map[string]any) bool { return r["oom"] == true })
+		if r["memoryLimitBytes"] == nil {
+			t.Errorf("report without the memory limit: %v", r)
+		}
+		var view struct {
+			Status        string
+			CrashReportID string
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+b.ID, f.key, "").expect(t, 200, &view)
+		if view.Status == "RUNNING" {
+			f.release(t, f.key, b.ID)
+		}
+	})
+}
