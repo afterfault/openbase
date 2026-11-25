@@ -40,6 +40,14 @@ spec:
     - from:
         - podSelector:
             matchLabels: {{- include "openbase.selector" . | nindent 14 }}
+        {{- $a := .Values.controlPlane.autoscaling }}
+        {{- if and $a.enabled $a.keda.enabled }}
+        # The KEDA operator runs the live-session query.
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $a.keda.operatorNamespace }}}
+          podSelector:
+            matchLabels: {{- toYaml $a.keda.operatorPodLabels | nindent 14 }}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 5432}
   egress: []

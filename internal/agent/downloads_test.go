@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/coder/websocket"
 )
 
@@ -273,5 +275,88 @@ func TestCollectStopsAtTheSessionCap(t *testing.T) {
 	}
 	if puts != 1 || limits != 1 {
 		t.Fatalf("puts %d limits %d; a refused file must not be resent", puts, limits)
+	}
+}
+
+// proxyReply sends one command through the agent proxy and returns the reply.
+func proxyReply(t *testing.T, a *api, endpoint, command string) []byte {
+	t.Helper()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.proxy(w, r, endpoint, nil)
+	}))
+	defer front.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(front.URL, "http"), nil) //nolint:bodyclose // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseNow() //nolint:errcheck // test
+	if err := client.Write(ctx, websocket.MessageText, []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	_, reply, err := client.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reply
+}
+
+// A deny the guard cannot see (padded past the old 4 KiB sniffing window, or
+// a method name written with escapes) must still be kept.
+func TestProxyKeepsAPaddedOrEscapedDeny(t *testing.T) {
+	for _, cmd := range []string{
+		`{"id":7,` + strings.Repeat(" ", 8<<10) + `"method":"Browser.setDownloadBehavior","params":{"behavior":"deny"}}`,
+		`{"id":7,"method":"Browser.s\u0065tDownloadBehavior","params":{"behavior":"deny"}}`,
+		`{"id":7,"method":"Browser.setDownloadBehavior","params":{"behavior":"deny","pad":"` + strings.Repeat("p", 8<<10) + `"}}`,
+	} {
+		g, fake, endpoint := startGuard(t)
+		cdpThroughProxy(t, g, endpoint, cmd)
+		waitCalls(t, fake, 4)
+		for _, b := range fake.behaviors()[1:] {
+			if b != "deny" {
+				t.Fatalf("%.40q: an explicit deny was overridden: %v", cmd, fake.behaviors())
+			}
+		}
+	}
+}
+
+// A session capped by maxDownloadBytes, with no egress proxy rules that need
+// the filter, still has a client's downloads pointed at the collected folder.
+func TestProxyPointsCappedDownloadsAtTheCollectedFolder(t *testing.T) {
+	g, fake, endpoint := startGuard(t)
+	st := &state{downloads: "/tmp/openbase-x/downloads", egress: &egress{}}
+	f, err := navpolicy.NewCDPFilter(&contract.NavigationPolicy{Layers: []contract.NavigationRules{{MaxDownloadBytes: 1 << 20}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.egress.rules.Store(&egressRules{filter: f})
+	a := &api{downloads: g, state: st}
+	proxyReply(t, a, endpoint, `{"id":7,`+strings.Repeat(" ", 8<<10)+`"method":"Browser.s\u0065tDownloadBehavior","params":{"behavior":"allow","downloadPath":"/elsewhere"}}`)
+	waitCalls(t, fake, 2)
+	fake.mu.Lock()
+	got := fake.calls[1]
+	fake.mu.Unlock()
+	if got["behavior"] != "allow" || got["downloadPath"] != "/tmp/openbase-x/downloads" {
+		t.Fatalf("client call reached Chromium as %v", got)
+	}
+}
+
+// The chrome: page rule and the refused methods hold in every session, also
+// one without an egress proxy.
+func TestProxyFiltersWithoutEgress(t *testing.T) {
+	_, _, endpoint := startGuard(t)
+	for _, a := range []*api{{}, {state: &state{}}} {
+		for _, cmd := range []string{
+			"{\"id\":7,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"chr\\tome://version\"}}",
+			`{"id":7,"method":"Target.exposeDevToolsProtocol","params":{"targetId":"T"}}`,
+		} {
+			if reply := proxyReply(t, a, endpoint, cmd); !strings.Contains(string(reply), `"error"`) {
+				t.Errorf("%s: reply %s", cmd, reply)
+			}
+		}
+		if reply := proxyReply(t, a, endpoint, `{"id":8,"method":"Browser.getVersion"}`); !strings.Contains(string(reply), `"result"`) {
+			t.Errorf("getVersion: reply %s", reply)
+		}
 	}
 }

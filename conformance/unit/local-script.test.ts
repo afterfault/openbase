@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -18,20 +19,33 @@ const localScript = new URL(
   import.meta.url,
 );
 
-function run({
-  compose = true,
-  omit,
-  failUp = false,
-}: {
+const defaultSuite = [
+  '[[ "$CONFORMANCE_API_KEY" == ob_ci_* && "$CONFORMANCE_API_KEY_B" == second-test-credential ]] || exit 99',
+  "exit 42",
+].join("\n");
+
+type Options = {
   compose?: boolean;
   omit?: string;
   failUp?: boolean;
-} = {}) {
+  env?: Record<string, string>;
+  suite?: string;
+  publishInternal?: boolean;
+};
+
+function setup({
+  compose = true,
+  omit,
+  failUp = false,
+  env = {},
+  suite = defaultSuite,
+  publishInternal = false,
+}: Options) {
   const dir = mkdtempSync(join(tmpdir(), "openbase-conformance-"));
   const bin = join(dir, "bin");
   const commands = join(dir, "commands");
   const script = join(dir, "scripts", "conformance-local.sh");
-  try {
+  {
     for (const folder of [
       bin,
       join(dir, "scripts"),
@@ -44,7 +58,14 @@ function run({
     copyFileSync(localScript, script);
     if (compose)
       writeFileSync(join(dir, "deploy", "compose", "docker-compose.yml"), "");
-    for (const tool of ["dirname", "mktemp", "rm"])
+    for (const tool of [
+      "dirname",
+      "mktemp",
+      "rm",
+      "setsid",
+      "timeout",
+      "sleep",
+    ])
       symlinkSync(`/usr/bin/${tool}`, join(bin, tool));
     if (omit !== "node") symlinkSync(process.execPath, join(bin, "node"));
     const fake = (command: string, body: string) => {
@@ -59,7 +80,7 @@ function run({
         'echo "docker $*" >> "$COMMAND_LOG"',
         'case " $* " in',
         '  *" image inspect "*) exit 1 ;;',
-        '  *" config "*) echo \'{"services":{"openbase":{"ports":[{"host_ip":"127.0.0.1","published":"8080","target":8080}]}}}\' ;;',
+        '  *" config "*) echo "{\\"services\\":{\\"openbase\\":{\\"ports\\":[{\\"host_ip\\":\\"127.0.0.1\\",\\"published\\":\\"$OPENBASE_PORT\\",\\"target\\":8080}$EXTRA_PORT]}}}" ;;',
         '  *" up "*) [[ "$FAIL_UP" == 0 ]] || exit 17 ;;',
         '  *" projects create "*) echo second-project ;;',
         '  *" keys create "*) echo second-test-credential ;;',
@@ -71,27 +92,64 @@ function run({
     fake(
       "bunx",
       [
-        'echo "bunx $*" >> "$COMMAND_LOG"',
-        '[[ "$CONFORMANCE_API_KEY" == ob_ci_* && "$CONFORMANCE_API_KEY_B" == second-test-credential ]] || exit 99',
-        "exit 42",
+        'echo "bunx $* url=$CONFORMANCE_BASE_URL network=$OPENBASE_SESSION_NETWORK" >> "$COMMAND_LOG"',
+        suite,
       ].join("\n"),
     );
+  }
+  const spawnEnv = {
+    PATH: bin,
+    TMPDIR: dir,
+    COMMAND_LOG: commands,
+    SUITE_CHILD: join(dir, "suite-child"),
+    OPENBASE_CI_TAG: "conformance-unit",
+    FAIL_UP: failUp ? "1" : "0",
+    EXTRA_PORT: publishInternal
+      ? ',{"host_ip":"127.0.0.1","published":"18081","target":8081}'
+      : "",
+    ...env,
+  };
+  const readLog = () =>
+    readFileSync(commands, "utf8").replaceAll(dir, "<temp>");
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  return { dir, script, spawnEnv, readLog, cleanup };
+}
+
+function run(options: Options = {}) {
+  const { script, spawnEnv, readLog, cleanup, dir } = setup(options);
+  try {
     const result = spawnSync("/bin/bash", [script], {
       encoding: "utf8",
-      timeout: 10_000,
-      env: {
-        PATH: bin,
-        TMPDIR: dir,
-        COMMAND_LOG: commands,
-        OPENBASE_CI_TAG: "conformance-unit",
-        FAIL_UP: failUp ? "1" : "0",
-      },
+      timeout: 20_000,
+      env: spawnEnv,
     });
-    const log = readFileSync(commands, "utf8").replaceAll(dir, "<temp>");
-    return { result, log };
+    const child = join(dir, "suite-child");
+    const childPid = existsSync(child)
+      ? Number(readFileSync(child, "utf8"))
+      : undefined;
+    return { result, log: readLog(), childPid };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    cleanup();
   }
+}
+
+// A suite that starts a long-lived child process and records its PID, to
+// check the whole process group is stopped.
+const hangingSuite = ['sleep 60 & echo $! > "$SUITE_CHILD"', "wait"].join("\n");
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function gone(pid: number) {
+  for (let i = 0; i < 40 && alive(pid); i++)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  return !alive(pid);
 }
 
 test.each([
@@ -137,3 +195,83 @@ test("tears down a partially started stack and never starts the suite", () => {
   expect(log).toMatch(/up -d --build --wait[\s\S]*down -v --remove-orphans/);
   expect(log).not.toContain("bunx vitest");
 });
+
+test("runs the suite with a bounded worker pool in its own process group", () => {
+  const { result, log } = run();
+  expect(result.status).toBe(42);
+  expect(log).toMatch(
+    /bunx vitest run --pool=forks --maxWorkers=2 --minWorkers=1 url=http:\/\/127\.0\.0\.1:8080 network=openbase-sessions-conformance-unit/,
+  );
+  const custom = run({ env: { OPENBASE_CONFORMANCE_WORKERS: "1" } });
+  expect(custom.log).toContain("--maxWorkers=1");
+});
+
+test("uses OPENBASE_PORT for the API and a given session network", () => {
+  const { result, log } = run({
+    env: { OPENBASE_PORT: "18290", OPENBASE_SESSION_NETWORK: "obs-x" },
+  });
+  expect(result.status).toBe(42);
+  expect(log).toContain("url=http://127.0.0.1:18290 network=obs-x");
+});
+
+test.each([
+  ["OPENBASE_PORT", "0"],
+  ["OPENBASE_PORT", "65536"],
+  ["OPENBASE_PORT", "80a"],
+  ["OPENBASE_SMTP_PORT", "-1"],
+  ["OPENBASE_CONFORMANCE_TIMEOUT", "soon"],
+  ["OPENBASE_CONFORMANCE_WORKERS", "0"],
+])("rejects %s=%s before building or starting anything", (name, value) => {
+  const { result, log } = run({ env: { [name]: value } });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(name);
+  expect(log).toBe("docker compose version\ndocker info\n");
+});
+
+test("refuses a compose file that publishes the internal listener", () => {
+  const { result, log } = run({ publishInternal: true });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("never the internal port 8081");
+  expect(log).not.toContain("make image");
+});
+
+test("stops the whole suite process group at the overall timeout", async () => {
+  const { result, log, childPid } = run({
+    suite: hangingSuite,
+    env: { OPENBASE_CONFORMANCE_TIMEOUT: "3" },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("overall timeout of 3s");
+  expect(log).toMatch(/bunx vitest run[\s\S]*down -v --remove-orphans/);
+  expect(childPid).toBeGreaterThan(0);
+  expect(await gone(childPid as number)).toBe(true);
+}, 30_000);
+
+test("an interrupt kills the suite process group and tears down", async () => {
+  const { script, spawnEnv, readLog, cleanup, dir } = setup({
+    suite: hangingSuite,
+  });
+  try {
+    const child = spawn("/bin/bash", [script], { env: spawnEnv });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const exited = new Promise<number | null>((resolve) =>
+      child.on("exit", (code) => resolve(code)),
+    );
+    const marker = join(dir, "suite-child");
+    for (let i = 0; i < 200 && !existsSync(marker); i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(marker)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const suitePid = Number(readFileSync(marker, "utf8"));
+    child.kill("SIGINT");
+    expect(await exited).toBe(130);
+    expect(stderr).not.toMatch(/second-test-credential|ob_ci_/);
+    expect(readLog()).toMatch(/bunx vitest run[\s\S]*down -v --remove-orphans/);
+    expect(await gone(suitePid)).toBe(true);
+  } finally {
+    cleanup();
+  }
+}, 30_000);

@@ -1,6 +1,6 @@
 # Observability
 
-OpenBase records what happens in each session's browser and keeps it for `OPENBASE_RETENTION_DAYS` after the session ends.
+OpenBase records what happens in each session's browser and keeps it for `OPENBASE_RETENTION_DAYS` after the session ends. Operator-side traces, metrics and logs of the control plane itself (OpenTelemetry) are in [telemetry.md](telemetry.md).
 
 ![A session in the dashboard: live view and agent runs](media/demos/session-live-view.png)
 
@@ -12,6 +12,7 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 - The viewer connects to the control plane, not the CDP gateway, so a person watching never counts as a session client and never keeps a session alive.
 - It can only send screencast, input and navigation commands. `Runtime.evaluate`, cookies, storage, downloads and target control are refused.
+- The WebSocket (`/live/{id}/ws`) accepts browsers only from the public URL's origin and the origins in `OPENBASE_LIVE_ALLOWED_ORIGINS`; any other `Origin` gets `403` before the link is checked. The viewer page is served from the public URL, so embedding it in an `<iframe>` on any site needs no configuration. Clients that send no `Origin` (scripts, SDKs) are allowed and authenticated by the link.
 - The signing key is the only credential. Anyone holding the link can watch and control the page until the session ends, so share it only as you would a connect URL.
 
 ## Recording

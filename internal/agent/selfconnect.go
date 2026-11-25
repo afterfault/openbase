@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -41,7 +42,20 @@ type selfConnect struct {
 	addr  string
 	flags []string
 	tls   *tls.Config
+	mu    sync.RWMutex
 	hash  [sha256.Size]byte
+}
+
+// setDigest replaces the accepted signing key when a pooled browser is claimed.
+func (p *selfConnect) setDigest(digest string) error {
+	raw, err := hex.DecodeString(digest)
+	if err != nil || len(raw) != sha256.Size {
+		return errors.New("invalid signing key digest")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copy(p.hash[:], raw)
+	return nil
 }
 
 var errSelfConnectUnsupported = errors.New("connect host is not reachable from inside the session")
@@ -142,7 +156,10 @@ func (p *selfConnect) serve(ctx context.Context, a *api, logger *slog.Logger) (s
 func (p *selfConnect) handle(w http.ResponseWriter, r *http.Request, a *api) {
 	key := r.URL.Query().Get("signingKey")
 	presented := sha256.Sum256([]byte(key))
-	if key == "" || subtle.ConstantTimeCompare(presented[:], p.hash[:]) != 1 {
+	p.mu.RLock()
+	want := p.hash
+	p.mu.RUnlock()
+	if key == "" || subtle.ConstantTimeCompare(presented[:], want[:]) != 1 {
 		wsrelay.HTTPError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}

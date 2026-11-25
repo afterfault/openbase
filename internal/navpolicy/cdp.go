@@ -1,0 +1,336 @@
+package navpolicy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/afterfault/openbase/internal/contract"
+)
+
+// CDPFilter checks commands a CDP client sends to the browser for ways
+// around the navigation policy that the request interceptor cannot see:
+// continuing an intercepted request to a different URL, turning downloads
+// back on, exposing the protocol to page script, giving a browser context its
+// own proxy, and wrapping any of those in Target.sendMessageToTarget.
+//
+// Every session also gets the browser-page rule: CDP commands that name a
+// chrome: page (settings, flags, net-internals, inspect, ...) in a URL
+// parameter are refused. Web content cannot navigate there itself, and
+// Chromium 156 drops its CDP connection when a managed-policy URLBlocklist
+// entry blocks a chrome: URL, so the gateway and the agent, not the image
+// policy, enforce this.
+//
+// Every message is decoded before it is judged: method names and URLs are
+// read as Chromium reads them, escapes included, never by sniffing bytes.
+type CDPFilter struct {
+	policy *Policy
+	block  bool
+	// capped is set when the policy limits download size; downloadDir, when
+	// set, is where every download a client allows must then be saved.
+	capped      bool
+	downloadDir string
+	// full is set when p has URL rules or blocks downloads; an oversize
+	// message is then refused outright.
+	full bool
+}
+
+// NewCDPFilter returns the filter for p (p may be nil).
+func NewCDPFilter(p *contract.NavigationPolicy) (*CDPFilter, error) {
+	policy, err := Compile(p)
+	if err != nil {
+		return nil, err
+	}
+	f := &CDPFilter{policy: policy, block: p.BlockDownloads(), capped: p.MaxDownloadBytes() > 0}
+	f.full = policy.URLRules() || f.block
+	return f, nil
+}
+
+// WithDownloadDir returns a copy of f that, when the policy caps download
+// size, points every download a client allows at dir: the directory the
+// session agent collects from and checks against the cap.
+func (f *CDPFilter) WithDownloadDir(dir string) *CDPFilter {
+	c := *f
+	c.downloadDir = dir
+	return &c
+}
+
+// BrowserPageRule is the refusal rule for a CDP command naming a chrome: page.
+const BrowserPageRule = "chrome: pages"
+
+// refusedMethods are commands no client may send. Each gives a client a way
+// to reach the browser that this filter cannot see or check:
+//   - Target.exposeDevToolsProtocol gives page script its own protocol binding;
+//   - Target.openDevTools opens a DevTools window, which has one too;
+//   - Target.setRemoteLocations makes the browser connect to other hosts'
+//     debugging endpoints;
+//   - Browser.executeBrowserCommand opens browser UI pages (tab search);
+//   - Extensions.loadUnpacked installs an extension, which can open chrome:
+//     pages and has its own network access rules.
+var refusedMethods = map[string]bool{
+	"Target.exposeDevToolsProtocol": true,
+	"Target.openDevTools":           true,
+	"Target.setRemoteLocations":     true,
+	"Browser.executeBrowserCommand": true,
+	"Extensions.loadUnpacked":       true,
+}
+
+// inspected are the methods the filter reads or rewrites. An oversize
+// message (wsrelay.FilterLimit) that names one is refused, since it cannot be
+// read whole.
+var inspected = map[string]bool{
+	"Page.navigate":                      true,
+	"Target.createTarget":                true,
+	"Target.createBrowserContext":        true,
+	"Target.sendMessageToTarget":         true,
+	"Fetch.continueRequest":              true,
+	"Network.continueInterceptedRequest": true,
+	"Browser.setDownloadBehavior":        true,
+	"Page.setDownloadBehavior":           true,
+}
+
+func init() {
+	for m := range refusedMethods {
+		inspected[m] = true
+	}
+}
+
+// NormalizeURL reads a URL string the way the WHATWG URL parser (and
+// Chromium's GURL) does before it looks at the scheme: ASCII tab, LF and CR
+// removed anywhere, leading and trailing C0 controls and spaces trimmed, and
+// the scheme lower-cased.
+func NormalizeURL(u string) string {
+	u = strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, u)
+	u = strings.TrimFunc(u, func(r rune) bool { return r <= ' ' })
+	if i := strings.IndexByte(u, ':'); i > 0 {
+		u = strings.ToLower(u[:i]) + u[i:]
+	}
+	return u
+}
+
+// browserPage reports whether u names a chrome: or chrome-untrusted: page,
+// also behind view-source:, in any spelling a URL parser accepts.
+func browserPage(u string) bool {
+	u = NormalizeURL(u)
+	for {
+		rest, ok := strings.CutPrefix(u, "view-source:")
+		if !ok {
+			break
+		}
+		u = NormalizeURL(rest)
+	}
+	return strings.HasPrefix(u, "chrome:") || strings.HasPrefix(u, "chrome-untrusted:")
+}
+
+// Refusal describes a command the filter would not forward.
+type Refusal struct {
+	Decision
+	// Target is the URL a command tried to reach, if it named one.
+	Target string
+}
+
+const nestLimit = 4
+
+var errMalformed = errors.New("CDP message must be a JSON object with unique keys")
+
+// Message returns what to forward for one client message, or the error
+// reply to send back to the client instead. A message the filter cannot read
+// exactly as Chromium would (not a JSON object, duplicate keys, raw control
+// characters in strings, invalid UTF-8) is refused, since a parser difference
+// would let a command through unchecked.
+func (f *CDPFilter) Message(msg []byte) (forward, reply []byte, refused *Refusal) {
+	forward, reply, refused, _ = f.Inspect(msg)
+	return forward, reply, refused
+}
+
+// Inspect is Message that also reports the download behavior a forwarded
+// setDownloadBehavior command sets, after any rewrite ("" when it sets none).
+func (f *CDPFilter) Inspect(msg []byte) (forward, reply []byte, refused *Refusal, download string) {
+	if !utf8.Valid(msg) {
+		// encoding/json reads invalid bytes as U+FFFD; Chromium may not.
+		return f.refuse(msg, nil, errMalformed)
+	}
+	out, ref, err := f.command(msg, 0, &download)
+	if err == nil && ref == nil {
+		return out, nil, nil, download
+	}
+	return f.refuse(msg, ref, err)
+}
+
+func (f *CDPFilter) refuse(msg []byte, ref *Refusal, err error) ([]byte, []byte, *Refusal, string) {
+	id := json.RawMessage("0")
+	session := ""
+	if m, perr := object(msg); perr == nil {
+		if v, ok := m["id"]; ok {
+			id = v
+		}
+		_ = json.Unmarshal(m["sessionId"], &session)
+	}
+	text := "Blocked by the session's navigation policy"
+	if ref != nil && ref.Rule == BrowserPageRule {
+		text = "Blocked: chrome: pages are not available in OpenBase sessions"
+	}
+	if err != nil {
+		text = err.Error()
+		ref = &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: "malformed CDP message"}}
+	}
+	r := map[string]any{"id": id, "error": map[string]any{"code": -32000, "message": text}}
+	if session != "" {
+		r["sessionId"] = session
+	}
+	b, _ := json.Marshal(r)
+	return nil, b, ref, ""
+}
+
+func (f *CDPFilter) command(msg []byte, depth int, download *string) ([]byte, *Refusal, error) {
+	m, err := object(msg)
+	if err != nil {
+		return nil, nil, err
+	}
+	var method string
+	if raw, ok := m["method"]; ok && json.Unmarshal(raw, &method) != nil {
+		return nil, nil, errMalformed
+	}
+	if refusedMethods[method] {
+		return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: method}}, nil
+	}
+	params, err := paramsOf(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Any URL parameter of any command (Page.navigate, Target.createTarget,
+	// Fetch.continueRequest, PWA.launch, ...) is checked for chrome: pages.
+	for k, raw := range params {
+		if !strings.Contains(strings.ToLower(k), "url") {
+			continue
+		}
+		var u string
+		if json.Unmarshal(raw, &u) == nil && browserPage(u) {
+			return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: BrowserPageRule}, Target: u}, nil
+		}
+	}
+	switch method {
+	case "Fetch.continueRequest", "Network.continueInterceptedRequest":
+		raw, ok := params["url"]
+		if f.policy == nil || !ok {
+			return msg, nil, nil
+		}
+		var u string
+		if json.Unmarshal(raw, &u) != nil {
+			return nil, nil, errMalformed
+		}
+		if d := f.policy.Check(u); !d.Allowed() {
+			return nil, &Refusal{Decision: d, Target: u}, nil
+		}
+		return msg, nil, nil
+	case "Target.createBrowserContext":
+		// A context with its own proxy would send its traffic around the
+		// session's egress proxy, and with it every destination check.
+		for _, k := range []string{"proxyServer", "proxyBypassList"} {
+			if raw, ok := params[k]; ok && string(raw) != "null" && string(raw) != `""` {
+				return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: "Target.createBrowserContext " + k}}, nil
+			}
+		}
+		return msg, nil, nil
+	case "Browser.setDownloadBehavior", "Page.setDownloadBehavior":
+		var behavior string
+		known := json.Unmarshal(params["behavior"], &behavior) == nil
+		switch {
+		case f.block:
+			params["behavior"] = json.RawMessage(`"deny"`)
+			delete(params, "downloadPath")
+			*download = "deny"
+			return remarshal(m, params)
+		case known && f.capped && f.downloadDir != "" && (behavior == "allow" || behavior == "allowAndName"):
+			// Elsewhere the agent could not see the files to enforce the cap.
+			params["downloadPath"], _ = json.Marshal(f.downloadDir)
+			*download = behavior
+			return remarshal(m, params)
+		}
+		if known {
+			*download = behavior
+		}
+		return msg, nil, nil
+	case "Target.sendMessageToTarget":
+		if depth >= nestLimit {
+			return nil, nil, errMalformed
+		}
+		var inner string
+		if json.Unmarshal(params["message"], &inner) != nil {
+			return nil, nil, errMalformed
+		}
+		out, ref, err := f.command([]byte(inner), depth+1, download)
+		if err != nil || ref != nil {
+			return nil, ref, err
+		}
+		if bytes.Equal(out, []byte(inner)) {
+			return msg, nil, nil
+		}
+		s, _ := json.Marshal(string(out))
+		params["message"] = s
+		return remarshal(m, params)
+	}
+	return msg, nil, nil
+}
+
+func paramsOf(m map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	raw, ok := m["params"]
+	if !ok || string(raw) == "null" {
+		return map[string]json.RawMessage{}, nil
+	}
+	return object(raw)
+}
+
+func remarshal(m, params map[string]json.RawMessage) ([]byte, *Refusal, error) {
+	p, err := json.Marshal(params)
+	if err != nil {
+		return nil, nil, err
+	}
+	m["params"] = p
+	b, err := json.Marshal(m)
+	return b, nil, err
+}
+
+// object reads one JSON object with exact, unique keys. encoding/json
+// matches struct fields without regard to case and keeps the last duplicate;
+// Chromium does neither, so commands are read this way instead.
+func object(b []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, errMalformed
+	}
+	m := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, errMalformed
+		}
+		k, ok := t.(string)
+		if !ok {
+			return nil, errMalformed
+		}
+		if _, dup := m[k]; dup {
+			return nil, errMalformed
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, errMalformed
+		}
+		m[k] = v
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return nil, errMalformed
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errMalformed
+	}
+	return m, nil
+}

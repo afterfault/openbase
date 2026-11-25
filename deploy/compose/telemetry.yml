@@ -1,0 +1,69 @@
+# OpenTelemetry overlay for the single-node install: an OpenTelemetry
+# Collector, Jaeger for traces and Prometheus + Grafana for metrics. Every
+# port is bound to loopback. See docs/telemetry.md.
+#
+#   cd deploy/compose
+#   docker compose -f docker-compose.yml -f telemetry.yml up -d
+#
+# Jaeger: http://127.0.0.1:16686   Prometheus: http://127.0.0.1:9090
+# Grafana: http://127.0.0.1:3000 (admin / admin on first login)
+services:
+  openbase:
+    environment:
+      OPENBASE_OTEL_ENDPOINT: http://otel-collector:4318
+      OPENBASE_OTEL_SIGNALS: ${OPENBASE_OTEL_SIGNALS:-traces,metrics,logs}
+      OPENBASE_OTEL_SAMPLE_RATIO: ${OPENBASE_OTEL_SAMPLE_RATIO:-1}
+      OPENBASE_OTEL_METRIC_INTERVAL: ${OPENBASE_OTEL_METRIC_INTERVAL:-15s}
+      OPENBASE_OTEL_RESOURCE_ATTRIBUTES: ${OPENBASE_OTEL_RESOURCE_ATTRIBUTES:-deployment.environment.name=compose}
+    networks: [telemetry]
+    depends_on:
+      otel-collector:
+        condition: service_started
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./telemetry/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      # For a control plane run outside Compose; Compose services use the network.
+      - "127.0.0.1:${OTEL_COLLECTOR_PORT:-4318}:4318"
+    networks: [telemetry]
+    depends_on: [jaeger, prometheus]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${JAEGER_PORT:-16686}:16686"
+    networks: [telemetry]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-otlp-receiver
+    volumes:
+      - ./telemetry/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    networks: [telemetry]
+
+  grafana:
+    image: grafana/grafana:13.2.7
+    volumes:
+      - ./telemetry/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/openbase.yaml:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    networks: [telemetry]
+    depends_on: [prometheus, jaeger]
+
+networks:
+  telemetry: {}
+
+volumes:
+  prometheus: {}
+  grafana: {}

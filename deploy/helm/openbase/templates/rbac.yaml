@@ -8,7 +8,8 @@ metadata:
 # Least privilege: the control plane manages session Pods, their per-session
 # Secrets (agent token, session configuration) and the session NetworkPolicy
 # in the sessions namespace only. It cannot exec into Pods or touch Secrets
-# in any other namespace.
+# in any other namespace. Pods need "patch": a session claiming a warm Pod
+# relabels it (removes the openbase.io/warm labels, adds the session label).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -18,7 +19,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, delete, patch]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, create, delete, patch]

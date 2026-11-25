@@ -16,8 +16,12 @@ spec:
     runtimeClassName: gvisor   # remove to use the cluster's default runtime
     memory: 2g
     cpus: "2"
-  # Reserved for the next phase; setting them reports NotImplemented.
+  # One control plane; raise for more (they share the database and the
+  # blob volume, kept on one node while it is ReadWriteOnce).
+  replicas: 1
+  # Browsers started ahead of demand: a matching session starts in well
+  # under a second, which hides gVisor's start-up time.
   warmPool:
-    size: 0
-  autoscaling:
-    enabled: false
+    pools:
+      - name: default
+        size: 2

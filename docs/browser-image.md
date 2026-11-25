@@ -1,12 +1,12 @@
 # Browser image and CDP gateway
 
-The image ships Debian 13 Chromium `156.0.8078.79-1~deb13u1`, Xvfb, tini,
+The image ships Debian 13 Chromium `156.0.8078.108-1~deb13u1` (trixie-security, snapshot `20261124T120000Z`), Xvfb, tini,
 Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
 security updates and its open-source build supports unpacked extensions.
 The build pins both base-image digests, the Debian archive timestamp and the
 Chromium package version. The Go compiler runs in the builder stage. On amd64,
 Docker Engine 29.1.3 reported 403 MB of image content and 1.35 GB of disk usage.
-[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.79-1~deb13u1/)
+[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.108-1~deb13u1/)
 · [Chromium extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)
 
 ## Browser startup
@@ -102,6 +102,13 @@ On a host that restricts user namespaces through AppArmor, verify the local
 profile permits the browser's user namespace before admitting sessions. A
 startup failure leaves the agent unhealthy and the sandbox stays enabled.
 
+Chromium reads a managed policy from
+`/etc/chromium/policies/managed/openbase.json` (`images/browser/policy.json`)
+that blocks `file://` URLs. `chrome:` pages are refused by the gateway's CDP
+filter instead (see `docs/DECISIONS.md`).
+Per-project navigation policies are enforced by the agent; see
+[navigation-policies.md](navigation-policies.md).
+
 ### Software WebGL
 
 `--enable-unsafe-swiftshader` is what Chromium calls "unsafe" for a reason:
@@ -144,6 +151,26 @@ cannot stall the relay. The default capture budget across a gateway is 160 MiB,
 with 64 pending capture events per connection, 1,024 outstanding commands per
 connection and 128 completed entries waiting for storage. `Gateway.DroppedLogs`
 reports discarded captures or entries when a limit is reached.
+
+## Keeping Chromium current
+
+The pin is `ARG CHROMIUM` (with `ARG SNAPSHOT`) in `images/browser/Dockerfile`.
+`scripts/chromium-freshness.sh` compares its major version with the newest
+Chrome stable for Linux from Google's
+[Version History API](https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions)
+and exits 1 when it is more than `CHROMIUM_MAX_BEHIND` (default 1) majors
+behind, 2 when the check itself fails. The `Chromium freshness` workflow runs it
+daily (a failure opens or updates the issue "Browser image Chromium is behind
+Chrome stable") and on every pull request, where it never blocks a merge.
+
+Why Debian: its Chromium is open source, loads unpacked extensions, gets
+Debian security updates, and every build is signed and archived on
+snapshot.debian.org for amd64 and arm64, so an image build is reproducible.
+The cost is lag: on 2026-11-25 Chrome stable was 158 while Debian's newest
+build (trixie-security and sid) was 156, so the check fails until Debian
+catches up. Google's Chrome for Testing would be current but is Google-branded,
+amd64-only on Linux and has redistribution terms to review; see
+[DECISIONS.md](DECISIONS.md).
 
 ## Updating Chromium
 

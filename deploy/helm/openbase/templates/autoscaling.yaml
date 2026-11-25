@@ -1,0 +1,66 @@
+{{- $fullname := include "openbase.fullname" . }}
+{{- $a := .Values.controlPlane.autoscaling }}
+{{- if and $a.enabled (not $a.keda.enabled) }}
+# Scales the control plane (API, CDP gateway, session lifecycle) on CPU.
+# Session browsers are separate Pods; node capacity for them is the cluster
+# autoscaler's job.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fullname }}
+  minReplicas: {{ $a.minReplicas }}
+  maxReplicas: {{ $a.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: {{ $a.targetCPUUtilizationPercentage }}}
+{{- else if and $a.enabled $a.keda.enabled }}
+# KEDA (installed separately) creates and drives the HPA: live sessions in
+# Postgres per replica, and CPU. The Postgres URL comes from the same Secret
+# the control plane reads.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ $fullname }}-postgres
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: {{ include "openbase.databaseSecret" . }}
+      key: {{ include "openbase.databaseKey" . }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  scaleTargetRef:
+    name: {{ $fullname }}
+  minReplicaCount: {{ $a.minReplicas }}
+  maxReplicaCount: {{ $a.maxReplicas }}
+  pollingInterval: {{ $a.keda.pollingInterval }}
+  triggers:
+    - type: postgresql
+      metadata:
+        # Live sessions: the statuses that hold a sandbox.
+        query: "SELECT count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')"
+        targetQueryValue: {{ $a.keda.sessionsPerReplica | quote }}
+      authenticationRef:
+        name: {{ $fullname }}-postgres
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: {{ $a.targetCPUUtilizationPercentage | quote }}
+{{- end }}

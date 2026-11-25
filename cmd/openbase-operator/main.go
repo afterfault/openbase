@@ -7,8 +7,10 @@ import (
 	"os"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -64,6 +66,7 @@ func run() error {
 			&corev1.Secret{}: managed, &corev1.ConfigMap{}: managed, &corev1.ServiceAccount{}: managed,
 			&corev1.Service{}: managed, &corev1.PersistentVolumeClaim{}: managed, &appsv1.Deployment{}: managed,
 			&appsv1.DaemonSet{}: managed, &networkingv1.NetworkPolicy{}: managed,
+			&policyv1.PodDisruptionBudget{}: managed, &autoscalingv2.HorizontalPodAutoscaler{}: managed,
 		}},
 		Client: client.Options{Cache: &client.CacheOptions{
 			// Objects in other namespaces or cluster-scoped (sessions RBAC,

@@ -25,9 +25,10 @@ kind: ClusterRole
 metadata:
   name: openbase-session-manager
 rules:
+  # "patch": a session claiming a warm Pod relabels it.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, delete, patch]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, create, delete, patch]
@@ -82,6 +83,13 @@ rules:
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Several control-plane replicas: their disruption budget and autoscaler.
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [rolebindings, clusterrolebindings]

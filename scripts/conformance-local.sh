@@ -6,7 +6,7 @@ umask 077
 fail() { printf 'conformance-local: %s\n' "$*" >&2; exit 1; }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-for tool in docker bun bunx node make; do
+for tool in docker bun bunx node make setsid timeout; do
   command -v "$tool" >/dev/null || fail "required command '$tool' is missing"
 done
 compose_file="$PWD/deploy/compose/docker-compose.yml"
@@ -19,6 +19,25 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number); pr
 random_hex() { node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))'; }
 tag="${OPENBASE_CI_TAG:-conformance-$(random_hex)}"
 [[ "$tag" =~ ^[a-z0-9][a-z0-9_-]{0,95}$ ]] || fail "OPENBASE_CI_TAG must be 1–96 lowercase letters, digits, hyphens or underscores"
+# Host ports (loopback only) for the API and the test inbox, so parallel runs
+# on one Docker host do not collide; compose reads both.
+for var in OPENBASE_PORT OPENBASE_SMTP_PORT; do
+  value="${!var:-}"
+  if [[ -n "$value" ]] && ! { [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] && (( value <= 65535 )); }; then
+    fail "$var must be a TCP port number (1-65535)"
+  fi
+done
+export OPENBASE_PORT="${OPENBASE_PORT:-8080}" OPENBASE_SMTP_PORT="${OPENBASE_SMTP_PORT:-2525}"
+# Each run gets its own session network unless one is given, so teardown
+# never touches another stack's sessions.
+export OPENBASE_SESSION_NETWORK="${OPENBASE_SESSION_NETWORK:-openbase-sessions-$tag}"
+# Whole-run deadline in seconds (builds, start-up and the suite), and the
+# suite's worker cap: memory on shared CI hosts is tight.
+timeout_s="${OPENBASE_CONFORMANCE_TIMEOUT:-5400}"
+[[ "$timeout_s" =~ ^[1-9][0-9]{0,5}$ ]] || fail "OPENBASE_CONFORMANCE_TIMEOUT must be a number of seconds"
+workers="${OPENBASE_CONFORMANCE_WORKERS:-2}"
+[[ "$workers" =~ ^[1-9][0-9]?$ ]] || fail "OPENBASE_CONFORMANCE_WORKERS must be 1-99"
+deadline=$((SECONDS + timeout_s))
 project="openbase-conformance-$tag"
 browser_image="openbase/browser:$tag"
 function_image="openbase/functions:$tag"
@@ -38,6 +57,7 @@ for image in "$browser_image" "$function_image" "$server_image"; do
 done
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/openbase-conformance.XXXXXXXX")"
 started=0
+suite_pid=
 built_browser=0
 built_server=0
 compose=(docker compose --env-file "$scratch/.env" -f "$compose_file" -f "$scratch/images.yml" -p "$project")
@@ -45,6 +65,16 @@ cleanup() {
   local rc=$?
   trap - EXIT
   set +e
+  # The suite runs in its own process group (setsid): stop all of it, so no
+  # vitest worker or Chromium outlives the run.
+  if [[ -n "$suite_pid" ]]; then
+    kill -TERM -- "-$suite_pid" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 -- "-$suite_pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL -- "-$suite_pid" 2>/dev/null
+  fi
   if (( started )); then
     "${compose[@]}" down -v --remove-orphans || printf 'conformance-local: compose teardown failed\n' >&2
   fi
@@ -68,6 +98,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# bounded runs a step with the time left before the overall deadline.
+bounded() {
+  local left=$((deadline - SECONDS)) rc=0
+  (( left > 0 )) || fail "overall timeout of ${timeout_s}s reached before: $*"
+  timeout --kill-after=30 "$left" "$@" || rc=$?
+  if (( rc == 124 )); then fail "overall timeout of ${timeout_s}s reached during: $*"; fi
+  return "$rc"
+}
+
 OPENBASE_SECRET_KEY="$(random_hex)"
 OPENBASE_BOOTSTRAP_API_KEY="ob_ci_$(random_hex)"
 export OPENBASE_SECRET_KEY OPENBASE_BOOTSTRAP_API_KEY
@@ -85,6 +124,8 @@ base_url="$("${compose[@]}" config --format json 2>/dev/null | node -e '
       if (service.network_mode === "host") process.exit(1);
       for (const port of service.ports ?? []) {
         if (port.host_ip !== "127.0.0.1") process.exit(1);
+        // The internal (agent) listener is never published.
+        if (String(port.target) === "8081") process.exit(1);
       }
     }
     const ports = services.openbase?.ports ?? [];
@@ -94,17 +135,17 @@ base_url="$("${compose[@]}" config --format json 2>/dev/null | node -e '
     if (!api || !/^\d+$/.test(String(api.published)) || Number(api.published) < 1) process.exit(1);
     process.stdout.write("http://127.0.0.1:" + api.published);
   } catch { process.exit(1); }
-')" || fail "compose must publish the OpenBase API and any other host ports on 127.0.0.1"
+')" || fail "compose must publish the OpenBase API and any other host ports on 127.0.0.1, and never the internal port 8081"
 (
   cd conformance
-  bun install --frozen-lockfile
+  bounded bun install --frozen-lockfile
 )
 built_browser=1
-make image BROWSER_IMAGE="$browser_image"
+bounded make image BROWSER_IMAGE="$browser_image"
 built_server=1
-make image-server SERVER_IMAGE="$server_image"
+bounded make image-server SERVER_IMAGE="$server_image"
 started=1
-"${compose[@]}" up -d --build --wait
+bounded "${compose[@]}" up -d --build --wait
 second_project="$("${compose[@]}" exec -T openbase openbase projects create --name second 2>/dev/null)" ||
   fail "could not create the second project"
 [[ "$second_project" =~ ^[a-zA-Z0-9_-]+$ ]] || fail "second project command did not return an ID"
@@ -113,6 +154,15 @@ second_key="$("${compose[@]}" exec -T openbase openbase keys create --project "$
 [[ -n "$second_key" && "$second_key" != *[[:space:]]* ]] || fail "second key command did not return a key"
 
 cd conformance
-CONFORMANCE_TARGET=openbase CONFORMANCE_BASE_URL="$base_url" \
-  CONFORMANCE_API_KEY="$OPENBASE_BOOTSTRAP_API_KEY" CONFORMANCE_API_KEY_B="$second_key" \
-  bunx vitest run
+left=$((deadline - SECONDS))
+(( left > 0 )) || fail "overall timeout of ${timeout_s}s reached before the suite"
+export CONFORMANCE_TARGET=openbase CONFORMANCE_BASE_URL="$base_url" \
+  CONFORMANCE_API_KEY="$OPENBASE_BOOTSTRAP_API_KEY" CONFORMANCE_API_KEY_B="$second_key"
+# Own session and process group (killed as a whole by cleanup), at most
+# $workers forked workers, and the time left before the deadline.
+setsid timeout --kill-after=30 "$left" bunx vitest run --pool=forks --maxWorkers="$workers" --minWorkers=1 &
+suite_pid=$!
+suite_rc=0
+wait "$suite_pid" || suite_rc=$?
+if (( suite_rc == 124 )); then fail "overall timeout of ${timeout_s}s reached during the suite"; fi
+exit "$suite_rc"

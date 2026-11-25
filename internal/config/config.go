@@ -36,6 +36,10 @@ type Config struct {
 	EgressDisabled         bool
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
+	// LiveOrigins are the extra web origins (normalized by Origin) whose
+	// pages may open the live viewer's WebSocket; the public URL's own
+	// origin is always allowed.
+	LiveOrigins []string
 	// ObserveMaxBytes caps a session's stored recording, console and network
 	// data; RetentionDays removes it and downloads after the session ends.
 	ObserveMaxBytes int64
@@ -52,6 +56,11 @@ type Config struct {
 	// holds that driver's settings.
 	Runtime    string
 	Kubernetes Kubernetes
+	// Replica and Warm configure horizontal scaling and warm sandbox pools.
+	Replica Replica
+	Warm    Pools
+	// Telemetry holds the OpenTelemetry export settings (off by default).
+	Telemetry Telemetry
 	Platform
 }
 
@@ -205,6 +214,13 @@ func Load() (Config, error) {
 	if err = egressSettings(&c); err != nil {
 		return c, err
 	}
+	for _, s := range list("LIVE_ALLOWED_ORIGINS") {
+		o, err := Origin(s)
+		if err != nil {
+			return c, fmt.Errorf("OPENBASE_LIVE_ALLOWED_ORIGINS: %w", err)
+		}
+		c.LiveOrigins = append(c.LiveOrigins, o)
+	}
 	if err = platformSettings(&c); err != nil {
 		return c, err
 	}
@@ -236,6 +252,12 @@ func Load() (Config, error) {
 		return c, errors.New("invalid OPENBASE_LOG_LEVEL")
 	}
 	if err = inboxSettings(&c); err != nil {
+		return c, err
+	}
+	if err = scaleSettings(&c); err != nil {
+		return c, err
+	}
+	if c.Telemetry, err = LoadTelemetry(); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -275,6 +297,29 @@ func inboxSettings(c *Config) error {
 	var err error
 	c.InboxMaxBytes, err = byteSize("INBOX_MAX_BYTES", "2m")
 	return err
+}
+
+// Origin normalizes a web origin or base URL to scheme://host[:port], in
+// lower case and without the scheme's default port, the form browsers send
+// in the Origin header. It rejects anything but http and https, credentials,
+// and a path, query or fragment beyond a bare "/".
+func Origin(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", fmt.Errorf("%q is not an http(s) origin such as https://app.example.com", s)
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host, nil
 }
 
 func list(name string) []string {

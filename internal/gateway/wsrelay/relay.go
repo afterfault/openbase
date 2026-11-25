@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -109,6 +110,122 @@ func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observ
 		}
 		if err = w.Close(); err != nil {
 			return false, err
+		}
+	}
+}
+
+// FilterLimit bounds one client message the filter must read whole.
+const FilterLimit = 32 << 20
+
+// ErrFiltered closes a connection whose client sent a message the filter
+// cannot check.
+var ErrFiltered = errors.New("message cannot be checked")
+
+// Filter decides one whole client text message: forward it (possibly
+// rewritten) to the browser, or answer the client with reply instead.
+type Filter func(msg []byte) (forward, reply []byte)
+
+// Oversize returns a check for one client message over FilterLimit. A nil
+// check refuses the message; otherwise the message is streamed to the
+// browser while the check approves each piece in order, then nil at its
+// end.
+type Oversize func() func(piece []byte) bool
+
+// FilterCopy is Copy for the client-to-browser direction when commands must
+// be checked first: each message is read whole (up to FilterLimit) and passed
+// to filter. Binary messages are refused, since Chromium can read them as
+// CBOR the filter does not parse. It returns like Copy; a message over the
+// limit (unless oversize approves it) or a binary one ends it with
+// ErrFiltered after closing src with an explanation.
+func FilterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize) (bool, error) {
+	for {
+		kind, r, err := src.Reader(ctx)
+		if err != nil {
+			return true, err
+		}
+		if kind != websocket.MessageText {
+			_ = src.Close(websocket.StatusUnsupportedData, "binary CDP messages are not accepted")
+			return true, ErrFiltered
+		}
+		msg, err := io.ReadAll(io.LimitReader(r, FilterLimit+1))
+		if activity != nil {
+			activity()
+		}
+		if err != nil {
+			return true, err
+		}
+		if len(msg) > FilterLimit {
+			var check func([]byte) bool
+			if oversize != nil {
+				check = oversize()
+			}
+			if check == nil || !check(msg) {
+				_ = src.Close(websocket.StatusMessageTooBig, "CDP message too large to check")
+				return true, ErrFiltered
+			}
+			if fromSource, err := streamChecked(ctx, dst, src, r, msg, activity, check); err != nil {
+				return fromSource, err
+			}
+			continue
+		}
+		forward, reply := filter(msg)
+		if reply != nil {
+			if err := src.Write(ctx, websocket.MessageText, reply); err != nil {
+				return true, err
+			}
+			continue
+		}
+		if observe != nil {
+			if tap := observe(); tap != nil {
+				_, _ = tap.Write(forward)
+				tap.Finish()
+			}
+		}
+		if err := dst.Write(ctx, websocket.MessageText, forward); err != nil {
+			return false, err
+		}
+	}
+}
+
+// streamChecked forwards a message too large to hold, head first, while
+// check approves every piece. Chromium acts only on whole messages, so a
+// refused piece ends the browser connection before the message completes.
+func streamChecked(ctx context.Context, dst, src *websocket.Conn, r io.Reader, head []byte, activity func(), check func([]byte) bool) (bool, error) {
+	w, err := dst.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return false, err
+	}
+	if _, err = w.Write(head); err != nil {
+		return false, err
+	}
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := r.Read(buf)
+		if activity != nil {
+			activity()
+		}
+		if n > 0 {
+			if !check(buf[:n]) {
+				_ = dst.CloseNow()
+				_ = src.Close(websocket.StatusMessageTooBig, "CDP message too large to check")
+				return true, ErrFiltered
+			}
+			if _, err = w.Write(buf[:n]); err != nil {
+				return false, err
+			}
+		}
+		if readErr == io.EOF {
+			// The end of the message lets check refuse one that is incomplete
+			// or malformed before the browser receives its last frame.
+			if !check(nil) {
+				_ = dst.CloseNow()
+				_ = src.Close(websocket.StatusMessageTooBig, "CDP message too large to check")
+				return true, ErrFiltered
+			}
+			return false, w.Close()
+		}
+		if readErr != nil {
+			return true, readErr
 		}
 	}
 }

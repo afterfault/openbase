@@ -77,19 +77,22 @@ func TestAuthenticatedRelayPreservesTypes(t *testing.T) {
 		t.Fatal("authenticated upgrade failed")
 	}
 	defer func() { _ = c.CloseNow() }()
-	for _, tc := range []struct {
-		typ  websocket.MessageType
-		data []byte
-	}{
-		{websocket.MessageBinary, []byte{255, 0, 1, 2, 128}}, {websocket.MessageText, []byte("hello")}, {websocket.MessageBinary, nil},
-	} {
-		if err := c.Write(t.Context(), tc.typ, tc.data); err != nil {
+	// CDP commands are relayed as they are; binary frames (CBOR the CDP
+	// filter cannot read) end the connection in every session.
+	for _, data := range [][]byte{[]byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://a.test/"}}`), []byte(`{"id":2,"method":"Runtime.evaluate","params":{"expression":"'chrome'"}}`)} {
+		if err := c.Write(t.Context(), websocket.MessageText, data); err != nil {
 			t.Fatal(err)
 		}
 		typ, out, err := c.Read(t.Context())
-		if err != nil || typ != tc.typ || !bytes.Equal(out, tc.data) {
+		if err != nil || typ != websocket.MessageText || !bytes.Equal(out, data) {
 			t.Fatalf("message mismatch: %v %v", typ, err)
 		}
+	}
+	if err := c.Write(t.Context(), websocket.MessageBinary, []byte{255, 0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Read(t.Context()); websocket.CloseStatus(err) != websocket.StatusUnsupportedData {
+		t.Fatalf("binary frame: %v, want StatusUnsupportedData", err)
 	}
 }
 

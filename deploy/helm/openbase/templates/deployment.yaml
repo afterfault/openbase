@@ -1,6 +1,8 @@
 {{- $fullname := include "openbase.fullname" . }}
 {{- $s := .Values.sessions }}
 {{- $cp := .Values.controlPlane }}
+{{- include "openbase.validateScale" . }}
+{{- $multi := include "openbase.multiReplica" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,17 +10,23 @@ metadata:
   labels:
     {{- include "openbase.labels" . | nindent 4 }}
     app.kubernetes.io/component: control-plane
-  annotations:
-    # Reserved for Phase 2b (warm pools, autoscaling); not read yet.
-    openbase.io/warm-pool-size: {{ $s.warmPool.size | quote }}
-    openbase.io/autoscaling: {{ printf "enabled=%t,min=%v,max=%v" $s.autoscaling.enabled $s.autoscaling.minSessions $s.autoscaling.maxSessions | quote }}
 spec:
-  # One control plane per installation: it owns the in-memory state of every
-  # live session and the ReadWriteOnce blob volume. Recreate avoids two
-  # owners during upgrades; running sessions are re-attached on start.
-  replicas: 1
+  {{- if not $cp.autoscaling.enabled }}
+  replicas: {{ $cp.replicas }}
+  {{- end }}
+  {{- if $multi }}
+  # Replicas share Postgres: a replica that stops hands its sessions to the
+  # others (at once on a clean shutdown, after the replica lease otherwise),
+  # so a rolling update never leaves sessions without an owner.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  {{- else }}
+  # A single replica: Recreate keeps the ReadWriteOnce blob volume to one Pod
+  # during upgrades; running sessions are re-attached when it starts again.
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels: {{- include "openbase.selector" . | nindent 6 }}
   template:
@@ -40,7 +48,10 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
-      terminationGracePeriodSeconds: 10
+      # Shutdown drains HTTP (5 s), stops warm-pool starts (up to 10 s of
+      # cleanup) and removes the replica row (5 s) so another replica adopts
+      # its sessions at once instead of after the lease.
+      terminationGracePeriodSeconds: 30
       containers:
         - name: openbase
           image: {{ include "openbase.image" . }}
@@ -55,6 +66,7 @@ spec:
             - {name: OPENBASE_INTERNAL_LISTEN_ADDR, value: "0.0.0.0:8081"}
             - {name: OPENBASE_INTERNAL_URL, value: {{ printf "http://%s-internal.%s.svc.%s:8081" $fullname .Release.Namespace $cp.clusterDomain | quote }}}
             - {name: OPENBASE_PUBLIC_URL, value: {{ $cp.publicURL | quote }}}
+            - {name: OPENBASE_LIVE_ALLOWED_ORIGINS, value: {{ join "," $cp.liveAllowedOrigins | quote }}}
             {{- if $cp.connectURL }}
             - {name: OPENBASE_CONNECT_URL, value: {{ $cp.connectURL | quote }}}
             {{- end }}
@@ -95,6 +107,34 @@ spec:
             - name: OPENBASE_K8S_CONTROL_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
             - {name: OPENBASE_K8S_CONTROL_SELECTOR, value: {{ printf "app.kubernetes.io/name=openbase,app.kubernetes.io/instance=%s,app.kubernetes.io/component=control-plane" .Release.Name | quote }}}
+            # Unique per live process: the Pod name.
+            - name: OPENBASE_REPLICA_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: OPENBASE_REPLICA_LEASE, value: {{ $cp.replicaLease | quote }}}
+            {{- if $s.warmPool.pools }}
+            - {name: OPENBASE_WARM_POOLS, value: {{ include "openbase.warmPools" . | quote }}}
+            {{- else if gt (int $s.warmPool.size) 0 }}
+            - {name: OPENBASE_WARM_POOL_SIZE, value: {{ $s.warmPool.size | quote }}}
+            {{- end }}
+            - {name: OPENBASE_WARM_POOL_PARALLEL, value: {{ $s.warmPool.parallel | quote }}}
+            {{- with .Values.telemetry }}
+            {{- if .endpoint }}
+            - name: OPENBASE_OTEL_POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: OPENBASE_OTEL_ENDPOINT, value: {{ .endpoint | quote }}}
+            - {name: OPENBASE_OTEL_SERVICE_NAME, value: {{ .serviceName | quote }}}
+            - {name: OPENBASE_OTEL_SAMPLE_RATIO, value: {{ .sampleRatio | quote }}}
+            - {name: OPENBASE_OTEL_SIGNALS, value: {{ join "," .signals | quote }}}
+            - {name: OPENBASE_OTEL_METRIC_INTERVAL, value: {{ .metricInterval | quote }}}
+            {{- $attrs := list (printf "k8s.namespace.name=%s" $.Release.Namespace) "k8s.pod.name=$(OPENBASE_OTEL_POD_NAME)" }}
+            {{- range $k, $v := .resourceAttributes }}{{ $attrs = append $attrs (printf "%s=%v" $k $v) }}{{ end }}
+            - {name: OPENBASE_OTEL_RESOURCE_ATTRIBUTES, value: {{ join "," $attrs | quote }}}
+            {{- if .headersSecret.name }}
+            - name: OPENBASE_OTEL_HEADERS
+              valueFrom: {secretKeyRef: {name: {{ .headersSecret.name | quote }}, key: {{ .headersSecret.key | quote }}}}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with $cp.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
@@ -126,6 +166,21 @@ spec:
       {{- with $cp.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if include "openbase.sameNode" . }}
+      # The blob volume is ReadWriteOnce, which only Pods on one node can
+      # mount together, so every replica is kept on the node of the others.
+      # Use persistence.accessModes [ReadWriteMany] to spread them out.
+      affinity:
+        {{- with $cp.affinity }}{{ toYaml (omit . "podAffinity") | nindent 8 }}{{ end }}
+        podAffinity:
+          {{- with $cp.affinity.podAffinity }}{{ toYaml (omit . "requiredDuringSchedulingIgnoredDuringExecution") | nindent 10 }}{{ end }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {{- include "openbase.selector" . | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+            {{- with $cp.affinity.podAffinity }}{{ with .requiredDuringSchedulingIgnoredDuringExecution }}{{ toYaml . | nindent 12 }}{{ end }}{{ end }}
+      {{- else }}
       {{- with $cp.affinity }}
       affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- end }}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/store"
@@ -274,10 +276,36 @@ var liveMethods = map[string]bool{
 // watchMethods are the live-view methods a watch-only handoff link may send.
 var watchMethods = map[string]bool{"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true}
 
+// liveOrigin reports whether a page on origin may open the live viewer's
+// socket. The viewer page itself is served from the public URL, so an
+// <iframe> embedding it anywhere still connects from that origin; other
+// origins (custom viewers) must be listed in OPENBASE_LIVE_ALLOWED_ORIGINS.
+// Requests without an Origin come from non-browser clients, which cannot be
+// driven by a cross-site page, and are authenticated by the link alone.
+func (a *API) liveOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	got, err := config.Origin(origin)
+	if err != nil {
+		return false
+	}
+	if u, err := url.Parse(a.cfg.PublicURL); err == nil {
+		if own, err := config.Origin(u.Scheme + "://" + u.Host); err == nil && got == own {
+			return true
+		}
+	}
+	return slices.Contains(a.cfg.LiveOrigins, got)
+}
+
 // liveSocket relays the viewer to one page's CDP socket on the session agent.
 // It bypasses the gateway, so a viewer never keeps a session alive or counts
 // as one of its clients.
 func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
+	if !a.liveOrigin(r.Header.Get("Origin")) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed for the live view; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
 	record, hand, err := a.live(r)
 	if err != nil {
 		fail(w, err)
@@ -302,8 +330,9 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer up.CloseNow() //nolint:errcheck // teardown
-	// The signing key in the URL authenticates; embedding the viewer on
-	// another origin is the intended use, so the Origin check is not applied.
+	// liveOrigin has checked the Origin against the public URL and the
+	// allow list (not the Host header, which DNS rebinding controls), so the
+	// library's own Host-based check is skipped.
 	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return

@@ -5,7 +5,8 @@
 | Variable | Default | Meaning and example |
 | --- | --- | --- |
 | `OPENBASE_LISTEN_ADDR` | `127.0.0.1:8080` | Bind address for REST and WebSocket upgrades, e.g. `127.0.0.1:8090`. |
-| `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. |
+| `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. Only session containers need to reach it: never publish it on a host port or a public Service (see [Internal listener](#internal-listener)). |
+| `OPENBASE_LIVE_ALLOWED_ORIGINS` | Unset | Comma-separated web origins (`https://app.example.com`) whose pages may open the live viewer's WebSocket in addition to the public URL's own origin. An `<iframe>` of `/live/{id}` connects from the public URL and needs no entry; list only custom viewers served elsewhere. Other origins get `403`. |
 | `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. |
 | `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. |
 | `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. Stagehand 4 requires this address to be reachable from its browser extension as well as the SDK client. |
@@ -22,6 +23,11 @@
 | `OPENBASE_SESSION_PIDS` | `1024` | Maximum tasks per container, e.g. `512`. |
 | `OPENBASE_SESSION_SHM` | `1g` | Size of Chromium's private `/dev/shm`, e.g. `256m`. |
 | `OPENBASE_SESSION_START_TIMEOUT` | `30s` | Maximum time from admission until a healthy agent, e.g. `45s`. |
+| `OPENBASE_REPLICA_ID` | Host name | Name of this control-plane replica among those sharing the database; at most 128 characters, no spaces or `:`. Must be unique per live process; a restarted process with the same name takes its sessions back at once. Helm and the operator set the Pod name. |
+| `OPENBASE_REPLICA_LEASE` | `10s` | How long a replica may miss heartbeats (sent every lease/5) before another replica adopts its sessions and, if it led, the leader role: a crash is handed off after at most the lease plus lease/5. `1s` to `10m`, e.g. `30s`. See [ARCHITECTURE.md](ARCHITECTURE.md#replicas). |
+| `OPENBASE_WARM_POOLS` | Unset (off) | Pools of browsers started ahead of demand: `name:key=value,...;name2:...`, e.g. `fast:size=2,max=6,headless=true;wide:viewport=1920x1080`. Names are 1-32 of `a-z0-9-`, unique. Keys: `size` ready browsers when idle (default `1`); `min` and `max` scaler bounds (default `min` = `size`, `max` = `size`, or `max(4×size, 4)` with a `ratio`; at most 500, `min` ≤ `max`, `size` ≤ `max`); `headless` (`false`); `viewport` `WxH` (`1024x768`, 100-7680 × 100-4320); `runtimeClass` Kubernetes RuntimeClass of the pool's Pods (installation default); `maxAge` retires an unclaimed browser (`30m`, at least `1m`); `ratio` keeps at least ratio × live sessions and the last minute's claims ready (`0`-`10`, default off); `region` keeps the pool only where `OPENBASE_REGION` equals it. A session takes a browser from the first pool whose viewport, headless mode and egress settings match its own and that it asks nothing a warm browser lacks (extensions, a context, CA certificates, a custom user agent, locale or timezone); else it starts cold. The leader runs the pools. |
+| `OPENBASE_WARM_POOL_SIZE` | Unset | Shorthand for `OPENBASE_WARM_POOLS=default:size=N`, e.g. `2`. Setting both is an error. Works with the Docker and Kubernetes runtimes. |
+| `OPENBASE_WARM_POOL_PARALLEL` | `2` | Concurrent browser starts per pool while filling it, `1` to `64`, e.g. `4`. |
 | `OPENBASE_DISCONNECT_GRACE` | `5s` | Time for a last disconnected client to reconnect before a non-keepAlive session ends, e.g. `10s`. Restart adds 60 seconds. Absolute expiration still applies. |
 | `OPENBASE_BLOB_DIR` | `./data/blobs`, `/var/lib/openbase/blobs` in the image | Private filesystem directory for extension archives, encrypted contexts and downloads, e.g. `/srv/openbase/blobs`. |
 | `OPENBASE_CONTEXT_MAX_BYTES` | `512m` | Largest saved browser profile. A larger profile is not saved and the context keeps its previous version, e.g. `1g`. |
@@ -30,10 +36,11 @@
 | `OPENBASE_DOWNLOAD_MAX_FILES` | `200` | Most downloads one session may store (1 to 100000). Past it the control plane answers 429 and the browser denies further downloads for that session. |
 | `OPENBASE_DOWNLOAD_MAX_SESSION_BYTES` | `2g` | Total download bytes one session may store, with the same 429 and deny once reached. |
 | `OPENBASE_BROWSER_SOFTWARE_WEBGL` | `true` | Default for `browserSettings.softwareWebGL`: run Chromium with SwiftShader so pages get WebGL without a GPU. See [Software WebGL](browser-image.md#software-webgl). |
-| `OPENBASE_EGRESS_PROXY` | `on` | Routes every session's browser traffic through the agent's egress proxy, which refuses loopback, private, link-local (cloud metadata), carrier-grade NAT and other special ranges. `off` gives browsers direct connections and disables `proxies`, `allowedDomains` and `ignoreCertificateErrors`. |
+| `OPENBASE_EGRESS_PROXY` | `on` | Routes every session's browser traffic through the agent's egress proxy, which refuses loopback, private, link-local (cloud metadata), carrier-grade NAT and other special ranges. `off` gives browsers direct connections and disables `proxies`, `allowedDomains`, `ignoreCertificateErrors` and [navigation policies](navigation-policies.md). |
 | `OPENBASE_EGRESS_ALLOW` | Unset | Comma-separated CIDR ranges sessions may reach despite the deny list, e.g. `10.20.0.0/16` for an internal staging app. |
 | `OPENBASE_PROXY_POOL` | Unset | Comma-separated upstream proxies (`http`, `https` or `socks5` URLs, credentials allowed) used for `proxies: true` and `type: "browserbase"` entries, e.g. `http://user:pass@proxy.internal:3128`. Each session picks one at random. Without a pool those requests return 400. |
 | `OPENBASE_ADMIN_KEY` | Unset | Enables the operator API under `/v1/x/admin` (projects, concurrency, API keys), see [admin-api.md](admin-api.md). At least 32 bytes, e.g. `openssl rand -hex 32`. |
+| `OPENBASE_OTEL_ENDPOINT` | Unset (off) | OTLP/HTTP collector base URL for traces, metrics and logs, e.g. `http://otel-collector:4318`. The other `OPENBASE_OTEL_*` settings (headers, service name, sampling, resource attributes, signals, interval) are in [telemetry.md](telemetry.md). |
 | `OPENBASE_OBSERVE_MAX_BYTES` | `256m` | Recording, console and network data one session may store, e.g. `1g`. See [observability.md](observability.md). |
 | `OPENBASE_RETENTION_DAYS` | `30` | Days after a session ends before its recording, logs and downloads are removed; `0` keeps them, e.g. `7`. |
 | `OPENBASE_FFMPEG` | `ffmpeg` | ffmpeg binary used to render replays and MP4 downloads; the server image includes it, e.g. `/usr/bin/ffmpeg`. |
@@ -79,3 +86,24 @@ The Docker driver supplies these values to the session image. The operator confi
 | `OPENBASE_SESSION_CONFIG` | Validated create request | JSON launch settings, e.g. `{"viewport":{"width":1024,"height":768}}`. Attached extensions carry private download URLs. |
 
 Clients authenticate REST requests with `X-BB-API-Key` or `Authorization: Bearer`. Use `openbase projects create --name NAME` and `openbase keys create --project ID --name NAME` to provision new credentials. The latter writes the plaintext key once. Keep the signing secret, Postgres data and blob volume across restarts.
+
+## Internal listener
+
+The control plane serves two listeners. The public one (`OPENBASE_LISTEN_ADDR`)
+carries the API, the CDP gateway and the live viewer. The internal one
+(`OPENBASE_INTERNAL_LISTEN_ADDR`, port `8081`) carries agent-to-control-plane
+calls (extensions, saved contexts, finished downloads, recording and
+observation data, proxy usage, tunnels);
+every request carries the per-session agent token. It must only be reachable
+from session containers. What each install does (checked 2026-11-25):
+
+| Install | Bind | Exposure |
+| --- | --- | --- |
+| Binary | Session bridge gateway IP (default) | Reachable from the host and the session bridge only. |
+| Compose | `0.0.0.0:8081` inside the container | Not in `ports:`; only the `backend` (internal) and `sessions` networks reach it. `scripts/conformance-local.sh` refuses a compose file that publishes it. |
+| Helm | `0.0.0.0:8081` in the Pod | `<release>-internal` Service, always `ClusterIP` whatever `service.type` is (checked by `make helm-check`); the Ingress routes only the `http` port; with `networkPolicy.enabled` (default) port 8081 admits only this installation's session Pods. |
+| Operator | `0.0.0.0:8081` in the Pod | Same objects as Helm; the NetworkPolicy is always created (unit-tested in `internal/operator`). |
+
+With `networkPolicy.enabled=false` or a CNI that does not enforce
+NetworkPolicy, any Pod in the cluster can reach port 8081; the agent token
+still authenticates every request, but keep the policy on.

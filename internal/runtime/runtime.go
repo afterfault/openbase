@@ -11,16 +11,42 @@ import (
 type Launch struct {
 	SessionID, Token, ControlURL string
 	Config                       contract.SessionConfig
+	// RuntimeClass overrides the installation's Kubernetes runtime class for
+	// this sandbox (a warm pool's class, so a cold fallback keeps the same
+	// isolation). Other runtimes ignore it.
+	RuntimeClass string
 	// FunctionVolume, when set, is a private tmpfs volume mounted at
 	// contract.FunctionMount and shared with the session's function container.
 	FunctionVolume string
 }
 
+// WarmLaunch describes one pooled sandbox started before any session.
+type WarmLaunch struct {
+	ID, Pool, Token, ControlURL string
+	Config                      contract.SessionConfig
+	RuntimeClass                string
+}
+
+// WarmIdentity is the placeholder session identity of a pooled agent until
+// a session claims it.
+func WarmIdentity(id string) string { return "warm-" + id }
+
+// Pooler is a Runtime that can pre-start sandboxes and hand one to a session.
+type Pooler interface {
+	StartWarm(context.Context, WarmLaunch) (Instance, error)
+	// Claim relabels a ready pooled sandbox as the session's; afterwards List
+	// and Inspect report it with SessionID set and Pool empty.
+	Claim(ctx context.Context, id, sessionID string) (Instance, error)
+}
+
 // Instance is an observed sandbox. ID is the immutable Docker container ID.
 type Instance struct {
 	ID, SessionID, AgentURL string
-	Running, OOMKilled      bool
-	ExitCode                int
+	// Pool and WarmID are set for an unclaimed pooled sandbox, which has no
+	// SessionID.
+	Pool, WarmID       string
+	Running, OOMKilled bool
+	ExitCode           int
 	// Lost, when set, says why the sandbox is gone without having exited by
 	// itself (evicted, or its node failed); the session ends session_lost
 	// with this detail.

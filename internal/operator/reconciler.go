@@ -11,8 +11,10 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -23,22 +25,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/operator/api/v1alpha1"
 	"github.com/afterfault/openbase/internal/version"
 )
 
 // Condition types reported in status.conditions.
 const (
-	ConditionReady       = "Ready"
-	ConditionReconciled  = "Reconciled"
-	ConditionWarmPool    = "WarmPool"
-	ConditionAutoscaling = "Autoscaling"
+	ConditionReady      = "Ready"
+	ConditionReconciled = "Reconciled"
 	// ConditionSessionsNamespace reports whether the sessions namespace was
 	// accepted (see sessionsNamespace).
 	ConditionSessionsNamespace = "SessionsNamespace"
-	// ReasonNotImplemented marks spec fields reserved for later phases.
-	ReasonNotImplemented = "NotImplemented"
 )
+
+// retiredConditions were reported by operators before warm pools and
+// autoscaling existed (reason NotImplemented); they are removed from status.
+var retiredConditions = []string{"WarmPool", "Autoscaling"}
 
 // resync repairs drift in objects the operator cannot watch through owner
 // references (the sessions namespace's Role and RoleBinding).
@@ -84,6 +87,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&networkingv1.NetworkPolicy{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
+		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Complete(r)
 }
 
@@ -124,6 +129,9 @@ func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha
 	}
 	if s.Image == "" || s.Browser.Image == "" {
 		return 0, fmt.Errorf("spec.image and spec.browser.image are required: operator %s is not a release build, so it has no default image tag", version.Version)
+	}
+	if err := validateScale(s); err != nil {
+		return 0, err
 	}
 	if err := r.forbidden(ob, s.Sessions.Namespace); err != nil {
 		return 0, err
@@ -186,6 +194,14 @@ func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha
 		}); err != nil {
 			return 0, err
 		}
+		// Access modes are fixed once the claim exists: decide replica
+		// placement on the claim's, not the spec's.
+		if len(pvc.Spec.AccessModes) > 0 {
+			s.Storage.AccessModes = pvc.Spec.AccessModes
+		}
+	}
+	if err := r.scaling(ctx, ob, s, n); err != nil {
+		return 0, err
 	}
 	public, internal := Services(ob, s, n)
 	for _, svc := range []*corev1.Service{public, internal} {
@@ -207,15 +223,61 @@ func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha
 	depSpec := dep.Spec
 	if err := r.owned(ctx, ob, dep, func() {
 		dep.Labels = labels(ob, "control-plane")
-		sel := dep.Spec.Selector
+		sel, cur := dep.Spec.Selector, dep.Spec.Replicas
 		dep.Spec = depSpec
 		if sel != nil { // the selector is immutable
 			dep.Spec.Selector = sel
+		}
+		if s.Autoscaling.Enabled && cur != nil {
+			dep.Spec.Replicas = cur // the autoscaler owns the count
 		}
 	}); err != nil {
 		return 0, err
 	}
 	return dep.Status.ReadyReplicas, nil
+}
+
+// validateScale checks the replica and warm pool settings the control plane
+// would otherwise refuse at start (crash-looping), with the same parser.
+func validateScale(s v1alpha1.OpenBaseSpec) error {
+	lease, err := time.ParseDuration(s.ReplicaLease)
+	if err != nil || lease < time.Second || lease > 10*time.Minute {
+		return fmt.Errorf("spec.replicaLease %q must be a duration from 1s to 10m", s.ReplicaLease)
+	}
+	if multiReplica(s) && s.Storage.Size == nil {
+		return errors.New("more than one control-plane replica needs spec.storage.size: replicas share the blob volume")
+	}
+	if a := s.Autoscaling; a.Enabled && *a.MinReplicas > *a.MaxReplicas {
+		return fmt.Errorf("spec.autoscaling.minReplicas %d exceeds maxReplicas %d", *a.MinReplicas, *a.MaxReplicas)
+	}
+	if s.WarmPool.Size > 0 && len(s.WarmPool.Pools) > 0 {
+		return errors.New("set spec.warmPool.size or spec.warmPool.pools, not both")
+	}
+	if _, err := config.ParsePools(WarmPoolsEnv(s.WarmPool.Pools), ""); err != nil {
+		return fmt.Errorf("spec.warmPool.pools: %w", err)
+	}
+	return nil
+}
+
+// scaling applies or removes the PodDisruptionBudget and the autoscaler.
+func (r *Reconciler) scaling(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) error {
+	if pdb := PDB(ob, s, n); pdb != nil {
+		spec := pdb.Spec
+		if err := r.owned(ctx, ob, pdb, func() { pdb.Labels, pdb.Spec = labels(ob, "control-plane"), spec }); err != nil {
+			return err
+		}
+	} else if err := r.Client.Delete(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: n.base, Namespace: ob.Namespace}}); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete disruption budget: %w", err)
+	}
+	if hpa := HPA(ob, s, n); hpa != nil {
+		spec := hpa.Spec
+		if err := r.owned(ctx, ob, hpa, func() { hpa.Labels, hpa.Spec = labels(ob, "control-plane"), spec }); err != nil {
+			return err
+		}
+	} else if err := r.Client.Delete(ctx, &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: n.base, Namespace: ob.Namespace}}); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete autoscaler: %w", err)
+	}
+	return nil
 }
 
 // keepSelector copies the desired DaemonSet spec but keeps an existing,
@@ -517,15 +579,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, ob *v1alpha1.OpenBase, s 
 	} else {
 		set(ConditionReady, false, "ControlPlaneNotReady", "waiting for the control plane Pod to become ready")
 	}
-	if s.WarmPool.Size > 0 {
-		set(ConditionWarmPool, false, ReasonNotImplemented, "warmPool is reserved; sessions still start on demand")
-	} else {
-		apimeta.RemoveStatusCondition(&ob.Status.Conditions, ConditionWarmPool)
-	}
-	if s.Autoscaling.Enabled {
-		set(ConditionAutoscaling, false, ReasonNotImplemented, "autoscaling is reserved; capacity is not scaled")
-	} else {
-		apimeta.RemoveStatusCondition(&ob.Status.Conditions, ConditionAutoscaling)
+	for _, t := range retiredConditions {
+		apimeta.RemoveStatusCondition(&ob.Status.Conditions, t)
 	}
 	ob.Status.ObservedGeneration = gen
 	ob.Status.ReadyReplicas = ready

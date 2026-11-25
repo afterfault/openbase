@@ -198,6 +198,7 @@ func (a *API) Public() http.Handler {
 	a.replayRoutes(m)
 	a.runRoutes(m)
 	a.mcpRoutes(m)
+	a.navigationRoutes(m)
 	for pattern, fn := range a.phase4Routes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
@@ -274,6 +275,7 @@ func (a *API) Internal() http.Handler {
 		_, _ = io.Copy(w, f)
 	})
 	a.stateInternal(m)
+	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/navigation-violations", a.receiveViolations)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, contract.ErrNotFound) })
 	return m
 }

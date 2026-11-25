@@ -52,6 +52,13 @@ type state struct {
 	// onDownloadLimit runs when the control plane refuses a download because
 	// the session reached its download caps.
 	onDownloadLimit func()
+	// ident replaces cfg's identity once a pooled agent is claimed.
+	ident atomic.Pointer[identity]
+	// violations reports refused destinations; nil without the egress proxy.
+	violations *violations
+	// navLost is signalled when navigation enforcement stops; the session ends.
+	navLost chan struct{}
+	refused map[string]bool // downloads already reported as refused
 }
 
 type stamp struct {
@@ -61,7 +68,7 @@ type stamp struct {
 
 func newState(cfg config.Agent, work string) *state {
 	return &state{cfg: cfg, work: work, profile: filepath.Join(work, "profile"),
-		downloads: filepath.Join(work, downloadsName), sent: map[string]stamp{}, log: slog.New(slog.DiscardHandler)}
+		downloads: filepath.Join(work, downloadsName), sent: map[string]stamp{}, refused: map[string]bool{}, log: slog.New(slog.DiscardHandler)}
 }
 
 // controlURL accepts only URLs on the control plane the agent was configured with.
@@ -92,7 +99,7 @@ func (st *state) restoreProfile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+st.who().Token)
 	resp, err := wsrelay.PrivateHTTP.Do(req)
 	if err != nil {
 		return errors.New("context download failed")
@@ -307,6 +314,17 @@ func (st *state) collect(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		if rule := st.downloadRefused(info.Size()); rule != "" {
+			// Chromium was told to deny or cancel it; a file that still
+			// appears (a client changed the download behavior) is deleted
+			// rather than collected.
+			_ = os.Remove(filepath.Join(st.downloads, name))
+			if !st.refused[name] {
+				st.refused[name] = true
+				st.violations.add(contract.NavigationViolation{At: time.Now().UTC(), Kind: contract.ViolationDownload, Source: contract.SourceDownload, Target: name, Rule: rule})
+			}
+			continue
+		}
 		s := stamp{info.Size(), info.ModTime()}
 		if st.sent[name] == s {
 			continue
@@ -329,13 +347,28 @@ func (st *state) collect(ctx context.Context) error {
 	return failed
 }
 
+// downloadRefused names the policy rule a finished download breaks, if any.
+func (st *state) downloadRefused(size int64) string {
+	if st.egress == nil {
+		return ""
+	}
+	p := st.egress.rules.Load().policy
+	switch {
+	case p.BlockDownloads():
+		return "downloads"
+	case p.MaxDownloadBytes() > 0 && size > p.MaxDownloadBytes():
+		return "maxDownloadBytes"
+	}
+	return ""
+}
+
 func (st *state) push(ctx context.Context, name string, size int64) error {
 	f, err := os.Open(filepath.Join(st.downloads, name)) // #nosec G304 -- entry of the agent's download directory.
 	if err != nil {
 		return err
 	}
 	defer f.Close() //nolint:errcheck // read-only
-	target, err := st.controlURL("/internal/v1/sessions/" + url.PathEscape(st.cfg.ID) + "/downloads?filename=" + url.QueryEscape(name))
+	target, err := st.controlURL("/internal/v1/sessions/" + url.PathEscape(st.who().ID) + "/downloads?filename=" + url.QueryEscape(name))
 	if err != nil {
 		return err
 	}
@@ -346,7 +379,7 @@ func (st *state) push(ctx context.Context, name string, size int64) error {
 		return err
 	}
 	req.ContentLength = size
-	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+st.who().Token)
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := wsrelay.PrivateHTTP.Do(req)
 	if err != nil {
@@ -389,7 +422,7 @@ func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bo
 	case path == contract.AgentPathFlushDownloads:
 		if r.Method != http.MethodPost {
 			wsrelay.HTTPError(w, 405, "POST required")
-		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context()), st.flushRecorder(r.Context())); err != nil {
+		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context()), st.flushRecorder(r.Context()), st.violations.flush(r.Context())); err != nil {
 			wsrelay.HTTPError(w, 502, "Some downloads were not collected")
 		} else {
 			w.WriteHeader(200)
@@ -472,14 +505,21 @@ func (s *api) exportProfile(w http.ResponseWriter, r *http.Request) {
 
 // sendUsage reports the bytes sent through upstream proxies when they changed.
 func (st *state) sendUsage(ctx context.Context) error {
-	if st.egress == nil || st.cfg.Browser.Egress.UsageURL == "" {
+	if st.egress == nil {
+		return nil
+	}
+	usage := st.cfg.Browser.Egress.UsageURL
+	if p := st.ident.Load(); p != nil {
+		usage = p.UsageURL
+	}
+	if usage == "" {
 		return nil
 	}
 	n := st.egress.bytes.Load()
 	if n == st.reported.Load() {
 		return nil
 	}
-	target, err := st.controlURL(st.cfg.Browser.Egress.UsageURL)
+	target, err := st.controlURL(usage)
 	if err != nil {
 		return err
 	}
@@ -489,7 +529,7 @@ func (st *state) sendUsage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+st.cfg.Token)
+	req.Header.Set("Authorization", "Bearer "+st.who().Token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := wsrelay.PrivateHTTP.Do(req)
 	if err != nil {

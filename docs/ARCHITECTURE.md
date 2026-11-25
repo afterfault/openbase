@@ -144,8 +144,9 @@ connections never reach the gateway and do not count as clients.
 | --- | --- | --- | --- |
 | Client to session | `signingKey` or API key checked on every upgrade; project scoping on every REST call | A key accepted for the wrong project or session | Conformance tests for cross-project access on every endpoint |
 | Session to session | One container or Pod per session; Chromium CDP bound to loopback; agent requires a per-session token; no shared profile directories; on Kubernetes a NetworkPolicy admits only the control plane to a session | A token valid for another session; a shared volume; a CNI that ignores NetworkPolicy | gVisor RuntimeClass (available, see kubernetes.md), Firecracker for the hosted cloud |
-| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch; optionally gVisor (`runsc`) on Docker or Kubernetes | A capability or mount that reaches the host | gVisor by default once warm pools hide its start-up cost (Phase 2b) |
+| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch; optionally gVisor (`runsc`) on Docker or Kubernetes | A capability or mount that reaches the host | Warm pools hide gVisor's start-up cost for sessions that match a pool; gVisor by default is still open |
 | Session to internal services | Postgres and object storage live on a network the session network cannot reach | A session container attached to the backend network | Egress proxy in the agent denying private ranges; on Kubernetes a NetworkPolicy also blocks private ranges, the API server and other Pods |
+| Session to the web (navigation policies) | Per-project policy, narrowed per session; enforced by the agent's egress proxy (hosts, private networks, DNS rebinding), CDP request interception on every target including workers (full URLs), the image's Chromium policy (`file://`; `chrome://` is still open), a CDP filter in the gateway and agent, and download cancellation; see [navigation-policies.md](navigation-policies.md) | A target the agent fails to attach to; a CDP command that turns interception off; a parser differential between the filter and Chromium | Category-based policies (`/v1/navigation-policies`, planned) |
 | Secrets | Read from the environment only; API keys hashed; agent tokens never returned to clients | A token or key in a log line or API response | Log redaction tests |
 
 The single-node Docker runtime needs access to the Docker socket, which is
@@ -161,17 +162,75 @@ Kubernetes driver needs only a Role in the sessions namespace.
 | Out of memory | Runtime reports the OOM kill | `ERROR` / `out_of_memory` |
 | Client network drop | WebSocket closes | Session ends (`COMPLETED`) unless `keepAlive` |
 | Control plane restart | Reconciliation on start | Running sandboxes are re-attached; orphans stopped; missing ones `ERROR` / `session_lost` |
+| One of several replicas lost | Its heartbeat stops for the replica lease | Another replica adopts its sessions (sandboxes keep running) and, if needed, the leader lease; see [Replicas](#replicas) |
 | Postgres unavailable | Query errors | API returns `503`; running proxied connections continue |
 
 Phase 1 adds browser restart with context restore (target under 5 seconds) on
 top of these, as required by the reliability SLOs in the product plan.
 
+## Replicas
+
+Several control-plane processes can share one Postgres database. Each one
+registers a row in `control_replicas` under its replica ID
+(`OPENBASE_REPLICA_ID`, on Kubernetes the Pod name) and renews it every
+`lease/5` (`OPENBASE_REPLICA_LEASE`, default 10 s).
+
+**Ownership.** Every live session (`PENDING` or `RUNNING`) has one owner
+replica in `sessions.owner`, which runs its lifecycle: timeouts, keep-alive,
+release and the end of the session. Any replica serves requests for any
+session: the gateway and the live viewer read the session's agent address from
+Postgres, and a client connected through a non-owner replica is recorded in
+`session_clients` so the owner counts it before ending a session without
+keepAlive. A release asked of a non-owner sets `release_requested` for the
+owner to act on. Writes that end a session check the owner
+(`FinishOwned`), so a replica that lost a session cannot end it.
+
+**Adoption.** On every heartbeat a replica adopts live sessions that have no
+owner or whose owner's heartbeat is older than the lease, re-attaching to their
+running sandboxes. A crashed replica's sessions are therefore adopted after at
+most the lease plus one heartbeat interval (`lease + lease/5`). A replica that
+shuts down cleanly clears the owner of its sessions, its client rows and its
+replica row, and gives up the leader lease, so the others adopt at once. A
+restarted process with the same replica ID reclaims its own sessions on start.
+
+**Fencing.** A replica whose heartbeat keeps failing for a whole lease, or that
+finds its row gone (another replica reaped it), fences itself: it stops every
+local lifecycle loop without ending the sessions or their sandboxes, then
+registers again and adopts like any other replica. This keeps two replicas
+from acting on one session after a network partition.
+
+**Leader.** One replica holds the `leader` lease, also a Postgres row with
+the same lease time. The leader runs work that must happen once: expiry and
+cleanup sweeps, reaping dead replicas' rows, rendering recordings and the warm
+pools. When it stops, another replica takes the lease after it expires (or at
+once after a clean shutdown).
+
+**Signals.** Replicas notify each other through Postgres `LISTEN/NOTIFY` on
+the channel `openbase_sessions`: `release:<id>` (a release for the owner),
+`clients:<id>` (a remote client came or went), `ended:<id>` (drop local
+connections of an ended session) and `pool` (warm pool rows changed). The
+periodic heartbeat repeats the same checks, so a lost notification only delays
+an action.
+
+**Warm pools.** The leader keeps pre-started sandboxes for each configured pool
+(`OPENBASE_WARM_POOLS`), tracked in Postgres rows with the lifecycle
+`starting` -> `ready` -> `claimed` -> deleted; a ready browser older than
+the pool's `maxAge` is retired (stopped and its row deleted). Any replica can
+claim a ready browser for a new session whose settings match the pool
+(`contract.WarmBypass`); on Kubernetes the claim relabels the Pod from warm to
+the session's. Each session records how its sandbox was obtained in
+`startPath`: `warm`, `cold` (warm pools off) or `cold:<reason>`, where
+the reason is the setting that ruled out the first pool (`extension`,
+`context`, `ca_certificates`, `fingerprint`, `viewport`, `headless`, `software_webgl`,
+`egress_settings`, `self_connect`), `pool_empty` (no ready browser) or
+`claim_failed` (the claim failed; the session starts cold).
+
 ## Storage
 
 Postgres is required and is the system of record. Blob storage holds anything
 large or binary: extension archives, context profiles (encrypted at rest),
-uploads, downloads and recordings. The `fs` driver suits single-node installs;
-the `s3` driver works with AWS S3, MinIO and other compatible stores.
+uploads, downloads and recordings. The `fs` driver suits single-node installs and replicas
+sharing one volume; the `s3` driver works with AWS S3, MinIO and other compatible stores.
 
 ## API surface
 

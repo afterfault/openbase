@@ -31,6 +31,7 @@ const maxTunnelPorts = 32
 type tunnels struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
+	idMu    sync.RWMutex
 	session string
 	token   string
 	control *url.URL
@@ -58,6 +59,13 @@ var (
 func newTunnels(ctx context.Context, cfg config.Agent, log *slog.Logger) *tunnels {
 	ctx, cancel := context.WithCancel(ctx)
 	return &tunnels{ctx: ctx, cancel: cancel, session: cfg.ID, token: cfg.Token, control: cfg.Control, log: log, ports: map[int]*loopback{}}
+}
+
+// retarget switches the identity tunnels authenticate with (a claimed pooled agent).
+func (t *tunnels) retarget(session, token string) {
+	t.idMu.Lock()
+	defer t.idMu.Unlock()
+	t.session, t.token = session, token
 }
 
 // close stops every listener and connection and waits for them.
@@ -184,8 +192,11 @@ func (t *tunnels) carry(ctx context.Context, conn net.Conn, tunnelID string) {
 	u := *t.control
 	u.Scheme = map[string]string{"http": "ws", "https": "wss"}[u.Scheme]
 	u.Path, u.RawPath, u.RawQuery, u.Fragment = "", "", "", ""
-	target := u.String() + "/internal/v1/sessions/" + url.PathEscape(t.session) + "/tunnels/" + url.PathEscape(tunnelID)
-	ws, err := wsrelay.Dial(ctx, target, t.token, nil)
+	t.idMu.RLock()
+	session, token := t.session, t.token
+	t.idMu.RUnlock()
+	target := u.String() + "/internal/v1/sessions/" + url.PathEscape(session) + "/tunnels/" + url.PathEscape(tunnelID)
+	ws, err := wsrelay.Dial(ctx, target, token, nil)
 	if err != nil {
 		if tcp, ok := conn.(*net.TCPConn); ok {
 			_ = tcp.SetLinger(0)

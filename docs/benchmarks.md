@@ -1,12 +1,13 @@
 # Benchmarks
 
-OpenBase runs three kinds of benchmark, all in this repository:
+OpenBase runs four kinds of benchmark, all in this repository:
 
 | What | Where | Measures |
 | --- | --- | --- |
 | Deterministic hard suite | `bench/` (`src/cases.ts`) | 34 pass/fail cases on browser features agents rely on |
 | Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency, page load, throughput, concurrency, memory and CPU, recording, live view, replay, API latency |
 | Agent eval | `tasks/` ([tasks.md](tasks.md)) | Success rate, cost and duration of Stagehand and browser-use agents on 16 tasks |
+| Kubernetes scale and chaos | `scripts/k8s-scale.sh` ([below](#kubernetes)) | Cold and warm create latency, load ramps, replica, partition and node failures on a kind cluster |
 
 The latest full numbers are in [bench/RESULTS.md](../bench/RESULTS.md), generated from the raw rows in
 [bench/results-raw.jsonl](../bench/results-raw.jsonl). This page explains the method and summarises the results.
@@ -260,3 +261,155 @@ Use `--provider local` for the baseline. Agent runs: see [tasks.md](tasks.md); a
 ## CI gate
 
 The `bench` job in `.github/workflows/ci.yml` starts a stack, runs the light subset of the suite (30 cases, one retry each) and a quick perf pass, then runs `gate` against `bench/thresholds.json`. A required case fails the job only if both attempts failed and the case is not listed in `knownFailing`. The gate also fails when a required case was skipped on every attempt, when a gated perf metric is missing, recorded errors or comes from a phase that crashed, and when a p95 rests on fewer than 20 samples (p99: 100); the command's exit code is the verdict. Perf ceilings are p95 values well above the numbers above, to catch large regressions rather than noise on shared runners.
+
+## Kubernetes
+
+Measured on the kind reference cluster (`scripts/k8s-reference-cluster.sh`,
+see [kubernetes.md](kubernetes.md#reference-cluster)): one control-plane and one
+worker node in Docker on a shared 8-core, 62 GB VPS that was also running other
+tenants' containers, so absolute numbers are noisy; compare rows, not machines.
+Chart installed from `deploy/helm/openbase` with `kind-values.yaml`, two
+control-plane replicas, Postgres in the cluster, kind v0.33.0, Kubernetes 1.37.
+
+```sh
+scripts/k8s-scale.sh latency   # cold vs warm, runc and gVisor
+scripts/k8s-scale.sh load      # concurrency ramp
+scripts/k8s-scale.sh chaos     # failure injection
+```
+
+Results land as Markdown tables in `$OPENBASE_SCALE_OUT`.
+
+### Create latency, cold vs warm
+
+`POST /v1/sessions` until the session is RUNNING, 20 sequential creates per
+row, warm pool of 2. "cold" bypasses the pool; "warm" claims from it. Before
+each warm sample the script waits until the pool is full again, so the warm
+rows are the latency of a claim from a full pool with no concurrency; the
+load tables below show what happens when clients outrun the pool.
+
+| runtime | path | samples | p50 ms | p95 ms | p99 ms | max ms | errors |
+|---|---|---|---|---|---|---|---|
+| runc | cold (cold=20) | 20 | 1594 | 1882 | 2058 | 2058 | 0 |
+| runc | warm (warm=20) | 20 | 58 | 493 | 586 | 586 | 0 |
+| gvisor | cold (cold=20) | 20 | 3075 | 5696 | 6933 | 6933 | 0 |
+| gvisor | warm (cold:claim_failed=1, warm=19) | 20 | 74 | 126 | 9712 | 9712 | 0 |
+
+- A warm claim is a relabel of an already-running Pod, so its cost does not
+  depend on the runtime: p50 58 ms (runc) and 74 ms (gVisor).
+- gVisor roughly doubles a cold start (p50 3.1 s against 1.6 s), which is why
+  the chart pairs it with a warm pool and defaults to gVisor: warm p95 is
+  126 ms, well under the 1.5 s target.
+- The one gVisor `cold:claim_failed` (and the 9.7 s p99) was a runc Pod left in
+  the pool by the previous install; the admission policy rightly refused to
+  relabel it. Pooled browsers now carry a settings fingerprint and are retired,
+  never claimed, after such a change.
+
+### Load
+
+A ramp of concurrent clients, each looping create, hold 5 s, delete, for 60 s
+per step, with a warm pool of 2 and two replicas. The ramp stops at the first
+step whose error rate exceeds 1% (`LOAD_MAX_ERROR_PCT`), or when the run has
+used 70% of the host's available memory or MemAvailable falls under 4 GB. A
+p95 create time over 5 s (`LOAD_MAX_P95_MS`) is recorded as the saturation
+point. "host CPU busy" is the whole host's CPU over the step, from
+`/proc/stat`; the reference host is a shared 8-vCPU, 64 GB machine that also
+runs other projects' containers, so absolute numbers are noisy.
+
+**runc**
+
+| concurrency | creates | creates/s | p50 ms | p95 ms | p99 ms | errors | error rate | warm share | min MemAvailable MB | host CPU busy | max Pending Pods |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 12 | 0.20 | 72 | 135 | 135 | 0 | 0.0% | 100% | 14160 | 36% | 1 |
+| 2 | 22 | 0.37 | 91 | 1227 | 1230 | 0 | 0.0% | 100% | 13996 | 62% | 2 |
+| 4 | 33 | 0.55 | 1593 | 6648 | 6797 | 0 | 0.0% | 64% | 13787 | 61% | 3 |
+| 8 | 57 | 0.95 | 2646 | 7426 | 8617 | 0 | 0.0% | 33% | 13123 | 73% | 4 |
+| 16 | 65 | 1.08 | 10700 | 15950 | 17294 | 0 | 0.0% | 14% | 11378 | 96% | 7 |
+| 24 | 78 | 1.27 | 13944 | 18014 | 20497 | 2 | 2.6% | 13% | 7725 | 99% | 6 |
+
+Saturation: p95 create latency passed 5000 ms at concurrency 4
+
+**gVisor** (ramp to 16)
+
+| concurrency | creates | creates/s | p50 ms | p95 ms | p99 ms | errors | error rate | warm share | min MemAvailable MB | host CPU busy | max Pending Pods |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0 | 0.00 | - | - | - | 0 | - | - | 9449 | 38% | 2 |
+| 2 | 21 | 0.35 | 105 | 4967 | 9430 | 0 | 0.0% | 90% | 13418 | 73% | 2 |
+| 4 | 14 | 0.23 | 15577 | 29093 | 29093 | 0 | 0.0% | 43% | 12382 | 94% | 4 |
+| 8 | 15 | 0.25 | 31418 | 34869 | 34869 | 0 | 0.0% | 13% | 10648 | 95% | 5 |
+| 16 | 17 | 0.03 | 309 | 3336 | 3336 | 15 | 88.2% | 100% | 7961 | 96% | 9 |
+
+Where it saturates, and why:
+
+- **runc: CPU.** p95 passes 5 s at 4 clients, as soon as the pool of 2 is
+  outrun (warm share 64%) and cold Chromium starts queue. Throughput levels
+  off at about 1.1-1.3 creates/s while host CPU climbs from 61% to 96-99%.
+  At 24 clients 2 of 78 creates (2.6%) failed at the connection level
+  (no HTTP status after about 1 s) with the host at 99% CPU, ending the
+  ramp. Memory was not the limit: MemAvailable was still 7.7 GB at 24
+  clients, against the 4 GB stop line.
+- **gVisor: CPU, earlier.** gVisor starts cost about twice runc's CPU, so the
+  host was at 94% CPU with 4 clients; p95 passed 5 s at 2-4 clients, and at
+  16 clients 15 of 17 creates hit the 60 s start timeout (503) while only the
+  two warm claims succeeded. Pending Pods stayed in single digits, so the
+  scheduler was not the bottleneck: Pods were placed but could not start in
+  time. The first step's single client saw no create finish within the
+  step: its first start ran while the fresh install was still filling the
+  pool on a host already 38% busy from other workloads.
+- The warm pool decides the low end: while the pool keeps up, creates take
+  about 100 ms on either runtime. Size `sessions.warmPool` (or use `ratio`)
+  for the expected burst, and size session nodes by CPU, not memory: with 16
+  concurrent runc sessions MemAvailable fell by only about 2.8 GB, while each
+  cold start keeps a core busy for seconds (longer under gVisor).
+- No run left Pods, Secrets or pool rows behind.
+
+### Chaos
+
+Two replicas (lease 5 s), runc, warm pool of 2: `scripts/k8s-scale.sh chaos`.
+"measured" rows are times; "ok" rows are checks that passed.
+
+| case | result | detail |
+|---|---|---|
+| replica killed: session adopted after | measured | 5045 ms (lease 5s) |
+| replica killed: adopted only once the lease lapsed | ok | yes |
+| replica killed: session still RUNNING | ok | RUNNING |
+| replica killed: CDP debug answers | ok | yes |
+| replica killed: released -> COMPLETED | ok | COMPLETED |
+| session Pod deleted: ended after | measured | 180 ms |
+| session Pod deleted -> ERROR session_lost | ok | ERROR session_lost |
+| pool drained: every create succeeded | ok | 0 |
+| pool drained: 1..pool warm claims | ok | yes |
+| pool drained: the rest started cold:pool_empty | ok | 3 |
+| pool drained: refilled after | measured | 627 ms |
+| partition: API refuses creates | ok | yes |
+| partition healed: API answers after | measured | 2885 ms |
+| partition healed: session owned again after | measured | 3150 ms |
+| partition healed: creates work | ok | 201 |
+| partition: keepAlive session survived | ok | RUNNING |
+| partition: CDP debug answers | ok | yes |
+| node restarted: API ready after | measured | 140999 ms |
+| node restarted: lost session ended after | measured | 141046 ms |
+| node restarted: session -> ERROR session_lost | ok | ERROR session_lost |
+| node restarted: pool refilled after | measured | 186 ms |
+| node restarted: creates work | ok | 201 |
+| no leaked Pods, Secrets or pool rows | ok | ok |
+
+- **Replica kill:** the replica that owns a live session is killed with
+  SIGKILL inside its node, so it cannot hand its sessions over. The survivor
+  adopts them once the dead replica's lease lapses (5.0 s with a 5 s lease),
+  keeps them RUNNING and serving CDP, and finishes them normally. The
+  current script does not measure a graceful stop. The earlier version of
+  the script, which deleted the replica's Pod instead (`kubectl delete
+  --force`), measured a handover in 0.9-1.4 s.
+- **Partition:** a replica cut off from Postgres refuses creates; once healed
+  it answers within a few seconds (1.0-3.6 s over five runs) and keepAlive
+  sessions survive.
+- **Node restart:** sessions on the restarted node end as `ERROR
+  session_lost` once the API is back (the kubelet reports their containers
+  as `Unknown`), and the pool refills. The 141 s is a test-cluster
+  artefact: the control plane was Ready about 20 s after the kill (its Pod
+  status and its "control plane ready" log), but kind's NodePort, mapped on
+  the control-plane node, kept failing to reach the restarted worker's new
+  Pod IPs for about two minutes. One earlier run measured 27 s end to end.
+- The chaos run does not check how many replicas lead. That two replicas
+  never lead at once, including when one stops reaching Postgres, is checked
+  by `TestLeaderStepsDownWhenRenewalsStall` in `internal/session`.

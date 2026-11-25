@@ -1,0 +1,16 @@
+# helm-check: a gVisor warm pool on an installation whose sessions use
+# another RuntimeClass (the admission policy must allow both).
+sessions:
+  runtimeClassName: kata
+  warmPool:
+    pools:
+      - name: fast
+        size: 2
+        max: 6
+        headless: true
+        viewport: 1280x720
+        runtimeClass: gvisor
+        ratio: 0.25
+      - name: slow
+        size: 1
+        maxAge: 10m

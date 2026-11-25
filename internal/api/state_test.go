@@ -22,7 +22,7 @@ func TestStateCreateOptions(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"browserSettings":{"context":{"id":"c1","persist":true}},"proxySettings":{"caCertificates":["a","b"]}}`), &req); err != nil {
 		t.Fatal(err)
 	}
-	p, err := req.params(config.Config{}, store.Project{})
+	p, err := req.params(config.Config{}, store.Project{}, nil)
 	if err != nil || p.ContextID != "c1" || !p.ContextPersist || len(p.CACertificates) != 2 {
 		t.Fatalf("got %+v, %v", p, err)
 	}
@@ -35,7 +35,7 @@ func TestStateCreateOptions(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := req.params(config.Config{}, store.Project{}); err == nil {
+		if _, err := req.params(config.Config{}, store.Project{}, nil); err == nil {
 			t.Errorf("accepted %s", body)
 		}
 	}

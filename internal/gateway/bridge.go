@@ -11,7 +11,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func (g *Gateway) bridge(parent context.Context, c *connection, session, path string, client, up *websocket.Conn, secrets []string) {
+func (g *Gateway) bridge(parent context.Context, c *connection, session, path string, client, up *websocket.Conn, secrets []string, filter wsrelay.Filter, oversize wsrelay.Oversize) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var workers sync.WaitGroup
@@ -23,7 +23,12 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 		defer logs.flush()
 	}
 	workers.Go(func() {
-		source, _ := wsrelay.Copy(ctx, up, client, c.touch, fromClient)
+		var source bool
+		if filter != nil {
+			source, _ = wsrelay.FilterCopy(ctx, up, client, c.touch, fromClient, filter, oversize)
+		} else {
+			source, _ = wsrelay.Copy(ctx, up, client, c.touch, fromClient)
+		}
 		if source {
 			c.stop(contract.DisconnectClientClosed)
 		} else {

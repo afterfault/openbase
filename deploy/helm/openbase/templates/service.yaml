@@ -9,6 +9,9 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.service.type }}
+  {{- /* Tunnels and MCP sessions live in one replica's memory; ClientIP keeps
+  a client on one replica. CDP and live-view WebSockets work on any. */}}
+  sessionAffinity: {{ .Values.service.sessionAffinity | default "None" }}
   selector: {{- include "openbase.selector" . | nindent 4 }}
   ports:
     - name: http

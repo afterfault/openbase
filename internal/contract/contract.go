@@ -30,6 +30,9 @@ type SessionTarget struct {
 	// request. It never leaves the control plane and is never shown to clients.
 	AgentToken string
 	KeepAlive  bool
+	// Navigation is the session's effective navigation policy, which the
+	// gateway uses to neutralize CDP commands that would bypass it.
+	Navigation *NavigationPolicy
 }
 
 // SessionDirectory resolves connect credentials to a running session. The
@@ -121,6 +124,9 @@ const (
 	// while it still serves that tunnel) stops it. Ports below 1024, 9222, 9223
 	// and ports in use inside the session answer 409.
 	AgentPathTunnels = "/v1/tunnels/"
+	// AgentPathClaim (POST, ClaimRequest JSON, pool token) hands a pooled
+	// agent to a session once. 409 means the session needs a cold start.
+	AgentPathClaim = "/v1/claim"
 )
 
 // TunnelTarget is the body of PUT AgentPathTunnels + port.
@@ -190,6 +196,16 @@ type SessionConfig struct {
 	// AgentPathBrowserCDP and the egress proxy for absolute-URI and CONNECT
 	// requests. No credential is needed; only that container can reach it.
 	FunctionSocket string `json:"functionSocket,omitempty"`
+	// Warm starts a pooled agent that waits for POST AgentPathClaim.
+	Warm bool `json:"warm,omitempty"`
+}
+
+// ClaimRequest hands a pooled agent to a session: its identity, the agent
+// token the control plane will use from now on, and the session settings.
+type ClaimRequest struct {
+	SessionID string        `json:"sessionId"`
+	Token     string        `json:"token"`
+	Config    SessionConfig `json:"config"`
 }
 
 // FunctionMount is where a function session's shared volume is mounted.
@@ -215,6 +231,10 @@ type Egress struct {
 	IgnoreCertificateErrors bool         `json:"ignoreCertificateErrors,omitempty"`
 	// UsageURL receives the cumulative bytes sent through upstream proxies.
 	UsageURL string `json:"usageUrl,omitempty"`
+	// Navigation is the session's effective navigation policy, if any.
+	Navigation *NavigationPolicy `json:"navigation,omitempty"`
+	// ViolationsURL receives the destinations the session was refused.
+	ViolationsURL string `json:"violationsUrl,omitempty"`
 }
 
 // ProxyRoute sends hosts matching DomainPattern (a regular expression matched

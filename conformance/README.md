@@ -24,6 +24,20 @@ volumes, and tagged images. It requires Docker Compose v2 and the repository's
 `deploy/compose/docker-compose.yml`. Set `OPENBASE_CI_TAG` to give the stack
 and images a reproducible name. The default uses a fresh tag.
 
+Settings for running several stacks on one Docker host:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPENBASE_PORT`, `OPENBASE_SMTP_PORT` | `8080`, `2525` | Loopback host ports for the API and the test inbox. |
+| `OPENBASE_SESSION_NETWORK` | `openbase-sessions-<tag>` | Session network, per run so teardown never touches another stack. |
+| `OPENBASE_CONFORMANCE_TIMEOUT` | `5400` | Seconds for the whole run (builds, start-up, suite); the run fails and tears down when it passes. |
+| `OPENBASE_CONFORMANCE_WORKERS` | `2` | Vitest worker cap (`--pool=forks --maxWorkers`). |
+
+The suite runs in its own process group (`setsid`); teardown, an interrupt or
+the deadline stops the whole group, so no worker or browser outlives the run.
+The launcher refuses a compose file that publishes a port off loopback or the
+internal listener (`8081`).
+
 For an existing OpenBase installation or a hosted Browserbase baseline, supply
 the API key through your environment or CI secret store and run from
 `conformance/`:

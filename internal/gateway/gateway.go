@@ -16,6 +16,8 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/telemetry"
 	"github.com/coder/websocket"
 )
 
@@ -162,6 +164,8 @@ func (g *Gateway) remove(id string, c *connection) {
 
 // ServeHTTP authenticates each WebSocket upgrade before contacting the session.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w, r, trace := telemetry.StartConnect(w, r)
+	defer trace.End()
 	path, ok := route(r.URL.EscapedPath())
 	if !ok {
 		wsrelay.HTTPError(w, 404, "Unknown CDP endpoint")
@@ -184,6 +188,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	trace.Session(target.SessionID)
 	var id string
 	defer func() {
 		g.remove(target.SessionID, c)
@@ -197,6 +202,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		wsrelay.HTTPError(w, 502, "Invalid session agent endpoint")
 		return
+	}
+	// Commands that would get around the session's navigation policy are
+	// refused here, before they reach the session (the agent checks again
+	// for clients that connect from inside the session).
+	nav, err := navpolicy.NewCDPFilter(target.Navigation)
+	if err != nil {
+		wsrelay.HTTPError(w, 502, "Invalid session navigation policy")
+		return
+	}
+	filter := func(msg []byte) ([]byte, []byte) {
+		forward, reply, _ := nav.Message(msg)
+		return forward, reply
 	}
 	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.Fragment = strings.TrimRight(endpoint.Path, "/")+path, "", "", ""
@@ -218,6 +235,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.CloseNow() //nolint:errcheck // teardown
+	trace.Connected()
 	client.SetReadLimit(wsrelay.ReadLimit)
 	g.mu.Lock()
 	g.sessions[target.SessionID][c] = true
@@ -226,7 +244,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.opts.Observer != nil {
 		g.opts.Observer.ClientConnected(target.SessionID, id)
 	}
-	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")})
+	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize)
 }
 
 // CloseSession also cancels handshakes still contacting the agent.

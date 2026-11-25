@@ -54,6 +54,12 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: Pin the release version
+        # Chart version X.Y.Z, appVersion and the operator image vX.Y.Z.
+        run: scripts/release-version.sh set "${{ github.ref_name }}"
       - name: Compose bundle
         run: |
           mkdir -p dist/openbase
@@ -61,13 +67,22 @@ jobs:
           cp deploy/compose/.env.example dist/openbase/.env.example
           sed -i "s|:latest}|:${{ github.ref_name }}}|g" dist/openbase/docker-compose.yml
           sed -i "/^    build:/,/^      dockerfile:/d" dist/openbase/docker-compose.yml
+          if grep -n ':latest' dist/openbase/docker-compose.yml; then echo "compose bundle references :latest" >&2; exit 1; fi
           tar -C dist -czf dist/openbase-compose.tar.gz openbase
+      - name: Helm chart
+        run: |
+          # Fails on a :latest or unpinned image in any rendered manifest.
+          helm template ob deploy/helm/openbase -n openbase --set secrets.existingSecret=keys \
+            --set postgres.bundled=false --set postgres.external.existingSecret=db | scripts/check-pinned-images.sh
+          helm template ob deploy/helm/openbase -n openbase --set secrets.secretKey=release-check-secret-key-not-a-real-0000 \
+            --set secrets.adminKeyValue=release-check-admin-key --set postgres.password=release-check | scripts/check-pinned-images.sh
+          helm package deploy/helm/openbase -d dist
       - name: Operator bundle
         run: |
           # The operator manifest pins the image to this release's tag.
-          sed "s|ghcr.io/afterfault/openbase:v[0-9][0-9.]*[0-9a-z.-]*|ghcr.io/afterfault/openbase:${{ github.ref_name }}|" \
-            deploy/operator/operator.yaml > dist/openbase-operator.yaml
+          cp deploy/operator/operator.yaml dist/openbase-operator.yaml
           grep -q "openbase:${{ github.ref_name }}$" dist/openbase-operator.yaml
+          scripts/check-pinned-images.sh dist/openbase-operator.yaml
           cat deploy/operator/crd/*.yaml > dist/openbase-operator-crd.yaml
           cp deploy/operator/admission-policy.yaml dist/openbase-operator-admission-policy.yaml
       - name: Create release
@@ -75,4 +90,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${{ github.ref_name }}" dist/openbase-compose.tar.gz \
-            dist/openbase-operator.yaml dist/openbase-operator-crd.yaml dist/openbase-operator-admission-policy.yaml --generate-notes --verify-tag
+            dist/openbase-operator.yaml dist/openbase-operator-crd.yaml dist/openbase-operator-admission-policy.yaml dist/openbase-*.tgz --generate-notes --verify-tag

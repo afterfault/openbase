@@ -38,6 +38,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/telemetry"
 )
 
 // Labels on every session Pod. The installation label scopes List, Watch and
@@ -50,6 +51,11 @@ const (
 	ContainerName = "browser"
 	// PodPrefix starts every session Pod name.
 	PodPrefix = "openbase-session-"
+	// WarmPrefix starts every pooled Pod name; LabelWarm names its pool until
+	// a session claims it, and LabelWarmID is its pool row.
+	WarmPrefix  = "openbase-warm-"
+	LabelWarm   = "openbase.io/warm"
+	LabelWarmID = "openbase.io/warm-id"
 	// browserUser is the unprivileged user of images/browser.
 	browserUser = 10001
 	// Keys of the per-session Secret (named like its Pod) that holds the
@@ -331,17 +337,21 @@ func compact(s []string) []string {
 // SessionSecret holds the launch's agent token and configuration. It has the
 // Pod's name; Start makes the Pod its owner.
 func (d *Driver) SessionSecret(l runtime.Launch) (*corev1.Secret, error) {
-	b, err := jsonConfig(l.Config)
+	return d.secret(PodPrefix+l.SessionID, map[string]string{LabelSession: l.SessionID}, l.Token, l.Config)
+}
+
+func (d *Driver) secret(name string, extra map[string]string, token string, sc contract.SessionConfig) (*corev1.Secret, error) {
+	b, err := jsonConfig(sc)
 	if err != nil {
 		return nil, err
 	}
 	l2 := d.ownLabels()
-	l2[LabelSession] = l.SessionID
+	maps.Copy(l2, extra)
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: PodPrefix + l.SessionID, Namespace: d.k.Namespace, Labels: l2},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: d.k.Namespace, Labels: l2},
 		Immutable:  new(true),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{secretToken: []byte(l.Token), secretConfig: []byte(b)},
+		Data:       map[string][]byte{secretToken: []byte(token), secretConfig: []byte(b)},
 	}, nil
 }
 
@@ -353,12 +363,21 @@ func secretEnv(name, secret, key string) corev1.EnvVar {
 
 // PodSpec is the hardened Pod for one launch. Exported for tests and docs.
 func (d *Driver) PodSpec(l runtime.Launch) (*corev1.Pod, error) {
-	name := PodPrefix + l.SessionID
+	return d.podSpec(PodPrefix+l.SessionID, l.SessionID, map[string]string{LabelSession: l.SessionID}, l.ControlURL, l.RuntimeClass)
+}
+
+// WarmPodSpec is the Pod of one pooled sandbox: the same hardened Pod as a
+// session's, labelled with its pool instead of a session.
+func (d *Driver) WarmPodSpec(l runtime.WarmLaunch) (*corev1.Pod, error) {
+	return d.podSpec(WarmPrefix+l.ID, runtime.WarmIdentity(l.ID), map[string]string{LabelWarm: l.Pool, LabelWarmID: l.ID}, l.ControlURL, l.RuntimeClass)
+}
+
+func (d *Driver) podSpec(name, identity string, extra map[string]string, control, runtimeClass string) (*corev1.Pod, error) {
 	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return nil, fmt.Errorf("session ID cannot name a Pod: %s", strings.Join(errs, "; "))
 	}
 	podLabels := d.ownLabels()
-	podLabels[LabelSession] = l.SessionID
+	maps.Copy(podLabels, extra)
 	memory := resource.NewQuantity(d.cfg.Memory, resource.BinarySI)
 	cpu := resource.NewMilliQuantity(d.cfg.NanoCPUs/1e6, resource.DecimalSI)
 	shm := resource.NewQuantity(d.cfg.Shm, resource.BinarySI)
@@ -380,8 +399,8 @@ func (d *Driver) PodSpec(l runtime.Launch) (*corev1.Pod, error) {
 			Containers: []corev1.Container{{
 				Name: ContainerName, Image: d.cfg.BrowserImage, ImagePullPolicy: corev1.PullPolicy(d.k.ImagePullPolicy),
 				Env: []corev1.EnvVar{
-					{Name: contract.EnvSessionID, Value: l.SessionID}, secretEnv(contract.EnvAgentToken, name, secretToken),
-					{Name: contract.EnvControlURL, Value: l.ControlURL}, secretEnv(contract.EnvSessionConfig, name, secretConfig),
+					{Name: contract.EnvSessionID, Value: identity}, secretEnv(contract.EnvAgentToken, name, secretToken),
+					{Name: contract.EnvControlURL, Value: control}, secretEnv(contract.EnvSessionConfig, name, secretConfig),
 				},
 				Ports: []corev1.ContainerPort{{Name: "agent", ContainerPort: contract.AgentPort, Protocol: corev1.ProtocolTCP}},
 				SecurityContext: &corev1.SecurityContext{
@@ -404,8 +423,11 @@ func (d *Driver) PodSpec(l runtime.Launch) (*corev1.Pod, error) {
 			},
 		},
 	}
-	if d.k.RuntimeClass != "" {
-		p.Spec.RuntimeClassName = new(d.k.RuntimeClass)
+	if runtimeClass == "" {
+		runtimeClass = d.k.RuntimeClass
+	}
+	if runtimeClass != "" {
+		p.Spec.RuntimeClassName = new(runtimeClass)
 	}
 	return p, nil
 }
@@ -413,7 +435,9 @@ func (d *Driver) PodSpec(l runtime.Launch) (*corev1.Pod, error) {
 // Start creates the Pod and waits until the browser container runs or exits.
 // A partial start returns the immutable ID so the lifecycle owner can persist
 // the failure before cleanup, as with Docker.
-func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance, error) {
+func (d *Driver) Start(ctx context.Context, l runtime.Launch) (_ runtime.Instance, err error) {
+	ctx, done := telemetry.StartRuntime(ctx, "kubernetes")
+	defer func() { done(err) }()
 	p, err := d.PodSpec(l)
 	if err != nil {
 		return runtime.Instance{}, err
@@ -422,6 +446,55 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 	if err != nil {
 		return runtime.Instance{}, err
 	}
+	return d.start(ctx, p, sec)
+}
+
+// StartWarm starts one pooled sandbox and waits until its agent has an address.
+func (d *Driver) StartWarm(ctx context.Context, l runtime.WarmLaunch) (runtime.Instance, error) {
+	p, err := d.WarmPodSpec(l)
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	sec, err := d.secret(p.Name, map[string]string{LabelWarm: l.Pool, LabelWarmID: l.ID}, l.Token, l.Config)
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	return d.start(ctx, p, sec)
+}
+
+// Claim relabels a pooled Pod as the session's. The patch tests the UID and
+// the pool label, so a Pod is claimed at most once and never after being
+// recreated under the same name.
+func (d *Driver) Claim(ctx context.Context, id, sessionID string) (runtime.Instance, error) {
+	name, uid, ok := parseID(id)
+	if !ok {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	if errs := validation.IsValidLabelValue(sessionID); len(errs) > 0 {
+		return runtime.Instance{}, errors.New("session ID cannot label a Pod")
+	}
+	esc := func(s string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(s) }
+	patch, _ := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": string(uid)},
+		{"op": "remove", "path": "/metadata/labels/" + esc(LabelWarm)},
+		{"op": "remove", "path": "/metadata/labels/" + esc(LabelWarmID)},
+		{"op": "add", "path": "/metadata/labels/" + esc(LabelSession), "value": sessionID},
+	})
+	p, err := d.pods().Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{})
+	if apierrors.IsNotFound(err) {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	if err != nil {
+		return runtime.Instance{}, err
+	}
+	if !d.owned(p) {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	return instance(p), nil
+}
+
+func (d *Driver) start(ctx context.Context, p *corev1.Pod, sec *corev1.Secret) (runtime.Instance, error) {
+	var err error
 	// No session starts unisolated: the policy may have been deleted since
 	// the last sweep.
 	if d.k.NetworkPolicy {
@@ -446,7 +519,8 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 		}
 		return runtime.Instance{}, err
 	}
-	inst := runtime.Instance{ID: podID(created), SessionID: l.SessionID}
+	inst := instance(created)
+	inst.Running, inst.AgentURL = true, ""
 	// The Secret is garbage-collected with its Pod.
 	owner, _ := json.Marshal(map[string]any{"metadata": map[string]any{"ownerReferences": []metav1.OwnerReference{{
 		APIVersion: "v1", Kind: "Pod", Name: created.Name, UID: created.UID,
@@ -718,7 +792,7 @@ func podID(p *corev1.Pod) string { return p.Name + "/" + string(p.UID) }
 
 func parseID(id string) (string, types.UID, bool) {
 	name, uid, ok := strings.Cut(id, "/")
-	return name, types.UID(uid), ok && strings.HasPrefix(name, PodPrefix) && uid != ""
+	return name, types.UID(uid), ok && (strings.HasPrefix(name, PodPrefix) || strings.HasPrefix(name, WarmPrefix)) && uid != ""
 }
 
 func browserStatus(p *corev1.Pod) *corev1.ContainerStatus {
@@ -752,6 +826,9 @@ func waitingReason(p *corev1.Pod) (string, string) {
 // bounds how long it may take to become healthy.
 func instance(p *corev1.Pod) runtime.Instance {
 	i := runtime.Instance{ID: podID(p), SessionID: p.Labels[LabelSession], Running: true}
+	if i.SessionID == "" {
+		i.Pool, i.WarmID = p.Labels[LabelWarm], p.Labels[LabelWarmID]
+	}
 	if p.Status.PodIP != "" {
 		i.AgentURL = "http://" + net.JoinHostPort(p.Status.PodIP, strconv.Itoa(contract.AgentPort))
 	}
@@ -768,8 +845,27 @@ func instance(p *corev1.Pod) runtime.Instance {
 		if i.ExitCode == 0 {
 			i.ExitCode = -1
 		}
+	} else if t := terminatedUnknown(p); t != "" {
+		// The node restarted (or lost the container): nothing in the
+		// browser failed, the sandbox is simply gone.
+		i.Running, i.Lost = false, t
 	}
 	return i
+}
+
+// terminatedUnknown reports a browser container whose end the kubelet could
+// not observe: after a node restart it is "Unknown" with exit code 255, and
+// "ContainerStatusUnknown" when the container vanished.
+func terminatedUnknown(p *corev1.Pod) string {
+	s := browserStatus(p)
+	if s == nil || s.State.Terminated == nil {
+		return ""
+	}
+	switch s.State.Terminated.Reason {
+	case "Unknown", "ContainerStatusUnknown":
+		return "session pod's container was lost (" + s.State.Terminated.Reason + "), e.g. its node restarted"
+	}
+	return ""
 }
 
 // disrupted reports why Kubernetes took the Pod away: a kubelet eviction

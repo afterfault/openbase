@@ -4,6 +4,27 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-25: Replica leases live in Postgres, not Kubernetes Lease objects (p2b)
+
+Several control-plane replicas need to agree on who owns each live session and
+who runs once-only work (sweeps, recording renders, warm pools). Kubernetes
+offers `coordination.k8s.io` Lease objects and client-go leader election for
+this, but OpenBase also runs on plain Docker (compose, one or more hosts) with
+no API server. Postgres is already required on every install and already holds
+the sessions, so the replica rows (`control_replicas`), the leader lease
+(`leader_leases`) and the session owner column live there, and replicas
+signal each other with `LISTEN/NOTIFY` on `openbase_sessions`. Ownership
+changes and session writes then share one transaction boundary (an owner
+check in the same `UPDATE`), which a separate Lease object could not give.
+One mechanism serves both runtimes, and the Kubernetes control plane needs no
+RBAC on Leases.
+
+Costs: a heartbeat write per replica every `lease/5`, and hand-off depends on
+Postgres being reachable (a replica that cannot reach it fences itself, which
+it would have to do anyway since it cannot serve sessions). Revisit if
+heartbeat writes become a measurable share of database load at high replica
+counts, or if a runtime without Postgres appears.
+
 ## 2026-11-24: The session agent answers its own connect URL (stagehand-gate)
 
 Stagehand 4.4 tells the extension it runs inside Chromium to open a second CDP
@@ -201,6 +222,51 @@ Apache License 2.0 for the whole repository.
 - **Webhooks** stay at-least-once and unordered (documented, dedupe by `webhook-id`). Claims carry a token so a stale sender cannot record an outcome; only a delivery's final failure counts toward disabling; shutdown cancellations release the claim; disabled endpoints' deliveries are paused and resumed gradually. A continuous worker pool with per-endpoint and per-project in-flight limits replaces batch polling. Endpoints per project are capped.
 - **Retention.** Expired invocations, unused builds, their logs (now foreign-keyed and cascaded), unreferenced blobs and old delivery records are swept hourly.
 - **Fetch redirects** are checked against the address policy at every hop even when a pool proxy carries the request; the pool proxy must still enforce its own deny list. 6to4 (`2002::/16`), Teredo (`2001::/32`) and IPv4-compatible (`::/96`) IPv6 ranges are denied because they embed IPv4 addresses.
+
+## 2026-11-25: OpenTelemetry (Phase 2b)
+
+- **Dependencies.** `go.opentelemetry.io/otel` with its `sdk`, `sdk/metric` and `sdk/log` (v1.47), the OTLP/HTTP exporters `otlptracehttp`, `otlpmetrichttp` (v1.47) and `otlploghttp` (v0.23), `contrib/bridges/otelslog` (v0.21) and `contrib/instrumentation/net/http/otelhttp` (v0.72). They are the reference implementation; OTLP encoding, batching, sampling and the HTTP semantic conventions by hand would be a second, untested SDK. Only `internal/telemetry` imports them.
+- **OTLP over HTTP only.** It works through ordinary proxies and load balancers and needs no gRPC client code. `google.golang.org/grpc` is still linked, because the OTLP protobuf packages import its generated service stubs; no gRPC connection is ever made.
+- **Off unless `OPENBASE_OTEL_ENDPOINT` is set**, and then configured only from `OPENBASE_OTEL_*`: every SDK option that would otherwise fall back to an `OTEL_*` variable is passed explicitly, keeping AGENTS.md's rule that only `internal/config` reads the environment. `OTEL_GO_X_*` feature flags (read inside the SDK) and the standard proxy variables are the documented exceptions.
+- **One trace per session create.** The create span's context is handed to the lifecycle worker through an in-memory registry keyed by session ID in `internal/telemetry`, so the session and lifecycle code gains single-line calls rather than new fields. `gateway.connect` is a separate trace per client connection (it often carries the client's own `traceparent`) linked to the create span.
+- **Metrics stay low-cardinality:** no session, project or API-key IDs as attributes, a fixed HTTP server name instead of the client's Host header, and route patterns rather than paths.
+- **The session agent is not instrumented**: session networks deny every private address, a collector included, and opening one would widen the sandbox.
+
+## 2026-11-25: Chromium stays on Debian, with a freshness alarm
+
+The image keeps Debian trixie-security's Chromium (now `156.0.8078.108-1~deb13u1`,
+snapshot `20261124T120000Z`) rather than switching source. It is open source,
+supports unpacked extensions (Stagehand), is signed and archived on
+snapshot.debian.org for reproducible builds, and is built for amd64 and arm64.
+Debian trails Chrome stable: on 2026-11-25 stable was 158 and Debian's newest
+build anywhere (sid included) was 156. The alternatives were Google's Chrome for
+Testing (current, but Google-branded, amd64 only on Linux, with redistribution
+terms to review) and building Chromium ourselves (current, but a large ongoing
+cost). `scripts/chromium-freshness.sh` compares the pin with Chrome stable
+(Version History API) and fails when it is more than one major behind; a daily
+workflow opens or updates an issue, and the pull-request job is informational.
+While Debian lags, that check stays red: bump as soon as Debian ships a newer
+build. Switching source is an owner decision (decision inbox D-n1b7q).
+
+## 2026-11-25: live viewer WebSocket checks Origin
+
+`/live/{id}/ws` accepted any Origin because embedding was considered the
+intended use. The viewer page is served from the public URL, so an `<iframe>`
+of it connects from that origin anyway; only custom viewers on other origins
+need the cross-origin socket. The socket now accepts the public URL's origin,
+the origins in `OPENBASE_LIVE_ALLOWED_ORIGINS` and requests without an Origin
+(non-browser clients), and answers `403` otherwise. It compares against the
+configured public URL, not the Host header, so DNS rebinding cannot pass it.
+## 2026-11-25: navigation policies (Phase 2b)
+
+- **D-mx49r: the API lives under `/v1/x`, one policy per project.** `/v1/x/navigation-policy` holds the project's single policy, and `browserSettings.navigationPolicy` narrows it per session. Browserbase's category-based `/v1/navigation-policies` stays planned: its categories need a classification feed we do not have, and borrowing its path for a different shape would mislead SDK users.
+- **D-mx4sa: the image blocks `file://` and `chrome://`, not `javascript:`.** Playwright, Puppeteer and bookmarklet-style automation use `javascript:` URLs, and anything they cause still passes the network layers. In Chromium 156 (Debian) a managed-policy `URLBlocklist` entry for any `chrome:` URL (`chrome://*`, or a single host such as `chrome://version`) makes Chromium drop its CDP connection when that page is opened, which ends the session; `chrome://` alone blocks nothing. So the image blocks only `file://*`, and the gateway's CDP filter refuses `Page.navigate` and `Target.createTarget` to `chrome:` and `chrome-untrusted:` pages in every session (web content cannot navigate there itself). Sessions without URL rules only parse messages that mention "chrome" or contain a JSON escape, so their cost stays near zero.
+- **The policy directory is created as root with mode 0755** in the image. A directory that `COPY` created was unreadable to the browser user, and Chromium then silently ignored the policy.
+- **Layers narrow, never widen.** The effective policy is a list of layers (project, then session), and a request must pass every layer. Narrowing is a property of the evaluation, so it cannot be broken by a merge bug. Private networks stay with the operator (`OPENBASE_EGRESS_ALLOW`).
+- **Enforcement is split across layers** because none sees everything. The proxy sees every connection but not paths inside TLS. CDP interception sees full URLs but only browser requests. The CDP filter keeps clients from turning interception off. The proxy resolves once and dials the checked address, which stops DNS rebinding.
+- **The CDP filter parses keys exactly and rejects duplicates.** Go's `encoding/json` matches keys case-insensitively and keeps the last duplicate, while Chromium's parser is case-sensitive. A plain struct decode would let `{"Method":...,"method":...}` mean different commands to the filter and the browser.
+- **Lost interception ends the session** (`browser_crashed`) rather than letting it run unenforced. Targets the agent cannot enable interception on are closed.
+- **Violations are bounded:** repeats are collapsed in the agent, 1,000 are stored per session in migration 066 tables, and the rest are counted. Gateway refusals are answered to the client and not stored.
 
 ## Observability (Phase 1)
 
