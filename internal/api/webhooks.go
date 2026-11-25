@@ -264,14 +264,15 @@ func (a *API) webhookDeliveries(w http.ResponseWriter, r *http.Request, p store.
 	if err != nil {
 		return err
 	}
-	if _, err := a.db.GetWebhook(r.Context(), p.ID, id); err != nil {
+	hook, err := a.db.GetWebhook(r.Context(), p.ID, id)
+	if err != nil {
 		return err
 	}
 	list, err := a.db.Deliveries(r.Context(), p.ID, id, limit)
 	if err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"data": list})
+	write(w, 200, map[string]any{"data": list, "enabled": hook.Enabled, "consecutiveFailures": hook.ConsecutiveFailures})
 	return nil
 }
 

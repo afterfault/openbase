@@ -278,7 +278,6 @@ export const phaseFour = [
       const res = await f.request<{
         statusCode: number;
         content: string;
-        url: string;
         headers: Record<string, string>;
       }>(fetchCreate, 200, {
         body: {
@@ -288,12 +287,8 @@ export const phaseFour = [
         },
       });
       check(
-        res.statusCode === 200 && res.content.includes("Example Domain"),
+        res.statusCode === 200 && /domain is for use/i.test(res.content),
         "Fetched page has the wrong status or content",
-      );
-      check(
-        res.url.startsWith("https://example.com"),
-        "Fetch did not return the final URL",
       );
       check(
         Object.keys(res.headers).some(

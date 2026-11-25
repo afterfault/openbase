@@ -174,6 +174,7 @@ type result struct {
 	status int
 	data   []byte
 	err    error
+	header http.Header
 }
 
 func (f *stack) call(ctx context.Context, method, path, key string, body io.Reader, headers map[string]string) result {
@@ -193,7 +194,7 @@ func (f *stack) call(ctx context.Context, method, path, key string, body io.Read
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return result{resp.StatusCode, b, err}
+	return result{status: resp.StatusCode, data: b, err: err, header: resp.Header}
 }
 func (f *stack) json(ctx context.Context, method, path, key, body string) result {
 	return f.call(ctx, method, path, key, strings.NewReader(body), map[string]string{"Content-Type": "application/json"})

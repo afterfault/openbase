@@ -32,12 +32,14 @@ Unknown fields answer `400`.
 ## Response
 
 ```json
-{ "id": "…", "statusCode": 200, "headers": {"content-type": "text/html"}, "content": "# Example Domain…",
-  "contentType": "text/html", "encoding": "utf-8", "url": "https://example.com/", "engine": "browser" }
+{ "id": "…", "statusCode": 200, "headers": {"content-type": "text/html"}, "content": "This domain is for use…",
+  "contentType": "text/html", "encoding": "utf-8" }
 ```
 
-`statusCode` is the target's status: a 404 page is a successful fetch. `url` is the
-final URL after redirects. Binary bodies in `raw` come back base64 with `encoding: "base64"`.
+`statusCode` is the target's status: a 404 page is a successful fetch. The body keeps
+the Browserbase shape exactly. *OpenBase extensions* travel as response headers:
+`X-OpenBase-Final-Url` is the final URL after redirects and `X-OpenBase-Engine` is
+`browser` or `http`. `screenshot` (base64 PNG) appears only when the request asks for it. Binary bodies in `raw` come back base64 with `encoding: "base64"`.
 
 ## Limits and errors
 

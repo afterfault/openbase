@@ -57,7 +57,9 @@ endpoint is disabled; `PATCH /v1/webhooks/{id}` with `{"enabled": true}` turns i
 back on. *OpenBase extensions:*
 
 - `GET /v1/x/webhooks/{id}/deliveries` lists recent deliveries with status,
-  attempts and the last response code;
+  attempts and the last response code, plus the endpoint's `enabled` flag and
+  `consecutiveFailures` count (the Browserbase webhook object has neither, so
+  they are not on `/v1/webhooks`);
 - `POST /v1/x/webhooks/{id}/deliveries/{deliveryId}/redeliver` sends one again
   (`202`).
 

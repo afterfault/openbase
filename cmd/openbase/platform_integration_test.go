@@ -110,9 +110,9 @@ defineFn("probe", async (_ctx, params) => {
 `
 
 type fetched struct {
-	ID, Content, ContentType, Encoding, URL, Engine, Screenshot string
-	StatusCode                                                  int
-	Headers                                                     map[string]string
+	ID, Content, ContentType, Encoding, Screenshot string
+	StatusCode                                     int
+	Headers                                        map[string]string
 }
 
 type invocation struct {
@@ -234,8 +234,8 @@ func TestPlatform(t *testing.T) {
 
 	t.Run("fetch over http", func(t *testing.T) {
 		var res fetched
-		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/page", "engine": "http", "format": "markdown"}, 200, &res)
-		if res.StatusCode != 200 || res.Engine != "http" || res.Headers["x-fixture"] != "yes" || !strings.Contains(res.Content, "# Hello fixture") ||
+		r := post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/page", "engine": "http", "format": "markdown"}, 200, &res)
+		if res.StatusCode != 200 || r.header.Get("X-OpenBase-Engine") != "http" || r.header.Get("X-OpenBase-Final-Url") != base+"/page" || res.Headers["x-fixture"] != "yes" || !strings.Contains(res.Content, "# Hello fixture") ||
 			!strings.Contains(res.Content, "[linked]("+base+"/next)") || uuid.Validate(res.ID) != nil {
 			t.Fatalf("markdown fetch = %+v", res)
 		}
@@ -243,8 +243,8 @@ func TestPlatform(t *testing.T) {
 		if res.StatusCode != 302 {
 			t.Fatalf("allowRedirects false followed the redirect: %d", res.StatusCode)
 		}
-		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop", "engine": "http", "allowRedirects": true, "format": "text"}, 200, &res)
-		if res.StatusCode != 200 || !strings.Contains(res.Content, "Hello fixture") || strings.Contains(res.Content, "<h1>") {
+		r = post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop", "engine": "http", "allowRedirects": true, "format": "text"}, 200, &res)
+		if res.StatusCode != 200 || r.header.Get("X-OpenBase-Final-Url") == base+"/hop" || !strings.Contains(res.Content, "Hello fixture") || strings.Contains(res.Content, "<h1>") {
 			t.Fatalf("followed text fetch = %+v", res)
 		}
 		for _, c := range []struct {
@@ -267,8 +267,8 @@ func TestPlatform(t *testing.T) {
 
 	t.Run("fetch in a browser", func(t *testing.T) {
 		var res fetched
-		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/page", "format": "text", "screenshot": true}, 200, &res)
-		if res.StatusCode != 200 || res.Engine != "browser" || !strings.Contains(res.Content, "Hello fixture") || res.Headers["x-fixture"] != "yes" {
+		r := post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/page", "format": "text", "screenshot": true}, 200, &res)
+		if res.StatusCode != 200 || r.header.Get("X-OpenBase-Engine") != "browser" || !strings.Contains(res.Content, "Hello fixture") || res.Headers["x-fixture"] != "yes" {
 			t.Fatalf("browser fetch = %+v", res)
 		}
 		png, err := base64.StdEncoding.DecodeString(res.Screenshot)
@@ -362,6 +362,8 @@ func TestPlatform(t *testing.T) {
 				LastStatusCode        int
 				Payload               json.RawMessage
 			}
+			Enabled             *bool
+			ConsecutiveFailures *int
 		}
 		var first struct {
 			ID       string
@@ -383,6 +385,9 @@ func TestPlatform(t *testing.T) {
 		}
 		if first.Attempts != 2 || first.Last != 200 {
 			t.Fatalf("retried delivery = %+v", first)
+		}
+		if log.Enabled == nil || !*log.Enabled || log.ConsecutiveFailures == nil || *log.ConsecutiveFailures != 0 {
+			t.Fatalf("endpoint state after a recovered delivery: enabled=%v failures=%v", log.Enabled, log.ConsecutiveFailures)
 		}
 		count := func(hs []hook) (n int) {
 			for _, h := range hs {

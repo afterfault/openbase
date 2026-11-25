@@ -44,9 +44,11 @@ type Result struct {
 	Content     string            `json:"content"`
 	ContentType string            `json:"contentType"`
 	Encoding    string            `json:"encoding"`
-	// OpenBase additions.
-	URL        string `json:"url"`
-	Engine     string `json:"engine"`
+	// OpenBase additions. URL and Engine travel as response headers
+	// (X-OpenBase-Final-Url, X-OpenBase-Engine) so the body keeps the
+	// Browserbase shape; Screenshot appears only when the caller asks.
+	URL        string `json:"-"`
+	Engine     string `json:"-"`
 	Screenshot string `json:"screenshot,omitempty"`
 }
 

@@ -20,8 +20,10 @@ type Webhook struct {
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 	// OpenBase extras: deliveries stop while an endpoint is disabled.
-	Enabled             bool   `json:"enabled"`
-	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	// Not part of the Browserbase shape; GET /v1/x/webhooks/{id}/deliveries
+	// reports them.
+	Enabled             bool   `json:"-"`
+	ConsecutiveFailures int    `json:"-"`
 	DisabledReason      string `json:"disabledReason,omitempty"`
 
 	SealedSecret, SealedPrevious []byte     `json:"-"`

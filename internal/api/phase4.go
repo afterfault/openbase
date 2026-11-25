@@ -231,6 +231,8 @@ func (a *API) fetch(w http.ResponseWriter, r *http.Request, p store.Project) err
 		return fetchFailure(err)
 	}
 	res.ID = uuid.NewString()
+	w.Header().Set("X-OpenBase-Final-Url", res.URL)
+	w.Header().Set("X-OpenBase-Engine", res.Engine)
 	write(w, 200, res)
 	return nil
 }
