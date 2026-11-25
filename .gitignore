@@ -23,3 +23,9 @@ internal/web/dist/*
 
 # make demos work dir (stack keys, raw captures)
 /.demos-work/
+
+# Local agent instruction files
+/AGENTS.md
+/CLAUDE.md
+/.claude/
+/.codex/

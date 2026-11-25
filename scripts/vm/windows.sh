@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# windows.sh - scripted Windows 11 Enterprise evaluation VM ("term-win") for the OpenBase term track.
+# windows.sh - scripted Windows 11 Enterprise evaluation VM ("term-win") for testing openbase term on Windows.
 # See scripts/vm/README.md. All subcommands are idempotent.
 set -euo pipefail
 
