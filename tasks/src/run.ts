@@ -8,6 +8,7 @@ import {
   defaultContext,
   type Lease,
   type Provider,
+  uploadContent,
 } from "./provider.js";
 import {
   addUsage,
@@ -192,6 +193,8 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
           cdp_url: lease.cdpUrl,
           session_id: lease.id,
           upload_path: lease.uploadPath,
+          ...(config.runner === "browser-use" &&
+            lease.uploadPath && { upload_content: uploadContent }),
           ...(config.runner === "stagehand" && { remote: lease.remote }),
         });
         usage = previousUsage && reply.usage ? addUsage(previousUsage, reply.usage) : null;

@@ -16,7 +16,7 @@ import type { ProviderName, RunnerName } from "./result.js";
 import type { Requirement } from "./task.js";
 
 export const uploadName = "report-q3.csv";
-const uploadContent = "quarter,total\nQ3,42\n";
+export const uploadContent = "quarter,total\nQ3,42\n";
 const remoteUpload = `/tmp/.uploads/${uploadName}`;
 const allRequirements: Requirement[] = ["contexts", "uploads", "downloads", "keepAlive"];
 // Extra Chromium flags for local runs, e.g. --host-resolver-rules for the fixture hosts.

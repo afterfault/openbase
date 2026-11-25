@@ -1,0 +1,66 @@
+{
+  "provider": "openbase",
+  "knownFailing": {},
+  "required": [
+    "frames.oopif",
+    "dom.shadow",
+    "spa.routing",
+    "net.websocket",
+    "net.sse",
+    "net.service-worker",
+    "files.download-http",
+    "files.download-many",
+    "tabs.popups",
+    "dialogs.alert-confirm-prompt",
+    "dialogs.beforeunload",
+    "perm.geolocation",
+    "perm.clipboard",
+    "input.drag-drop",
+    "render.canvas-webgl",
+    "media.video-autoplay",
+    "security.csp-strict",
+    "security.http-auth",
+    "state.context-persist",
+    "net.proxy-auth",
+    "resilience.renderer-crash",
+    "lifecycle.reconnect-keepalive",
+    "lifecycle.disconnect-ends",
+    "isolation.concurrent",
+    "cdp.network-fetch",
+    "cdp.emulation",
+    "cdp.input",
+    "stealth.fingerprint",
+    "liveview.screencast",
+    "tabs.many"
+  ],
+  "perf": {
+    "create.cold.total": {
+      "stat": "p95",
+      "max": 15000
+    },
+    "create.warm.connectToFirstCommand": {
+      "stat": "p95",
+      "max": 500
+    },
+    "cdp.rtt.page": {
+      "stat": "p95",
+      "max": 100
+    },
+    "pageload.simple.wall": {
+      "stat": "p95",
+      "max": 2000
+    },
+    "throughput.cycle": {
+      "stat": "p95",
+      "max": 60000
+    },
+    "liveview.frameLatency": {
+      "stat": "p95",
+      "max": 2000
+    },
+    "api.load10.GET /v1/sessions/{id}": {
+      "stat": "p95",
+      "max": 500
+    }
+  }
+}

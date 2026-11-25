@@ -12,6 +12,8 @@ export type AgentRequest = {
   session_id: string;
   model: PricedModel;
   upload_path?: string;
+  /** The upload's bytes, for a runner that sends local files through the page (browser-use). */
+  upload_content?: string;
   remote?: { apiKey: string; baseUrl: string };
 };
 
