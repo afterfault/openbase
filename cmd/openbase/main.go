@@ -42,7 +42,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] | version"
+	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -181,7 +181,11 @@ func serve(ctx context.Context) error {
 		p, err := a.Authenticate(r)
 		return p.ID, err
 	}
-	tunnels := tunnel.NewRegistry(tunnel.Options{Sessions: svc, Authenticate: projectOf, Logger: logger})
+	keyOf := func(r *http.Request) (string, string, error) {
+		p, err := a.Authenticate(r)
+		return p.ID, api.KeyID(r), err
+	}
+	tunnels := tunnel.NewRegistry(tunnel.Options{Sessions: svc, Authenticate: keyOf, Logger: logger})
 	defer tunnels.Close()
 	public, internal := http.NewServeMux(), http.NewServeMux()
 	public.Handle("/v1/x/tunnels", tunnels.Public())
@@ -247,6 +251,7 @@ func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) 
 	name := f.String("name", "", "label")
 	sessionID := f.String("session", "", "session to attach")
 	host := f.String("host", "", "local host to dial (default 127.0.0.1)")
+	share := f.Bool("share", false, "let other API keys of the project attach the tunnel")
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
 		return errors.New(usage)
 	}
@@ -254,7 +259,7 @@ func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) 
 	if err != nil {
 		return err
 	}
-	err = tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: port, Host: *host, Name: *name, SessionID: *sessionID, Out: out})
+	err = tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: port, Host: *host, Name: *name, SessionID: *sessionID, Share: *share, Out: out})
 	if ctx.Err() != nil {
 		return nil
 	}

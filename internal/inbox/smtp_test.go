@@ -308,6 +308,29 @@ func TestSMTPTooManyRecipients(t *testing.T) {
 	r.cmd("RCPT TO:<"+mustInbox(t, s, "p1").Address+">", "452")
 }
 
+func TestSMTPConnectionRecipientAndByteLimits(t *testing.T) {
+	s, db, addr := startServer(t, func(s *Service) { s.connRecipients, s.connBytes = 3, 200 })
+	r := dialRaw(t, addr)
+	r.reply()
+	r.cmd("HELO c", "250")
+	// Recipients count across messages on one connection.
+	r.cmd("MAIL FROM:<x@app.test>", "250")
+	r.cmd("RCPT TO:<"+mustInbox(t, s, "p1").Address+">", "250")
+	r.cmd("RCPT TO:<"+mustInbox(t, s, "p1").Address+">", "250")
+	r.cmd("DATA", "354")
+	r.cmd("Subject: one\r\n\r\nhi\r\n.", "250") // about 25 bytes, stored twice
+	r.cmd("MAIL FROM:<x@app.test>", "250")
+	b := mustInbox(t, s, "p1")
+	r.cmd("RCPT TO:<"+b.Address+">", "250")
+	r.cmd("RCPT TO:<"+mustInbox(t, s, "p1").Address+">", "452")
+	// Bytes stored count across messages too: this one would pass 200.
+	r.cmd("DATA", "354")
+	r.cmd("Subject: two\r\n\r\n"+strings.Repeat("x", 180)+"\r\n.", "552")
+	if n := len(db.messages()); n != 2 {
+		t.Fatalf("%d messages stored, want 2", n)
+	}
+}
+
 func TestSMTPLongLineClosesConnection(t *testing.T) {
 	_, _, addr := startServer(t, nil)
 	r := dialRaw(t, addr)

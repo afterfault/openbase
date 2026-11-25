@@ -44,23 +44,24 @@ func (s *Server) runTools() {
 				m["client"] = k.c.client
 			}
 			meta, _ = json.Marshal(m)
+			// The lock spans ending the previous run and starting this one, as
+			// in ensureRun, so concurrent calls cannot leave a run orphaned.
 			k.c.mu.Lock()
+			defer k.c.mu.Unlock()
 			prev, session := k.c.run, k.c.session
-			k.c.mu.Unlock()
 			if prev != "" {
 				status := store.RunCompleted
 				if _, err := s.d.DB.UpdateRun(ctx, k.c.project.ID, prev, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
 					return result{}, err
 				}
+				k.c.run = ""
 			}
 			r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.c.project.ID, SessionID: session, Source: "mcp", Task: in.Task, Model: in.Model, Metadata: meta})
 			if err != nil {
 				return result{}, err
 			}
-			k.c.mu.Lock()
 			k.c.run = r.ID
 			k.c.shots = in.Screenshots == nil || *in.Screenshots
-			k.c.mu.Unlock()
 			text := fmt.Sprintf("run %s started; tool calls are recorded as its steps. End it with run_end.", r.ID)
 			if prev != "" {
 				text += fmt.Sprintf(" (run %s ended)", prev)

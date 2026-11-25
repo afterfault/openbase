@@ -234,6 +234,9 @@ func (s *Server) pageTools() {
 			if in.TimeoutMs > 0 {
 				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond
 			}
+			if err := s.openable(ctx, k, in.URL); err != nil {
+				return result{}, err
+			}
 			note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
 			if err != nil {
 				return result{}, err
@@ -299,6 +302,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				k.typed(ctx, b, in.Tab, t, in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
 			})
 		})
@@ -315,6 +319,7 @@ func (s *Server) pageTools() {
 					if err != nil {
 						return "", fmt.Errorf("field %d: %w", i+1, err)
 					}
+					k.typed(ctx, b, in.Tab, t, f.Value)
 					if err := b.Fill(ctx, in.Tab, t, f.Value); err != nil {
 						return "", fmt.Errorf("field %d (%s): %w", i+1, t, err)
 					}
@@ -443,6 +448,9 @@ func (s *Server) pageTools() {
 			case "", "list":
 				return result{text: tabList(b)}, nil
 			case "open":
+				if err := s.openable(ctx, k, in.URL); err != nil {
+					return result{}, err
+				}
 				id, err := b.NewTab(ctx, in.URL)
 				if err != nil {
 					return result{}, err
@@ -581,7 +589,7 @@ func (s *Server) pageTools() {
 			if limit <= 0 {
 				limit = 50
 			}
-			list := b.Logs(in.After, levels, limit)
+			list, next := b.Logs(in.After, levels, limit)
 			var sb strings.Builder
 			for _, e := range list {
 				where := ""
@@ -593,7 +601,7 @@ func (s *Server) pageTools() {
 			if sb.Len() == 0 {
 				sb.WriteString("no console entries\n")
 			}
-			fmt.Fprintf(&sb, "next: after=%d", b.Mark())
+			fmt.Fprintf(&sb, "next: after=%d", next)
 			return result{text: sb.String()}, nil
 		})
 
@@ -607,7 +615,7 @@ func (s *Server) pageTools() {
 			if limit <= 0 {
 				limit = 50
 			}
-			list := b.Requests(browser.NetworkFilter{After: in.After, Tab: in.Tab, FailedOnly: in.FailedOnly, URLContains: in.URLContains, Limit: limit})
+			list, next := b.Requests(browser.NetworkFilter{After: in.After, Tab: in.Tab, FailedOnly: in.FailedOnly, URLContains: in.URLContains, Limit: limit})
 			var sb strings.Builder
 			for _, r := range list {
 				status := fmt.Sprint(r.Status)
@@ -619,7 +627,7 @@ func (s *Server) pageTools() {
 			if sb.Len() == 0 {
 				sb.WriteString("no matching requests\n")
 			}
-			fmt.Fprintf(&sb, "next: after=%d", b.Mark())
+			fmt.Fprintf(&sb, "next: after=%d", next)
 			return result{text: sb.String()}, nil
 		})
 }

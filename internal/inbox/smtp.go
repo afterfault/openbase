@@ -24,6 +24,13 @@ const (
 	storeTimeout   = 30 * time.Second
 )
 
+// Per-connection totals across messages, so one client cannot fill the
+// store over a single long session.
+const (
+	maxConnRecipients = 100
+	maxConnBytes      = 32 << 20
+)
+
 var errLineTooLong = errors.New("line too long")
 
 // Serve accepts SMTP connections on ln until ctx is done, then closes ln and
@@ -96,6 +103,9 @@ type smtpConn struct {
 	rcpts    []store.Inbox
 	envTo    []string
 	bad      int
+	// Totals for the whole connection, across messages.
+	accepted int   // recipients accepted
+	stored   int64 // bytes stored (message size times recipients)
 }
 
 func (s *Service) serveConn(ctx context.Context, conn net.Conn) {
@@ -271,6 +281,9 @@ func (c *smtpConn) rcpt(ctx context.Context, arg string) bool {
 	if len(c.rcpts) >= maxRecipients {
 		return c.reply(452, "4.5.3 Too many recipients")
 	}
+	if c.accepted >= c.s.connRecipients {
+		return c.reply(452, "4.5.3 Too many recipients for this connection")
+	}
 	lookup, cancel := context.WithTimeout(ctx, storeTimeout)
 	inbox, err := c.s.db.InboxByAddress(lookup, local+"@"+domain)
 	cancel()
@@ -288,6 +301,7 @@ func (c *smtpConn) rcpt(ctx context.Context, arg string) bool {
 	}
 	c.rcpts = append(c.rcpts, inbox)
 	c.envTo = append(c.envTo, inbox.Address)
+	c.accepted++
 	return c.reply(250, "2.1.5 OK")
 }
 
@@ -332,6 +346,11 @@ func (c *smtpConn) data(ctx context.Context) bool {
 	if over {
 		return c.reply(552, "5.3.4 Message exceeds the size limit")
 	}
+	size := int64(buf.Len()) * int64(len(c.rcpts))
+	if c.stored+size > c.s.connBytes {
+		return c.reply(552, "5.3.4 Too much mail on this connection")
+	}
+	c.stored += size
 	return c.deliver(ctx, buf.Bytes())
 }
 
@@ -351,7 +370,7 @@ func (c *smtpConn) deliver(ctx context.Context, raw []byte) bool {
 		m, err := c.s.db.AddInboxMessage(ctx, store.InboxMessage{
 			InboxID: b.ID, From: p.From, To: p.To, Subject: p.Subject,
 			Text: p.Text, HTML: p.HTML, Links: p.Links, Size: int64(len(raw)),
-		})
+		}, c.s.caps)
 		if err != nil {
 			c.s.log.Warn("inbox message not stored", "inbox", b.ID, "err", err)
 			return c.reply(451, "4.3.0 Could not store message, try again later")

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
@@ -175,4 +176,18 @@ func TestRunErrMapping(t *testing.T) {
 		t.Fatal("ended run should be 409")
 	}
 	wantBad(t, runErr(store.ErrInvalidCursor), "invalid cursor")
+}
+
+func TestGraderLinkExpiresAfterTheRun(t *testing.T) {
+	now := time.Now()
+	ended := func(ago time.Duration) store.Run { e := now.Add(-ago); return store.Run{EndedAt: &e} }
+	if graderExpired(store.Run{}, now) {
+		t.Fatal("a running run's grader link expired")
+	}
+	if graderExpired(ended(29*24*time.Hour), now) || graderExpired(ended(30*24*time.Hour), now) {
+		t.Fatal("grader link expired within 30 days of the run's end")
+	}
+	if !graderExpired(ended(30*24*time.Hour+time.Second), now) {
+		t.Fatal("grader link still works more than 30 days after the run ended")
+	}
 }

@@ -49,7 +49,7 @@ func TestInboxQueries(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 
-	first, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: b.ID, From: "a@app.test", Subject: "one", Text: "t", HTML: "<p>h</p>", Size: 10})
+	first, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: b.ID, From: "a@app.test", Subject: "one", Text: "t", HTML: "<p>h</p>", Size: 10}, store.InboxCaps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestInboxQueries(t *testing.T) {
 		t.Fatalf("first %+v", first)
 	}
 	second, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: b.ID, From: "a@app.test", To: []string{"x@inbox.test"}, Subject: "two",
-		Links: []string{"https://app.test/v?a=1&b=2"}, Size: 20})
+		Links: []string{"https://app.test/v?a=1&b=2"}, Size: 20}, store.InboxCaps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestInboxQueries(t *testing.T) {
 	if _, err := s.ProjectInbox(ctx, p1, gone.ID); !errors.Is(err, contract.ErrNotFound) {
 		t.Fatalf("expired inbox found in project: %v", err)
 	}
-	if _, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: gone.ID, Subject: "late"}); err != nil {
+	if _, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: gone.ID, Subject: "late"}, store.InboxCaps{}); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.ExpireInboxes(ctx, time.Now()); err != nil || n != 1 {
@@ -96,5 +96,61 @@ func TestInboxQueries(t *testing.T) {
 	}
 	if n, err := s.ExpireInboxes(ctx, time.Now().Add(2*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("expire live inbox later: %d %v", n, err)
+	}
+}
+
+func TestInboxCapsEvictOldest(t *testing.T) {
+	s, _ := storetest.Postgres(t)
+	ctx := t.Context()
+	p, err := s.CreateProject(ctx, "inbox-caps", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateProject(ctx, "inbox-caps-other", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.CreateInbox(ctx, p, "a@caps.test", time.Now().Add(time.Hour))
+	b, _ := s.CreateInbox(ctx, p, "b@caps.test", time.Now().Add(time.Hour))
+	o, _ := s.CreateInbox(ctx, other, "o@caps.test", time.Now().Add(time.Hour))
+	if _, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: o.ID, Subject: "other project", Size: 500}, store.InboxCaps{}); err != nil {
+		t.Fatal(err)
+	}
+	caps := store.InboxCaps{PerInbox: 3, ProjectBytes: 450}
+	add := func(inbox, subject string) {
+		t.Helper()
+		if _, err := s.AddInboxMessage(ctx, store.InboxMessage{InboxID: inbox, Subject: subject, Size: 100}, caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subjects := func(inbox string) []string {
+		t.Helper()
+		list, err := s.InboxMessages(ctx, inbox, time.Time{}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, m := range list {
+			out = append(out, m.Subject)
+		}
+		return out
+	}
+	for _, subj := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		add(a.ID, subj)
+	}
+	if got := subjects(a.ID); !slices.Equal(got, []string{"a3", "a4", "a5"}) {
+		t.Fatalf("per-inbox cap kept %v, want the 3 newest", got)
+	}
+	add(b.ID, "b1")
+	add(b.ID, "b2")
+	// 500 bytes against a 450-byte project cap: the project's oldest goes.
+	if got := subjects(a.ID); !slices.Equal(got, []string{"a4", "a5"}) {
+		t.Fatalf("project cap kept %v in inbox a, want [a4 a5]", got)
+	}
+	if got := subjects(b.ID); !slices.Equal(got, []string{"b1", "b2"}) {
+		t.Fatalf("project cap kept %v in inbox b", got)
+	}
+	if got := subjects(o.ID); !slices.Equal(got, []string{"other project"}) {
+		t.Fatalf("eviction reached another project: %v", got)
 	}
 }

@@ -52,7 +52,7 @@ func newFixture(t *testing.T, smtpAddr string) *fixture {
 		page(w, "Fixture home", fmt.Sprintf("<h1>Fixture home</h1><div style=\"width:300px;height:160px;background:%s\"></div><p><a href=\"/signup\">Sign up</a></p>", fx.color.Load()))
 	})
 	mux.HandleFunc("GET /signup", func(w http.ResponseWriter, _ *http.Request) {
-		page(w, "Sign up", "<h1>Create an account</h1><form method=post action=/signup><label for=email>Email</label> <input id=email name=email type=email> <button type=submit>Create account</button></form>")
+		page(w, "Sign up", "<h1>Create an account</h1><form method=post action=/signup><label for=email>Email</label> <input id=email name=email type=email> <label for=pw>Password</label> <input id=pw name=pw type=password> <button type=submit>Create account</button></form>")
 	})
 	mux.HandleFunc("POST /signup", func(w http.ResponseWriter, r *http.Request) {
 		to := r.FormValue("email")
@@ -77,6 +77,10 @@ func newFixture(t *testing.T, smtpAddr string) *fixture {
 	fx.port, _ = strconv.Atoi(p)
 	return fx
 }
+
+// typedPassword is typed into the fixture's password field; it must not be
+// stored anywhere.
+const typedPassword = "Fixture-pass-91"
 
 type keyHeader struct{ key string }
 
@@ -258,6 +262,9 @@ func TestMCP(t *testing.T) {
 
 	created, _ := a.call("session_create", map[string]any{"viewport": "desktop"})
 	sid := sessionPattern.FindStringSubmatch(created)[1]
+	if strings.Contains(created, "CDP connect URL") {
+		t.Fatalf("session_create offered a CDP connect URL with evaluate off: %s", created)
+	}
 	// The stack's cleanup removes the session's container if a step fails
 	// before the release at the end.
 
@@ -297,6 +304,14 @@ func TestMCP(t *testing.T) {
 		}
 		if msg := a.fail("evaluate", map[string]any{"expression": "1+1"}); !strings.Contains(msg, "off for this project") {
 			t.Fatalf("evaluate gate: %s", msg)
+		}
+		for _, u := range []string{"javascript:document.title='x'", " JavaScript:void(0)"} {
+			if msg := a.fail("navigate", map[string]any{"url": u}); !strings.Contains(msg, "evaluate on") {
+				t.Fatalf("navigate to %q with evaluate off: %s", u, msg)
+			}
+		}
+		if msg := a.fail("tabs", map[string]any{"action": "open", "url": "javascript:1"}); !strings.Contains(msg, "evaluate on") {
+			t.Fatalf("tab open with a javascript: URL: %s", msg)
 		}
 		if err := f.db.SetMCPEvaluate(t.Context(), f.project, true); err != nil {
 			t.Fatal(err)
@@ -350,6 +365,11 @@ func TestMCP(t *testing.T) {
 		a.call("navigate", map[string]any{"url": home + "signup"})
 		snap, _ := a.call("snapshot", map[string]any{"interactive": true})
 		a.call("fill", map[string]any{"ref": refOf(t, snap, "textbox", "Email"), "value": address})
+		// The password goes in by ref, so only the browser can tell it is secret.
+		a.call("fill", map[string]any{"ref": refOf(t, snap, "textbox", "Password"), "value": typedPassword})
+		if page, _ := a.call("extract", nil); strings.Contains(page, typedPassword) || !strings.Contains(page, "[hidden]") {
+			t.Fatalf("extract shows the password field's value: %s", page)
+		}
 		after, _ := a.call("click", map[string]any{"ref": refOf(t, snap, "button", "Create account")})
 		if !strings.Contains(after, "Check your email") {
 			t.Fatalf("after submit: %s", after)
@@ -536,7 +556,18 @@ func TestMCP(t *testing.T) {
 				Name, SessionID, ScreenshotID, Error string
 			}
 		}
-		f.json(t.Context(), "GET", "/v1/x/runs/"+runID+"/steps?limit=500", f.key, "").expect(t, 200, &steps)
+		raw := f.json(t.Context(), "GET", "/v1/x/runs/"+runID+"/steps?limit=500", f.key, "")
+		raw.expect(t, 200, &steps)
+		// Typed secrets and credentials in links never reach the run record.
+		if bytes.Contains(raw.data, []byte(typedPassword)) {
+			t.Error("run steps contain the typed password")
+		}
+		if m := regexp.MustCompile(`(?i)(signingKey|token)=[^\[]`).FindSubmatch(raw.data); m != nil {
+			t.Errorf("run steps contain an unredacted %s value", m[1])
+		}
+		if !bytes.Contains(raw.data, []byte("[redacted]")) || !bytes.Contains(raw.data, []byte(fmt.Sprintf("[%d chars]", len(typedPassword)))) {
+			t.Errorf("run steps show no placeholders for redacted values")
+		}
 		seen, shots := map[string]bool{}, 0
 		for _, st := range steps.Steps {
 			seen[st.Name] = true

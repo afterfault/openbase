@@ -283,6 +283,19 @@ func (s *Store) UpdateRun(ctx context.Context, project, id string, u RunUpdate) 
 	return out, err
 }
 
+// AbandonRuns ends running runs of a source that have had no activity since
+// idleSince: their client went away without ending them. They become
+// "aborted" with an "abandoned" outcome. It returns how many it ended.
+func (s *Store) AbandonRuns(ctx context.Context, source string, idleSince time.Time) (int64, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE runs SET status='aborted', ended_at=clock_timestamp(), updated_at=clock_timestamp(),
+		outcome=CASE WHEN outcome='' THEN 'abandoned: no activity' ELSE outcome END
+		WHERE source=$1 AND status='running' AND updated_at<$2`, source, idleSince)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // AddStep appends a step and assigns its sequence number atomically. A step
 // without a session inherits the run's; a zero StartedAt means now.
 func (s *Store) AddStep(ctx context.Context, project, runID string, st Step) (Step, error) {

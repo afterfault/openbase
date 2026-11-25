@@ -3,6 +3,8 @@ package inbox
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +99,54 @@ func TestMessagesFiltersAndTimesOut(t *testing.T) {
 	s.waiters.mu.Unlock()
 	if left != 0 {
 		t.Fatalf("%d waiter sets leaked", left)
+	}
+}
+
+func TestMessagesNewestFirst(t *testing.T) {
+	s, _, addr := startServer(t, nil)
+	b := mustInbox(t, s, "p1")
+	for i := 1; i <= 7; i++ {
+		subj := fmt.Sprintf("Mail %d", i)
+		if i == 4 {
+			subj = "Receipt"
+		}
+		if err := send(addr, "x@app.test", []string{b.Address}, "Subject: "+subj+"\r\n\r\nx\r\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subjects := func(q Query) []string {
+		t.Helper()
+		list, err := s.Messages(context.Background(), "p1", b.ID, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, m := range list {
+			out = append(out, m.Subject)
+		}
+		return out
+	}
+	if got := subjects(Query{Newest: true, Limit: 5}); !slices.Equal(got, []string{"Mail 7", "Mail 6", "Mail 5", "Receipt", "Mail 3"}) {
+		t.Fatalf("newest 5: %v", got)
+	}
+	if got := subjects(Query{Newest: true, Limit: 2, SubjectContains: "mail"}); !slices.Equal(got, []string{"Mail 7", "Mail 6"}) {
+		t.Fatalf("newest filtered: %v", got)
+	}
+	if got := subjects(Query{Limit: 2}); !slices.Equal(got, []string{"Mail 1", "Mail 2"}) {
+		t.Fatalf("oldest first by default: %v", got)
+	}
+}
+
+func TestDeliveryPassesCaps(t *testing.T) {
+	s, db, addr := startServer(t, nil)
+	b := mustInbox(t, s, "p1")
+	if err := send(addr, "x@app.test", []string{b.Address}, verifyMail); err != nil {
+		t.Fatal(err)
+	}
+	db.mu.Lock()
+	caps := db.caps
+	db.mu.Unlock()
+	if caps.PerInbox != perInboxMessages || caps.ProjectBytes != projectBytes {
+		t.Fatalf("delivery used caps %+v", caps)
 	}
 }

@@ -156,6 +156,17 @@ Apache License 2.0 for the whole repository.
 - **Handoff links** carry a random 192-bit secret, stored as SHA-256, and expire. The live view accepts a handoff in place of the session's signing key and drops input methods when the handoff only allows watching.
 - **evaluate** is off per project until an operator enables it (`PUT /v1/x/admin/projects/{id}/mcp`), because it runs arbitrary script with the page's cookies.
 
+## 2026-11-25: MCP review fixes
+
+- **evaluate-off governs the MCP surface only.** With it off, MCP refuses `evaluate`, refuses `javascript:` URLs in every tool that opens one, and leaves the CDP connect URL out of `session_create`. Direct CDP through the REST API stays available to API key holders: a key can already create sessions and drive them over CDP, so gating it would break Browserbase compatibility without stopping a key holder.
+- **Handoff links end open live views.** A live view opened with a handoff token polls the handoff once a second and closes with code 4001 when Done is pressed, the handoff is gone, or it expires (a timer at `expiresAt`). Polling keeps it working across control-plane processes without a notification channel.
+- **Run steps never keep typed secrets.** The browser reports whether the target field is a password or secret-looking field (type, autocomplete, name, id, label, placeholder); the value is then masked everywhere in the step, including the output and error text. Selector names are a fallback for steps the browser never reached (`record_flow`). Link tokens and URL signatures are scrubbed from every stored step.
+- **Tunnel attach is per API key.** A tunnel remembers a digest-derived ID of the key that opened it; other keys of the project get 403 unless the tunnel was opened with `--share`. Pages in an attached session can reach the tunneled app, so sharing is opt-in.
+- **Artifact links expire after 24 hours** (the HMAC covers the id and the expiry); the API key route stays for later reads. HAR files redact credential headers, URL parameters and secret-named body fields before they are stored.
+- **Grader tokens stay stateless** and are refused 30 days after the run ends, using the run's `endedAt`, so no token table or revocation list is needed.
+- **Abandoned runs** are swept to `aborted` with outcome `abandoned: no activity` rather than a new status, keeping migration 051's status set. MCP runs idle 2 hours (twice the MCP session idle timeout) and API runs idle 24 hours.
+- **Inbox storage** is capped per inbox (200 messages) and per project (100 MiB), evicting oldest first in the insert's transaction; one SMTP connection may name 100 recipients and send 32 MiB. Oversized request bodies stay `400`, as everywhere else in the API.
+
 ## Observability (Phase 1)
 
 - The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.

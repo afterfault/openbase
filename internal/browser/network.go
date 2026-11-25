@@ -3,6 +3,7 @@ package browser
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,8 +178,9 @@ type NetworkFilter struct {
 	Limit       int
 }
 
-// Requests returns finished requests matching f, oldest first.
-func (b *Browser) Requests(f NetworkFilter) []Request {
+// Requests returns finished requests matching f, oldest first, and the
+// cursor to pass as After next time, read with the list.
+func (b *Browser) Requests(f NetworkFilter) ([]Request, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []Request
@@ -193,10 +195,80 @@ func (b *Browser) Requests(f NetworkFilter) []Request {
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[len(out)-f.Limit:]
 	}
-	return out
+	return out, b.seq
 }
 
-var redactedHeaders = map[string]bool{"authorization": true, "cookie": true, "set-cookie": true, "proxy-authorization": true, "x-bb-api-key": true}
+// HAR files are shareable, so credentials are redacted from them: headers,
+// query parameters and body fields whose names look like they carry one.
+var redactedHeaders = map[string]bool{"authorization": true, "cookie": true, "set-cookie": true, "proxy-authorization": true,
+	"x-bb-api-key": true, "x-api-key": true, "api-key": true, "x-csrf-token": true, "x-xsrf-token": true}
+
+// secretHeader matches header names beyond the fixed list.
+var secretHeader = regexp.MustCompile(`(?i)token|secret|api-?key|auth|session|signature|credential|password`)
+
+// secretField matches query parameter and body field names.
+var secretField = regexp.MustCompile(`(?i)^(code|key|sig|signature|otp|pin|cvv|cvc|ssn)$|pass|pwd|secret|token|api.?key|auth|credential|signature|session|card.?num|^x-amz-|^x-goog-`)
+
+const redacted = "[redacted]"
+
+func secretHeaderName(k string) bool {
+	k = strings.ToLower(k)
+	return redactedHeaders[k] || secretHeader.MatchString(k)
+}
+
+// redactQuery masks secret values in a query string, keeping its order.
+func redactQuery(q string) string {
+	if q == "" {
+		return q
+	}
+	parts := strings.Split(q, "&")
+	for i, p := range parts {
+		k, _, ok := strings.Cut(p, "=")
+		name, err := url.QueryUnescape(k)
+		if err != nil {
+			name = k
+		}
+		if ok && secretField.MatchString(name) {
+			parts[i] = k + "=" + url.QueryEscape(redacted)
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// redactURL masks secret query parameters and any userinfo in a URL.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "?") {
+			return raw[:strings.Index(raw, "?")] + "?" + redacted
+		}
+		return raw
+	}
+	if u.User != nil {
+		u.User = url.User(redacted)
+	}
+	u.RawQuery = redactQuery(u.RawQuery)
+	return u.String()
+}
+
+// redactJSON masks the values of secret-named keys at any depth.
+func redactJSON(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			if secretField.MatchString(k) {
+				t[k] = redacted
+			} else {
+				t[k] = redactJSON(x)
+			}
+		}
+	case []any:
+		for i, x := range t {
+			t[i] = redactJSON(x)
+		}
+	}
+	return v
+}
 
 type harNV struct {
 	Name  string `json:"name"`
@@ -206,8 +278,11 @@ type harNV struct {
 func harHeaders(h map[string]string) []harNV {
 	out := make([]harNV, 0, len(h))
 	for k, v := range h {
-		if redactedHeaders[strings.ToLower(k)] {
-			v = "[redacted]"
+		switch {
+		case secretHeaderName(k):
+			v = redacted
+		case strings.EqualFold(k, "location") || strings.EqualFold(k, "referer"):
+			v = redactURL(v)
 		}
 		out = append(out, harNV{k, v})
 	}
@@ -223,6 +298,9 @@ func harQuery(raw string) []harNV {
 	}
 	for k, vs := range u.Query() {
 		for _, v := range vs {
+			if secretField.MatchString(k) {
+				v = redacted
+			}
 			out = append(out, harNV{k, v})
 		}
 	}
@@ -230,16 +308,38 @@ func harQuery(raw string) []harNV {
 	return out
 }
 
-// harBody keeps request bodies unless they look like they carry credentials:
-// HAR links are shareable, and login forms post passwords.
-func harBody(s string) string {
+// harBody masks secret-named fields of form and JSON request bodies. A body
+// in another format that mentions a credential is dropped whole: login forms
+// post passwords.
+func harBody(s, contentType string) string {
+	ct := strings.ToLower(contentType)
+	switch {
+	case strings.Contains(ct, "x-www-form-urlencoded"):
+		return redactQuery(s)
+	case strings.Contains(ct, "json"):
+		var v any
+		if json.Unmarshal([]byte(s), &v) == nil {
+			if out, err := json.Marshal(redactJSON(v)); err == nil {
+				return string(out)
+			}
+		}
+	}
 	l := strings.ToLower(s)
-	for _, w := range []string{"pass", "secret", "token", "otp", "card"} {
+	for _, w := range []string{"pass", "pwd", "secret", "token", "otp", "card", "api_key", "apikey", "auth"} {
 		if strings.Contains(l, w) {
 			return "[redacted: " + strconv.Itoa(len(s)) + " bytes]"
 		}
 	}
 	return s
+}
+
+func contentType(h map[string]string) string {
+	for k, v := range h {
+		if strings.EqualFold(k, "content-type") {
+			return v
+		}
+	}
+	return ""
 }
 
 func ms(a, b float64) float64 {
@@ -278,17 +378,18 @@ func HAR(requests []Request, browserVersion string) map[string]any {
 		if version == "" {
 			version = "HTTP/1.1"
 		}
-		req := map[string]any{"method": r.Method, "url": r.URL, "httpVersion": version, "headers": harHeaders(r.ReqHeaders),
+		req := map[string]any{"method": r.Method, "url": redactURL(r.URL), "httpVersion": version, "headers": harHeaders(r.ReqHeaders),
 			"queryString": harQuery(r.URL), "cookies": []any{}, "headersSize": -1, "bodySize": len(r.PostData)}
 		if r.PostData != "" {
-			req["postData"] = map[string]any{"mimeType": r.ReqHeaders["Content-Type"], "text": harBody(r.PostData)}
+			ct := contentType(r.ReqHeaders)
+			req["postData"] = map[string]any{"mimeType": ct, "text": harBody(r.PostData, ct)}
 		}
 		entries = append(entries, map[string]any{
 			"startedDateTime": r.Started.UTC().Format(time.RFC3339Nano),
 			"time":            max(0, total),
 			"request":         req,
 			"response": map[string]any{"status": status, "statusText": text, "httpVersion": version, "headers": harHeaders(r.RespHeaders),
-				"cookies": []any{}, "content": map[string]any{"size": r.Bytes, "mimeType": r.MimeType}, "redirectURL": r.redirectedTo,
+				"cookies": []any{}, "content": map[string]any{"size": r.Bytes, "mimeType": r.MimeType}, "redirectURL": redactURL(r.redirectedTo),
 				"headersSize": -1, "bodySize": r.Bytes},
 			"cache":    map[string]any{},
 			"timings":  timings,

@@ -105,11 +105,11 @@ func TestTunnelEndToEnd(t *testing.T) {
 	defer func() { _ = dev.Close() }()
 
 	sessions := &tunnelSessions{}
-	reg := tunnel.NewRegistry(tunnel.Options{Sessions: sessions, Authenticate: func(r *http.Request) (string, error) {
+	reg := tunnel.NewRegistry(tunnel.Options{Sessions: sessions, Authenticate: func(r *http.Request) (string, string, error) {
 		if r.Header.Get("X-BB-API-Key") == "dev-key" {
-			return "proj", nil
+			return "proj", "dev", nil
 		}
-		return "", contract.ErrUnauthorized
+		return "", "", contract.ErrUnauthorized
 	}})
 	defer reg.Close()
 	internal := httptest.NewServer(reg.Internal())
@@ -133,7 +133,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 		runDone <- tunnel.Run(runCtx, tunnel.ClientOptions{BaseURL: pub.URL, APIKey: "dev-key", Port: port, Host: "127.0.0.2", SessionID: "sess-1"})
 	}()
 	waitUntil(t, "attach", func() bool {
-		l := reg.List("proj")
+		l := reg.List("proj", "dev")
 		return len(l) == 1 && len(l[0].Attached) == 1 && tun.active(port)
 	})
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
@@ -194,7 +194,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 	if err := <-runDone; err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	waitUntil(t, "detach", func() bool { return len(reg.List("proj")) == 0 && !tun.active(port) })
+	waitUntil(t, "detach", func() bool { return len(reg.List("proj", "dev")) == 0 && !tun.active(port) })
 	start := time.Now()
 	if _, err := get(directClient, base+"/"); err == nil {
 		t.Fatal("request succeeded after the CLI left")

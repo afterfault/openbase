@@ -35,7 +35,7 @@ const markdownJS = `function(asText) {
     if (t === "STRONG" || t === "B") { const x = inline(el).trim(); return x ? "**" + x + "**" : ""; }
     if (t === "EM" || t === "I") { const x = inline(el).trim(); return x ? "_" + x + "_" : ""; }
     if (t === "CODE" && inl) return "\x60" + el.textContent + "\x60";
-    if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { const l = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || el.type; return "[" + (el.type || t.toLowerCase()) + ": " + l + (el.value ? " = " + el.value : "") + "]"; }
+    if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { const l = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || el.type; return "[" + (el.type || t.toLowerCase()) + ": " + l + (el.value ? " = " + (el.type === "password" ? "[hidden]" : el.value) : "") + "]"; }
     if (t === "BUTTON") return "[button: " + inline(el).trim() + "]";
     if (inl && getComputedStyle(el).display.startsWith("inline")) return inline(el);
     if (t === "PRE") { out.push("\n\x60\x60\x60\n" + el.innerText + "\n\x60\x60\x60\n"); return ""; }

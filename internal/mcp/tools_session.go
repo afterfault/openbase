@@ -37,7 +37,7 @@ type useIn struct {
 }
 
 func (s *Server) sessionTools() {
-	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current. Returns its id, live-view URL and CDP connect URL."},
+	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current. Returns its id and live-view URL, plus the CDP connect URL when the project enables evaluate."},
 		func(ctx context.Context, k *call, in createIn) (result, error) {
 			body := map[string]any{}
 			for key, v := range in.Options {
@@ -77,8 +77,18 @@ func (s *Server) sessionTools() {
 			}
 			k.use(r.ID)
 			connect, live := s.d.API.Links(r)
-			return textf("session %s %s (now current), expires %s\nlive view: %s\nCDP connect URL (Playwright connectOverCDP, Puppeteer connect): %s",
-				r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), live, connect), nil
+			text := fmt.Sprintf("session %s %s (now current), expires %s\nlive view: %s", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), live)
+			// A CDP connection can run any script, so it is offered over MCP
+			// only where evaluate is on. Key holders can still get it from
+			// the REST API.
+			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if on {
+				text += "\nCDP connect URL (Playwright connectOverCDP, Puppeteer connect): " + connect
+			}
+			return result{text: text}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "sessions_list", Description: "List this project's sessions, newest first (at most 20).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},

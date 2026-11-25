@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
@@ -88,10 +90,14 @@ func (s Signer) VerifyGrader(runID, token string) bool {
 	return runID != "" && hmac.Equal([]byte(s.GraderToken(runID)), []byte(token))
 }
 
-// ArtifactToken signs a download link for one stored MCP artifact.
-func (s Signer) ArtifactToken(id string) string { return hex.EncodeToString(s.mac("artifact:", id)) }
+// ArtifactToken signs a download link for one stored MCP artifact that is
+// valid until expires (Unix seconds).
+func (s Signer) ArtifactToken(id string, expires int64) string {
+	return hex.EncodeToString(s.mac("artifact:", id+"|"+strconv.FormatInt(expires, 10)))
+}
 
-// VerifyArtifact checks an artifact download token in constant time.
-func (s Signer) VerifyArtifact(id, token string) bool {
-	return id != "" && hmac.Equal([]byte(s.ArtifactToken(id)), []byte(token))
+// VerifyArtifact checks an artifact download token in constant time and
+// refuses it once now is past its expiry.
+func (s Signer) VerifyArtifact(id, token string, expires int64, now time.Time) bool {
+	return id != "" && now.Unix() <= expires && hmac.Equal([]byte(s.ArtifactToken(id, expires)), []byte(token))
 }

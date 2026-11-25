@@ -103,3 +103,32 @@ func TestHARRedactsCredentials(t *testing.T) {
 		t.Errorf("failed entry: %+v", e[1])
 	}
 }
+
+func TestHARRedactsTokensInURLsHeadersAndBodies(t *testing.T) {
+	reqs := []Request{
+		{Method: "POST", URL: "https://app.test/cb?code=oauth-code-1&state=keep-state&access_token=at-2&X-Amz-Signature=sig-3", Status: 302, Started: time.Unix(0, 0),
+			ReqHeaders:  map[string]string{"X-API-Key": "apikey-4", "X-CSRF-Token": "csrf-5", "X-Session-Token": "sess-6", "content-type": "application/json", "Accept": "text/html"},
+			RespHeaders: map[string]string{"Location": "https://app.test/home?token=loc-7&tab=keep-tab"},
+			PostData:    `{"user":"keep-user","pwd":"pwd-8","nested":{"api_key":"nk-9","list":[{"passphrase":"pp-10"}]}}`},
+		{Method: "POST", URL: "https://app.test/form", Started: time.Unix(1, 0),
+			ReqHeaders: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+			PostData:   "name=keep-name&pass_word=pw-11&secret_answer=sa-12"},
+		{Method: "PUT", URL: "https://u:userinfo-13@app.test/x", Started: time.Unix(2, 0),
+			ReqHeaders: map[string]string{"Content-Type": "text/plain"}, PostData: "my password is pt-14"},
+	}
+	raw, err := json.Marshal(HAR(reqs, "Chromium"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, secret := range []string{"oauth-code-1", "at-2", "sig-3", "apikey-4", "csrf-5", "sess-6", "loc-7", "pwd-8", "nk-9", "pp-10", "pw-11", "sa-12", "userinfo-13", "pt-14"} {
+		if strings.Contains(s, secret) {
+			t.Errorf("HAR contains %q", secret)
+		}
+	}
+	for _, kept := range []string{"keep-state", "keep-tab", "keep-user", "keep-name", "text/html"} {
+		if !strings.Contains(s, kept) {
+			t.Errorf("HAR lost the harmless value %q: %s", kept, s)
+		}
+	}
+}

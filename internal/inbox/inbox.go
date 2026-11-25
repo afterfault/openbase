@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,10 @@ const (
 	maxLimit        = 100
 	pageSize        = 25
 	maxField        = 1 << 20 // text and HTML bodies, each
+	// Storage caps: past them the oldest messages are evicted. Messages never
+	// outlive their inbox, which lives at most maxTTL (seven days).
+	perInboxMessages = 200
+	projectBytes     = 100 << 20
 )
 
 // storage is the part of *store.Store the inbox uses; tests fake it.
@@ -41,7 +46,7 @@ type storage interface {
 	CreateInbox(ctx context.Context, project, address string, expires time.Time) (store.Inbox, error)
 	InboxByAddress(ctx context.Context, address string) (store.Inbox, error)
 	ProjectInbox(ctx context.Context, project, idOrAddress string) (store.Inbox, error)
-	AddInboxMessage(ctx context.Context, m store.InboxMessage) (store.InboxMessage, error)
+	AddInboxMessage(ctx context.Context, m store.InboxMessage, caps store.InboxCaps) (store.InboxMessage, error)
 	InboxMessages(ctx context.Context, inboxID string, since time.Time, limit int) ([]store.InboxMessage, error)
 	ExpireInboxes(ctx context.Context, now time.Time) (int, error)
 }
@@ -67,6 +72,9 @@ type Query struct {
 	SubjectContains string
 	// Limit caps the result (default 20, at most 100).
 	Limit int
+	// Newest returns the newest matches, newest first, instead of the
+	// oldest matches oldest first.
+	Newest bool
 }
 
 // Service runs the SMTP sink and answers inbox queries.
@@ -77,6 +85,10 @@ type Service struct {
 	log      *slog.Logger
 	auth     func(*http.Request) (string, error)
 	waiters  notifier
+	caps     store.InboxCaps
+
+	connRecipients int
+	connBytes      int64
 
 	maxConns       int
 	commandTimeout time.Duration
@@ -100,6 +112,9 @@ func newService(opts Options, db storage) *Service {
 		sessionTimeout: 10 * time.Minute,
 		sweepEvery:     time.Minute,
 		pollEvery:      2 * time.Second,
+		caps:           store.InboxCaps{PerInbox: perInboxMessages, ProjectBytes: projectBytes},
+		connRecipients: maxConnRecipients,
+		connBytes:      maxConnBytes,
 	}
 	if s.domain == "" {
 		s.domain = defaultDomain
@@ -134,7 +149,8 @@ func (s *Service) Create(ctx context.Context, projectID string, ttl time.Duratio
 	return inbox, nil
 }
 
-// Messages returns the project inbox's messages matching q, oldest first.
+// Messages returns the project inbox's messages matching q, oldest first
+// (newest first with q.Newest).
 // inbox is the inbox ID or address. With q.Wait set it long-polls until at
 // least one message matches or the wait ends, which returns an empty list.
 func (s *Service) Messages(ctx context.Context, projectID, inbox string, q Query) ([]store.InboxMessage, error) {
@@ -194,16 +210,22 @@ func (s *Service) match(ctx context.Context, inboxID string, q Query, limit int)
 		for _, m := range page {
 			if needle == "" || strings.Contains(strings.ToLower(m.Subject), needle) {
 				out = append(out, m)
-				if len(out) == limit {
+				if len(out) == limit && !q.Newest {
 					return out, nil
 				}
 			}
 		}
 		if len(page) < pageSize {
-			return out, nil
+			break
 		}
 		since = page[len(page)-1].ReceivedAt
 	}
+	if q.Newest {
+		// An inbox keeps at most perInboxMessages, so reading it all is bounded.
+		out = out[max(len(out)-limit, 0):]
+		slices.Reverse(out)
+	}
+	return out, nil
 }
 
 // sweep deletes expired inboxes until ctx is done.

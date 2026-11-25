@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -87,6 +88,20 @@ func bearer(r *http.Request) string {
 		return token
 	}
 	return ""
+}
+
+// KeyID identifies the API key a request presents without revealing it: a
+// hex digest. Call it after Authenticate; it is empty without a key.
+func KeyID(r *http.Request) string {
+	key := r.Header.Get("X-BB-API-Key")
+	if key == "" {
+		key = bearer(r)
+	}
+	if key == "" {
+		return ""
+	}
+	d := auth.Digest(key)
+	return hex.EncodeToString(d[:16])
 }
 
 type endpoint func(http.ResponseWriter, *http.Request, store.Project) error

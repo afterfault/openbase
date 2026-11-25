@@ -20,6 +20,7 @@ type fakeDB struct {
 	addErr  error
 	last    time.Time
 	seq     int
+	caps    store.InboxCaps // the caps of the last AddInboxMessage
 }
 
 func (f *fakeDB) CreateInbox(_ context.Context, project, address string, expires time.Time) (store.Inbox, error) {
@@ -53,9 +54,10 @@ func (f *fakeDB) ProjectInbox(_ context.Context, project, idOrAddress string) (s
 	return store.Inbox{}, contract.ErrNotFound
 }
 
-func (f *fakeDB) AddInboxMessage(_ context.Context, m store.InboxMessage) (store.InboxMessage, error) {
+func (f *fakeDB) AddInboxMessage(_ context.Context, m store.InboxMessage, caps store.InboxCaps) (store.InboxMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.caps = caps
 	if f.addErr != nil {
 		return m, f.addErr
 	}

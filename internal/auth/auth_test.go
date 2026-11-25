@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCredentialDomainsAndFormat(t *testing.T) {
@@ -37,5 +38,24 @@ func TestGraderTokenScope(t *testing.T) {
 	}
 	if NewSigner(strings.Repeat("t", 32)).VerifyGrader("run-1", token) {
 		t.Fatal("grader token accepted under another secret")
+	}
+}
+
+func TestArtifactTokenExpires(t *testing.T) {
+	s := NewSigner(strings.Repeat("s", 32))
+	now := time.Unix(1_800_000_000, 0)
+	exp := now.Add(time.Hour).Unix()
+	token := s.ArtifactToken("a1", exp)
+	if !s.VerifyArtifact("a1", token, exp, now) || !s.VerifyArtifact("a1", token, exp, now.Add(time.Hour)) {
+		t.Fatal("artifact token did not verify before its expiry")
+	}
+	if s.VerifyArtifact("a1", token, exp, now.Add(time.Hour+time.Second)) {
+		t.Fatal("artifact token accepted after it expired")
+	}
+	if s.VerifyArtifact("a1", token, exp+86400, now) || s.VerifyArtifact("a2", token, exp, now) || s.VerifyArtifact("", token, exp, now) {
+		t.Fatal("artifact token accepted with a moved expiry or for another artifact")
+	}
+	if token == s.GraderToken("a1") {
+		t.Fatal("artifact token shares a domain with the grader token")
 	}
 }

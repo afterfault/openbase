@@ -53,7 +53,25 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 		return old, nil
 	}
 	d.open[sessionID] = b
+	// The connection ends when the session does, by any path (release,
+	// timeout, the reaper): free it and its buffered logs then.
+	go func() {
+		<-b.c.done
+		d.mu.Lock()
+		if d.open[sessionID] == b {
+			delete(d.open, sessionID)
+		}
+		d.mu.Unlock()
+		b.Close()
+	}()
 	return b, nil
+}
+
+// cached reports how many sessions have a cached connection.
+func (d *Driver) cached() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.open)
 }
 
 // Forget closes a session's connection, for example after release.
@@ -565,8 +583,10 @@ func (b *Browser) CloseTab(ctx context.Context, id string) error {
 	return nil
 }
 
-// Logs returns entries after seq, optionally only those at or above a level.
-func (b *Browser) Logs(after int64, levels map[string]bool, limit int) []LogEntry {
+// Logs returns entries after seq, optionally only those at or above a level,
+// and the cursor to pass as after next time. The cursor is read with the
+// list, so nothing logged in between is skipped.
+func (b *Browser) Logs(after int64, levels map[string]bool, limit int) ([]LogEntry, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []LogEntry
@@ -578,7 +598,7 @@ func (b *Browser) Logs(after int64, levels map[string]bool, limit int) []LogEntr
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
-	return out
+	return out, b.seq
 }
 
 // Mark returns the latest log and request sequence numbers, so a caller can

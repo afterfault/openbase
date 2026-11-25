@@ -117,9 +117,11 @@ invalid `startedAt`, and IDs that are not 1 to 128 letters, digits, `-` or `_`.
 is an HMAC of the run ID under the server's secret key (domain `grader:`), so it
 cannot be used for any other run or any other route, and it needs no API key.
 Hand the URL to an external grader, which posts verdicts to it (and may `GET` it to
-read them). The token does not expire; it is recomputable, so it is also shown on
-`GET /v1/x/runs/{id}`. Rotating `OPENBASE_SECRET_KEY` invalidates every grader
-token. A wrong token is `401`.
+read them). The token is stateless and recomputable, so it is also shown on
+`GET /v1/x/runs/{id}`. It is accepted while the run is running and until 30 days
+after the run's `endedAt`; after that it is `403` and verdicts need an API key.
+Rotating `OPENBASE_SECRET_KEY` invalidates every grader token. A wrong token is
+`401`.
 
 ## MCP auto-recording
 
@@ -132,6 +134,12 @@ The MCP server records through the same store calls the REST API uses:
 | A screenshot the tool produced | The step's `screenshotId` = the `mcp_artifacts` ID | Thumbnail in the dashboard |
 | Run ends (`run_end` with a verdict) | `UpdateRun` with `status` `passed`/`failed`/`error`/`aborted`, outcome, score, cost | `endedAt` set |
 | Client disconnects without ending | `UpdateRun` with `status: "completed"` | `endedAt` set |
+| Run left running (server restarted, client gone) | `AbandonRuns` at startup and every 10 minutes: `mcp` runs idle 2 hours, `api` runs idle 24 hours | `aborted`, outcome `abandoned: no activity`, `endedAt` set |
+
+Step inputs and outputs are redacted before they are stored: values typed into
+password or secret-looking fields become `[N chars]`, and signing keys, handoff,
+artifact and grader tokens and URL signatures become `[redacted]` (see
+[docs/mcp.md](../docs/mcp.md#eval-runs)).
 
 Steps on an ended run return `ErrRunEnded` (`409` over REST), so a late tool
 result after the run ended is dropped rather than reopening it.

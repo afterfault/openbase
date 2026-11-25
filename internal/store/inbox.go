@@ -66,9 +66,16 @@ func (s *Store) ProjectInbox(ctx context.Context, project, idOrAddress string) (
 		project, idOrAddress))
 }
 
+// InboxCaps bound what a project's inboxes keep. Zero means no cap.
+type InboxCaps struct {
+	PerInbox     int   // messages kept per inbox
+	ProjectBytes int64 // message bytes kept across the project's inboxes
+}
+
 // AddInboxMessage stores a received message; the ID and receive time are
-// assigned here.
-func (s *Store) AddInboxMessage(ctx context.Context, m InboxMessage) (InboxMessage, error) {
+// assigned here. It then evicts the oldest messages past caps: first in the
+// message's inbox, then across its project.
+func (s *Store) AddInboxMessage(ctx context.Context, m InboxMessage, caps InboxCaps) (InboxMessage, error) {
 	to, links := m.To, m.Links
 	if to == nil {
 		to = []string{}
@@ -76,8 +83,31 @@ func (s *Store) AddInboxMessage(ctx context.Context, m InboxMessage) (InboxMessa
 	if links == nil {
 		links = []string{}
 	}
-	return scanMessage(s.db.QueryRow(ctx, `INSERT INTO inbox_messages(inbox_id,sender,recipients,subject,text_body,html_body,links,size)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+messageCols, m.InboxID, m.From, to, m.Subject, m.Text, m.HTML, links, m.Size))
+	var out InboxMessage
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanMessage(tx.QueryRow(ctx, `INSERT INTO inbox_messages(inbox_id,sender,recipients,subject,text_body,html_body,links,size)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+messageCols, m.InboxID, m.From, to, m.Subject, m.Text, m.HTML, links, m.Size))
+		if err != nil {
+			return err
+		}
+		if caps.PerInbox > 0 {
+			if _, err := tx.Exec(ctx, `DELETE FROM inbox_messages WHERE id IN (SELECT id FROM inbox_messages WHERE inbox_id=$1
+				ORDER BY received_at DESC, id DESC OFFSET $2)`, m.InboxID, caps.PerInbox); err != nil {
+				return err
+			}
+		}
+		if caps.ProjectBytes > 0 {
+			if _, err := tx.Exec(ctx, `DELETE FROM inbox_messages WHERE id IN (SELECT id FROM (
+				SELECT m.id, sum(m.size) OVER (ORDER BY m.received_at DESC, m.id DESC) AS kept
+				FROM inbox_messages m JOIN inboxes b ON b.id=m.inbox_id
+				WHERE b.project_id=(SELECT project_id FROM inboxes WHERE id=$1)) t WHERE kept>$2)`, m.InboxID, caps.ProjectBytes); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // InboxMessages returns up to limit messages of an inbox received after

@@ -79,7 +79,7 @@ type env struct {
 	sessions *fakeSessions
 }
 
-var keys = map[string]string{"key-a": "proj-a", "key-b": "proj-b"}
+var keys = map[string]string{"key-a": "proj-a", "key-a2": "proj-a", "key-b": "proj-b"}
 
 func newEnv(t *testing.T, tune func(*Registry)) *env {
 	t.Helper()
@@ -90,15 +90,15 @@ func newEnv(t *testing.T, tune func(*Registry)) *env {
 		"sess-a2": {"proj-a", agentSrv.URL, "agent-a2"},
 		"sess-b":  {"proj-b", agentSrv.URL, "agent-b"},
 	}}
-	e.reg = NewRegistry(Options{Sessions: e.sessions, Authenticate: func(r *http.Request) (string, error) {
+	e.reg = NewRegistry(Options{Sessions: e.sessions, Authenticate: func(r *http.Request) (string, string, error) {
 		key := r.Header.Get("X-BB-API-Key")
 		if key == "" {
 			key = bearer(r)
 		}
 		if p, ok := keys[key]; ok {
-			return p, nil
+			return p, "id-" + key, nil
 		}
-		return "", contract.ErrUnauthorized
+		return "", "", contract.ErrUnauthorized
 	}})
 	if tune != nil {
 		tune(e.reg)
@@ -273,10 +273,10 @@ func TestAttachPortUnavailable(t *testing.T) {
 	if code != 409 || !strings.Contains(string(body), ErrPortUnavailable.Error()) {
 		t.Fatalf("attach on busy port: %d %s", code, body)
 	}
-	if _, err := e.reg.Attach(context.Background(), "proj-a", ready.TunnelID, "sess-a"); !errors.Is(err, ErrPortUnavailable) {
+	if _, err := e.reg.Attach(context.Background(), "proj-a", "id-key-a", ready.TunnelID, "sess-a"); !errors.Is(err, ErrPortUnavailable) {
 		t.Fatalf("Attach error %v", err)
 	}
-	if got := e.reg.List("proj-a")[0].Attached; len(got) != 0 {
+	if got := e.reg.List("proj-a", "id-key-a")[0].Attached; len(got) != 0 {
 		t.Fatalf("failed attach recorded: %v", got)
 	}
 }
@@ -348,7 +348,7 @@ func TestAgentRouteAuthorization(t *testing.T) {
 	e := newEnv(t, nil)
 	_, ready := e.connect(t, "key-a", "port=3000&sessionId=sess-a")
 	id := ready.TunnelID
-	eventually(t, "attach", func() bool { return len(e.reg.List("proj-a")[0].Attached) == 1 })
+	eventually(t, "attach", func() bool { return len(e.reg.List("proj-a", "id-key-a")[0].Attached) == 1 })
 	for _, tc := range []struct {
 		session, token, tunnel string
 		want                   int
@@ -459,7 +459,7 @@ func TestCLIDisconnectEndsTunnel(t *testing.T) {
 	}
 	defer func() { _ = cw.CloseNow() }()
 	_ = ctrl.CloseNow()
-	eventually(t, "tunnel removal", func() bool { return len(e.reg.List("proj-a")) == 0 })
+	eventually(t, "tunnel removal", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 0 })
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if _, _, err := aw.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
@@ -482,7 +482,7 @@ func TestCLIDisconnectEndsTunnel(t *testing.T) {
 func TestSilentCLIDroppedByPing(t *testing.T) {
 	e := newEnv(t, func(r *Registry) { r.pingInterval, r.pingTimeout = 50*time.Millisecond, 100*time.Millisecond })
 	_, _ = e.connect(t, "key-a", "port=3000") // never read again, so pongs never come
-	eventually(t, "silent CLI dropped", func() bool { return len(e.reg.List("proj-a")) == 0 })
+	eventually(t, "silent CLI dropped", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 0 })
 }
 
 func TestCloseEndsEverything(t *testing.T) {
@@ -579,8 +579,8 @@ func TestRunServesStreamsAndRefusedPort(t *testing.T) {
 	port := dev.Listener.Addr().(*net.TCPAddr).Port
 	out := &syncBuffer{}
 	stop := startRun(t, ClientOptions{BaseURL: e.pub.URL + "/", APIKey: "key-a", Port: port, SessionID: "sess-a", Out: out})
-	eventually(t, "attach", func() bool { l := e.reg.List("proj-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
-	id := e.reg.List("proj-a")[0].ID
+	eventually(t, "attach", func() bool { l := e.reg.List("proj-a", "id-key-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
+	id := e.reg.List("proj-a", "id-key-a")[0].ID
 	got, err := e.browse(t, id)
 	if err != nil || !strings.Contains(got, "200 OK") || !strings.HasSuffix(got, "dev server says hi") {
 		t.Fatalf("browse: %q %v", got, err)
@@ -588,7 +588,7 @@ func TestRunServesStreamsAndRefusedPort(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatalf("Run after cancel: %v", err)
 	}
-	eventually(t, "tunnel removed", func() bool { return len(e.reg.List("proj-a")) == 0 })
+	eventually(t, "tunnel removed", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 0 })
 	if s := out.String(); !strings.Contains(s, "Tunnel "+id+" open") || !strings.Contains(s, "Attached to session sess-a") || strings.Contains(s, "key-a") {
 		t.Fatalf("status lines: %q", s)
 	}
@@ -596,9 +596,9 @@ func TestRunServesStreamsAndRefusedPort(t *testing.T) {
 	// Nothing listens on the local port: the browser side ends quickly, without waiting for the pairing timeout.
 	closed := freePort(t)
 	startRun(t, ClientOptions{BaseURL: e.pub.URL, APIKey: "key-a", Port: closed, SessionID: "sess-a"})
-	eventually(t, "attach", func() bool { l := e.reg.List("proj-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
+	eventually(t, "attach", func() bool { l := e.reg.List("proj-a", "id-key-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
 	start := time.Now()
-	got, _ = e.browse(t, e.reg.List("proj-a")[0].ID)
+	got, _ = e.browse(t, e.reg.List("proj-a", "id-key-a")[0].ID)
 	if got != "" || time.Since(start) > 3*time.Second {
 		t.Fatalf("refused port: %q after %s", got, time.Since(start))
 	}
@@ -610,14 +610,14 @@ func TestRunReconnectsAndReattaches(t *testing.T) {
 	e := newEnv(t, nil)
 	out := &syncBuffer{}
 	startRun(t, ClientOptions{BaseURL: e.pub.URL, APIKey: "key-a", Port: 4000, SessionID: "sess-a", Out: out})
-	eventually(t, "attach", func() bool { l := e.reg.List("proj-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
-	first := e.reg.List("proj-a")[0].ID
+	eventually(t, "attach", func() bool { l := e.reg.List("proj-a", "id-key-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
+	first := e.reg.List("proj-a", "id-key-a")[0].ID
 	e.reg.mu.Lock()
 	tun := e.reg.tunnels[first]
 	e.reg.mu.Unlock()
 	tun.cancel() // the control channel drops, as on a network failure
 	eventually(t, "reattach", func() bool {
-		l := e.reg.List("proj-a")
+		l := e.reg.List("proj-a", "id-key-a")
 		return len(l) == 1 && l[0].ID != first && len(l[0].Attached) == 1 && l[0].Attached[0] == "sess-a"
 	})
 	if !strings.Contains(out.String(), "reconnecting") {
@@ -644,8 +644,8 @@ func TestRunStopsOnDeleteAndBadCredentials(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, ClientOptions{BaseURL: e.pub.URL, APIKey: "key-a", Port: 3000}) }()
-	eventually(t, "tunnel", func() bool { return len(e.reg.List("proj-a")) == 1 })
-	if code, _ := e.do(t, "DELETE", "/v1/x/tunnels/"+e.reg.List("proj-a")[0].ID, "key-a"); code != 204 {
+	eventually(t, "tunnel", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 1 })
+	if code, _ := e.do(t, "DELETE", "/v1/x/tunnels/"+e.reg.List("proj-a", "id-key-a")[0].ID, "key-a"); code != 204 {
 		t.Fatalf("delete: %d", code)
 	}
 	select {
@@ -656,7 +656,42 @@ func TestRunStopsOnDeleteAndBadCredentials(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run kept going after the tunnel was deleted")
 	}
-	if len(e.reg.List("proj-a")) != 0 {
+	if len(e.reg.List("proj-a", "id-key-a")) != 0 {
 		t.Fatal("deleted tunnel listed")
+	}
+}
+
+func TestOnlyTheOpeningKeyAttachesUnlessShared(t *testing.T) {
+	e := newEnv(t, nil)
+	_, ready := e.connect(t, "key-a", "port=3000")
+	private := ready.TunnelID
+	code, body := e.do(t, "GET", "/v1/x/tunnels", "key-a2")
+	var list []Info
+	if err := json.Unmarshal(body, &list); code != 200 || err != nil || len(list) != 1 || list[0].Attachable || list[0].Shared {
+		t.Fatalf("list for another key: %d %s", code, body)
+	}
+	code, body = e.do(t, "POST", "/v1/x/tunnels/"+private+"/sessions/sess-a", "key-a2")
+	if code != 403 || !strings.Contains(string(body), "--share") {
+		t.Fatalf("attach by another key of the project: %d %s", code, body)
+	}
+	if _, err := e.reg.Attach(t.Context(), "proj-a", "", private, "sess-a"); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("attach without a key ID: %v", err)
+	}
+	if len(e.agent.log()) != 0 {
+		t.Fatalf("agent called for refused attaches: %v", e.agent.log())
+	}
+	if code, _ := e.do(t, "POST", "/v1/x/tunnels/"+private+"/sessions/sess-a", "key-a"); code != 200 {
+		t.Fatalf("attach by the opening key: %d", code)
+	}
+
+	_, ready = e.connect(t, "key-a", "port=3001&share=1")
+	shared := ready.TunnelID
+	code, body = e.do(t, "POST", "/v1/x/tunnels/"+shared+"/sessions/sess-a2", "key-a2")
+	var info Info
+	if err := json.Unmarshal(body, &info); code != 200 || err != nil || !info.Shared {
+		t.Fatalf("attach a shared tunnel by another key: %d %s", code, body)
+	}
+	if code, _ := e.do(t, "POST", "/v1/x/tunnels/"+shared+"/sessions/sess-b", "key-b"); code != 404 {
+		t.Fatalf("another project attached a shared tunnel: %d", code)
 	}
 }

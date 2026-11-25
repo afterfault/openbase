@@ -80,6 +80,10 @@ var (
 	errAgent      = errors.New("session agent rejected the tunnel")
 )
 
+// ErrNotOwner refuses attaching a tunnel another API key opened without
+// --share.
+var ErrNotOwner = errors.New("this tunnel was opened by another API key; open it with --share to let other keys attach it")
+
 // Info describes one open tunnel.
 type Info struct {
 	ID        string    `json:"id"`
@@ -88,6 +92,10 @@ type Info struct {
 	SessionID string    `json:"sessionId,omitempty"` // set when the CLI bound it to one session
 	CreatedAt time.Time `json:"createdAt"`
 	Attached  []string  `json:"attachedSessions"`
+	// Shared tunnels can be attached by any key of the project; others only
+	// by the key that opened them. Attachable says whether the caller may.
+	Shared     bool `json:"shared"`
+	Attachable bool `json:"attachable"`
 }
 
 // Sessions is the control plane's view of sessions the registry needs.
@@ -101,15 +109,18 @@ type Sessions interface {
 
 // Options configure a Registry.
 type Options struct {
-	Sessions     Sessions
-	Authenticate func(r *http.Request) (projectID string, err error) // API-key auth for public routes; returns contract.ErrUnauthorized
+	Sessions Sessions
+	// Authenticate does API-key auth for public routes and returns the
+	// project and a stable ID of the key (never the key itself); it returns
+	// contract.ErrUnauthorized.
+	Authenticate func(r *http.Request) (projectID, keyID string, err error)
 	Logger       *slog.Logger
 }
 
 // Registry holds the open tunnels of every project in memory.
 type Registry struct {
 	sessions     Sessions
-	authenticate func(*http.Request) (string, error)
+	authenticate func(*http.Request) (string, string, error)
 	log          *slog.Logger
 	agents       *http.Client
 
@@ -132,6 +143,8 @@ type Registry struct {
 // guarded by Registry.mu.
 type tunnel struct {
 	id, project, name, sessionID string
+	key                          string // ID of the API key that opened it
+	shared                       bool   // any key of the project may attach it
 	port                         int
 	created                      time.Time
 	ctx                          context.Context
@@ -211,14 +224,17 @@ func (r *Registry) Internal() http.Handler {
 	return m
 }
 
-// List returns the project's open tunnels, oldest first.
-func (r *Registry) List(projectID string) []Info {
+// List returns the project's open tunnels, oldest first, marking those the
+// key may attach.
+func (r *Registry) List(projectID, keyID string) []Info {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []Info{}
 	for _, t := range r.tunnels {
 		if t.project == projectID {
-			out = append(out, t.info())
+			i := t.info()
+			i.Attachable = t.attachableBy(keyID)
+			out = append(out, i)
 		}
 	}
 	slices.SortFunc(out, func(a, b Info) int {
@@ -233,8 +249,10 @@ func (r *Registry) List(projectID string) []Info {
 // info copies the tunnel's description; the caller holds Registry.mu.
 func (t *tunnel) info() Info {
 	return Info{ID: t.id, Name: t.name, Port: t.port, SessionID: t.sessionID, CreatedAt: t.created,
-		Attached: append([]string{}, t.attached...)}
+		Attached: append([]string{}, t.attached...), Shared: t.shared, Attachable: true}
 }
+
+func (t *tunnel) attachableBy(keyID string) bool { return t.shared || (keyID != "" && keyID == t.key) }
 
 // lookup finds a project's open tunnel. Another project's tunnel is not found.
 func (r *Registry) lookup(projectID, tunnelID string) (*tunnel, error) {
@@ -248,12 +266,17 @@ func (r *Registry) lookup(projectID, tunnelID string) (*tunnel, error) {
 }
 
 // Attach makes a running session of the project carry the tunnel's port on
-// loopback. Attaching again is harmless. If another tunnel of the project held
-// that port in the session, it loses the session.
-func (r *Registry) Attach(ctx context.Context, projectID, tunnelID, sessionID string) (Info, error) {
+// loopback. Only the key that opened the tunnel may attach it, unless it was
+// opened shared: pages in the session can reach the developer's app. Attaching
+// again is harmless. If another tunnel of the project held that port in the
+// session, it loses the session.
+func (r *Registry) Attach(ctx context.Context, projectID, keyID, tunnelID, sessionID string) (Info, error) {
 	t, err := r.lookup(projectID, tunnelID)
 	if err != nil {
 		return Info{}, err
+	}
+	if !t.attachableBy(keyID) {
+		return Info{}, fmt.Errorf("tunnel %q: %w", tunnelID, ErrNotOwner)
 	}
 	if !wsrelay.TargetID(sessionID) {
 		return Info{}, fmt.Errorf("session %q: %w", sessionID, contract.ErrNotFound)
@@ -383,24 +406,27 @@ func (t *tunnel) send(m control) {
 	}
 }
 
-func (r *Registry) secured(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+// caller is an authenticated request's project and API key ID.
+type caller struct{ project, key string }
+
+func (r *Registry) secured(fn func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		project, err := r.authenticate(req)
+		project, key, err := r.authenticate(req)
 		if err != nil || project == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			fail(w, contract.ErrUnauthorized)
 			return
 		}
-		fn(w, req, project)
+		fn(w, req, caller{project, key})
 	}
 }
 
-func (r *Registry) serveList(w http.ResponseWriter, _ *http.Request, project string) {
-	writeJSON(w, http.StatusOK, r.List(project))
+func (r *Registry) serveList(w http.ResponseWriter, _ *http.Request, c caller) {
+	writeJSON(w, http.StatusOK, r.List(c.project, c.key))
 }
 
-func (r *Registry) serveAttach(w http.ResponseWriter, req *http.Request, project string) {
-	info, err := r.Attach(req.Context(), project, req.PathValue("id"), req.PathValue("sessionId"))
+func (r *Registry) serveAttach(w http.ResponseWriter, req *http.Request, c caller) {
+	info, err := r.Attach(req.Context(), c.project, c.key, req.PathValue("id"), req.PathValue("sessionId"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -408,8 +434,8 @@ func (r *Registry) serveAttach(w http.ResponseWriter, req *http.Request, project
 	writeJSON(w, http.StatusOK, info)
 }
 
-func (r *Registry) serveDelete(w http.ResponseWriter, req *http.Request, project string) {
-	t, err := r.lookup(project, req.PathValue("id"))
+func (r *Registry) serveDelete(w http.ResponseWriter, req *http.Request, c caller) {
+	t, err := r.lookup(c.project, req.PathValue("id"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -450,7 +476,8 @@ func validPort(port int) bool {
 	return port >= 1024 && port <= 65535 && port != contract.AgentPort && port != 9222
 }
 
-func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request, project string) {
+func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request, c caller) {
+	project := c.project
 	q := req.URL.Query()
 	port, err := strconv.Atoi(q.Get("port"))
 	if err != nil || !validPort(port) {
@@ -484,7 +511,8 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request, projec
 	}
 	conn.SetReadLimit(64 << 10)
 	ctx, cancel := context.WithCancel(r.ctx)
-	t := &tunnel{id: uuid.NewString(), project: project, name: name, sessionID: sessionID, port: port,
+	shared := q.Get("share") == "1" || q.Get("share") == "true"
+	t := &tunnel{id: uuid.NewString(), project: project, key: c.key, shared: shared, name: name, sessionID: sessionID, port: port,
 		created: time.Now().UTC(), ctx: ctx, cancel: cancel, ctrl: conn, streams: map[uint64]*stream{}}
 	if err := r.register(t); err != nil {
 		cancel()
@@ -499,7 +527,7 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request, projec
 		return
 	}
 	if sessionID != "" {
-		if _, err := r.Attach(ctx, project, t.id, sessionID); err != nil {
+		if _, err := r.Attach(ctx, project, t.key, t.id, sessionID); err != nil {
 			t.send(control{Type: "attachFailed", SessionID: sessionID, Message: publicMessage(err)})
 		}
 	}
@@ -690,7 +718,8 @@ func (r *Registry) endStream(t *tunnel, s *stream) {
 
 // serveStream accepts the CLI's data WebSocket for one waiting stream. The
 // per-stream secret is single use and compared in constant time.
-func (r *Registry) serveStream(w http.ResponseWriter, req *http.Request, project string) {
+func (r *Registry) serveStream(w http.ResponseWriter, req *http.Request, c caller) {
+	project := c.project
 	if !wsrelay.Upgrade(req) {
 		badRequest(w, "WebSocket upgrade required")
 		return
@@ -775,6 +804,8 @@ func status(err error) int {
 		return http.StatusUnauthorized
 	case errors.Is(err, contract.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, ErrNotOwner):
+		return http.StatusForbidden
 	case errors.Is(err, contract.ErrNotRunning), errors.Is(err, ErrPortUnavailable):
 		return http.StatusConflict
 	case errors.Is(err, errTooMany):
@@ -794,6 +825,8 @@ func publicMessage(err error) string {
 		return "Unauthorized"
 	case http.StatusNotFound:
 		return "resource not found"
+	case http.StatusForbidden:
+		return ErrNotOwner.Error()
 	case http.StatusConflict:
 		if errors.Is(err, ErrPortUnavailable) {
 			return ErrPortUnavailable.Error()

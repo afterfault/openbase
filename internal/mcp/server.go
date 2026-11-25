@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,9 @@ type Server struct {
 
 	mu    sync.Mutex
 	conns map[*sdk.ServerSession]*conn
+
+	stop context.CancelFunc
+	done chan struct{}
 }
 
 // conn is the state of one MCP connection: its current browser session and
@@ -94,13 +98,66 @@ func New(d Deps) *Server {
 	s.pageTools()
 	s.devTools()
 	s.runTools()
+	ctx, stop := context.WithCancel(context.Background())
+	s.stop, s.done = stop, make(chan struct{})
+	go s.sweepRuns(ctx)
 	return s
 }
 
-// Close drops every browser connection.
-func (s *Server) Close() { s.driver.Close() }
+// Close stops the run sweeper and drops every browser connection.
+func (s *Server) Close() {
+	s.stop()
+	<-s.done
+	s.driver.Close()
+}
+
+// Runs whose client went away without ending them are swept to "aborted"
+// once idle this long. An MCP connection idles out after an hour, ending its
+// run, so an older running MCP run has no connection left (the server
+// restarted). API clients may pause longer between steps.
+const (
+	mcpRunIdle   = 2 * time.Hour
+	apiRunIdle   = 24 * time.Hour
+	runSweepTick = 10 * time.Minute
+)
+
+// sweepRuns ends abandoned runs at startup and then periodically.
+func (s *Server) sweepRuns(ctx context.Context) {
+	defer close(s.done)
+	t := time.NewTicker(runSweepTick)
+	defer t.Stop()
+	for {
+		for source, idle := range map[string]time.Duration{"mcp": mcpRunIdle, "api": apiRunIdle} {
+			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			n, err := s.d.DB.AbandonRuns(sctx, source, time.Now().Add(-idle))
+			cancel()
+			switch {
+			case err != nil && ctx.Err() == nil:
+				s.log.Warn("could not sweep abandoned runs; will retry", "source", source, "error", err.Error())
+			case n > 0:
+				s.log.Info("ended abandoned runs", "source", source, "count", n)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
 
 type projectKey struct{}
+
+type keyIDKey struct{}
+
+// keyID is the ID of the API key the call's request presented.
+func (k *call) keyID() string {
+	if k.req == nil || k.req.Extra == nil || k.req.Extra.TokenInfo == nil {
+		return ""
+	}
+	id, _ := k.req.Extra.TokenInfo.Extra["key"].(string)
+	return id
+}
 
 // Handler serves MCP over Streamable HTTP. Requests authenticate with a
 // project API key exactly as the REST API does.
@@ -120,7 +177,8 @@ func (s *Server) Handler() http.Handler {
 			return nil, sdkauth.ErrInvalidToken
 		}
 		// UserID binds each MCP session to its project.
-		return &sdkauth.TokenInfo{UserID: p.ID, Expiration: time.Now().Add(time.Hour), Extra: map[string]any{"project": p}}, nil
+		key, _ := r.Context().Value(keyIDKey{}).(string)
+		return &sdkauth.TokenInfo{UserID: p.ID, Expiration: time.Now().Add(time.Hour), Extra: map[string]any{"project": p, "key": key}}, nil
 	}
 	guarded := sdkauth.RequireBearerToken(verify, nil)(h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +193,8 @@ func (s *Server) Handler() http.Handler {
 		// Tool calls such as wait_for_human stream for minutes; the server's
 		// whole-request read deadline would otherwise cancel them.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-		r = r.WithContext(context.WithValue(r.Context(), projectKey{}, p))
+		ctx := context.WithValue(r.Context(), projectKey{}, p)
+		r = r.WithContext(context.WithValue(ctx, keyIDKey{}, api.KeyID(r)))
 		if r.Header.Get("Authorization") == "" {
 			r.Header.Set("Authorization", "Bearer x-bb-api-key")
 		}
@@ -191,13 +250,52 @@ func (s *Server) closeConn(ss *sdk.ServerSession) {
 	}
 }
 
+// scriptURL reports whether a URL would run JavaScript when opened. Browsers
+// drop ASCII tabs and newlines anywhere in a URL and trim leading control
+// characters and spaces, so those cannot hide the scheme.
+func scriptURL(raw string) bool {
+	s := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, raw)
+	s = strings.TrimLeftFunc(s, func(r rune) bool { return r <= ' ' })
+	return len(s) >= 11 && strings.EqualFold(s[:11], "javascript:")
+}
+
+// openable refuses a javascript: URL unless the project enables evaluate:
+// opening one runs code in the page, which is what evaluate gates.
+func (s *Server) openable(ctx context.Context, k *call, raw string) error {
+	if !scriptURL(raw) {
+		return nil
+	}
+	on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return errors.New("javascript: URLs run code in the page, which this project allows only with evaluate on")
+	}
+	return nil
+}
+
 // call is one tool invocation.
 type call struct {
 	s       *Server
 	c       *conn
 	req     *sdk.CallToolRequest
-	session string // OpenBase session the call used, for its step
-	shot    []byte // JPEG to attach to the call's step
+	session string   // OpenBase session the call used, for its step
+	shot    []byte   // JPEG to attach to the call's step
+	secrets []string // values typed into secret fields, masked in the step
+}
+
+// typed notes a value about to be typed into t; when the field takes a
+// secret, the value is masked wherever it appears in the call's step.
+func (k *call) typed(ctx context.Context, b *browser.Browser, tab string, t browser.Target, value string) {
+	if value != "" && b.Secret(ctx, tab, t) {
+		k.secrets = append(k.secrets, value)
+	}
 }
 
 // result is what a tool returns: compact text plus optional images.
@@ -318,11 +416,11 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		s.log.Warn("could not start MCP run", "error", err.Error())
 		return
 	}
-	st := store.Step{Kind: "tool", Name: name, SessionID: k.session, Input: redact(args), StartedAt: start, DurationMs: time.Since(start).Milliseconds()}
+	st := store.Step{Kind: "tool", Name: name, SessionID: k.session, Input: redact(args, k.secrets), StartedAt: start, DurationMs: time.Since(start).Milliseconds()}
 	if callErr != nil {
-		st.Error = clip(describe(callErr), 2000)
+		st.Error = clip(scrub(describe(callErr), k.secrets), 2000)
 	} else {
-		st.Output, _ = json.Marshal(map[string]any{"text": clip(res.text, 2000), "images": len(res.images)})
+		st.Output, _ = json.Marshal(map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)})
 	}
 	shot := k.shot
 	k.c.mu.Lock()
@@ -386,8 +484,48 @@ func (s *Server) linkRun(ctx context.Context, c *conn, session string) {
 
 var secretKeys = []string{"password", "secret", "token", "contentbase64", "content"}
 
-// redact keeps a step's input small and drops values that look secret.
-func redact(args json.RawMessage) json.RawMessage {
+// secretTarget matches a selector or field name that looks like it takes a
+// secret; values typed into it are masked even when the browser could not
+// say (record_flow steps, fields the call never reached).
+var secretTarget = regexp.MustCompile(`(?i)pass|pwd|secret|token|otp|one-time|cvv|cvc|card.?num|api.?key|(^|[^a-z])pin([^a-z]|$)`)
+
+// typedKeys hold values a tool types into a field.
+var typedKeys = []string{"value", "text", "values"}
+
+// secretParam matches a URL query parameter that carries a credential:
+// signing keys of live-view and CDP links, handoff, artifact and grader
+// tokens, OAuth codes and cloud-storage signatures.
+var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|token|access_token|refresh_token|id_token|code|signature|sig|api_?key|key|x-amz-[a-z-]+|x-goog-[a-z-]+)=)[^&#\s"'<>]+`)
+
+// scrub removes credentials from text kept in a step: secret query values
+// in links, and the given typed secrets.
+func scrub(s string, secrets []string) string {
+	s = secretParam.ReplaceAllString(s, "${1}[redacted]")
+	for _, v := range secrets {
+		if v != "" {
+			s = strings.ReplaceAll(s, v, fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v)))
+		}
+	}
+	return s
+}
+
+// mask hides a string's content but keeps its length.
+func mask(v any) any {
+	switch x := v.(type) {
+	case string:
+		return fmt.Sprintf("[%d chars]", utf8.RuneCountInString(x))
+	case []any:
+		for i := range x {
+			x[i] = mask(x[i])
+		}
+	}
+	return v
+}
+
+// redact keeps a step's input small and drops values that look secret: keys
+// named like secrets, values typed into secret-looking targets, the typed
+// secrets the browser flagged, and credentials in links.
+func redact(args json.RawMessage, secrets []string) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(args, &m) != nil {
 		return nil
@@ -396,6 +534,19 @@ func redact(args json.RawMessage) json.RawMessage {
 	walk = func(v any) any {
 		switch x := v.(type) {
 		case map[string]any:
+			target := ""
+			for _, key := range []string{"selector", "name", "label", "ref"} {
+				if s, ok := x[key].(string); ok {
+					target += " " + s
+				}
+			}
+			if secretTarget.MatchString(target) {
+				for _, key := range typedKeys {
+					if val, ok := x[key]; ok {
+						x[key] = mask(val)
+					}
+				}
+			}
 			for key, val := range x {
 				lk := strings.ToLower(key)
 				hidden := false
@@ -417,7 +568,7 @@ func redact(args json.RawMessage) json.RawMessage {
 				x[i] = walk(x[i])
 			}
 		case string:
-			return clip(x, 500)
+			return clip(scrub(x, secrets), 500)
 		}
 		return v
 	}

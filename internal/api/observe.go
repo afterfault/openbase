@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -176,27 +177,64 @@ func (a *API) observeEntries(kind string) endpoint {
 }
 
 // live resolves a live-view request's session from its signing key or from
-// a handoff link, and reports whether the viewer may send input.
-func (a *API) live(r *http.Request) (store.Session, bool, error) {
-	id, input := r.PathValue("id"), true
+// a handoff link. A handoff viewer gets the handoff too: it says whether the
+// viewer may send input and bounds how long the view may stay open.
+func (a *API) live(r *http.Request) (store.Session, *store.Handoff, error) {
+	id := r.PathValue("id")
 	q := r.URL.Query()
+	var hand *store.Handoff
 	if q.Has("handoff") {
 		h, err := a.openHandoff(r.Context(), q.Get("handoff"), q.Get("token"))
 		if err != nil || h.SessionID != id || h.DoneAt != nil {
-			return store.Session{}, false, contract.ErrUnauthorized
+			return store.Session{}, nil, contract.ErrUnauthorized
 		}
-		input = h.AllowInput
+		hand = &h
 	} else if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
-		return store.Session{}, false, contract.ErrUnauthorized
+		return store.Session{}, nil, contract.ErrUnauthorized
 	}
 	record, err := a.db.Lookup(r.Context(), id)
 	if err != nil {
-		return record, false, err
+		return record, nil, err
 	}
 	if record.Status != store.Running {
-		return record, false, contract.ErrNotRunning
+		return record, nil, contract.ErrNotRunning
 	}
-	return record, input, nil
+	return record, hand, nil
+}
+
+// handoffEnded is the close code a handoff viewer's socket gets when someone
+// presses Done or the link expires.
+const handoffEnded websocket.StatusCode = 4001
+
+// handoffPoll is how often an open handoff viewer checks for Done.
+var handoffPoll = time.Second
+
+// endHandoff closes a handoff viewer's socket once the handoff expires or is
+// marked done, so an open view never outlives its link. It returns when ctx
+// ends. A failed check is retried on the next tick; the expiry timer bounds
+// the view either way.
+func (a *API) endHandoff(ctx context.Context, h store.Handoff, client *websocket.Conn) {
+	expiry := time.NewTimer(time.Until(h.ExpiresAt))
+	defer expiry.Stop()
+	tick := time.NewTicker(handoffPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-expiry.C:
+		case <-tick.C:
+			cur, err := a.db.Handoff(ctx, h.ProjectID, h.ID)
+			if err != nil && !errors.Is(err, contract.ErrNotFound) {
+				continue
+			}
+			if err == nil && cur.DoneAt == nil && time.Now().Before(cur.ExpiresAt) {
+				continue
+			}
+		}
+		_ = client.Close(handoffEnded, "handoff ended")
+		return
+	}
 }
 
 func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
@@ -240,11 +278,12 @@ var watchMethods = map[string]bool{"Page.startScreencast": true, "Page.stopScree
 // It bypasses the gateway, so a viewer never keeps a session alive or counts
 // as one of its clients.
 func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
-	record, input, err := a.live(r)
+	record, hand, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	input := hand == nil || hand.AllowInput
 	target := r.URL.Query().Get("pageId")
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
@@ -274,6 +313,9 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var wg sync.WaitGroup
+	if hand != nil {
+		wg.Go(func() { a.endHandoff(ctx, *hand, client) })
+	}
 	wg.Go(func() {
 		defer cancel()
 		for {

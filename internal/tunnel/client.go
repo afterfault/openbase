@@ -23,6 +23,7 @@ type ClientOptions struct {
 	Port            int
 	Host            string    // local host to dial, default 127.0.0.1
 	Name, SessionID string    // optional label; optional session to bind and attach immediately
+	Share           bool      // let other API keys of the project attach the tunnel
 	Out             io.Writer // human status lines (tunnel id, attach events); never print the key
 }
 
@@ -148,6 +149,9 @@ func (c *client) session(ctx context.Context) error {
 	}
 	if c.opts.SessionID != "" {
 		q.Set("sessionId", c.opts.SessionID)
+	}
+	if c.opts.Share {
+		q.Set("share", "1")
 	}
 	conn, code, err := c.dial(ctx, "/v1/x/tunnels/connect", q)
 	if err != nil {

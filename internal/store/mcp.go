@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,20 +72,48 @@ type Shot struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// SaveBaseline replaces the named baseline set with shots, atomically.
-func (s *Store) SaveBaseline(ctx context.Context, project, name string, shots []Shot) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM visual_baselines WHERE project_id=$1 AND name=$2", project, name); err != nil {
+// SaveBaseline puts shots into the named baseline set, replacing shots of the
+// same name and keeping the others. Saves to one set are serialized, so
+// concurrent saves of different shots both land. The artifacts of replaced
+// shots are deleted; their IDs are returned so the caller can remove the
+// blobs. total is the set's size afterwards.
+func (s *Store) SaveBaseline(ctx context.Context, project, name string, shots []Shot) (removed []string, total int, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		removed, total = nil, 0
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('baseline/'||$1||'/'||$2, 0))", project, name); err != nil {
 			return err
 		}
+		var old []string
 		for _, sh := range shots {
+			var prev string
+			err := tx.QueryRow(ctx, `SELECT artifact_id FROM visual_baselines WHERE project_id=$1 AND name=$2 AND shot=$3`,
+				project, name, sh.Shot).Scan(&prev)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if prev != "" && prev != sh.ArtifactID {
+				old = append(old, prev)
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO visual_baselines(project_id,name,shot,artifact_id,width,height)
-				VALUES($1,$2,$3,$4,$5,$6)`, project, name, sh.Shot, sh.ArtifactID, sh.Width, sh.Height); err != nil {
+				VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id,name,shot) DO UPDATE SET
+				artifact_id=excluded.artifact_id, width=excluded.width, height=excluded.height, created_at=now()`,
+				project, name, sh.Shot, sh.ArtifactID, sh.Width, sh.Height); err != nil {
 				return err
 			}
 		}
-		return nil
+		if len(old) > 0 {
+			rows, err := tx.Query(ctx, `DELETE FROM mcp_artifacts a WHERE a.project_id=$1 AND a.id=ANY($2)
+				AND NOT EXISTS (SELECT 1 FROM visual_baselines v WHERE v.artifact_id=a.id) RETURNING a.id`, project, old)
+			if err != nil {
+				return err
+			}
+			if removed, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, "SELECT count(*) FROM visual_baselines WHERE project_id=$1 AND name=$2", project, name).Scan(&total)
 	})
+	return removed, total, err
 }
 
 // Baseline returns the shots of a named baseline set; ErrNotFound when it has none.

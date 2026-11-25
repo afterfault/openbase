@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -66,9 +67,15 @@ func (a *API) Links(r store.Session) (connect, live string) {
 	return v.ConnectURL, a.cfg.PublicURL + "/live/" + r.ID + "?" + url.Values{"signingKey": {v.SigningKey}}.Encode()
 }
 
-// ArtifactURL returns a signed link that downloads an artifact without an API key.
+// artifactLinkTTL is how long a signed artifact link works. Afterwards the
+// artifact is still readable with the project's API key.
+const artifactLinkTTL = 24 * time.Hour
+
+// ArtifactURL returns a signed link that downloads an artifact without an API
+// key until it expires.
 func (a *API) ArtifactURL(id string) string {
-	return a.cfg.PublicURL + "/v1/x/artifacts/" + id + "?token=" + a.signer.ArtifactToken(id)
+	exp := time.Now().Add(artifactLinkTTL).Unix()
+	return a.cfg.PublicURL + "/v1/x/artifacts/" + id + "?" + url.Values{"expires": {strconv.FormatInt(exp, 10)}, "token": {a.signer.ArtifactToken(id, exp)}}.Encode()
 }
 
 // GraderURL is the link an external grader posts a run's verdicts to.
@@ -84,7 +91,8 @@ func (a *API) artifact(w http.ResponseWriter, r *http.Request) {
 	var art store.Artifact
 	var err error
 	if token := r.URL.Query().Get("token"); token != "" {
-		if uuid.Validate(id) != nil || !a.signer.VerifyArtifact(id, token) {
+		exp, perr := strconv.ParseInt(r.URL.Query().Get("expires"), 10, 64)
+		if perr != nil || uuid.Validate(id) != nil || !a.signer.VerifyArtifact(id, token, exp, time.Now()) {
 			fail(w, contract.ErrUnauthorized)
 			return
 		}

@@ -171,7 +171,8 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		b.networkIdle(ctx, tab, 5*time.Second)
 		time.Sleep(300 * time.Millisecond)
 		rep := ViewportReport{Viewport: v.Name, Width: v.Width, Height: v.Height, LoadNote: note}
-		for _, e := range b.Logs(mark, map[string]bool{"error": true, "exception": true}, 20) {
+		errs, _ := b.Logs(mark, map[string]bool{"error": true, "exception": true}, 20)
+		for _, e := range errs {
 			if e.Tab != tab.ID {
 				continue
 			}
@@ -181,7 +182,7 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 				rep.ConsoleErrors = append(rep.ConsoleErrors, e)
 			}
 		}
-		rep.FailedRequests = b.Requests(NetworkFilter{After: mark, Tab: tab.ID, FailedOnly: true, Limit: 20})
+		rep.FailedRequests, _ = b.Requests(NetworkFilter{After: mark, Tab: tab.ID, FailedOnly: true, Limit: 20})
 		var audit struct {
 			Overflow      Overflow        `json:"overflow"`
 			Contrast      []ContrastIssue `json:"contrast"`
@@ -321,7 +322,7 @@ func (b *Browser) Trace(ctx context.Context, tabID, url string, settle time.Dura
 		m.TotalBlockingTime += max(0, d-50)
 	}
 	m.TotalBlockingTime = round(m.TotalBlockingTime)
-	reqs := b.Requests(NetworkFilter{After: mark, Tab: tab.ID})
+	reqs, _ := b.Requests(NetworkFilter{After: mark, Tab: tab.ID})
 	for _, r := range reqs {
 		m.Requests++
 		m.TransferBytes += r.Bytes

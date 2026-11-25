@@ -232,6 +232,38 @@ func (b *Browser) focus(ctx context.Context, tab *Tab, t Target) (int64, error) 
 	return id, nil
 }
 
+// maskedFieldJS reports whether an element (this) takes a secret: a password
+// input, a one-time code or card field, or a name that says so.
+const maskedFieldJS = `function() {
+  const e = this;
+  if (!(e instanceof Element)) return false;
+  if (e instanceof HTMLInputElement && e.type === "password") return true;
+  const attr = n => (e.getAttribute(n) || "").toLowerCase();
+  if (/password|one-time-code|cc-number|cc-csc|cc-exp/.test(attr("autocomplete"))) return true;
+  const names = [attr("name"), e.id.toLowerCase(), attr("aria-label"), attr("placeholder")].join(" ");
+  return /pass|pwd|secret|token|otp|cvv|cvc|card.?number|api.?key|(^|[^a-z])pin([^a-z]|$)/.test(names);
+}`
+
+// Secret reports whether text typed into the target (or, with no target, the
+// focused element) should be kept out of logs and run records. A target that
+// cannot be checked counts as secret.
+func (b *Browser) Secret(ctx context.Context, tabID string, t Target) bool {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return true
+	}
+	var secret bool
+	if t.Ref == "" && t.Selector == "" {
+		err = b.eval(ctx, tab, "("+maskedFieldJS+").call(document.activeElement)", &secret)
+	} else {
+		var id int64
+		if id, err = b.node(ctx, tab, t); err == nil {
+			err = b.callOn(ctx, tab, id, maskedFieldJS, nil, &secret)
+		}
+	}
+	return err != nil || secret
+}
+
 // Type types text into an element at the caret, optionally pressing Enter.
 func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string, submit bool) error {
 	tab, err := b.tab(tabID)

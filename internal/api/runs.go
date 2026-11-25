@@ -60,6 +60,9 @@ func (a *API) graderOrKey(fn endpoint) http.HandlerFunc {
 			return
 		}
 		run, err := a.db.LookupRun(r.Context(), id)
+		if err == nil && graderExpired(run, time.Now()) {
+			err = problem{http.StatusForbidden, "this grader link stopped working 30 days after the run ended; use a project API key"}
+		}
 		if err == nil {
 			err = fn(w, r, store.Project{ID: run.ProjectID})
 		}
@@ -67,6 +70,14 @@ func (a *API) graderOrKey(fn endpoint) http.HandlerFunc {
 			fail(w, err)
 		}
 	}
+}
+
+// graderWindow is how long after a run ends its grader link still accepts
+// verdicts. Tokens stay stateless: the run's end time bounds them.
+const graderWindow = 30 * 24 * time.Hour
+
+func graderExpired(run store.Run, now time.Time) bool {
+	return run.EndedAt != nil && now.Sub(*run.EndedAt) > graderWindow
 }
 
 // runErr maps the store's run errors to API problems; fail handles the rest.

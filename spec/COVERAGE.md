@@ -128,8 +128,8 @@ Not part of Browserbase's API; all under `/v1/x/` or OpenBase-only paths. See [d
 | --- | --- | --- | --- |
 | MCP over Streamable HTTP (`/mcp`) | 3 | done | Project API key auth; tools for sessions, snapshot refs, actions, screenshots, check_page, visual baselines, record_flow, perf_trace with HAR, handoff, test inbox, tunnels and eval runs. Integration-tested with the official Go SDK client on real Chromium. |
 | MCP over stdio (`openbase mcp`) | 3 | done | Proxy to a server's `/mcp`; same tools, progress forwarded. |
-| Developer tunnel (`openbase tunnel PORT`, `/v1/x/tunnels`) | 3 | done | Reverse tunnel reachable in attached sessions as `http://localhost:PORT`, HTTP and WebSockets. In memory, one control-plane replica. |
-| Test inbox (`/v1/x/inboxes`) | 3 | done | SMTP catch-all sink with per-project addresses, long-poll reads and extracted links. |
-| Eval runs (`/v1/x/runs`) | 3 | done | Runs, steps, verdicts with a grader token, JSONL export, dashboard timeline next to the replay. |
-| Artifacts (`/v1/x/artifacts/{id}`) | 3 | done | Screenshots, diffs, MP4, GIF and HAR from MCP tools; signed links. |
+| Developer tunnel (`openbase tunnel PORT`, `/v1/x/tunnels`) | 3 | done | Reverse tunnel reachable in attached sessions as `http://localhost:PORT`, HTTP and WebSockets. Only the opening API key attaches it unless opened with `--share`. In memory, one control-plane replica. |
+| Test inbox (`/v1/x/inboxes`) | 3 | done | SMTP catch-all sink with per-project addresses, long-poll reads (newest first) and extracted links. Per-inbox and per-project storage caps with oldest-first eviction, per-connection recipient and size limits, expiry at most 7 days. |
+| Eval runs (`/v1/x/runs`) | 3 | done | Runs, steps, verdicts with a grader token (accepted until 30 days after the run ends), JSONL export, dashboard timeline next to the replay. Secret typed values and link tokens are redacted from steps; abandoned runs are swept to `aborted`. |
+| Artifacts (`/v1/x/artifacts/{id}`) | 3 | done | Screenshots, diffs, MP4, GIF and HAR from MCP tools; signed links that expire after 24 hours; credentials redacted from HAR. |
 | Handoff links (`/handoff/{id}`) | 3 | done | Time-limited live view with optional takeover and a Done button. |

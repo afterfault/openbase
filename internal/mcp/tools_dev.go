@@ -18,6 +18,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/tunnel"
 	"github.com/afterfault/openbase/internal/visual"
 )
 
@@ -154,6 +155,9 @@ func (s *Server) devTools() {
 				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond
 			}
 			shots := in.Screenshots == nil || *in.Screenshots
+			if err := s.openable(ctx, k, in.URL); err != nil {
+				return result{}, err
+			}
 			reports, err := b.CheckPage(ctx, in.Tab, browser.CheckOptions{URL: in.URL, Viewports: vs, Screenshot: shots, Timeout: timeout})
 			if err != nil {
 				return result{}, err
@@ -190,10 +194,10 @@ func (s *Server) devTools() {
 			if err != nil {
 				return result{}, err
 			}
-			shots, err := s.d.DB.Baseline(ctx, k.c.project.ID, in.Name)
-			if err != nil && !errors.Is(err, contract.ErrNotFound) {
+			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
+			var shots []store.Shot
 			var lines []string
 			for _, v := range vs {
 				png, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage)
@@ -209,14 +213,19 @@ func (s *Server) devTools() {
 				if err != nil {
 					return result{}, err
 				}
-				shots = slices.DeleteFunc(shots, func(x store.Shot) bool { return x.Shot == name })
 				shots = append(shots, store.Shot{Shot: name, ArtifactID: a.ID, Width: w, Height: h})
 				lines = append(lines, fmt.Sprintf("%s %dx%d %s", name, w, h, s.d.API.ArtifactURL(a.ID)))
 			}
-			if err := s.d.DB.SaveBaseline(ctx, k.c.project.ID, in.Name, shots); err != nil {
+			removed, total, err := s.d.DB.SaveBaseline(ctx, k.c.project.ID, in.Name, shots)
+			if err != nil {
 				return result{}, err
 			}
-			return textf("baseline %q now has %d shot(s); saved:\n%s", in.Name, len(shots), strings.Join(lines, "\n")), nil
+			for _, id := range removed {
+				if err := s.d.Blobs.Remove(context.WithoutCancel(ctx), id); err != nil {
+					s.log.Warn("could not remove a superseded baseline image", "artifact", id, "error", err.Error())
+				}
+			}
+			return textf("baseline %q now has %d shot(s); saved:\n%s", in.Name, total, strings.Join(lines, "\n")), nil
 		})
 
 	add(s, &sdk.Tool{Name: "visual_compare", Description: "Capture a page and compare it pixel by pixel with a baseline set. Fails with a diff image (changed pixels in red) when more than maxDiffRatio of pixels differ."},
@@ -255,6 +264,9 @@ func (s *Server) devTools() {
 			maxRatio := 0.001
 			if in.MaxDiffRatio != nil {
 				maxRatio = *in.MaxDiffRatio
+			}
+			if err := s.openable(ctx, k, in.URL); err != nil {
+				return result{}, err
 			}
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -397,6 +409,9 @@ func (s *Server) devTools() {
 			if in.SettleMs > 0 {
 				settle = time.Duration(min(in.SettleMs, 30000)) * time.Millisecond
 			}
+			if err := s.openable(ctx, k, in.URL); err != nil {
+				return result{}, err
+			}
 			m, reqs, err := b.Trace(ctx, in.Tab, in.URL, settle)
 			if err != nil {
 				return result{}, err
@@ -442,7 +457,7 @@ func (s *Server) devTools() {
 
 		add(s, &sdk.Tool{Name: "inbox_messages", Description: "Read mail sent to a test inbox, newest first, with the links in each message. waitSeconds waits for mail to arrive.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 			func(ctx context.Context, k *call, in inboxReadIn) (result, error) {
-				q := inbox.Query{Wait: time.Duration(min(max(in.WaitSeconds, 0), 120)) * time.Second, SubjectContains: in.SubjectContains, Limit: in.Limit}
+				q := inbox.Query{Wait: time.Duration(min(max(in.WaitSeconds, 0), 120)) * time.Second, SubjectContains: in.SubjectContains, Limit: in.Limit, Newest: true}
 				if q.Limit <= 0 {
 					q.Limit = 5
 				}
@@ -479,13 +494,17 @@ func (s *Server) devTools() {
 	if s.d.Tunnels != nil {
 		add(s, &sdk.Tool{Name: "tunnels_list", Description: "List developer tunnels (from 'openbase tunnel <port>') open for this project.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 			func(_ context.Context, k *call, _ struct{}) (result, error) {
-				list := s.d.Tunnels.List(k.c.project.ID)
+				list := s.d.Tunnels.List(k.c.project.ID, k.keyID())
 				if len(list) == 0 {
 					return textf("no tunnels; run 'openbase tunnel <port>' on the machine with the dev server"), nil
 				}
 				var sb strings.Builder
 				for _, t := range list {
-					fmt.Fprintf(&sb, "%s %s port %d attached to %d session(s)\n", t.ID, t.Name, t.Port, len(t.Attached))
+					note := ""
+					if !t.Attachable {
+						note = " (opened by another API key without --share; you cannot attach it)"
+					}
+					fmt.Fprintf(&sb, "%s %s port %d attached to %d session(s)%s\n", t.ID, t.Name, t.Port, len(t.Attached), note)
 				}
 				return result{text: strings.TrimRight(sb.String(), "\n")}, nil
 			})
@@ -498,13 +517,13 @@ func (s *Server) devTools() {
 				}
 				id := in.TunnelID
 				if id == "" {
-					list := s.d.Tunnels.List(k.c.project.ID)
+					list := slices.DeleteFunc(s.d.Tunnels.List(k.c.project.ID, k.keyID()), func(t tunnel.Info) bool { return !t.Attachable })
 					if len(list) != 1 {
-						return result{}, fmt.Errorf("%d tunnels are open; pass tunnelId (tunnels_list shows them)", len(list))
+						return result{}, fmt.Errorf("%d tunnels you can attach are open; pass tunnelId (tunnels_list shows them)", len(list))
 					}
 					id = list[0].ID
 				}
-				t, err := s.d.Tunnels.Attach(ctx, k.c.project.ID, id, r.ID)
+				t, err := s.d.Tunnels.Attach(ctx, k.c.project.ID, k.keyID(), id, r.ID)
 				if err != nil {
 					return result{}, err
 				}
@@ -568,7 +587,14 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 			_ = rec.Mark(ctx)
 		}
 		navs := b.Navs(in.Tab)
-		if err := s.flowStep(ctx, b, in.Tab, st); err != nil {
+		if err := s.flowStep(ctx, k, b, in.Tab, st); err != nil {
+			// Steps not reached were never checked for secret fields: mask
+			// what they would have typed.
+			for _, rest := range in.Steps[i:] {
+				if rest.Action == "fill" || rest.Action == "type" {
+					k.secrets = append(k.secrets, rest.Value, rest.Text)
+				}
+			}
 			return result{}, fmt.Errorf("step %d (%s): %w", i+1, st.Action, err)
 		}
 		_ = b.Settle(ctx, in.Tab, navs, 10*time.Second)
@@ -642,7 +668,7 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	return result{text: strings.TrimRight(sb.String(), "\n")}, nil
 }
 
-func (s *Server) flowStep(ctx context.Context, b *browser.Browser, tab string, st flowStep) error {
+func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab string, st flowStep) error {
 	t := browser.Target{Ref: st.Ref, Selector: st.Selector}
 	need := func() error {
 		if st.Ref == "" && st.Selector == "" {
@@ -654,6 +680,9 @@ func (s *Server) flowStep(ctx context.Context, b *browser.Browser, tab string, s
 	case "navigate":
 		if st.URL == "" {
 			return errors.New("needs url")
+		}
+		if err := s.openable(ctx, k, st.URL); err != nil {
+			return err
 		}
 		_, err := b.Navigate(ctx, tab, st.URL, 30*time.Second)
 		return err
@@ -671,11 +700,13 @@ func (s *Server) flowStep(ctx context.Context, b *browser.Browser, tab string, s
 		if err := need(); err != nil {
 			return err
 		}
+		k.typed(ctx, b, tab, t, st.Value)
 		return b.Fill(ctx, tab, t, st.Value)
 	case "type":
 		if err := need(); err != nil {
 			return err
 		}
+		k.typed(ctx, b, tab, t, st.Text)
 		return b.Type(ctx, tab, t, st.Text, false)
 	case "press":
 		if st.Key == "" {

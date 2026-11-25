@@ -202,3 +202,39 @@ func TestRunListing(t *testing.T) {
 		t.Fatalf("foreign cursor: %v", err)
 	}
 }
+
+func TestAbandonRuns(t *testing.T) {
+	s, _ := storetest.Postgres(t)
+	ctx := t.Context()
+	p, err := s.CreateProject(ctx, "sweep", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := s.CreateRun(ctx, store.Run{ProjectID: p, Source: "mcp", Task: "stale"})
+	staleAPI, _ := s.CreateRun(ctx, store.Run{ProjectID: p, Source: "api", Task: "stale api"})
+	ended, _ := s.CreateRun(ctx, store.Run{ProjectID: p, Source: "mcp", Task: "ended"})
+	done := store.RunPassed
+	if _, err := s.UpdateRun(ctx, p, ended.ID, store.RunUpdate{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	idleSince := time.Now()
+	time.Sleep(100 * time.Millisecond)
+	fresh, _ := s.CreateRun(ctx, store.Run{ProjectID: p, Source: "mcp", Task: "fresh"})
+	n, err := s.AbandonRuns(ctx, "mcp", idleSince)
+	if err != nil || n != 1 {
+		t.Fatalf("abandoned %d, %v; want 1", n, err)
+	}
+	got, _ := s.Run(ctx, p, stale.ID)
+	if got.Status != store.RunAborted || got.EndedAt == nil || got.Outcome != "abandoned: no activity" {
+		t.Fatalf("stale run after sweep: %+v", got)
+	}
+	for id, want := range map[string]string{staleAPI.ID: store.RunRunning, fresh.ID: store.RunRunning, ended.ID: store.RunPassed} {
+		if r, _ := s.Run(ctx, p, id); r.Status != want {
+			t.Fatalf("run %s is %s, want %s", id, r.Status, want)
+		}
+	}
+	if _, err := s.AddStep(ctx, p, stale.ID, store.Step{Kind: "note", Name: "late"}); !errors.Is(err, store.ErrRunEnded) {
+		t.Fatalf("step on an abandoned run: %v", err)
+	}
+}
