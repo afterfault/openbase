@@ -118,6 +118,89 @@ jobs:
           path: conformance/.results/
           if-no-files-found: ignore
 
+  examples:
+    name: Examples (openbase up, every framework, no LLM key)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    env:
+      TAG: ci-examples-${{ github.run_id }}
+      # A stack, ports and saved key of its own, apart from other jobs on the host.
+      STACK: ci-examples-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: Build images and the CLI
+        run: |
+          echo "OPENBASE_HOME=$RUNNER_TEMP/openbase-home-$TAG" >> "$GITHUB_ENV"
+          make image image-server BROWSER_IMAGE=openbase/browser:$TAG SERVER_IMAGE=openbase/openbase:$TAG
+          go build -o "$RUNNER_TEMP/openbase-$TAG" ./cmd/openbase
+      - name: openbase up
+        run: |
+          # Free ports, chosen by the OS, so parallel runs on one host never collide.
+          set -- $(python3 -c 'import socket
+          s = [socket.socket() for _ in range(3)]
+          for x in s: x.bind(("127.0.0.1", 0))
+          print(*[x.getsockname()[1] for x in s])')
+          echo "PAGE_PORT=$3" >> "$GITHUB_ENV"
+          up() {
+            "$RUNNER_TEMP/openbase-$TAG" up --name "$STACK" --port "$1" --smtp-port "$2" \
+              --image openbase/openbase:$TAG --browser-image openbase/browser:$TAG > "$RUNNER_TEMP/up-$TAG.txt"
+          }
+          up "$1" "$2"
+          # Sessions reach the page served on the session network's gateway;
+          # the second up only adds that address to the egress allow list.
+          gw=$(docker network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "openbase-sessions-$STACK")
+          echo "PAGE_HOST=$gw" >> "$GITHUB_ENV"
+          OPENBASE_EGRESS_ALLOW="$gw/32" up "$1" "$2"
+          key=$(sed -n 's/^  export OPENBASE_API_KEY=//p' "$RUNNER_TEMP/up-$TAG.txt")
+          echo "::add-mask::$key"
+          grep '^  export' "$RUNNER_TEMP/up-$TAG.txt" | sed 's/^  export //; s/ /\n/g' >> "$GITHUB_ENV"
+      - name: Serve the example page
+        run: |
+          nohup python3 -m http.server "$PAGE_PORT" --bind "$PAGE_HOST" --directory examples/testdata > "$RUNNER_TEMP/page-$TAG.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/page-$TAG.pid"
+          for _ in $(seq 50); do curl -fsS "http://$PAGE_HOST:$PAGE_PORT/" >/dev/null && exit 0; sleep 0.2; done
+          cat "$RUNNER_TEMP/page-$TAG.log"; exit 1
+      - name: Run every example
+        env:
+          OPENBASE_BIN: ${{ runner.temp }}/openbase-${{ env.TAG }}
+          EXPECT_TITLE: OpenBase example page
+        run: EXAMPLE_URL="http://$PAGE_HOST:$PAGE_PORT/" examples/smoke.sh
+      - name: openbase down
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/page-$TAG.pid" ]; then kill "$(cat "$RUNNER_TEMP/page-$TAG.pid")" || true; fi
+          "$RUNNER_TEMP/openbase-$TAG" down --name "$STACK" --volumes || true
+          rm -rf "$OPENBASE_HOME" "$RUNNER_TEMP/openbase-$TAG" "$RUNNER_TEMP/up-$TAG.txt" "$RUNNER_TEMP/page-$TAG".*
+          docker image rm -f openbase/browser:$TAG openbase/openbase:$TAG openbase/functions:$TAG || true
+
+  installer:
+    name: Installer (ubuntu, debian, alpine; checksum mismatch refused)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install script against a locally served release
+        env:
+          INSTALL_TEST_TAG: ci-${{ github.run_id }}
+        run: scripts/install-test.sh "$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+
   bench:
     name: Bench (deterministic subset, quick perf, regression gate)
     needs: go

@@ -6,12 +6,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
 
 // ErrContextInUse means another live session holds the context for persisting.
 var ErrContextInUse = errors.New("context is in use by a persisting session")
+
+// ErrContextNameExists means the project already has a context with that name.
+var ErrContextNameExists = errors.New("a context with this name already exists")
 
 // Context is a saved browser profile. BlobID is empty until a session saves it.
 type Context struct {
@@ -32,8 +36,36 @@ func scanContext(row pgx.Row) (Context, error) {
 }
 
 // CreateContext creates an empty context.
+// Names are unique per project among contexts that are not deleted.
 func (s *Store) CreateContext(ctx context.Context, project string, name *string) (Context, error) {
-	return scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name) VALUES($1,$2) RETURNING "+contextCols, project, name))
+	c, err := scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name) VALUES($1,$2) RETURNING "+contextCols, project, name))
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		return c, ErrContextNameExists
+	}
+	return c, err
+}
+
+// ConfirmContextSave lets a live session that asked to confirm its context
+// save (browserSettings.context.confirmSave) save it when it ends cleanly.
+func (s *Store) ConfirmContextSave(ctx context.Context, project, id string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE sessions SET context_confirmed=true WHERE project_id=$1 AND id=$2
+		AND status IN ('PENDING','RUNNING') AND context_persist AND context_confirm`, project, id)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	if _, err := s.Get(ctx, project, id); err != nil {
+		return err
+	}
+	return contract.ErrNotRunning
+}
+
+// ContextSaveAllowed reports whether a persisting session may save its
+// context: always, unless it asked to confirm the save and has not.
+func (s *Store) ContextSaveAllowed(ctx context.Context, id string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, "SELECT NOT context_confirm OR context_confirmed FROM sessions WHERE id=$1", id).Scan(&ok)
+	return ok, missing(err)
 }
 
 // Context returns a project-scoped context.
@@ -70,6 +102,37 @@ func (s *Store) DeleteContext(ctx context.Context, project, id string) (string, 
 	return blob, err
 }
 
+// ContextSummary is a context as openbase contexts list shows it.
+type ContextSummary struct {
+	Context
+	// Saved is true once a session has stored a profile in the context.
+	Saved bool `json:"saved"`
+	// InUse is true while a live session holds the context for persisting.
+	InUse bool `json:"inUse"`
+}
+
+// Contexts lists a project's contexts, most recently updated first, optionally
+// only those with the given name.
+func (s *Store) Contexts(ctx context.Context, project string, name *string, limit int) ([]ContextSummary, error) {
+	rows, err := s.db.Query(ctx, "SELECT "+contextCols+`,blob_id IS NOT NULL,
+		EXISTS (SELECT FROM sessions s WHERE s.id=contexts.locked_by AND s.status IN ('PENDING','RUNNING'))
+		FROM contexts WHERE project_id=$1 AND NOT deleted AND ($2::text IS NULL OR name=$2)
+		ORDER BY updated_at DESC,id LIMIT $3`, project, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []ContextSummary{}
+	for rows.Next() {
+		var c ContextSummary
+		if err := rows.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID, &c.Saved, &c.InUse); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
 // ContextBlob returns the saved profile of a context that is not deleted.
 func (s *Store) ContextBlob(ctx context.Context, id string) (string, error) {
 	var blob string
@@ -93,10 +156,14 @@ func (s *Store) UnlockContexts(ctx context.Context, session string) error {
 }
 
 // UnlockStale releases locks held by sessions that already ended, for example
-// after a control-plane restart reconciled them as lost.
+// after a control-plane restart reconciled them as lost. A session saves its
+// context after it is marked ended (within two minutes), so a lock stays with
+// a session that ended in the last five minutes; releasing it then would fail
+// that save.
 func (s *Store) UnlockStale(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, `UPDATE contexts c SET locked_by=NULL WHERE locked_by IS NOT NULL
-		AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by AND s.status IN ('PENDING','RUNNING'))`)
+		AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by
+			AND (s.status IN ('PENDING','RUNNING') OR s.ended_at > now()-interval '5 minutes'))`)
 	return err
 }
 

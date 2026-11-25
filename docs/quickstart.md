@@ -1,54 +1,132 @@
 # Quickstart
 
-Run OpenBase on one Linux host and point existing Browserbase code at it. Every
-example on this page was run against a local install; only the base URL and the
-API key differ from the same code against Browserbase.
+Install the CLI, start OpenBase with Docker, sign in to a site once, and point
+your agent at it. Only the base URL and API key differ from the same code
+against Browserbase.
 
 [![An SDK script drives a session while the dashboard shows it live](media/demos/hero.png)](media/demos/hero.mp4)
 
-## 1. Start OpenBase
+**Measured: 10.0 s from install to the first running session** on a warm
+machine: Linux, Docker Engine, both images already pulled, and the release
+served from localhost, so no download is in that time. Install 0.6 s,
+`openbase up` 8.2 s, first `POST /v1/sessions` 1.1 s. Running `openbase up`
+again on a running stack took 1.8 s. The first start on a new machine also
+pulls the server and browser images, which takes a minute or two depending on
+the network. How it was measured: [below](#how-the-time-was-measured).
 
-You need a Linux host with Docker Engine and Docker Compose v2. Download the
-compose bundle from the latest release and start it:
+## 1. Install
 
-```sh
-curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/openbase-compose.tar.gz | tar -xz
-cd openbase
-cp .env.example .env
-docker compose up -d --wait
-curl -fsS http://127.0.0.1:8080/readyz
-```
-
-The first start pulls the server and browser images from GHCR, which takes a
-minute or two. To build from source instead, run `make image` in a clone, set
-`OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `deploy/compose/.env` and run
-`docker compose up -d --build --wait` there.
-
-## 2. Open the dashboard and create an API key
-
-Read the admin key that the first start generated, then open
-<http://127.0.0.1:8080/dashboard/> and sign in with it:
+macOS and Linux (amd64, arm64):
 
 ```sh
-docker compose exec openbase cat /var/lib/openbase/admin-key
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
-Open the `default` project, go to **API keys**, create a key and copy it. It
-is shown once; OpenBase stores only its hash. The dashboard also shows live
-sessions (watch or take over), replays, console and network logs, downloads
-and usage.
+The script is a release asset, so it comes from the same release as the
+binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
+later), checks it against the release's `SHA256SUMS` (it refuses to install
+on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
+otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
+must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
+repository is public, releases also carry a build provenance attestation:
+`gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
+(`openbase_windows_<arch>.zip`) are on the release page; Homebrew:
+[packaging/homebrew](../packaging/homebrew/README.md).
 
-Without the dashboard, the CLI does the same:
+## 2. Start OpenBase
+
+You need Docker: Docker Desktop, OrbStack or colima on macOS, Docker Engine with
+Compose v2 on Linux.
 
 ```sh
-project=$(docker compose exec -T openbase openbase projects create --name first)
-export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
-export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+openbase up
 ```
 
-## 3. Point your client at it
+`up` starts the control plane and Postgres with Docker Compose, pulls the
+browser image, waits until the API answers, creates a project API key and
+prints:
 
-### Browserbase Node SDK with Playwright
+```text
+OpenBase is running (openbase, ready in 8.2 s).
+
+  API URL     http://127.0.0.1:8080
+  API key     ob_...
+  Dashboard   http://127.0.0.1:8080/dashboard/
+  Admin key   ...  (dashboard sign-in)
+
+The CLI saved this key; for SDKs and agents export it:
+
+  export OPENBASE_API_KEY=ob_...
+  export BROWSERBASE_API_KEY=ob_... BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+Run the export lines (or `eval "$(openbase up | grep '^  export')"`). The CLI
+saves the URL and key in `~/.openbase/credentials.json` (mode 0600), so other
+`openbase` commands need no flags. `up` is idempotent: run again, it reuses the
+running stack and the same key.
+
+`up` records the CLI version in the stack's `stack.json`. After you upgrade
+the CLI, the next `up` moves the stack to the new release's compose file and
+images (images you chose with `--image` or `--browser-image` are kept); a CLI
+older than the stack refuses and says how to upgrade.
+
+`openbase down` stops the stack and keeps its data (contexts, recordings, keys);
+`openbase down --volumes` deletes it too. `--port`, `--image`,
+`--browser-image` and `--name` (a second, separate stack) are optional. If
+Docker is missing, not running or not reachable, `up` says which and how to fix
+it before it changes anything.
+
+## 3. Sign in to a site once
+
+Agents often need a logged-in browser. Sign in yourself, once:
+
+```sh
+openbase login https://github.com/login
+```
+
+This opens a session on a persistent context and a live-view link in your
+browser. Sign in there, press **Done**, and the CLI saves the context and
+prints the snippet that reuses it:
+
+```js
+const session = await bb.sessions.create({
+  browserSettings: { context: { id: "<context id>", persist: true } },
+});
+```
+
+`--context NAME` names the profile (default: the site's host); running `login`
+again with the same name reuses it. The context is saved only after you press
+**Done**: if `login` is interrupted (Ctrl+C, the link expires, an error), the
+session ends without saving and a context you saved before keeps its old
+profile. Context names are unique within a project. `openbase contexts list` and
+`openbase contexts delete <id|name>` manage them.
+
+**Experimental:** `--import-from chrome --domain example.com` copies that
+domain's cookies (and its subdomains', nothing else) from your local Chrome
+profile instead of signing in by hand. It decrypts them with the OS key store
+(Keychain, DPAPI or libsecret), shows which cookies it found (names, never
+values), asks before writing them into the context, and never logs values.
+Partitioned cookies (set for one embedding site) are left out. The server
+stores the context encrypted with a key derived from its `OPENBASE_SECRET_KEY`
+(`openbase up` keeps it in the stack's data volume), so whoever holds that
+secret and the data can read the cookies. The import needs an `https://`
+OpenBase URL, or a server on the same machine, because the values travel to it.
+Chrome 127 and later on Windows encrypt cookies with an app-bound key that other
+programs cannot read; the import then stops and says to sign in in the live view
+instead.
+
+## 4. Point your agent at it
+
+Runnable examples for LangGraph, CrewAI, the OpenAI Agents SDK, Anthropic tool
+use, browser-use, Stagehand, Playwright, Puppeteer and MCP (Claude Code,
+Cursor) are in [examples/](../examples/README.md); run them from a clone of this
+repository (`git clone https://github.com/afterfault/openbase`). Each one
+changes only the base URL, and CI runs all of them against `openbase up` with a
+scripted model and a locally served page, so none needs an LLM key.
+
+### Plain SDK code
+
+#### Browserbase Node SDK with Playwright
 
 ```js
 import Browserbase from "@browserbasehq/sdk";
@@ -67,7 +145,7 @@ await browser.close();
 await bb.sessions.update(session.id, { status: "REQUEST_RELEASE" });
 ```
 
-### Puppeteer
+#### Puppeteer
 
 Replace the Playwright lines with:
 
@@ -81,7 +159,7 @@ console.log(await page.title());
 await browser.disconnect();
 ```
 
-### Browserbase Python SDK
+#### Browserbase Python SDK
 
 ```python
 import os
@@ -102,7 +180,7 @@ bb.sessions.update(session.id, status="REQUEST_RELEASE")
 The Python SDK also reads `BROWSERBASE_BASE_URL` from the environment, so
 `Browserbase(api_key=...)` works once the variable is set.
 
-### Stagehand 4
+#### Stagehand 4
 
 Stagehand 4 passes its base URL explicitly; Stagehand 3 reads
 `BROWSERBASE_BASE_URL` from the environment instead.
@@ -141,3 +219,44 @@ same URL. The session agent answers it inside the container (see
 [ARCHITECTURE](ARCHITECTURE.md#connecting)), so this works for loopback
 addresses and for any host name, `ws` or `wss`. The one shape it cannot serve is
 a non-loopback IP literal such as `ws://10.0.0.5:8080`; use a host name instead.
+
+## Run with Docker Compose directly
+
+Without the CLI, download the compose bundle from the latest release:
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/openbase-compose.tar.gz | tar -xz
+cd openbase
+cp .env.example .env
+docker compose up -d --wait
+docker compose exec openbase cat /var/lib/openbase/admin-key
+```
+
+Sign in to <http://127.0.0.1:8080/dashboard/> with the admin key, open the
+`default` project and create an API key under **API keys**, or with the CLI in
+the container:
+
+```sh
+project=$(docker compose exec -T openbase openbase projects create --name first)
+export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
+export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+To build from source instead, run `make image` in a clone, set
+`OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `deploy/compose/.env` and run
+`docker compose up -d --build --wait` there.
+
+## How the time was measured
+
+On 2026-11-25, on a Linux host (Docker Engine, Compose v2) with both images
+already present, one script timed each step with `date +%s.%N`:
+
+1. `scripts/install.sh` from a release served on localhost (archive and
+   checksum file as the release workflow builds them): 0.6 s. A real install
+   adds the download of a few megabytes from GitHub.
+2. `openbase up` until it printed the key: 8.2 s.
+3. `POST /v1/sessions` with that key until the session was `RUNNING`: 1.1 s.
+
+A second `openbase up` took 1.8 s and kept the key. `openbase down` then
+`openbase up` kept the data (the earlier session was still readable), and
+`openbase down --volumes` left no containers or volumes.

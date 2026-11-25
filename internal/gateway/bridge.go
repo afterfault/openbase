@@ -18,7 +18,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 	c.touch()
 	var fromClient, fromBrowser func() wsrelay.Tap
 	if g.opts.Logs != nil {
-		logs := newJournal(session, path, &g.logs, secrets)
+		logs := newJournal(session, path, &g.logs, secrets, g.sessionCookies(session))
 		fromClient, fromBrowser = logs.tap(true), logs.tap(false)
 		defer logs.flush()
 	}

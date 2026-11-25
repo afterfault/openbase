@@ -14,15 +14,29 @@ type TermClient struct {
 // TermSettings reads OPENBASE_API_KEY (or BROWSERBASE_API_KEY) and
 // OPENBASE_BASE_URL (or OPENBASE_URL, then BROWSERBASE_BASE_URL, default
 // http://localhost:8080).
+//
+// Without a key in the environment it uses the credentials openbase up saved,
+// when no base URL is set or the one set names the same server.
 func TermSettings() (TermClient, error) {
 	c := TermClient{APIKey: setting("API_KEY", os.Getenv("BROWSERBASE_API_KEY"))}
-	base, err := baseURL("BASE_URL", setting("BASE_URL", setting("URL", first(os.Getenv("BROWSERBASE_BASE_URL"), "http://localhost:8080"))), "http", "https")
+	env := setting("BASE_URL", setting("URL", os.Getenv("BROWSERBASE_BASE_URL")))
+	base, err := baseURL("BASE_URL", first(env, "http://localhost:8080"), "http", "https")
 	if err != nil {
 		return c, err
 	}
 	c.BaseURL = base
 	if c.APIKey == "" {
-		return c, errors.New("OPENBASE_API_KEY or BROWSERBASE_API_KEY is required")
+		if env == "" {
+			base = ""
+		}
+		s, ok, err := saved(base)
+		if err != nil {
+			return c, err
+		}
+		if !ok {
+			return c, errors.New("OPENBASE_API_KEY or BROWSERBASE_API_KEY is required (or run openbase up)")
+		}
+		return TermClient{APIKey: s.APIKey, BaseURL: s.URL}, nil
 	}
 	return c, nil
 }

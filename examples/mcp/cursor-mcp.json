@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "openbase": {
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:OPENBASE_API_KEY}"
+      }
+    }
+  }
+}

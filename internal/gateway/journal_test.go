@@ -23,7 +23,7 @@ func TestCommandJournal(t *testing.T) {
 	sink := make(collect, 8)
 	q := &logQueue{sink: sink}
 	secret := rand.Text()
-	j := newJournal("openbase-session", "/cdp", q, []string{secret})
+	j := newJournal("openbase-session", "/cdp", q, []string{secret}, nil)
 	frame(j, true, `{"id":1,"method":"Browser.getVersion","params":{}}`)
 	frame(j, true, `{"id":1,"sessionId":"a","method":"Page.navigate","params":{"url":"about:blank"}}`)
 	frame(j, true, `{"id":1,"sessionId":"b","method":"Runtime.enable"}`)
@@ -50,6 +50,54 @@ func TestCommandJournal(t *testing.T) {
 		if strings.Contains(string(e.RequestRaw), secret) {
 			t.Fatal("credential present in CDP log")
 		}
+	}
+}
+
+func TestCookieValuesAreNotLogged(t *testing.T) {
+	sink := make(collect, 8)
+	q := &logQueue{sink: sink}
+	j := newJournal("openbase-session", "/cdp", q, nil, nil)
+	value := "cookie-value-" + rand.Text()
+	frame(j, true, `{"id":1,"method":"Storage.setCookies","params":{"cookies":[{"name":"sid","value":"`+value+`","domain":".example.com"}]}}`)
+	frame(j, false, `{"id":1,"result":{}}`)
+	frame(j, true, `{"id":2,"sessionId":"a","method":"Network.getCookies","params":{"urls":["https://example.com"]}}`)
+	frame(j, false, `{"id":2,"sessionId":"a","result":{"cookies":[{"name":"sid","value":"`+value+`"}]}}`)
+	frame(j, true, `{"id":3,"method":"Browser.getVersion","params":{}}`)
+	frame(j, false, `{"id":3,"result":{"product":"Chromium"}}`)
+	j.flush()
+	got := map[string]contract.CDPLogEntry{}
+	for range 3 {
+		select {
+		case e := <-sink:
+			got[e.Method] = e
+		case <-time.After(time.Second):
+			t.Fatal("missing log entry")
+		}
+	}
+	for _, e := range got {
+		for _, b := range [][]byte{e.RequestRaw, e.RequestParams, e.ResponseRaw, e.ResponseResult} {
+			if strings.Contains(string(b), value) {
+				t.Fatalf("%s: cookie value in the CDP log", e.Method)
+			}
+		}
+	}
+	set, read := got["Storage.setCookies"], got["Network.getCookies"]
+	if !strings.Contains(string(set.RequestRaw), `"method":"Storage.setCookies"`) || !strings.Contains(string(set.RequestRaw), "redacted") || set.ResponseAt.IsZero() {
+		t.Fatalf("setCookies entry lost its method or response: %s", set.RequestRaw)
+	}
+	if read.PageID != 1 || !strings.Contains(string(read.ResponseRaw), "redacted") || string(read.ResponseResult) != string(redactedCookies) {
+		t.Fatalf("getCookies response not redacted: %s", read.ResponseRaw)
+	}
+	if string(got["Browser.getVersion"].ResponseResult) != `{"product":"Chromium"}` {
+		t.Fatal("other methods must be logged unchanged")
+	}
+	// The queue releases each entry after the sink takes it.
+	deadline := time.Now().Add(time.Second)
+	for q.bytes.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := q.bytes.Load(); n != 0 {
+		t.Fatalf("capture budget off by %d bytes", n)
 	}
 }
 

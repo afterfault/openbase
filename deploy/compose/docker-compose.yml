@@ -101,7 +101,7 @@ services:
       - /bin/sh
       - -ec
       - |
-        if [ -z "$SEARXNG_SECRET" ]; then SEARXNG_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); export SEARXNG_SECRET; fi
+        if [ -z "$$SEARXNG_SECRET" ]; then SEARXNG_SECRET=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); export SEARXNG_SECRET; fi
         exec /usr/local/searxng/entrypoint.sh
     volumes:
       - ./searxng:/etc/searxng:ro

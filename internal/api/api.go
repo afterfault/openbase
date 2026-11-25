@@ -71,7 +71,7 @@ func Problem(err error) (int, string) {
 		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrBadCursor):
 		p = problem{400, err.Error()}
-	case errors.Is(err, store.ErrLabelExists):
+	case errors.Is(err, store.ErrLabelExists), errors.Is(err, store.ErrContextNameExists):
 		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrContextInUse):
 		p = problem{409, "context is in use by another session that persists it"}
@@ -206,6 +206,9 @@ func (a *API) Public() http.Handler {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	for pattern, fn := range a.stateRoutes() {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	for pattern, fn := range a.onboardRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	m.HandleFunc("PUT /v1/x/contexts/{id}/upload", a.contextUploadGone)

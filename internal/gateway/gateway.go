@@ -38,6 +38,9 @@ type Gateway struct {
 	sessions map[string]map[*connection]bool // false during the upstream handshake
 	releases uint64
 	logs     logQueue
+	// cookies holds each session's cookie values seen by its CDP log, so a
+	// value written on one connection is redacted on the others too.
+	cookies map[string]*cookieValues
 }
 
 var _ contract.Gateway = (*Gateway)(nil)
@@ -159,7 +162,22 @@ func (g *Gateway) remove(id string, c *connection) {
 	delete(g.sessions[id], c)
 	if len(g.sessions[id]) == 0 {
 		delete(g.sessions, id)
+		delete(g.cookies, id)
 	}
+}
+
+func (g *Gateway) sessionCookies(id string) *cookieValues {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cookies == nil {
+		g.cookies = make(map[string]*cookieValues)
+	}
+	v := g.cookies[id]
+	if v == nil {
+		v = &cookieValues{}
+		g.cookies[id] = v
+	}
+	return v
 }
 
 // ServeHTTP authenticates each WebSocket upgrade before contacting the session.

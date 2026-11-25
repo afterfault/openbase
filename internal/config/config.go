@@ -68,16 +68,30 @@ type Config struct {
 // plane (openbase mcp, openbase tunnel).
 type Client struct{ URL, APIKey string }
 
-// LoadClient reads OPENBASE_URL (default http://127.0.0.1:8080) and the
-// required OPENBASE_API_KEY.
+// LoadClient reads OPENBASE_URL (default http://127.0.0.1:8080) and
+// OPENBASE_API_KEY. Without a key it uses the credentials openbase up saved,
+// when OPENBASE_URL is unset or names the same server.
 func LoadClient() (Client, error) {
 	var c Client
 	var err error
+	if c.APIKey = setting("API_KEY", ""); c.APIKey == "" {
+		env := ""
+		if os.Getenv("OPENBASE_URL") != "" {
+			if env, err = baseURL("URL", os.Getenv("OPENBASE_URL"), "http", "https"); err != nil {
+				return c, err
+			}
+		}
+		s, ok, err := saved(env)
+		if err != nil {
+			return c, err
+		}
+		if !ok {
+			return c, errors.New("OPENBASE_API_KEY is required (or run openbase up, which saves a key for this machine)")
+		}
+		return Client(s), nil
+	}
 	if c.URL, err = baseURL("URL", setting("URL", "http://127.0.0.1:8080"), "http", "https"); err != nil {
 		return c, err
-	}
-	if c.APIKey = setting("API_KEY", ""); c.APIKey == "" {
-		return c, errors.New("OPENBASE_API_KEY is required")
 	}
 	return c, nil
 }

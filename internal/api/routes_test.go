@@ -15,7 +15,8 @@ func TestPublicRoutesMount(t *testing.T) {
 		t.Fatal("no handler")
 	}
 	for _, c := range [][2]string{{"GET", "/v1/functions/builds/x"}, {"GET", "/v1/functions/versions/x/invocations"}, {"GET", "/v1/functions/x/versions"},
-		{"GET", "/v1/secrets/keypair"}, {"POST", "/v1/webhooks/x/secret"}, {"POST", "/v1/fetch"}, {"POST", "/v1/search"}, {"POST", "/v1/functions/builds"}} {
+		{"GET", "/v1/secrets/keypair"}, {"POST", "/v1/webhooks/x/secret"}, {"POST", "/v1/fetch"}, {"POST", "/v1/search"}, {"POST", "/v1/functions/builds"},
+		{"GET", "/v1/x/contexts"}, {"POST", "/v1/x/sessions/x/handoffs"}, {"GET", "/v1/x/handoffs/x"}} {
 		path := c[1]
 		req := httptest.NewRequest(c[0], path, nil)
 		rec := httptest.NewRecorder()

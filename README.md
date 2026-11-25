@@ -27,6 +27,31 @@ const browser = await browserbase.launch({
 > for production use. The section below tracks what works today; everything
 > else is planned. Follow the repository for the first release.
 
+## Quickstart
+
+Install to first session took 10 s on a warm machine, with both images already pulled and the release served locally; a first run also downloads the images ([how it was measured](docs/quickstart.md#how-the-time-was-measured)).
+
+```sh
+# 1. Install the CLI (macOS, Linux; checksum-verified, no sudo)
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+
+# 2. Start OpenBase with Docker; prints the API URL, API key and dashboard
+openbase up
+eval "$(openbase up | grep '^  export')"
+
+# 3. Sign in to a site once, in a live view; saves a reusable context
+openbase login https://github.com/login
+
+# 4. Run an agent: any Browserbase code, with the base URL changed
+#    (the examples are in this repository, so clone it first)
+git clone https://github.com/afterfault/openbase && cd openbase/examples/langgraph && uv run main.py
+```
+
+`openbase down` stops it (data is kept). Examples for LangGraph, CrewAI, the
+OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand, Playwright,
+Puppeteer and MCP (Claude Code, Cursor) are in [examples/](examples/README.md);
+the full walkthrough is [docs/quickstart.md](docs/quickstart.md).
+
 ## Why OpenBase
 
 - **Drop-in compatible.** The Browserbase Node and Python SDKs, Stagehand,
