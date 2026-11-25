@@ -34,7 +34,6 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
-      OPENBASE_K8S_STATE: ${{ runner.temp }}/k8s-reference
       OPENBASE_K8S_CLUSTER: openbase-k8s-ci
       OPENBASE_K8S_IMAGE_TAG: ci-${{ github.run_id }}
       OPENBASE_K8S_RUNTIME_CLASS: ${{ inputs.runtime_class }}
@@ -56,15 +55,16 @@ jobs:
         with:
           version: v4.3.2
       - name: Create the reference cluster
-        run: scripts/k8s-reference-cluster.sh up
+        run: |
+          echo "OPENBASE_K8S_STATE=$RUNNER_TEMP/k8s-reference" >> "$GITHUB_ENV"
+          OPENBASE_K8S_STATE="$RUNNER_TEMP/k8s-reference" scripts/k8s-reference-cluster.sh up
       - name: Build images
         run: |
           make image BROWSER_IMAGE=openbase/browser:$OPENBASE_K8S_IMAGE_TAG
           make image-server SERVER_IMAGE=openbase/openbase:$OPENBASE_K8S_IMAGE_TAG
       - name: Conformance
         run: scripts/k8s-conformance.sh
-      - name: Failure paths and isolation
-        if: env.OPENBASE_K8S_INSTALL == 'helm'
+      - name: Failure paths, isolation and namespace refusals
         run: scripts/k8s-e2e.sh
       - name: Upload results
         if: always()
