@@ -62,7 +62,9 @@ func TestReplicaLeases(t *testing.T) {
 	_ = ln.Close()
 	logs := &syncWriter{w: &bytes.Buffer{}}
 	proc := exec.Command(bin, "serve")
-	proc.Env = append(os.Environ(), "OPENBASE_LISTEN_ADDR="+addr, "OPENBASE_PUBLIC_URL=http://"+addr, "OPENBASE_INTERNAL_LISTEN_ADDR="+internal)
+	// Two processes on one host need distinct replica IDs (the default is
+	// the host name).
+	proc.Env = append(os.Environ(), "OPENBASE_REPLICA_ID=replica-b", "OPENBASE_LISTEN_ADDR="+addr, "OPENBASE_PUBLIC_URL=http://"+addr, "OPENBASE_INTERNAL_LISTEN_ADDR="+internal)
 	proc.Stdout, proc.Stderr = logs, logs
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)

@@ -171,7 +171,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		// self-connect client, so commands that would bypass the navigation
 		// policy are checked here.
 		if filter := s.state.cdpFilter(); filter != nil {
-			_, _ = wsrelay.FilterCopy(ctx, up, client, nil, watch, filter)
+			_, _ = wsrelay.FilterCopy(ctx, up, client, nil, watch, filter, s.state.cdpOversize)
 		} else {
 			_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
 		}

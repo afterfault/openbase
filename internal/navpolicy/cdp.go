@@ -61,6 +61,99 @@ func browserPage(u string) bool {
 	return strings.HasPrefix(u, "chrome:") || strings.HasPrefix(u, "chrome-untrusted:")
 }
 
+// Oversize returns a check for a message too large to parse, or nil when
+// such a message cannot be allowed (the session has URL rules or blocks
+// downloads). The check is fed the message in order, piece by piece, and
+// returns false once the pieces so far could name a chrome: page.
+func (f *CDPFilter) Oversize() func(piece []byte) bool {
+	if f.full {
+		return nil
+	}
+	s := &pageScanner{}
+	return s.ok
+}
+
+// pageScanner reads a JSON message as Chromium would see its strings: \uXXXX
+// escapes decoded, tabs and newlines (escaped or raw) dropped as a URL parser
+// drops them, case folded. It reports "chrome:" or "chrome-untrusted:".
+type pageScanner struct {
+	window []byte // the last normalized bytes, at most len("chrome-untrusted:")
+	esc    int    // 0 outside an escape, 1 after a backslash, 2-5 in \uXXXX
+	hex    uint16
+	low    byte // the last two hex digits, the value when hex < 0x80
+	found  bool
+}
+
+func (s *pageScanner) ok(piece []byte) bool {
+	for _, b := range piece {
+		if s.found {
+			break
+		}
+		switch {
+		case s.esc == 1:
+			s.esc = 0
+			switch b {
+			case 'u':
+				s.esc, s.hex, s.low = 2, 0, 0
+			case 't', 'n', 'r':
+			default:
+				s.emit(b)
+			}
+		case s.esc >= 2:
+			v, ok := hexValue(b)
+			if !ok {
+				s.esc = 0 // invalid JSON: Chromium refuses the message
+				s.emit(0)
+				continue
+			}
+			s.hex, s.low = s.hex<<4|uint16(v), s.low<<4|v
+			if s.esc++; s.esc == 6 {
+				s.esc = 0
+				switch {
+				case s.hex == '\t' || s.hex == '\n' || s.hex == '\r':
+				case s.hex < 0x80:
+					s.emit(s.low)
+				default:
+					s.emit(0)
+				}
+			}
+		case b == '\\':
+			s.esc = 1
+		case b == '\t' || b == '\n' || b == '\r':
+		default:
+			s.emit(b)
+		}
+	}
+	return !s.found
+}
+
+func (s *pageScanner) emit(b byte) {
+	if b >= 'A' && b <= 'Z' {
+		b += 'a' - 'A'
+	}
+	const keep = len("chrome-untrusted:")
+	if len(s.window) == keep {
+		copy(s.window, s.window[1:])
+		s.window = s.window[:keep-1]
+	}
+	s.window = append(s.window, b)
+	if bytes.HasSuffix(s.window, []byte("chrome:")) || bytes.HasSuffix(s.window, []byte("chrome-untrusted:")) {
+		s.found = true
+	}
+}
+
+func hexValue(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	}
+	return 0, false
+}
+
 // mayNamePage is the cheap pre-check for sessions without URL rules: only a
 // message that mentions "chrome" or has a JSON escape (which could spell it)
 // is parsed.

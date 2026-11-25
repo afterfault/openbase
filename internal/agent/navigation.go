@@ -214,6 +214,15 @@ func (st *state) cdpFilter() wsrelay.Filter {
 	}
 }
 
+// cdpOversize checks a client message too large to parse against the policy
+// current when it arrives (see navpolicy.CDPFilter.Oversize).
+func (st *state) cdpOversize() func([]byte) bool {
+	if f := st.egress.rules.Load().filter; f != nil {
+		return f.Oversize()
+	}
+	return func([]byte) bool { return true }
+}
+
 // reportURL drops credentials, query and fragment, which can carry secrets.
 func reportURL(raw string) string {
 	if u, err := navpolicy.ParseURL(raw); err == nil {

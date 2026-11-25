@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +86,42 @@ func (d *devtools) evaluate(t *testing.T, js, session string, result any) {
 		t.Fatal(err)
 	}
 }
+
+// refused sends a command that must fail and returns its error.
+func (d *devtools) refused(t *testing.T, method string, params any) string {
+	t.Helper()
+	d.id++
+	b, err := json.Marshal(map[string]any{"id": d.id, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := d.c.Write(ctx, websocket.MessageText, b); err != nil {
+		t.Fatalf("%s write: %v", method, err)
+	}
+	for {
+		_, data, err := d.c.Read(ctx)
+		if err != nil {
+			t.Fatalf("%s read: %v", method, err)
+		}
+		var reply struct {
+			ID    int
+			Error json.RawMessage
+		}
+		if err := json.Unmarshal(data, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.ID != d.id {
+			continue
+		}
+		if reply.Error == nil {
+			t.Fatalf("%s succeeded", method)
+		}
+		return string(reply.Error)
+	}
+}
+
 func (d *devtools) target(t *testing.T, url string) string {
 	t.Helper()
 	var v struct{ TargetID string }
@@ -277,23 +314,39 @@ func (s *stack) checkBrowser(t *testing.T, b browser) {
 		}
 		return false
 	})
-	sandboxID := root.target(t, "chrome://sandbox")
-	sandbox := devtools{c: dial(t, base+"/devtools/page/"+sandboxID+query)}
-	var status string
-	until(t, 5*time.Second, func() bool {
-		sandbox.evaluate(t, `document.body?.innerText || ""`, "", &status)
-		return strings.Contains(status, "Seccomp")
-	})
-	t.Logf("chrome://sandbox\n%s", status)
-	words := strings.Join(strings.Fields(status), " ")
-	for _, want := range []string{"PID namespaces Yes", "Network namespaces Yes", "Seccomp-BPF sandbox Yes"} {
-		if !strings.Contains(words, want) {
-			t.Fatalf("sandbox missing %q", want)
+	// chrome: pages, chrome://sandbox included, are refused in every
+	// session, so the renderer sandbox is read from the processes: each
+	// renderer has its own PID namespace, seccomp-BPF and a network
+	// namespace with only loopback.
+	if msg := root.refused(t, "Target.createTarget", map[string]string{"url": "chrome://sandbox"}); !strings.Contains(msg, "chrome: pages are not available") {
+		t.Fatalf("chrome://sandbox was not refused: %s", msg)
+	}
+	sandbox := mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-c", `for p in $(ps -eo pid=,args= | awk '/--type=renderer/ && !/awk/ {print $1}'); do
+  echo "renderer $(awk '/^NSpid:/{print NF-1}' /proc/$p/status) $(awk '/^Seccomp:/{print $2}' /proc/$p/status) $(tail -n +3 /proc/$p/net/dev | wc -l)"
+done 2>/dev/null
+echo "browser $(tail -n +3 /proc/self/net/dev | wc -l)"`)
+	t.Logf("renderer sandbox (PID levels, seccomp mode, interfaces):\n%s", sandbox)
+	renderers := 0
+	for line := range strings.Lines(sandbox) {
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 2 && f[0] == "browser":
+			if n, _ := strconv.Atoi(f[1]); n < 2 {
+				t.Fatalf("browser network namespace has %s interfaces; the check cannot tell it from a renderer's", f[1])
+			}
+		case len(f) == 4 && f[0] == "renderer":
+			renderers++
+			levels, _ := strconv.Atoi(f[1])
+			ifaces, _ := strconv.Atoi(f[3])
+			if levels < 2 || f[2] != "2" || ifaces != 1 {
+				t.Fatalf("renderer is not sandboxed: %s", line)
+			}
 		}
 	}
-	for _, id := range []string{id, sandboxID} {
-		root.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
+	if renderers == 0 {
+		t.Fatal("no renderer processes found")
 	}
+	root.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
 	state := mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-ec", `cat /proc/1/comm; awk '/^CapEff:|^NoNewPrivs:|^Seccomp:/{print $1,$2}' /proc/1/status; ps -eo stat,comm | awk '$1 ~ /^Z/ {print "zombie", $2}'`)
 	if !strings.Contains(state, "tini") || !strings.Contains(state, "CapEff: 0000000000000000") || !strings.Contains(state, "NoNewPrivs: 1") || !strings.Contains(state, "Seccomp: 2") || strings.Contains(state, "zombie") {
 		t.Fatalf("container processes:\n%s", state)

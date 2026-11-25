@@ -211,12 +211,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 502, "Invalid session navigation policy")
 		return
 	}
-	var filter wsrelay.Filter
-	if nav != nil {
-		filter = func(msg []byte) ([]byte, []byte) {
-			forward, reply, _ := nav.Message(msg)
-			return forward, reply
-		}
+	filter := func(msg []byte) ([]byte, []byte) {
+		forward, reply, _ := nav.Message(msg)
+		return forward, reply
 	}
 	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.Fragment = strings.TrimRight(endpoint.Path, "/")+path, "", "", ""
@@ -247,7 +244,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.opts.Observer != nil {
 		g.opts.Observer.ClientConnected(target.SessionID, id)
 	}
-	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter)
+	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize)
 }
 
 // CloseSession also cancels handshakes still contacting the agent.
