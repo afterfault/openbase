@@ -280,6 +280,9 @@ func (s *Store) UpdateRun(ctx context.Context, project, id string, u RunUpdate) 
 			jsonText(u.Metadata), u.SessionID != nil, session))
 		return err
 	})
+	if err == nil && u.Status != nil && *u.Status != RunRunning && s.runEnded != nil {
+		s.runEnded(ctx, out)
+	}
 	return out, err
 }
 
@@ -287,13 +290,22 @@ func (s *Store) UpdateRun(ctx context.Context, project, id string, u RunUpdate) 
 // idleSince: their client went away without ending them. They become
 // "aborted" with an "abandoned" outcome. It returns how many it ended.
 func (s *Store) AbandonRuns(ctx context.Context, source string, idleSince time.Time) (int64, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE runs SET status='aborted', ended_at=clock_timestamp(), updated_at=clock_timestamp(),
+	rows, err := s.db.Query(ctx, `UPDATE runs SET status='aborted', ended_at=clock_timestamp(), updated_at=clock_timestamp(),
 		outcome=CASE WHEN outcome='' THEN 'abandoned: no activity' ELSE outcome END
-		WHERE source=$1 AND status='running' AND updated_at<$2`, source, idleSince)
+		WHERE source=$1 AND status='running' AND updated_at<$2 RETURNING `+runCols, source, idleSince)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	ended, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
+	if err != nil {
+		return 0, err
+	}
+	if s.runEnded != nil {
+		for _, r := range ended {
+			s.runEnded(ctx, r)
+		}
+	}
+	return int64(len(ended)), nil
 }
 
 // AddStep appends a step and assigns its sequence number atomically. A step

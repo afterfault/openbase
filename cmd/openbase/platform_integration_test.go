@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,8 +287,8 @@ func TestPlatform(t *testing.T) {
 			EventTypes           []string
 		}
 		post(t, "/v1/webhooks", f.key, map[string]any{"endpoint": base + "/hook/main", "eventTypes": []string{"session.created", "session.ended",
-			"functions.builds.completed", "function.invocation.completed", "functions.invocations.failed"}}, 201, &w)
-		if !strings.HasPrefix(w.Secret, "whsec_") || len(w.EventTypes) != 5 || w.EventTypes[3] != "functions.invocations.completed" {
+			"functions.builds.completed", "function.invocation.completed", "functions.invocations.failed", "run.completed"}}, 201, &w)
+		if !strings.HasPrefix(w.Secret, "whsec_") || len(w.EventTypes) != 6 || w.EventTypes[3] != "functions.invocations.completed" {
 			t.Fatalf("webhook = %+v", w)
 		}
 		mainHook, secret = w.ID, w.Secret
@@ -400,6 +401,33 @@ func TestPlatform(t *testing.T) {
 		before := count(got)
 		f.json(t.Context(), "POST", "/v1/x/webhooks/"+flakyHook+"/deliveries/"+first.ID+"/redeliver", f.key, "").expect(t, 202, nil)
 		fixtureHooks(t, base, func(hs []hook) bool { return count(hs) > before })
+	})
+
+	t.Run("run.completed webhook", func(t *testing.T) {
+		var run struct{ ID string }
+		post(t, "/v1/x/runs", f.key, map[string]any{"task": "p4 webhook check"}, 201, &run)
+		f.json(t.Context(), "PATCH", "/v1/x/runs/"+run.ID, f.key, obj(t, map[string]any{"status": "passed", "outcome": "ok"})).expect(t, 200, nil)
+		// Ending it again is refused and must not emit a second event.
+		f.json(t.Context(), "PATCH", "/v1/x/runs/"+run.ID, f.key, obj(t, map[string]any{"status": "failed"})).expect(t, 409, nil)
+		ofRun := func(h hook) bool {
+			e := h.event()
+			return h.Path == "/hook/main" && e.Type == "run.completed" && e.Data["runId"] == run.ID
+		}
+		fixtureHooks(t, base, func(hs []hook) bool { return slices.ContainsFunc(hs, ofRun) })
+		time.Sleep(2 * time.Second) // time for a wrongly emitted second event to land
+		got := fixtureHooks(t, base, func([]hook) bool { return true })
+		n := 0
+		for _, h := range got {
+			if ofRun(h) {
+				n++
+				if e := h.event(); e.Data["status"] != "passed" || e.Data["outcome"] != "ok" || e.Data["endedAt"] == nil {
+					t.Fatalf("run.completed data = %v", e.Data)
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("run.completed delivered %d times, want 1", n)
+		}
 	})
 
 	var tokenID string

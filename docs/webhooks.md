@@ -20,7 +20,7 @@ The response carries `secret` (`whsec_...`) once; store it. `GET` never returns 
 | `recording.ready` | its replay is encoded | `sessionId`, `pages` |
 | `functions.builds.running` / `.completed` / `.failed` | build state changes | the build |
 | `functions.invocations.pending` / `.running` / `.completed` / `.failed` | invocation state changes | the invocation |
-| `run.completed` | reserved; not emitted yet | |
+| `run.completed` | an agent run (`/v1/x/runs`, MCP) reaches a final status, including the idle sweep's `aborted` | `runId`, `sessionId`, `source`, `status`, `outcome`, `score`, `stepCount`, `startedAt`, `endedAt` |
 
 `function.invocation.completed` is accepted as an alias of
 `functions.invocations.completed`. Every body is

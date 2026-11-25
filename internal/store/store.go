@@ -18,7 +18,15 @@ import (
 var migrations embed.FS
 
 // Store is a pool of Postgres connections.
-type Store struct{ db *pgxpool.Pool }
+type Store struct {
+	db *pgxpool.Pool
+	// runEnded, when set, is called after a run reaches a final status.
+	runEnded func(context.Context, Run)
+}
+
+// OnRunEnded registers fn to be called once for every run that ends, however
+// it ends (API, MCP or the idle sweep). Call it before the store is shared.
+func (s *Store) OnRunEnded(fn func(context.Context, Run)) { s.runEnded = fn }
 
 // Open configures a pool without exposing a potentially credential-bearing DSN in errors.
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -26,7 +34,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, errors.New("invalid database configuration")
 	}
-	return &Store{p}, nil
+	return &Store{db: p}, nil
 }
 
 // Close releases the pool.

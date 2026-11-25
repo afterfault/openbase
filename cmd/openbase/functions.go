@@ -56,6 +56,10 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 		return nil, err
 	}
 	svc.SetEvents(d)
+	db.OnRunEnded(func(ctx context.Context, r store.Run) {
+		d.Emit(ctx, r.ProjectID, webhook.RunCompleted, map[string]any{"runId": r.ID, "sessionId": r.SessionID, "source": r.Source,
+			"status": r.Status, "outcome": r.Outcome, "score": r.Score, "stepCount": r.StepCount, "startedAt": r.StartedAt, "endedAt": r.EndedAt})
+	})
 	p := &platform{}
 	p.wg.Go(func() { d.Run(ctx) })
 	// Functions need one-shot job containers sharing a volume with the

@@ -66,7 +66,7 @@ returns `404` like an unknown route).
 | `GET /v1/navigation-policies/{id}` | 2 | planned | |
 | `PATCH /v1/navigation-policies/{id}` | 2 | planned | |
 | `DELETE /v1/navigation-policies/{id}` | 2 | planned | |
-| `POST /v1/webhooks` | 4 | done | HTTPS endpoints (`OPENBASE_WEBHOOK_ALLOW_HTTP` for http), SSRF-checked at create and on every delivery. Event types beyond Browserbase's: `session.*`, `recording.ready`, `run.completed` (reserved). See `docs/webhooks.md`. |
+| `POST /v1/webhooks` | 4 | done | HTTPS endpoints (`OPENBASE_WEBHOOK_ALLOW_HTTP` for http), SSRF-checked at create and on every delivery. Event types beyond Browserbase's: `session.*`, `recording.ready`, `run.completed`. See `docs/webhooks.md`. |
 | `GET /v1/webhooks` | 4 | done | Cursor pagination; secrets are never listed. |
 | `GET /v1/webhooks/{id}` | 4 | done | |
 | `PATCH /v1/webhooks/{id}` | 4 | done | `{"enabled": true}` re-enables an endpoint disabled after repeated failures. |
