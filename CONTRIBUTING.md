@@ -7,7 +7,7 @@ failure cases, and keep the API compatible with Browserbase.
 ## Before you start
 
 - Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the parts fit and
-  [`AGENTS.md`](AGENTS.md) for the rules every change follows.
+  the [rules](#rules) below, which every change follows.
 - For anything larger than a bug fix, open an issue first so we can agree on the
   approach.
 - API work starts from [`spec/COVERAGE.md`](spec/COVERAGE.md): find the
@@ -25,6 +25,36 @@ make test               # unit tests
 make test-integration   # Postgres, Docker and Chromium
 make conformance        # full stack plus the conformance suite
 ```
+
+## Rules
+
+- **Done means it works against a real browser.** Unit tests may fake a
+  dependency, but every feature also has an integration or conformance test that
+  runs real Chromium, real Postgres and real Docker.
+- **Failure paths are features.** Handle the failures listed in
+  `docs/ARCHITECTURE.md` (crash, disconnect, timeout, OOM, restart) that apply
+  to the change, and test at least one of them.
+- **Match Browserbase exactly.** Field names, casing, status codes, defaults and
+  error bodies follow `spec/browserbase/openapi.yaml`. If a behavior can't be
+  matched, reject the request with a clear `400` or `501` rather than ignoring
+  an option, and record it in `spec/COVERAGE.md`.
+- **No secrets in the repo.** Keys come from environment variables only. Never
+  log an API key, signing key or agent token; tests check this.
+- **Keep docs true.** If behavior changes, update `docs/`, `spec/COVERAGE.md`
+  and, for design decisions, `docs/DECISIONS.md` in the same pull request.
+
+### Go conventions
+
+- Standard library first: `net/http` routing, `log/slog`, `context`. Open an
+  issue before adding a dependency.
+- Every blocking call takes a `context.Context`. Every goroutine has an owner
+  that stops it.
+- Errors are wrapped with `%w` and compared with `errors.Is`. Handlers map
+  errors to Browserbase's status codes in one place.
+
+TypeScript packages use bun as the package manager; test runners execute under
+Node through `bunx vitest`, because Playwright's CDP client is not supported on
+the bun runtime. Python uses uv.
 
 ## Making a change
 

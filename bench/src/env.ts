@@ -1,6 +1,6 @@
 // Facts recorded next to every result: machine, software versions, commit.
 import { execFileSync } from "node:child_process";
-import { cpus, freemem, hostname, release, totalmem } from "node:os";
+import { cpus, freemem, release, totalmem } from "node:os";
 
 const run = (cmd: string, args: string[]) => {
   try {
@@ -19,9 +19,8 @@ export type MachineSpec = Record<string, string | number>;
 export function machineSpec(): MachineSpec {
   const cpu = cpus();
   return {
-    host: hostname()
-      .replace(/[^\w.-]/g, "")
-      .slice(0, 40),
+    // A label, not the real host name, so published results don't name a machine.
+    host: (process.env.BENCH_HOST_LABEL || "bench-host").replace(/[^\w.-]/g, "").slice(0, 40),
     os: process.platform + " " + release(),
     cpu: cpu[0]?.model ?? "unknown",
     cores: cpu.length,

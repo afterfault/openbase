@@ -1,7 +1,7 @@
 # term-win: Windows 11 test VM
 
 `windows.sh` builds and drives a Windows 11 Enterprise **evaluation** VM ("term-win") under KVM/qemu
-for the term track. It uses Microsoft's free evaluation ISO (no activation changes, no third-party
+for testing `openbase term` on Windows. It uses Microsoft's free evaluation ISO (no activation changes, no third-party
 images) and Fedora's virtio-win drivers. TPM 2.0 comes from swtpm and Secure Boot from OVMF, so no
 hardware-check bypass is used.
 
