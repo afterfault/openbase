@@ -997,7 +997,15 @@ export const cases: Case[] = [
       if (r.chrome !== "object") tells.push("window.chrome missing");
       if (r.notif === "denied" && r.notifPerm === "prompt")
         tells.push("Notification.permission denied but query says prompt");
-      if (!(r.outer[0] > 0 && r.outer[1] > 0)) tells.push("outer window size 0");
+      // Inline scripts in a page that commits to a fresh renderer can read
+      // outerWidth/outerHeight 0: Chromium sends the window's screen rects to
+      // a new renderer in a separate IPC after the widget is created (seen
+      // in plain Chromium with no OpenBase in front, docs/benchmarks.md,
+      // "Speed"). The parse-time value is noted; the tell is a window that
+      // still has no size once the page has loaded.
+      const outer = await evaluate<number[]>(p, "[outerWidth, outerHeight]");
+      if (!(r.outer[0] > 0 && r.outer[1] > 0)) ctx.note("outerZeroAtParse", r.outer);
+      if (!((outer[0] ?? 0) > 0 && (outer[1] ?? 0) > 0)) tells.push("outer window size 0");
       if (/swiftshader|llvmpipe/i.test(String(r.renderer)))
         ctx.note("softwareRenderer", r.renderer);
       check(tells.length === 0, tells.join("; "));

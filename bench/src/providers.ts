@@ -30,6 +30,8 @@ export type SessionOptions = {
   context?: { id: string; persist: boolean };
   proxy?: { server: string; username?: string; password?: string };
   recordSession?: boolean;
+  /** OpenBase only: browserSettings.blockResources. */
+  blockResources?: string[];
   /** Trust the private fixture CA (only matters for the local fixture). */
   trustFixture?: boolean;
 };
@@ -172,6 +174,10 @@ export function remoteProvider(name: "openbase" | "browserbase", fx: Fixture): P
       const browserSettings: Record<string, unknown> = { viewport: { width: 1024, height: 768 } };
       if (opts.context) browserSettings.context = opts.context;
       if (opts.recordSession !== undefined) browserSettings.recordSession = opts.recordSession;
+      if (opts.blockResources?.length) {
+        if (name !== "openbase") throw new Error("blockResources is an OpenBase setting");
+        browserSettings.blockResources = opts.blockResources;
+      }
       const body: Record<string, unknown> = {
         ...api.project(),
         browserSettings,

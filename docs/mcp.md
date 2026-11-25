@@ -97,6 +97,8 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | People and mail | `handoff`, `wait_for_human`, `inbox_create`, `inbox_messages` |
 | Tunnels | `tunnels_list`, `tunnel_attach` |
 
+`snapshot` with `compact: true` (experimental, off unless asked for) returns a flatter view of the same tree: landmarks as `== main ==` lines, headings as `#`, interactive elements as `[e42] button Add to cart` (the same refs), runs of plain text merged into one line, decorative images left out, and long link lists cut after 8 with a count and the `ref` of the list to expand. It is roughly a third of the size of the full snapshot on content pages; [benchmarks](benchmarks.md#speed) has the token counts.
+
 Element tools take `ref` (from `snapshot`) or a CSS `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots.
 
 ### evaluate

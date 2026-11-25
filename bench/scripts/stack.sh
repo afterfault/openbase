@@ -8,7 +8,9 @@
 #
 # Settings (all optional): BENCH_TAG (default "evals"), BENCH_STATE,
 # OPENBASE_PORT (default 18180), FIX_HTTP_PORT/FIX_HTTPS_PORT/FIX_PROXY_PORT
-# (default 18110/18143/18112), BENCH_DOCKER_LOCK (a flock file for builds).
+# (default 18110/18143/18112), BENCH_DOCKER_LOCK (a flock file for builds),
+# BENCH_PROJECT and BENCH_NETWORK (override the compose project and session
+# network names, for hosts where several stacks run side by side).
 set +x
 set -euo pipefail
 umask 077
@@ -24,6 +26,8 @@ project="openbase-evals-$tag"
 state="${BENCH_STATE:-$root/bench/.state/$tag}"
 network="openbase-sessions-evals"
 [[ "$tag" == evals ]] || network="openbase-sessions-evals-$tag"
+project="${BENCH_PROJECT:-$project}"
+network="${BENCH_NETWORK:-$network}"
 suffix="evals"
 [[ "$tag" == evals ]] || suffix="evals-$tag"
 browser_image="${BENCH_BROWSER_IMAGE:-openbase/browser:$suffix}"

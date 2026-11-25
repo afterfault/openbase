@@ -21,3 +21,15 @@ func TestWarmBypassSoftwareWebGL(t *testing.T) {
 		}
 	}
 }
+
+func TestWarmBypassBlockResources(t *testing.T) {
+	launch := SessionConfig{Viewport: Viewport{Width: 1280, Height: 720}}
+	if got := WarmBypass(launch, launch); got != "" {
+		t.Fatalf("plain session bypassed the pool: %q", got)
+	}
+	cfg := launch
+	cfg.BlockResources = []string{"image"}
+	if got := WarmBypass(launch, cfg); got != "block_resources" {
+		t.Fatalf("WarmBypass = %q, want block_resources", got)
+	}
+}

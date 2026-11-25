@@ -27,6 +27,7 @@ type snapshotIn struct {
 	Tab         string `json:"tab,omitempty"`
 	Ref         string `json:"ref,omitempty" jsonschema:"only this element's subtree"`
 	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
+	Compact     bool   `json:"compact,omitempty" jsonschema:"experimental: a flatter view about a third the size, same refs; long link lists are cut to a count"`
 	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"cut the snapshot at this length (default 12000)"`
 }
 
@@ -254,7 +255,7 @@ func (s *Server) pageTools() {
 			if maxChars <= 0 {
 				maxChars = 12000
 			}
-			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Interactive: in.Interactive, MaxChars: maxChars})
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Interactive: in.Interactive, Compact: in.Compact, MaxChars: maxChars})
 			if err != nil {
 				return result{}, err
 			}

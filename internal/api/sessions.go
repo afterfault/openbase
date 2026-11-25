@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/afterfault/openbase/internal/config"
@@ -20,6 +21,10 @@ type settings struct {
 	Context, OS, RiskPolicyID, CaptchaImageSelector, CaptchaInputSelector       json.RawMessage
 	AllowedDomains                                                              []string
 	NavigationPolicy                                                            json.RawMessage
+
+	// BlockResources is an OpenBase extension: resource types Chromium must not
+	// load in this session (image, font, media, stylesheet). Off by default.
+	BlockResources []string
 }
 type createRequest struct {
 	ProjectID             *string
@@ -120,7 +125,35 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if b.SoftwareWebGL != nil {
 		in.SoftwareWebGL = *b.SoftwareWebGL
 	}
+	if in.BlockResources, err = blockResources(b.BlockResources); err != nil {
+		return in, err
+	}
 	return in, nil
+}
+
+// blockableResources are the resource types browserSettings.blockResources
+// accepts, named as Chromium's declarativeNetRequest names them.
+var blockableResources = []string{"image", "font", "media", "stylesheet"}
+
+func blockResources(list []string) ([]string, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(blockableResources))
+	for _, want := range blockableResources {
+		for _, got := range list {
+			if got == want {
+				out = append(out, want)
+				break
+			}
+		}
+	}
+	for _, got := range list {
+		if !slices.Contains(blockableResources, got) {
+			return nil, bad("browserSettings.blockResources accepts only image, font, media and stylesheet")
+		}
+	}
+	return out, nil
 }
 
 type sessionResponse struct {

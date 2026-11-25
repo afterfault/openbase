@@ -42,6 +42,40 @@ type api struct {
 	// self-connect listener, whose key a claim replaces.
 	warm *warmSlot
 	self *selfConnect
+	// started is closed the first time Chromium becomes ready, so a health
+	// request can wait for it instead of the control plane polling.
+	started     chan struct{}
+	startedOnce sync.Once
+}
+
+// healthWaitLimit caps how long GET /healthz?wait=1 holds a request open
+// waiting for Chromium. It stays under the control plane's 2 s client timeout.
+const healthWaitLimit = time.Second
+
+func (s *api) markReady(v *browserVersion) {
+	s.ready.Store(v)
+	s.startedOnce.Do(func() {
+		if s.started != nil {
+			close(s.started)
+		}
+	})
+}
+
+// awaitReady waits up to healthWaitLimit for the first readiness when the
+// request asks for it (?wait=1) and returns the current browser, or nil.
+func (s *api) awaitReady(r *http.Request) *browserVersion {
+	v := s.ready.Load()
+	if v != nil || s.started == nil || r.URL.Query().Get("wait") != "1" {
+		return v
+	}
+	timer := time.NewTimer(healthWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-s.started:
+	case <-timer.C:
+	case <-r.Context().Done():
+	}
+	return s.ready.Load()
 }
 
 func readJSON(ctx context.Context, path string, out any) error {
@@ -98,12 +132,15 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 405, "GET required")
 		return
 	}
+	path := r.URL.EscapedPath()
 	v := s.ready.Load()
+	if v == nil && path == contract.AgentPathHealth {
+		v = s.awaitReady(r)
+	}
 	if v == nil {
 		wsrelay.HTTPError(w, 503, "Chromium unavailable")
 		return
 	}
-	path := r.URL.EscapedPath()
 	switch path {
 	case contract.AgentPathHealth:
 		var current browserVersion

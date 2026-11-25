@@ -64,6 +64,10 @@ type Tap interface {
 
 // Copy forwards data without retaining a whole message in memory. It returns true
 // on a source read failure and false on a destination write failure.
+//
+// A message that fits in the 32 KiB buffer (nearly every CDP command and most
+// replies) is forwarded as one frame. Larger ones are streamed in fragments, so
+// memory stays bounded whatever the peer sends.
 func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap) (bool, error) {
 	buf := make([]byte, 32<<10)
 	for {
@@ -71,16 +75,42 @@ func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observ
 		if err != nil {
 			return true, err
 		}
-		w, err := dst.Writer(ctx, kind)
-		if err != nil {
-			return false, err
-		}
 		var tap Tap
 		if observe != nil && kind == websocket.MessageText {
 			tap = observe()
 		}
-		for {
-			n, readErr := r.Read(buf)
+		n, readErr := io.ReadFull(r, buf)
+		if activity != nil {
+			activity()
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			// The whole message is in buf.
+			if tap != nil {
+				_, _ = tap.Write(buf[:n])
+				tap.Finish()
+			}
+			if err := dst.Write(ctx, kind, buf[:n]); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if readErr != nil {
+			if tap != nil {
+				tap.Abort()
+			}
+			return true, readErr
+		}
+		w, err := dst.Writer(ctx, kind)
+		if err != nil {
+			if tap != nil {
+				tap.Abort()
+			}
+			return false, err
+		}
+		for first := true; ; first = false {
+			if !first {
+				n, readErr = r.Read(buf)
+			}
 			if activity != nil {
 				activity()
 			}
@@ -94,6 +124,9 @@ func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observ
 					}
 					return false, err
 				}
+			}
+			if first {
+				readErr = nil
 			}
 			if readErr == io.EOF {
 				break

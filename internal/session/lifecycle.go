@@ -38,7 +38,7 @@ func exit(i runtime.Instance) ending {
 }
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL,
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
@@ -160,8 +160,20 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 				s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out"})
 				return
 			}
+			// The agent holds ?wait=1 open until Chromium is ready (up to 1 s), so
+			// readiness is pushed instead of found by the next poll. Release
+			// cancels the wait through cancelStart.
 			poll, cancel := context.WithDeadline(l.ctx, deadline)
-			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth, nil)
+			s.mu.Lock()
+			l.cancelStart = cancel
+			if l.release {
+				cancel()
+			}
+			s.mu.Unlock()
+			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth+"?wait=1", nil)
+			s.mu.Lock()
+			l.cancelStart = nil
+			s.mu.Unlock()
 			cancel()
 			if err == nil {
 				write, cancel := context.WithTimeout(l.ctx, 3*time.Second)

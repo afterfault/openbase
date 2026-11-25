@@ -6,9 +6,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { countTokens } from "gpt-tokenizer";
 import jpeg from "jpeg-js";
 import { liveWsUrl } from "./cases.ts";
 import { Cdp } from "./cdp.ts";
+import { commandRtt, commands } from "./cmdrtt.ts";
 import { gitCommit, machineSpec } from "./env.ts";
 import type { Fixture } from "./fixture.ts";
 import { evaluate, navigate, type PageCdp, sleep, until } from "./harness.ts";
@@ -320,6 +322,87 @@ async function cdpRtt(p: Provider, fx: Fixture, emit: Emit, n: number) {
   }
 }
 
+/**
+ * Per-command cost the gateway adds: the same three commands timed through
+ * the session's connectUrl (gateway, then the agent's proxy) and directly
+ * against Chromium's DevTools port from inside the container's network
+ * namespace (nsenter, so root on the Docker host). Blocks alternate so host
+ * load drifts equally into both.
+ */
+async function gatewayOverhead(p: Provider, fx: Fixture, emit: Emit, n: number) {
+  if (process.getuid?.() !== 0) {
+    emit({
+      metric: "gateway.skipped",
+      unit: "",
+      value: null,
+      note: "needs root for nsenter into the session container",
+    });
+    return;
+  }
+  const s = await p.open({ trustFixture: true });
+  try {
+    const pg = await connectPage(s);
+    await navigate(pg, fx.httpA + "/load/simple");
+    const pid = await containerPid(s.id);
+    if (!pid) throw new Error("session container not found");
+    const via: Record<string, number[]> = {};
+    const direct: Record<string, number[]> = {};
+    const add = (to: Record<string, number[]>, from: Record<string, number[]>) => {
+      for (const [k, v] of Object.entries(from)) to[k] = [...(to[k] ?? []), ...v];
+    };
+    await commandRtt(pg.cdp, pg.sid, 20);
+    const blocks = 4;
+    for (let b = 0; b < blocks; b++) {
+      add(via, await commandRtt(pg.cdp, pg.sid, Math.ceil(n / blocks)));
+      const script = join(dirname(new URL(import.meta.url).pathname), "cmdrtt-direct.ts");
+      const out = await exec(
+        "nsenter",
+        [
+          "-t",
+          String(pid),
+          "-n",
+          process.execPath,
+          "--import",
+          "tsx",
+          script,
+          String(Math.ceil(n / blocks)),
+        ],
+        { cwd: join(dirname(new URL(import.meta.url).pathname), "..") },
+      );
+      add(
+        direct,
+        JSON.parse(out.stdout.trim().split("\n").pop() ?? "{}") as Record<string, number[]>,
+      );
+    }
+    for (const c of commands) {
+      const v = summarize(via[c] ?? []);
+      const d = summarize(direct[c] ?? []);
+      emit({
+        metric: "gateway." + c + ".direct",
+        unit: "ms",
+        summary: d,
+        samples: direct[c] ?? [],
+      });
+      emit({
+        metric: "gateway." + c + ".viaGateway",
+        unit: "ms",
+        summary: v,
+        samples: via[c] ?? [],
+      });
+      emit({
+        metric: "gateway." + c + ".addedP50",
+        unit: "ms",
+        value: Math.round((v.p50 - d.p50) * 1000) / 1000,
+        params: { addedP95: Math.round((v.p95 - d.p95) * 1000) / 1000 },
+        note: "p50 via gateway minus p50 direct to Chromium",
+      });
+    }
+    pg.cdp.close();
+  } finally {
+    await s.release();
+  }
+}
+
 async function pageLoad(
   p: Provider,
   fx: Fixture,
@@ -358,6 +441,303 @@ async function pageLoad(
         samples: inPage,
         note: "navigation timing inside the page",
       });
+    }
+    pg.cdp.close();
+  } finally {
+    await s.release();
+  }
+}
+
+/** Navigates and returns client-seen times to DOMContentLoaded and load. */
+async function navigateTimed(pg: PageCdp, url: string, timeoutMs = 45_000) {
+  const t0 = performance.now();
+  const forPage = (e: { sessionId?: string }) => e.sessionId === pg.sid;
+  const dcl = pg.cdp
+    .waitFor("Page.domContentEventFired", forPage, timeoutMs)
+    .then(() => performance.now() - t0);
+  const load = pg.cdp
+    .waitFor("Page.loadEventFired", forPage, timeoutMs)
+    .then(() => performance.now() - t0);
+  const r = await pg.cdp.send<{ errorText?: string }>("Page.navigate", { url }, pg.sid, timeoutMs);
+  if (r.errorText) {
+    dcl.catch(() => {});
+    load.catch(() => {});
+    throw new Error("navigation to " + url + " failed: " + r.errorText);
+  }
+  return { dcl: await dcl, load: await load };
+}
+
+export const blockAll = ["image", "font", "media", "stylesheet"];
+
+/**
+ * Time to first useful page: navigate to DOMContentLoaded and to load, on the
+ * local /load/rich page and three public sites, with browserSettings.
+ * blockResources off and on. The two sessions run side by side and alternate
+ * navigations, so host noise hits both arms alike.
+ */
+async function firstPage(p: Provider, fx: Fixture, emit: Emit, local: number, remote: number) {
+  const sites: [string, string, number][] = [
+    ["local", fx.httpA + "/load/rich", local],
+    ["wikipedia", "https://en.wikipedia.org/wiki/Web_browser", remote],
+    ["mdn", "https://developer.mozilla.org/en-US/docs/Web/HTML", remote],
+    ["bbc", "https://www.bbc.com/news", remote],
+  ];
+  const sessions: Session[] = [];
+  try {
+    const arms = [];
+    for (const [tag, block] of [
+      ["default", []],
+      ["blocked", blockAll],
+    ] as const) {
+      const s = await p.open({ trustFixture: true, blockResources: [...block] });
+      sessions.push(s);
+      arms.push({ tag, block, pg: await connectPage(s) });
+    }
+    for (const [site, url, n] of sites) {
+      if (n === 0) continue;
+      const times = arms.map((arm) => ({
+        arm,
+        dcl: [] as number[],
+        load: [] as number[],
+        errors: 0,
+        first: "",
+      }));
+      for (let i = 0; i < n; i++) {
+        for (const t of times) {
+          // A blank page between runs drops the previous document, while the HTTP
+          // cache stays warm in both arms, as it would for an agent's second visit.
+          await navigate(t.arm.pg, "about:blank").catch(() => {});
+          try {
+            const r = await navigateTimed(t.arm.pg, url + (site === "local" ? "?i=" + i : ""));
+            t.dcl.push(r.dcl);
+            t.load.push(r.load);
+          } catch (error) {
+            t.errors++;
+            t.first ||= String(error).slice(0, 160);
+          }
+        }
+      }
+      for (const t of times) {
+        for (const kind of ["dcl", "load"] as const) {
+          const samples = t[kind];
+          emit({
+            metric: "firstpage." + site + "." + t.arm.tag + "." + kind,
+            unit: "ms",
+            summary: samples.length ? summarize(samples) : undefined,
+            value: samples.length ? undefined : null,
+            samples,
+            errors: t.errors,
+            params: {
+              url: site === "local" ? "/load/rich" : url,
+              blockResources: [...t.arm.block],
+            },
+            note:
+              t.first ||
+              (kind === "dcl"
+                ? "Page.navigate to domContentEventFired"
+                : "Page.navigate to loadEventFired"),
+          });
+        }
+      }
+    }
+    for (const a of arms) a.pg.cdp.close();
+  } finally {
+    await closeAll(sessions);
+  }
+}
+
+/**
+ * Memory and CPU of one session at rest and under load, 4 sessions at once:
+ * idle on about:blank, then busy on /load/heavy with a script that rewrites
+ * rows and scrolls every animation frame. Same PSS and CPU-tick method as
+ * the concurrency step.
+ */
+async function sessionCost(p: Provider, fx: Fixture, emit: Emit) {
+  const sessions: Session[] = [];
+  const pages: PageCdp[] = [];
+  try {
+    for (let i = 0; i < 4; i++) {
+      const s = await p.open({ trustFixture: true });
+      sessions.push(s);
+      pages.push(await connectPage(s));
+    }
+    await sleep(3000);
+    const report = (phase: string, use: Usage[]) => {
+      const fields: [string, string, number[]][] = [
+        ["memMiB", "MiB", use.map((u) => u.memMiB)],
+        ["chromiumMemMiB", "MiB", use.map((u) => u.chromiumMemMiB ?? Number.NaN)],
+        ["cpuPct", "% of one core", use.map((u) => u.cpuPct)],
+      ];
+      for (const [name, unit, values] of fields) {
+        const samples = values.filter(Number.isFinite);
+        emit({
+          metric: "resources." + phase + "." + name,
+          unit,
+          summary: summarize(samples),
+          samples,
+          params: {
+            sessions: sessions.length,
+            page: phase === "idle" ? "about:blank" : "/load/heavy, DOM churn + scroll",
+          },
+        });
+      }
+    };
+    report("idle", await usage(p, sessions));
+    for (const pg of pages) {
+      await navigate(pg, fx.httpA + "/load/heavy");
+      await pg.cdp.send(
+        "Runtime.evaluate",
+        {
+          expression:
+            "(() => { let n = 0; const tick = () => { const rows = document.querySelectorAll('#rows > div');" +
+            " for (let i = 0; i < 50 && rows.length; i++) rows[(n + i) % rows.length].textContent = 'row ' + (n + i);" +
+            " n += 50; window.scrollTo(0, (n * 7) % Math.max(1, document.body.scrollHeight)); requestAnimationFrame(tick); };" +
+            " requestAnimationFrame(tick); })()",
+        },
+        pg.sid,
+      );
+    }
+    await sleep(1000);
+    report("busy", await usage(p, sessions));
+  } finally {
+    for (const pg of pages) pg.cdp.close();
+    await Promise.all(sessions.map((s) => s.release().catch(() => undefined)));
+  }
+}
+
+/** Calls one MCP tool on OpenBase's /mcp endpoint (streamable HTTP) and returns its text. */
+class McpClient {
+  private session = "";
+  private id = 0;
+  constructor(
+    private base: string,
+    private key: string,
+  ) {}
+  private async rpc(method: string, params: unknown, notify = false) {
+    const res = await fetch(this.base + "/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "X-BB-API-Key": this.key,
+        ...(this.session
+          ? { "mcp-session-id": this.session, "mcp-protocol-version": "2025-06-18" }
+          : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        method,
+        params,
+        ...(notify ? {} : { id: ++this.id }),
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    this.session ||= res.headers.get("mcp-session-id") ?? "";
+    const text = await res.text();
+    if (notify) return undefined;
+    // Streamable HTTP answers as JSON or as one server-sent event.
+    const data = text.trimStart().startsWith("{")
+      ? text
+      : (text
+          .split("\n")
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5))
+          .pop() ?? "");
+    const msg = JSON.parse(data) as {
+      result?: { content?: { text?: string }[]; isError?: boolean };
+      error?: unknown;
+    };
+    if (msg.error || msg.result?.isError)
+      throw new Error(method + ": " + JSON.stringify(msg.error ?? msg.result));
+    return msg.result;
+  }
+  async open() {
+    await this.rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "openbase-bench", version: "1" },
+    });
+    await this.rpc("notifications/initialized", {}, true);
+  }
+  async tool(name: string, args: Record<string, unknown>) {
+    const r = await this.rpc("tools/call", { name, arguments: args });
+    return (r?.content ?? []).map((c) => c.text ?? "").join("\n");
+  }
+}
+
+/**
+ * Compact page view: tokens in the raw accessibility tree (CDP
+ * Accessibility.getFullAXTree, as JSON), the MCP snapshot tool, and the
+ * snapshot tool with compact: true, on the same loaded page. Tokens are
+ * counted locally with gpt-tokenizer's o200k_base encoding; other model
+ * tokenizers differ by some percent, the ratios much less.
+ */
+async function pageView(p: Provider, fx: Fixture, emit: Emit, publicSites: boolean) {
+  const base = process.env.OPENBASE_BASE_URL?.replace(/\/+$/, "");
+  const key = process.env.OPENBASE_API_KEY;
+  if (!base || !key) throw new Error("Set OPENBASE_BASE_URL and OPENBASE_API_KEY");
+  const all: [string, string][] = [
+    ["local", fx.httpA + "/load/rich"],
+    ["wikipedia", "https://en.wikipedia.org/wiki/Web_browser"],
+    ["mdn", "https://developer.mozilla.org/en-US/docs/Web/HTML"],
+    ["bbc", "https://www.bbc.com/news"],
+  ];
+  const sites = all.filter(([site]) => publicSites || site === "local");
+  const s = await p.open({ trustFixture: true });
+  try {
+    const pg = await connectPage(s);
+    const mcp = new McpClient(base, key);
+    await mcp.open();
+    for (const [site, url] of sites) {
+      try {
+        await navigate(pg, url, 45_000);
+        await sleep(1500);
+        const raw = await pg.cdp.send<{ nodes: unknown[] }>(
+          "Accessibility.getFullAXTree",
+          {},
+          pg.sid,
+        );
+        const args = { sessionId: s.id, maxChars: 4_000_000 };
+        const full = await mcp.tool("snapshot", args);
+        const compact = await mcp.tool("snapshot", { ...args, compact: true });
+        const counts = {
+          raw: countTokens(JSON.stringify(raw.nodes)),
+          snapshot: countTokens(full),
+          compact: countTokens(compact),
+        };
+        for (const [kind, n] of Object.entries(counts)) {
+          emit({
+            metric: "pageview." + site + "." + kind + ".tokens",
+            unit: "tokens",
+            value: n,
+            params: {
+              url: site === "local" ? "/load/rich" : url,
+              tokenizer: "o200k_base",
+              axNodes: raw.nodes.length,
+            },
+          });
+        }
+        emit({
+          metric: "pageview." + site + ".compactVsSnapshot",
+          unit: "ratio",
+          value: Math.round((counts.compact / counts.snapshot) * 1000) / 1000,
+          note: "compact view tokens / snapshot tokens",
+        });
+        emit({
+          metric: "pageview." + site + ".compactVsRaw",
+          unit: "ratio",
+          value: Math.round((counts.compact / counts.raw) * 10000) / 10000,
+          note: "compact view tokens / raw getFullAXTree JSON tokens",
+        });
+      } catch (error) {
+        emit({
+          metric: "pageview." + site + ".failed",
+          unit: "",
+          value: null,
+          errors: 1,
+          note: String(error).slice(0, 200),
+        });
+      }
     }
     pg.cdp.close();
   } finally {
@@ -886,7 +1266,11 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     ["create", () => createToFirstCommand(p, fx, emit, q ? 20 : 50), true],
     ["warm", () => warmConnect(p, emit, q ? 20 : 50), true],
     ["cdp-rtt", () => cdpRtt(p, fx, emit, q ? 100 : 500), true],
+    ["gateway", () => gatewayOverhead(p, fx, emit, q ? 200 : 1000), p.name === "openbase"],
     ["pageload", () => pageLoad(p, fx, emit, q ? 20 : 40), true],
+    ["firstpage", () => firstPage(p, fx, emit, q ? 20 : 40, q ? 0 : 10), p.name === "openbase"],
+    ["cost", () => sessionCost(p, fx, emit), p.name === "openbase" || p.name === "local"],
+    ["pageview", () => pageView(p, fx, emit, !q), p.name === "openbase"],
     ["throughput", () => throughput(p, fx, emit, q ? 20 : 60, 8), true],
     ["concurrency", () => concurrency(p, fx, emit, q ? steps.slice(0, 3) : steps), true],
     ["recording", () => recordingOverhead(p, fx, emit, q ? 4 : 20), p.caps.has("recording")],
