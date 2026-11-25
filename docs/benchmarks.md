@@ -309,6 +309,28 @@ CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It i
 
 The rate varies a lot run to run and does not separate the two builds. The case now notes a parse-time zero and fails only if the window still has no size after the page has loaded: on the branch it passed 30 of 30 repeats.
 
+### A blank tab made ahead in pooled browsers
+
+Would a blank target created while a sandbox waits in the warm pool make a new tab's first navigation faster? `bench perf --only newtab` (needs a pool: `BENCH_WARM_POOL_SIZE=2`) claims a fresh sandbox from a full pool for every sample (3 s apart, so the pool refills) and rotates three arms claim by claim:
+
+- **now** calls `Target.createTarget` after the claim, as clients do today;
+- **pre** creates the target, then idles 2 s before the clock starts, standing in for one made during pool time;
+- **initial** uses the page Chromium starts with, which every pooled browser already has.
+
+Every arm idles 2 s before its clock, then attaches, enables `Page` and navigates the fixture page to load. Three runs on main at d6b539a (Chromium 156.0.8078.108), raw rows in [bench/speed/runs/newtab](../bench/speed/runs/newtab). 268 of 270 claims were measured: one claim found the pool empty, and one lost its CDP connection during a host-load burst. Times in ms:
+
+| Arm | n | p25 | p50 | p75 |
+| --- | --- | --- | --- | --- |
+| now (create the target after the claim) | 89 | 261 | 287 | 352 |
+| pre (target made 2 s earlier) | 90 | 224 | 255 | 319 |
+| initial (Chromium's first page) | 89 | 224 | 255 | 290 |
+
+p95 is not compared. During run 1 another tenant's load (load average 17) put samples of 2-7 s into every arm, in the same stretch of claims; runs 2 and 3 had none.
+
+- **A target that already exists saves about 32 ms at p50.** pre minus now is -31.8 ms (bootstrap 95% CI -52.8 to -10.1). Paired within each block of three consecutive claims, it is -36.7 ms (CI -49.8 to -22.2). `Target.createTarget` alone takes 23 ms at p50 after a claim.
+- **The initial page already gives the same saving.** pre minus initial is 0.0 ms (CI -23.1 to 23.6). Chromium starts every pooled browser on `about:blank`, so a client that attaches to the existing page already uses a target made during pool time. That includes Puppeteer's `browser.pages()`, Playwright's `browser.contexts()[0].pages()[0]` and the bench's own `attachPage`.
+- **So no spare target is made.** A second blank target would only help a client that looks for a second existing page. Puppeteer's `newPage()` and Playwright's `newPage()` call `Target.createTarget` themselves (Playwright's `browser.newPage()` makes a new context too), so a spare target would go unused. Handing out a spare in answer to `Target.createTarget` would change CDP behaviour for about 30 ms, so it was not pursued.
+
 ## Before and after
 
 The suite found these, and they were fixed at the root:
