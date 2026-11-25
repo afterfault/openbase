@@ -180,7 +180,7 @@ func serve(ctx context.Context) error {
 	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger})
 	if err = svc.Start(start, g); err != nil {
 		svc.Close()
-		return errors.New("could not reconcile session sandboxes with Postgres")
+		return fmt.Errorf("could not reconcile session sandboxes with Postgres: %w", err)
 	}
 	defer svc.Close()
 	a := api.New(cfg, db, svc, rt, blobs, g)

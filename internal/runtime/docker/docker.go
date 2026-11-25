@@ -251,6 +251,11 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	}
 	_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 	if err != nil && !errdefs.IsNotFound(err) {
+		// dockerd answers 409 when another caller (a replica shutting down,
+		// say) is already removing the container; that removal finishes it.
+		if errdefs.IsConflict(err) && strings.Contains(err.Error(), "already in progress") {
+			return nil
+		}
 		return err
 	}
 	if i.functionVolume != "" {
