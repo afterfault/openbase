@@ -67,8 +67,9 @@ func TestReplicaLeases(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- proc.Wait() }()
+	var waitErr error
+	exited := make(chan struct{})
+	go func() { waitErr = proc.Wait(); close(exited) }()
 	t.Cleanup(func() {
 		_ = proc.Process.Kill()
 		<-exited
@@ -88,8 +89,8 @@ func TestReplicaLeases(t *testing.T) {
 			}
 		}
 		select {
-		case err := <-exited:
-			t.Fatalf("replica b exited: %v\n%s", err, logs.String())
+		case <-exited:
+			t.Fatalf("replica b exited: %v\n%s", waitErr, logs.String())
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -161,8 +162,9 @@ func TestReplicaLeases(t *testing.T) {
 	if err := proc.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	<-exited
-	exited <- nil // for the cleanup
+	if <-exited; waitErr == nil {
+		t.Fatal("replica b exited cleanly after SIGKILL")
+	}
 	killed := time.Now()
 	if got := status(onB); got.Status != "RUNNING" {
 		t.Fatalf("b's invocation was failed before its lease lapsed: %+v", got)
