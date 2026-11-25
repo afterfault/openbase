@@ -36,6 +36,7 @@ export function renderComparison(arms: [string, Row[]][]): string {
       runs.push({ arm, run, commit, perf });
     }
   }
+  runs.sort((x, y) => x.run.localeCompare(y.run));
   const metrics = [...new Set(runs.flatMap((r) => [...r.perf.keys()]))].filter((m) =>
     arms.every(([arm]) => runs.some((r) => r.arm === arm && r.perf.has(m))),
   );

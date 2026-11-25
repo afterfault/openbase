@@ -7,7 +7,8 @@
       "!bun.lock",
       "!fixtures/assets",
       "!RESULTS.md",
-      "!results-raw.jsonl"
+      "!results-raw.jsonl",
+      "!speed"
     ]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
