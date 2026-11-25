@@ -24,7 +24,7 @@ done
 cd "$root"
 make build
 if [ -z "${DEMOS_SKIP_BUILD:-}" ]; then
-  make image BROWSER_IMAGE="openbase/browser:$DEMOS_TAG"
+  make image BROWSER_IMAGE="openbase/browser:$DEMOS_TAG" FUNCTION_IMAGE="openbase/functions:$DEMOS_TAG"
   make image-server SERVER_IMAGE="openbase/openbase:$DEMOS_TAG"
 fi
 

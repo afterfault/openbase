@@ -57,9 +57,10 @@ a link; the person signs in, presses Done, and the agent carries on in the same
 session. <a href="docs/media/demos/human-handoff.mp4">Watch</a></td>
 </tr>
 <tr>
-<td><img src="docs/media/demos/check-page.png" alt="check_page results at mobile, tablet and desktop"><br>
+<td><img src="docs/media/demos/check-page.png" alt="check_page tool output at mobile, tablet and desktop, laid out for this page"><br>
 <b>One call finds the bugs.</b> <code>check_page</code> reports failed requests,
-console errors, contrast and overflow at three viewports, with a screenshot of each.</td>
+console errors, contrast and overflow at three viewports, with a screenshot of each.
+<i>The check_page tool's output (a real result, laid out for this page).</i></td>
 <td><img src="docs/media/demos/runs-verdict.png" alt="The dashboard's runs panel with a grader verdict"><br>
 <b>Proof for every run.</b> Each agent run lists its steps, outcome and grader
 verdicts next to the live browser.</td>

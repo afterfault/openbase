@@ -18,12 +18,13 @@ at() { awk -v d="$(dur "$1")" -v f="$2" 'BEGIN { printf "%.2f", d * f }'; }
 
 declare -A clips=(
   [hero]=hero
-  [terminal-wikipedia]=term
+  [terminal-wikipedia]=term-wikipedia
+  [terminal-mdn]=term-mdn
   [mcp-coding-agent]=mcp
   [human-handoff]=handoff
   [fetch-search]=api
 )
-declare -A posterAt=([hero]=0.8 [terminal-wikipedia]=0.3 [mcp-coding-agent]=0.92 [human-handoff]=0.55 [fetch-search]=0.97)
+declare -A posterAt=([hero]=0.8 [terminal-wikipedia]=0.3 [terminal-mdn]=0.3 [mcp-coding-agent]=0.92 [human-handoff]=0.55 [fetch-search]=0.97)
 for name in "${!clips[@]}"; do
   src="$raw/${clips[$name]}-raw.mp4"
   [ -f "$src" ] || { echo "skip $name: no $src" >&2; continue; }

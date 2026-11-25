@@ -27,7 +27,7 @@ OpenBase stack, driven through the public API, the Browserbase SDK, MCP and the
 | ![](media/demos/runs-verdict.png) | Run steps, outcome and grader verdict |
 | ![](media/demos/replay.png) | After the session: see what the agent saw |
 | ![](media/demos/functions.png) | Functions and recent invocations |
-| ![](media/demos/check-page.png) | `check_page` at mobile, tablet and desktop |
-| ![](media/demos/visual-diff.png) | `visual_compare` diff images |
+| ![](media/demos/check-page.png) | `check_page` tool output at mobile, tablet and desktop (a real result, laid out for this page; the dashboard has no such view) |
+| ![](media/demos/visual-diff.png) | `visual_compare` tool output: the diff images (a real result, laid out for this page; the dashboard has no such view) |
 | ![](media/demos/handoff.png) | The handoff page a person opens |
-| ![](media/term/linux-kitty.png) | `openbase term` in kitty |
+| ![](media/demos/terminal-kitty.png) | `openbase term` in kitty, on MDN |

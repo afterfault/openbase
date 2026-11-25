@@ -10,7 +10,7 @@ would.
 | Scene | Script | What it shows |
 |---|---|---|
 | README hero | `hero.mjs` + `agent.mjs` | An SDK script creates a session and shops books.toscrape.com; the dashboard shows it live |
-| Terminal browser | `term.mjs`, `term-shot.mjs` | `openbase term` on Wikipedia in kitty |
+| Terminal browser | `term.mjs`, `term-shot.mjs` | `openbase term` in kitty, on MDN by default (`terminal-mdn.mp4`) or Wikipedia (`terminal-wikipedia.mp4`) |
 | Coding agent | `mcp.mjs` + `mcp-flow.mjs` | A local dev server through `openbase tunnel`, then `check_page`, `visual_compare`, `record_flow` and a graded run |
 | Human handoff | `handoff.mjs` + `handoff-flow.mjs` | The agent hands the browser to a person, who signs in and presses Done; the agent carries on |
 | Fetch and Search | `api.mjs` + `api-tour.sh` | `/v1/fetch` and `/v1/search` with curl |
@@ -40,9 +40,11 @@ DEMOS_KEEP_STACK=1 make demos           # leave the stack up afterwards
 | `DEMOS_WORK` | `.demos-work` | Stack keys (mode 600), raw captures, artifacts |
 | `DEMOS_MEDIA` | `docs/media/demos` | Where encoded media goes |
 | `DEMOS_CHROMIUM` | playwright-core's | Chromium for the dashboard windows |
+| `DEMOS_TERM_SITE` | `mdn` | Site for the terminal scenes: `mdn` or `wikipedia` (`sites.mjs`) |
 
 The stack's keys stay in `$DEMOS_WORK/stack/demo.env`; the scripts print
 neither keys nor tokenised links (`redact` in `lib.mjs`). Live sites
-(books.toscrape.com, Wikipedia, the search backend) can change, so a rerun can
-differ in detail. Wikipedia rate-limits an address that loads it often; the
-terminal scenes wait until it answers 200 again.
+(books.toscrape.com, MDN, Wikipedia, the search backend) can change, so a rerun
+can differ in detail. The terminal scenes wait until their site answers 200.
+Wikipedia rate-limits an address that loads it often, which is why it is opt-in:
+the README's Wikipedia clip comes from `DEMOS_TERM_SITE=wikipedia DEMOS_SCENES=term`.
