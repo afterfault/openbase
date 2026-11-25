@@ -127,7 +127,8 @@ type Filter func(msg []byte) (forward, reply []byte)
 
 // Oversize returns a check for one client message over FilterLimit. A nil
 // check refuses the message; otherwise the message is streamed to the
-// browser while the check approves each piece in order.
+// browser while the check approves each piece in order, then nil at its
+// end.
 type Oversize func() func(piece []byte) bool
 
 // FilterCopy is Copy for the client-to-browser direction when commands must
@@ -214,6 +215,13 @@ func streamChecked(ctx context.Context, dst, src *websocket.Conn, r io.Reader, h
 			}
 		}
 		if readErr == io.EOF {
+			// The end of the message lets check refuse one that is incomplete
+			// or malformed before the browser receives its last frame.
+			if !check(nil) {
+				_ = dst.CloseNow()
+				_ = src.Close(websocket.StatusMessageTooBig, "CDP message too large to check")
+				return true, ErrFiltered
+			}
 			return false, w.Close()
 		}
 		if readErr != nil {

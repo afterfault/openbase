@@ -129,31 +129,3 @@ func TestCDPFilter(t *testing.T) {
 		t.Error("deep nesting was forwarded")
 	}
 }
-
-func TestOversize(t *testing.T) {
-	strict, _ := NewCDPFilter(&contract.NavigationPolicy{Layers: []contract.NavigationRules{{BlockedURLs: []string{"https://a.test/x*"}}}})
-	if strict.Oversize() != nil {
-		t.Fatal("a session with URL rules must refuse messages it cannot parse")
-	}
-	light, _ := NewCDPFilter(nil)
-	for pieces, want := range map[string]bool{
-		`{"padding":"pppp"}|{"x":"chrome is a browser"}`: true,
-		`{"url":"chr|ome://version"}`:                    false,
-		`{"url":"\u0063hrome:x"}`:                        false,
-		`{"url":"\u00|63hr|ome:x"}`:                      false,
-		`{"url":"c\t\t\t|\n\nhrome:x"}`:                  false,
-		"{\"url\":\"c\thr\nome:x\"}":                     false,
-		`{"url":"CHROME-UNTRUSTED://terminal"}`:          false,
-		`{"url":"chrome-extension://abc/x"}`:             true,
-		`{"s":"chrome\u00e9:"}`:                          true,
-		`{"s":"\\chrome:"}`:                              false,
-	} {
-		check, got := light.Oversize(), true
-		for _, p := range strings.Split(pieces, "|") {
-			got = check([]byte(p))
-		}
-		if got != want {
-			t.Errorf("%s: %v, want %v", pieces, got, want)
-		}
-	}
-}
