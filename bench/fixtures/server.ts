@@ -592,6 +592,54 @@ route("/load/img", (_q, res, url) =>
     "image/svg+xml",
   ),
 );
+// A page shaped like a real article: stylesheets, a web font, many images and
+// a video poster, so browserSettings.blockResources has something to skip.
+route("/load/rich", (_q, res) => {
+  let head = "";
+  for (let i = 0; i < 4; i++) head += "<link rel=stylesheet href='/load/css/" + i + ".css'>";
+  let body =
+    "<h1>rich</h1><article>" + "<p>lorem ipsum dolor sit amet</p>".repeat(60) + "</article>";
+  for (let i = 0; i < 30; i++) body += "<img src='/load/pic/" + i + ".svg' width=200 height=120>";
+  body += "<video src='/load/media/clip.webm' preload=auto muted></video>";
+  send(
+    res,
+    200,
+    "<!doctype html><html><head><title>rich</title>" +
+      head +
+      "</head><body>" +
+      body +
+      "</body></html>",
+  );
+});
+route("/load/css", (_q, res, url) =>
+  send(
+    res,
+    200,
+    "@font-face{font-family:f" +
+      url.pathname.length +
+      ";src:url('/load/font/" +
+      url.pathname.slice(-5) +
+      ".woff2')}" +
+      "body{font-family:f" +
+      url.pathname.length +
+      "}/*" +
+      "c".repeat(48 * 1024) +
+      "*/",
+    "text/css",
+  ),
+);
+route("/load/font", (_q, res) => send(res, 200, "w".repeat(96 * 1024), "font/woff2"));
+route("/load/pic", (_q, res) =>
+  send(
+    res,
+    200,
+    "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='120'><!--" +
+      "p".repeat(64 * 1024) +
+      "--><rect width='200' height='120' fill='#468'/></svg>",
+    "image/svg+xml",
+  ),
+);
+route("/load/media", (_q, res) => send(res, 200, "m".repeat(512 * 1024), "video/webm"));
 const filler = "var x=0;for(var i=0;i<1000;i++){x+=i}\n";
 route("/load/js", (_q, res) =>
   send(res, 200, "/*" + "x".repeat(64 * 1024) + "*/" + filler, "text/javascript"),
@@ -603,7 +651,17 @@ function lookup(pathname: string): Handler | undefined {
   if (routes.has(pathname)) return routes.get(pathname);
   if (pathname.startsWith("/spa/chunk/")) return routes.get(pathname);
   if (pathname === "/spa/" || pathname.startsWith("/spa/")) return routes.get("/spa");
-  for (const prefix of ["/api/item/", "/files/", "/assets/", "/load/img/", "/load/js/"]) {
+  for (const prefix of [
+    "/api/item/",
+    "/files/",
+    "/assets/",
+    "/load/img/",
+    "/load/js/",
+    "/load/css/",
+    "/load/font/",
+    "/load/pic/",
+    "/load/media/",
+  ]) {
     if (pathname.startsWith(prefix)) return routes.get(prefix.slice(0, -1));
   }
   const task = [...routes.keys()].find(

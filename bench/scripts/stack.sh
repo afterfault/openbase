@@ -8,7 +8,9 @@
 #
 # Settings (all optional): BENCH_TAG (default "evals"), BENCH_STATE,
 # OPENBASE_PORT (default 18180), FIX_HTTP_PORT/FIX_HTTPS_PORT/FIX_PROXY_PORT
-# (default 18110/18143/18112), BENCH_DOCKER_LOCK (a flock file for builds).
+# (default 18110/18143/18112), BENCH_DOCKER_LOCK (a flock file for builds),
+# BENCH_PROJECT and BENCH_NETWORK (override the compose project and session
+# network names, for hosts where several stacks run side by side).
 set +x
 set -euo pipefail
 umask 077
@@ -24,6 +26,8 @@ project="openbase-evals-$tag"
 state="${BENCH_STATE:-$root/bench/.state/$tag}"
 network="openbase-sessions-evals"
 [[ "$tag" == evals ]] || network="openbase-sessions-evals-$tag"
+project="${BENCH_PROJECT:-$project}"
+network="${BENCH_NETWORK:-$network}"
 suffix="evals"
 [[ "$tag" == evals ]] || suffix="evals-$tag"
 browser_image="${BENCH_BROWSER_IMAGE:-openbase/browser:$suffix}"
@@ -81,7 +85,7 @@ up() {
   {
     printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_ADMIN_KEY=%s\n' "$secret" "$key" "$admin"
     printf 'OPENBASE_BROWSER_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\n' "$browser_image" "$server_image"
-    printf 'OPENBASE_DEFAULT_CONCURRENCY=%s\nBENCH_EGRESS_ALLOW=\n' "${BENCH_CONCURRENCY:-40}"
+    printf 'OPENBASE_DEFAULT_CONCURRENCY=%s\nBENCH_EGRESS_ALLOW=\nBENCH_WARM_POOL_SIZE=%s\n' "${BENCH_CONCURRENCY:-40}" "${BENCH_WARM_POOL_SIZE:-}"
     printf 'FIX_GRADER_TOKEN=%s\n' "$grader"
   } > "$state/.env"
   if [[ "${BENCH_SKIP_BUILD:-0}" != 1 ]]; then

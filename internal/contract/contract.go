@@ -159,6 +159,14 @@ const (
 	EnvSessionConfig = "OPENBASE_SESSION_CONFIG"
 )
 
+// EnvBrowserFlavor is set by the browser image, not the runtime. The value
+// BrowserFlavorHeadlessShell marks the experimental chrome-headless-shell
+// image, which has no display server and runs every session headless.
+const (
+	EnvBrowserFlavor           = "OPENBASE_BROWSER_FLAVOR"
+	BrowserFlavorHeadlessShell = "headless-shell"
+)
+
 // SessionConfig is the JSON in OPENBASE_SESSION_CONFIG: how the agent must
 // launch the browser. New fields are optional with safe defaults so old agents
 // keep working against a newer control plane.
@@ -174,6 +182,9 @@ type SessionConfig struct {
 	// DisableSoftwareWebGL drops Chromium's SwiftShader WebGL fallback
 	// (browserSettings.softwareWebGL false), so pages get no WebGL context.
 	DisableSoftwareWebGL bool `json:"disableSoftwareWebGL,omitempty"`
+	// BlockResources lists resource types (image, font, media, stylesheet)
+	// Chromium must not load (browserSettings.blockResources). Empty blocks nothing.
+	BlockResources []string `json:"blockResources,omitempty"`
 	// SelfConnect lets software inside the browser, such as Stagehand 4's
 	// extension, reach the session's own connectUrl (stagehand-gate track).
 	SelfConnect *SelfConnect `json:"selfConnect,omitempty"`

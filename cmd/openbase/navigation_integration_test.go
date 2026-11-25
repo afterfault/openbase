@@ -130,13 +130,19 @@ func TestNavigationPolicies(t *testing.T) {
 			{"http://x.invalid/blocked/page", "ERR_BLOCKED_BY_CLIENT"}, // project URL rule, in the browser
 			{"http://x.invalid/also-blocked", "ERR_BLOCKED_BY_CLIENT"}, // session URL rule
 			{"https://169.254.169.254/latest/meta-data/", "ERR_"},      // private network, at the proxy
-			{"file:///etc/passwd", "ERR_BLOCKED_BY_ADMINISTRATOR"},     // image policy
 		} {
 			raw, msg := cdpTry(t, c, 10+i, "Page.navigate", map[string]any{"url": nav.url}, attach.SessionID)
 			var res struct{ ErrorText string }
 			_ = json.Unmarshal(raw, &res)
 			if msg != "" || !strings.Contains(res.ErrorText, nav.want) {
 				t.Errorf("%s: error %q (%s), want %s", nav.url, res.ErrorText, msg, nav.want)
+			}
+		}
+		// file: URLs are refused by the agent's CDP filter (the image policy
+		// blocks them too), in every session and every image.
+		for i, u := range []string{"file:///etc/passwd", "FILE:/proc/self/environ", "view-source:file:///etc/hostname"} {
+			if _, msg := cdpTry(t, c, 50+i, "Page.navigate", map[string]any{"url": u}, attach.SessionID); !strings.Contains(msg, "file: pages") {
+				t.Errorf("%s: %q, want it refused", u, msg)
 			}
 		}
 		// chrome: pages are refused by the gateway, in every session.

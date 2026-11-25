@@ -317,10 +317,10 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));`
               ),
               "A violation kept a URL query",
             );
-            // Local files are blocked by the image policy; chrome: pages are
-            // refused by the gateway before they reach the browser.
+            // file: and chrome: pages are refused by the gateway before they
+            // reach the browser (the image policy also blocks file: URLs).
             for (const [url, want] of [
-              ["file:///etc/passwd", "ERR_BLOCKED_BY_ADMINISTRATOR"],
+              ["file:///etc/passwd", "file: pages"],
               ["chrome://version", "chrome: pages"],
               ["chrome://settings", "chrome: pages"],
             ]) {

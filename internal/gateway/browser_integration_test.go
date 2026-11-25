@@ -321,6 +321,13 @@ func (s *stack) checkBrowser(t *testing.T, b browser) {
 	if msg := root.refused(t, "Target.createTarget", map[string]string{"url": "chrome://sandbox"}); !strings.Contains(msg, "chrome: pages are not available") {
 		t.Fatalf("chrome://sandbox was not refused: %s", msg)
 	}
+	// Local files are refused by the filter too, whatever the image's
+	// managed policy says (chromium-headless-shell reads none).
+	for _, u := range []string{"file:///etc/passwd", "FILE:/proc/self/environ", "view-source:file:///etc/hostname"} {
+		if msg := root.refused(t, "Target.createTarget", map[string]string{"url": u}); !strings.Contains(msg, "file: pages are not available") {
+			t.Fatalf("%s was not refused: %s", u, msg)
+		}
+	}
 	sandbox := mustRun(t, "", nil, "docker", "exec", b.name, "sh", "-c", `for p in $(ps -eo pid=,args= | awk '/--type=renderer/ && !/awk/ {print $1}'); do
   echo "renderer $(awk '/^NSpid:/{print NF-1}' /proc/$p/status) $(awk '/^Seccomp:/{print $2}' /proc/$p/status) $(tail -n +3 /proc/$p/net/dev | wc -l)"
 done 2>/dev/null

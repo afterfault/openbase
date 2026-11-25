@@ -5,7 +5,7 @@ OpenBase runs four kinds of benchmark, all in this repository:
 | What | Where | Measures |
 | --- | --- | --- |
 | Deterministic hard suite | `bench/` (`src/cases.ts`) | 34 pass/fail cases on browser features agents rely on |
-| Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency, page load, throughput, concurrency, memory and CPU, recording, live view, replay, API latency |
+| Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency and gateway overhead, page load with and without resource blocking, throughput, concurrency, memory and CPU (idle and busy), compact page view tokens, recording, live view, replay, API latency |
 | Agent eval | `tasks/` ([tasks.md](tasks.md)) | Success rate, cost and duration of Stagehand and browser-use agents on 16 tasks |
 | Kubernetes scale and chaos | `scripts/k8s-scale.sh` ([below](#kubernetes)) | Cold and warm create latency, load ramps, replica, partition and node failures on a kind cluster |
 
@@ -226,6 +226,88 @@ Kept on the benchmark host under `tasks/.results/`, not in the tables:
 ### Spend
 
 Model spend for every agent run in this work, including debugging, superseded and excluded runs (794 runs): **at least $5.53; worst case about $28.74**. The lower figure is the recorded token usage times the prices in `tasks/src/pricing.ts` ($0.10 per million input tokens, $0.50 per million output, 5x for a call whose prompt is over 100K tokens). The worst case charges every run whose summed input passed 100K tokens at 5x, since per-call sizes were not recorded, and charges each run without full usage (timeouts and runs that lost their usage report) as the most expensive run of the same runner, provider and task.
+
+## Speed
+
+Work to make OpenBase faster for agents (branch `feat/speed`). Every number in this section comes from raw rows committed in [bench/speed/runs](../bench/speed/runs), each row carrying its commit: `main` is main at 0c68d3a6ab39, `branch` is this branch at aa7d881d6a91 (the commits after it add only these rows and docs). Same shared VPS as above (8 cores, 62.8 GiB, other tenants' load), single-node Docker compose, `bench perf`. Runs of main and branch were interleaved (main, branch, main, branch, then main pool, branch pool) so host load fell on both. Cells are p50 / p95 in ms, n = 50 unless noted. Tables: [bench/speed/COMPARISON.md](../bench/speed/COMPARISON.md) (every run, side by side), [bench/speed/RESULTS.md](../bench/speed/RESULTS.md) (branch), [bench/speed/HEADLESS-SHELL.md](../bench/speed/HEADLESS-SHELL.md).
+
+### Against main
+
+| Metric | main, run 1 | branch, run 1 | main, run 2 | branch, run 2 |
+| --- | --- | --- | --- | --- |
+| cold create, API | 1063 / 1154 | 917 / 1136 | 1115 / 1335 | 1041 / 1177 |
+| cold create to first command | 1082 / 1165 | 935 / 1171 | 1138 / 1367 | 1047 / 1189 |
+| cold create to first page load | 1201 / 1284 | 1089 / 1312 | 1263 / 1557 | 1224 / 1373 |
+| warm, connect to first command | 4.8 / 7.8 | 4.9 / 10.5 | 5.0 / 9.3 | 7.8 / 17.2 |
+| gateway added, `Runtime.evaluate` (n 1000) | 0.38 / 1.14 | 0.31 / 1.16 | 0.45 / 1.43 | 0.50 / 1.36 |
+| gateway added, `DOM.getDocument` (n 1000) | 0.31 / 1.38 | 0.26 / 0.73 | 0.38 / 0.73 | 0.36 / 1.06 |
+| CDP round trip, page (n 500) | 0.9 / 2.7 | 1.1 / 4.0 | 1.0 / 2.8 | 1.3 / 4.1 |
+| CDP round trip, 1 MiB reply | 35.8 / 48.2 | 39.8 / 69.8 | 43.8 / 59.4 | 44.0 / 57.0 |
+| warm-pool claim to first CDP reply | 46.8 / 69.1 | 46.4 / 79.8 | | |
+
+- **Cold create is faster:** 91-147 ms at p50 (about 8-14%) in both pairs. At p95 the first pair was level (1171 against 1165 ms) and the second was 178 ms faster; with 50 samples per run on a shared host, read p95 as unresolved. The changes: the control plane long-polls the agent's health endpoint (`?wait=1`), which answers the moment Chromium is ready and is asked again at once after a held wait, instead of polling every 150 ms; the agent starts Xvfb before preparing the profile, extensions and certificates instead of after; and the agent's own readiness probes back off from 5 ms instead of ticking every 75 ms.
+- Most of what is left is Chromium's own start in a fresh container. Launch-flag experiments moved it inside the noise, so none were kept.
+- **Gateway overhead, round trips and warm connect did not measurably change.** The added cost of the gateway and agent hops is 0.3-0.5 ms at p50 on both builds, under the 1 ms target, and the two builds overlap run to run. The relay now sends a CDP message up to 32 KiB as one WebSocket frame with one flush; that does not show at this resolution, so no gain is claimed for it. Every client message still goes through main's decoded-value CDP filter unchanged.
+- **Warm-pool claim to CDP ready is 69-80 ms at p95 on both** (46-47 ms at p50) (`OPENBASE_WARM_POOL_SIZE=2`, a create every 3 s so the pool refills; 50 of 50 samples were claims), under the 100 ms target on main already, so no warm-pool code was changed. Sessions that ask for `blockResources` start cold (`cold:block_resources`): the blocker is an extension loaded at launch, which a pooled browser does not have. The CI gate has no threshold for it, since the CI stack runs without a pool.
+
+### Time to first useful page, with resource blocking
+
+`browserSettings.blockResources` (opt-in, see [browser-image.md](browser-image.md#resource-blocking)) blocks images, fonts, media and stylesheets inside Chromium, in the default context and in contexts made with `Target.createBrowserContext`. Two sessions on the branch, default and all four types blocked, load the same page in turn, with `about:blank` between runs (HTTP cache warm in both). Navigate to DOMContentLoaded (DCL) and to load, p50:
+
+| Page | default DCL / load | blocked DCL / load | n |
+| --- | --- | --- | --- |
+| fixture page (4 stylesheets with web fonts, 30 images, a video) | 280 / 395 | 50 / 85 | 40 |
+| en.wikipedia.org article | 314 / 713 | 285 / 486 | 10 |
+| developer.mozilla.org HTML docs | 241 / 343 | 323 / 323 | 10 |
+| bbc.com/news | 651 / 3282 | 602 / 3142 | 10 |
+
+- Pages that render-block on stylesheets and fonts gain the most: about 5x on the fixture page, about 30% to load on Wikipedia.
+- On MDN and BBC the difference is inside the noise of 10 runs on public sites; BBC's load time is dominated by scripts, which blocking does not touch.
+- Blocking changes what the page looks like, so it is for reading and extraction, not screenshots.
+- The conformance case `blockResources blocks images in every browser context` fails if blocking becomes a no-op, in the default page or in a Playwright `browser.newContext()`.
+
+### Memory and CPU per session
+
+Four sessions at once, measured as in [Memory and scale](#memory-and-scale): idle on `about:blank`, then busy on the heavy fixture page with a script that rewrites rows and scrolls every animation frame. p50 of the four:
+
+| Image | idle MiB | busy MiB | idle CPU | busy CPU (% of one core) |
+| --- | --- | --- | --- | --- |
+| default (headful Chromium on Xvfb) | 240 | 342 | 0.4% | 129% |
+| headless-shell (experimental) | 101 | 216 | 0.2% | 122% |
+
+### The headless-shell image
+
+`images/browser/Dockerfile.headless-shell` uses Debian's `chromium-headless-shell` package, pinned to the same Chromium build and snapshot as the default image (the freshness check fails if they drift), with no Xvfb. Cold create to first command is 554 / 629 ms, about 40-47% less than the default image's 935-1047 ms p50 above, and it uses less than half the memory at idle. **It is not the default and is not shipped:** it passes 31 of 34 suite cases (the default image passes 34/34 on the same commit), and the 3 it fails are all required by the gate:
+
+- `frames.oopif`: no out-of-process frames;
+- `render.canvas-webgl`: no WebGL context;
+- `stealth.fingerprint`: `navigator.webdriver` is true, the user agent says HeadlessChrome, no plugins, no `window.chrome`.
+
+It loads no extensions and reads no managed policy. So the agent refuses `blockResources` there with exit 64 and a clear error rather than ignore it, and refuses to start at all unless the CDP filter's `file:` guard is present, since the policy that blocks `file:` in the default image does not apply to it.
+
+### Compact page view for agents
+
+The MCP `snapshot` tool takes `compact: true` (experimental, off unless asked for; see [mcp.md](mcp.md)). Token counts of the same loaded page on the branch, counted locally with the o200k_base encoding (`gpt-tokenizer`; no model API), with `maxChars` large enough that nothing is cut:
+
+| Page | raw a11y tree (`Accessibility.getFullAXTree` JSON) | `snapshot` | `snapshot` compact | compact / snapshot |
+| --- | --- | --- | --- | --- |
+| fixture page | 22,509 | 1,589 | 504 | 0.32 |
+| en.wikipedia.org article | 483,505 | 17,763 | 8,375 | 0.47 |
+| developer.mozilla.org HTML docs | 105,873 | 6,145 | 2,388 | 0.39 |
+| bbc.com/news | 162,483 | 7,614 | 1,704 | 0.22 |
+
+The compact view keeps every interactive element with its ref and all of the page's text, one quoted line per block (paragraph, list item, cell), so page text cannot pass for an element, heading or landmark line. It drops decorative images and wrapper nodes, and link lists past their first 8 (with a count and the ref that expands them). Nothing else is cut: only `maxChars` ends the output early, and then the cut is marked and names the ref to snapshot for the rest. How much the shorter form helps or hurts an agent has not been measured with an agent eval.
+
+### Window size 0 at parse time
+
+CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It is a known upstream Chromium race, not readiness. The fixture's inline script reads `outerWidth`/`outerHeight` while the page is parsed, and a page that commits to a fresh renderer process can run that script before Chromium has sent the new renderer its window rectangle (a separate, later IPC). Plain Chromium with no OpenBase in front shows the same. `bench perf --only parsezero` records the rate as `fingerprint.outerZeroAtParse.rate` (30 fresh sessions per run):
+
+| Build | run 1 | run 2 |
+| --- | --- | --- |
+| main | 15 of 30 | 11 of 30 |
+| branch | 12 of 30 | 6 of 30 |
+
+The rate varies a lot run to run and does not separate the two builds. The case now notes a parse-time zero and fails only if the window still has no size after the page has loaded: on the branch it passed 30 of 30 repeats.
 
 ## Before and after
 

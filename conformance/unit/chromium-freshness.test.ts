@@ -19,11 +19,13 @@ function check({
   response = '{"versions":[{"version":"157.0.8103.78"},{"version":"157.0.8103.9"}]}',
   curlExit = 0,
   env = {},
+  flavors = {},
 }: {
   pin?: string;
   response?: string;
   curlExit?: number;
   env?: Record<string, string>;
+  flavors?: Record<string, string>;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "openbase-chromium-"));
   try {
@@ -36,6 +38,8 @@ function check({
       join(dir, "images", "browser", "Dockerfile"),
       `FROM debian\nARG SNAPSHOT=20261124T120000Z\n${pin}\n`,
     );
+    for (const [name, body] of Object.entries(flavors))
+      writeFileSync(join(dir, "images", "browser", `Dockerfile.${name}`), body);
     for (const tool of ["dirname", "sed", "grep", "sort", "tail", "cat"])
       symlinkSync(`/usr/bin/${tool}`, join(bin, tool));
     writeFileSync(join(dir, "response.json"), response);
@@ -108,4 +112,33 @@ test.each([
   const result = check(options);
   expect(result.status).toBe(2);
   expect(result.stderr).toContain(message);
+});
+
+test("passes when every image flavor pins the same build", () => {
+  const result = check({
+    flavors: {
+      "headless-shell":
+        "FROM debian\nARG SNAPSHOT=20261124T120000Z\nARG CHROMIUM=156.0.8078.108-1~deb13u1\n",
+    },
+  });
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+});
+
+test.each([
+  [
+    "Chromium",
+    "ARG SNAPSHOT=20261124T120000Z\nARG CHROMIUM=156.0.8078.79-1~deb13u1",
+  ],
+  [
+    "snapshot",
+    "ARG SNAPSHOT=20261119T120000Z\nARG CHROMIUM=156.0.8078.108-1~deb13u1",
+  ],
+])("fails when an image flavor pins a different %s", (_what, pins) => {
+  const result = check({
+    flavors: { "headless-shell": `FROM debian\n${pins}\n` },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("image flavors disagree");
+  expect(result.stderr).toContain("Dockerfile.headless-shell");
 });

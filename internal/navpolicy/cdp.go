@@ -61,6 +61,12 @@ func (f *CDPFilter) WithDownloadDir(dir string) *CDPFilter {
 // BrowserPageRule is the refusal rule for a CDP command naming a chrome: page.
 const BrowserPageRule = "chrome: pages"
 
+// LocalFileRule is the refusal rule for a CDP command naming a local file
+// (file:, or filesystem: wrapping one). The default image also blocks file:
+// by managed policy, but chromium-headless-shell reads no policy, so the
+// gateway and the agent enforce it for every image.
+const LocalFileRule = "file: pages"
+
 // refusedMethods are commands no client may send. Each gives a client a way
 // to reach the browser that this filter cannot see or check:
 //   - Target.exposeDevToolsProtocol gives page script its own protocol binding;
@@ -116,9 +122,11 @@ func NormalizeURL(u string) string {
 	return u
 }
 
-// browserPage reports whether u names a chrome: or chrome-untrusted: page,
-// also behind view-source:, in any spelling a URL parser accepts.
-func browserPage(u string) bool {
+// localRule reports the rule a URL breaks when it names a browser-internal
+// page (chrome:, chrome-untrusted:, devtools:) or a local file (file:,
+// filesystem:file:), also behind view-source:, in any spelling a URL parser
+// accepts; "" when it names neither.
+func localRule(u string) string {
 	u = NormalizeURL(u)
 	for {
 		rest, ok := strings.CutPrefix(u, "view-source:")
@@ -127,7 +135,38 @@ func browserPage(u string) bool {
 		}
 		u = NormalizeURL(rest)
 	}
-	return strings.HasPrefix(u, "chrome:") || strings.HasPrefix(u, "chrome-untrusted:")
+	if rest, ok := strings.CutPrefix(u, "filesystem:"); ok {
+		u = NormalizeURL(rest)
+	}
+	switch {
+	case strings.HasPrefix(u, "chrome:"), strings.HasPrefix(u, "chrome-untrusted:"), strings.HasPrefix(u, "devtools:"):
+		return BrowserPageRule
+	case strings.HasPrefix(u, "file:"):
+		return LocalFileRule
+	}
+	return ""
+}
+
+// GuardsLocalFiles reports whether the filter refuses a CDP navigation to a
+// local file. An image whose browser ignores the managed policy (the
+// headless-shell flavor) relies on it, so its agent checks this at start.
+func GuardsLocalFiles() bool {
+	f, err := NewCDPFilter(nil)
+	if err != nil {
+		return false
+	}
+	for _, u := range []string{"file:///etc/passwd", "FILE:/etc/passwd", "view-source:file:///etc/passwd"} {
+		out, reply, ref := f.Message([]byte(`{"id":1,"method":"Page.navigate","params":{"url":` + strconvQuote(u) + `}}`))
+		if out != nil || reply == nil || ref == nil || ref.Rule != LocalFileRule {
+			return false
+		}
+	}
+	return true
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // Refusal describes a command the filter would not forward.
@@ -175,8 +214,11 @@ func (f *CDPFilter) refuse(msg []byte, ref *Refusal, err error) ([]byte, []byte,
 		_ = json.Unmarshal(m["sessionId"], &session)
 	}
 	text := "Blocked by the session's navigation policy"
-	if ref != nil && ref.Rule == BrowserPageRule {
+	switch {
+	case ref != nil && ref.Rule == BrowserPageRule:
 		text = "Blocked: chrome: pages are not available in OpenBase sessions"
+	case ref != nil && ref.Rule == LocalFileRule:
+		text = "Blocked: file: pages are not available in OpenBase sessions"
 	}
 	if err != nil {
 		text = err.Error()
@@ -207,14 +249,18 @@ func (f *CDPFilter) command(msg []byte, depth int, download *string) ([]byte, *R
 		return nil, nil, err
 	}
 	// Any URL parameter of any command (Page.navigate, Target.createTarget,
-	// Fetch.continueRequest, PWA.launch, ...) is checked for chrome: pages.
+	// Fetch.continueRequest, PWA.launch, ...) is checked for chrome: pages
+	// and local files.
 	for k, raw := range params {
 		if !strings.Contains(strings.ToLower(k), "url") {
 			continue
 		}
 		var u string
-		if json.Unmarshal(raw, &u) == nil && browserPage(u) {
-			return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: BrowserPageRule}, Target: u}, nil
+		if json.Unmarshal(raw, &u) != nil {
+			continue
+		}
+		if rule := localRule(u); rule != "" {
+			return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: rule}, Target: u}, nil
 		}
 	}
 	switch method {

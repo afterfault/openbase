@@ -19,6 +19,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/coder/websocket"
 )
 
@@ -101,9 +102,14 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	return append(args, "about:blank")
 }
 
+// waitFor polls probe until it succeeds, the process exits or ctx ends. The
+// interval starts at 5 ms and doubles to 75 ms: the display and Chromium are
+// usually ready within a few hundred milliseconds, and each probe is a local
+// stat or loopback request, so a fixed 75 ms tick only added latency.
 func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bool {
-	tick := time.NewTicker(75 * time.Millisecond)
-	defer tick.Stop()
+	interval := 5 * time.Millisecond
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		if probe() {
 			return true
@@ -113,8 +119,10 @@ func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bo
 			return false
 		case <-process:
 			return false
-		case <-tick.C:
+		case <-timer.C:
 		}
+		interval = min(2*interval, 75*time.Millisecond)
+		timer.Reset(interval)
 	}
 }
 
@@ -128,7 +136,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	defer os.RemoveAll(work) //nolint:errcheck // ephemeral container storage
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
-	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work)}
+	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work), started: make(chan struct{})}
 	if cfg.Browser.Warm {
 		api.warm = &warmSlot{launch: cfg.Browser, ctx: session}
 	}
@@ -194,11 +202,48 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 }
 
 func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.Agent, work string, api *api, logger *slog.Logger, extra []string) int {
+	began := time.Now()
+	var children []*child
+	defer func() {
+		closeClients()
+		var stopped sync.WaitGroup
+		for _, p := range children {
+			stopped.Go(p.stop)
+		}
+		stopped.Wait()
+	}()
+	binary, err := browserBinary(os.Getenv(contract.EnvBrowserFlavor), &cfg.Browser)
+	if err != nil {
+		logger.Error("session cannot run on this browser image", "error", err.Error())
+		return contract.AgentExitConfigInvalid
+	}
+	env := childEnv(cfg, work)
+	// The display does not depend on the profile, so it starts first and comes
+	// up while the profile, extensions and certificates are prepared.
+	var displayDone <-chan struct{}
+	if !cfg.Browser.Headless {
+		v := cfg.Browser.Viewport
+		x, err := start(env, "", "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
+		if err != nil {
+			logger.Error("display failed to start")
+			return contract.AgentExitBrowserStart
+		}
+		children = append(children, x)
+		displayDone = x.done
+	}
 	ext, err := extensions(ctx, cfg, work)
 	if err != nil {
 		// Some filesystem and URL errors contain untrusted filenames or credentials.
 		logger.Error("extension archive unavailable or invalid")
 		return contract.AgentExitConfigInvalid
+	}
+	if len(cfg.Browser.BlockResources) > 0 {
+		dir, err := writeBlocker(work, cfg.Browser.BlockResources)
+		if err != nil {
+			logger.Error("resource blocking could not be set up")
+			return contract.AgentExitConfigInvalid
+		}
+		ext = append(ext, dir)
 	}
 	st := api.state
 	if err := st.restoreProfile(ctx); err != nil {
@@ -210,40 +255,23 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		return contract.AgentExitBrowserStart
 	}
 	profile := st.profile
-	env := childEnv(cfg, work)
 	if err := st.installCertificates(ctx, env); err != nil {
 		logger.Error("CA certificates could not be installed")
 		return contract.AgentExitConfigInvalid
 	}
+	prepared := time.Now()
 	startup, finishStartup := context.WithTimeout(ctx, startupTimeout(cfg.Browser))
 	defer finishStartup()
-	var children []*child
-	defer func() {
-		closeClients()
-		var stopped sync.WaitGroup
-		for _, p := range children {
-			stopped.Go(p.stop)
-		}
-		stopped.Wait()
-	}()
-	var displayDone <-chan struct{}
-	if !cfg.Browser.Headless {
-		v := cfg.Browser.Viewport
-		x, err := start(env, "", "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
-		if err != nil {
-			logger.Error("display failed to start")
-			return contract.AgentExitBrowserStart
-		}
-		children = append(children, x)
-		displayDone = x.done
-		if !waitFor(startup, x.done, func() bool { _, err := os.Stat("/tmp/.X11-unix/X99"); return err == nil }) {
+	if displayDone != nil {
+		if !waitFor(startup, displayDone, func() bool { _, err := os.Stat("/tmp/.X11-unix/X99"); return err == nil }) {
 			logger.Error("display unavailable")
 			return contract.AgentExitBrowserStart
 		}
 	}
+	displayed := time.Now()
 	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
 	// "downloads" lands in the directory the agent collects from.
-	chrome, err := start(env, work, "chromium", flags(cfg, profile, ext, extra...)...)
+	chrome, err := start(env, work, binary, flags(cfg, profile, ext, extra...)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
 		return contract.AgentExitBrowserStart
@@ -275,10 +303,17 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitBrowserStart
 		}
 	}
+	if types := cfg.Browser.BlockResources; len(types) > 0 {
+		if err := applyOffRecordBlocking(ctx, ready.Endpoint, types); err != nil {
+			logger.Error("resource blocking could not be applied to new browser contexts")
+			return contract.AgentExitBrowserStart
+		}
+	}
 	finishStartup()
-	api.ready.Store(ready)
+	api.markReady(ready)
 	defer api.ready.Store(nil)
-	logger.Info("Chromium ready", "browser", ready.Browser)
+	logger.Info("Chromium ready", "browser", ready.Browser, "prepareMs", prepared.Sub(began).Milliseconds(),
+		"displayMs", displayed.Sub(began).Milliseconds(), "readyMs", time.Since(began).Milliseconds())
 	go st.watch(ctx)
 	if obs := cfg.Browser.Observe; obs != nil {
 		rec := newRecorder(st, *obs)
@@ -329,4 +364,24 @@ func startupTimeout(c contract.SessionConfig) time.Duration {
 		return time.Duration(c.StartTimeoutMS) * time.Millisecond
 	}
 	return 20 * time.Second
+}
+
+// browserBinary picks the Chromium binary for the image's flavor. The
+// experimental headless-shell image (images/browser/Dockerfile.headless-shell)
+// has no Xvfb and no headful binary, so it always runs headless. It reads no
+// managed policy, so it runs only while the CDP filter refuses local files,
+// and it loads no extensions, so it refuses a session that blocks resources
+// rather than silently not blocking them.
+func browserBinary(flavor string, b *contract.SessionConfig) (string, error) {
+	if flavor != contract.BrowserFlavorHeadlessShell {
+		return "chromium", nil
+	}
+	if !navpolicy.GuardsLocalFiles() {
+		return "", errors.New("the headless-shell image needs the CDP filter's file: guard")
+	}
+	if len(b.BlockResources) > 0 {
+		return "", errors.New("browserSettings.blockResources is not supported by the headless-shell browser image (it loads no extensions); use the default image")
+	}
+	b.Headless = true
+	return "chromium-headless-shell", nil
 }

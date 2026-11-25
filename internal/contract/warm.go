@@ -10,6 +10,9 @@ func WarmBypass(launch, cfg SessionConfig) string {
 	switch {
 	case len(cfg.Extensions) > 0:
 		return "extension"
+	case len(cfg.BlockResources) > 0:
+		// The blocker is an extension Chromium loads at launch.
+		return "block_resources"
 	case cfg.FunctionSocket != "":
 		// A function's session shares a volume with its job container; pooled
 		// sandboxes are started without one.

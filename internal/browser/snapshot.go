@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type axValue struct {
@@ -44,7 +45,12 @@ type axNode struct {
 type SnapshotOptions struct {
 	Ref         string // only this element's subtree
 	Interactive bool   // only interactive elements, headings and text inputs
-	MaxChars    int
+	// Compact (experimental) renders a flatter, smaller view for agents: no
+	// indentation, headings as Markdown, landmarks as section lines, merged
+	// text, no images, and long runs of sibling links cut to a count. Element
+	// refs are the same as in the full snapshot.
+	Compact  bool
+	MaxChars int
 }
 
 // AXIssue is an accessibility problem found in the tree.
@@ -113,6 +119,11 @@ type renderer struct {
 	interactive bool
 	issues      []AXIssue
 	frames      int
+	compact     bool
+	// text holds adjacent text in compact mode until an element line or a
+	// block boundary flushes it; textRef is the nearest node with a ref.
+	text    []string
+	textRef int64
 }
 
 func quote(s string, n int) string {
@@ -138,6 +149,10 @@ func (r *renderer) line(depth int, s string) {
 
 func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 	if n == nil || r.truncated {
+		return
+	}
+	if r.compact {
+		r.compactWalk(t, n, parentName, 0)
 		return
 	}
 	role, name := n.Role.str(), strings.TrimSpace(n.Name.str())
@@ -263,7 +278,7 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 	if err != nil {
 		return "", nil, err
 	}
-	r := &renderer{b: b, ctx: ctx, tab: t, max: o.MaxChars, interactive: o.Interactive}
+	r := &renderer{b: b, ctx: ctx, tab: t, max: o.MaxChars, interactive: o.Interactive, compact: o.Compact}
 	start := tree.root
 	if o.Ref != "" {
 		id, err := ParseRef(o.Ref)
@@ -286,6 +301,7 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 			r.walk(tree, tree.nodes[id], 0, "")
 		}
 	}
+	r.flush()
 	b.mu.Lock()
 	head := fmt.Sprintf("Tab %s: %s\nURL: %s\n", t.ID, quote(t.Title, 200), t.URL)
 	if t.dialog != nil {
@@ -300,4 +316,217 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 		out += "(the page has no visible content yet)\n"
 	}
 	return out, r.issues, nil
+}
+
+// landmarks start a section line in the compact view.
+var landmarks = map[string]bool{"banner": true, "navigation": true, "main": true, "contentinfo": true, "complementary": true,
+	"search": true, "form": true, "dialog": true, "alertdialog": true, "region": true}
+
+// compactLinkRun is how many sibling links the compact view lists before it
+// cuts the rest to a count.
+const compactLinkRun = 8
+
+// blockRoles end a run of text in the compact view, so each paragraph, list
+// item, cell and so on is its own line.
+var blockRoles = map[string]bool{"paragraph": true, "listitem": true, "cell": true, "gridcell": true, "columnheader": true,
+	"rowheader": true, "row": true, "article": true, "section": true, "blockquote": true, "figure": true, "caption": true,
+	"term": true, "definition": true, "list": true, "table": true, "group": true, "note": true, "status": true, "alert": true}
+
+// flush writes the pending text as one quoted line, so page text can never
+// read as an element, heading or section line. Text is never cut except by
+// MaxChars, and then the cut says which ref shows the rest.
+func (r *renderer) flush() {
+	if len(r.text) == 0 {
+		return
+	}
+	s := strings.Join(strings.Fields(strings.Join(r.text, " ")), " ")
+	r.text = r.text[:0]
+	q := strconv.Quote(s)
+	if r.truncated || r.max <= 0 || r.sb.Len()+len(q) <= r.max {
+		r.line(0, q)
+		return
+	}
+	note := " … (text cut: snapshot with ref=" + Ref(r.textRef) + " and a larger maxChars shows the rest)"
+	if r.textRef == 0 {
+		note = " … (text cut)"
+	}
+	room := r.max - r.sb.Len() - len(note) - 1
+	for n := len(s); room > 40 && n > 0; {
+		n = min(n, room)
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		if q = strconv.Quote(s[:n]); len(q) <= room {
+			r.sb.WriteString(q + note + "\n")
+			break
+		}
+		n -= len(q) - room
+	}
+	r.truncated = true
+}
+
+// quoteless collapses whitespace and cuts s at n bytes on a rune boundary.
+func quoteless(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest int64) {
+	if n == nil || r.truncated {
+		return
+	}
+	role, name := n.Role.str(), strings.TrimSpace(n.Name.str())
+	if n.Backend > 0 {
+		nearest = n.Backend
+	}
+	linkish := func(c *axNode) bool {
+		return c != nil && !c.Ignored && (c.Role.str() == "link" || c.Role.str() == "listitem" && onlyLink(t, c))
+	}
+	children := func(pn string) {
+		links := 0
+		for i, id := range n.ChildIDs {
+			c := t.nodes[id]
+			if linkish(c) {
+				links++
+				if links > compactLinkRun {
+					rest := 0
+					for _, id := range n.ChildIDs[i:] {
+						if linkish(t.nodes[id]) {
+							rest++
+						}
+					}
+					r.flush()
+					where := ""
+					if nearest > 0 {
+						where = " (snapshot ref=" + Ref(nearest) + " lists them)"
+					}
+					r.line(0, fmt.Sprintf("… %d more links%s", rest, where))
+					return
+				}
+			} else {
+				links = 0
+			}
+			r.compactWalk(t, c, pn, nearest)
+		}
+	}
+	if n.Ignored {
+		children(parentName)
+		return
+	}
+	switch role {
+	case "InlineTextBox", "LineBreak", "ListMarker", "img", "image", "graphics-document", "graphics-symbol", "svg":
+		return
+	case "StaticText":
+		if name != "" && !strings.Contains(parentName, name) {
+			if len(r.text) == 0 {
+				r.textRef = nearest
+			}
+			r.text = append(r.text, name)
+		}
+		return
+	case "RootWebArea", "WebArea":
+		if n != t.root {
+			children(parentName)
+			return
+		}
+	case "Iframe":
+		r.flush()
+		r.line(0, "["+Ref(n.Backend)+"] iframe")
+		return
+	case "heading":
+		r.flush()
+		level := 2
+		for _, p := range n.Properties {
+			if p.Name == "level" && p.Value != nil {
+				if l, err := strconv.Atoi(p.Value.str()); err == nil && l >= 1 && l <= 6 {
+					level = l
+				}
+			}
+		}
+		r.line(0, strings.Repeat("#", level)+" "+quoteless(name, 160))
+		return
+	}
+	if landmarks[role] && (role != "region" || name != "") {
+		r.flush()
+		label := role
+		if name != "" {
+			label += " " + quoteless(name, 80)
+		}
+		r.line(0, "== "+label+" ==")
+		children(name)
+		r.flush()
+		return
+	}
+	if !interactiveRoles[role] || n.Backend == 0 {
+		if blockRoles[role] {
+			r.flush()
+			children(parentName)
+			r.flush()
+			return
+		}
+		children(parentName)
+		return
+	}
+	r.flush()
+	var sb strings.Builder
+	sb.WriteString("[" + Ref(n.Backend) + "] " + role)
+	if name != "" {
+		sb.WriteString(" " + quoteless(name, 100))
+	}
+	for _, want := range shownProps {
+		if want == "level" || want == "focused" {
+			continue
+		}
+		for _, p := range n.Properties {
+			if p.Name == want && p.Value != nil && p.Value.str() == "true" {
+				sb.WriteString(" (" + want + ")")
+			}
+		}
+	}
+	if v := n.Value.str(); v != "" && role != "link" {
+		sb.WriteString(" = " + strconv.Quote(quoteless(v, 120)))
+	}
+	r.line(0, sb.String())
+	if role == "listbox" || role == "combobox" {
+		children(name)
+		r.flush()
+	}
+}
+
+// onlyLink reports whether a list item holds a single link and nothing else
+// worth showing, as in navigation menus.
+func onlyLink(t *axTree, n *axNode) bool {
+	links := 0
+	var visit func(n *axNode) bool
+	visit = func(n *axNode) bool {
+		for _, id := range n.ChildIDs {
+			c := t.nodes[id]
+			if c == nil {
+				continue
+			}
+			switch c.Role.str() {
+			case "link":
+				links++
+			case "StaticText", "InlineTextBox", "ListMarker", "generic", "none", "img", "image":
+				if !visit(c) {
+					return false
+				}
+			default:
+				if interactiveRoles[c.Role.str()] {
+					return false
+				}
+				if !visit(c) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return visit(n) && links == 1
 }

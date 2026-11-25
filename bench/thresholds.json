@@ -61,6 +61,26 @@
     "api.load10.GET /v1/sessions/{id}": {
       "stat": "p95",
       "max": 500
+    },
+    "firstpage.local.default.dcl": {
+      "stat": "p95",
+      "max": 4000
+    },
+    "firstpage.local.blocked.dcl": {
+      "stat": "p95",
+      "max": 2000
+    },
+    "resources.idle.memMiB": {
+      "stat": "p50",
+      "max": 600
+    },
+    "resources.busy.memMiB": {
+      "stat": "p50",
+      "max": 900
+    },
+    "pageview.local.compactVsSnapshot": {
+      "stat": "value",
+      "max": 0.5
     }
   }
 }

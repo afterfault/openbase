@@ -104,8 +104,11 @@ startup failure leaves the agent unhealthy and the sandbox stays enabled.
 
 Chromium reads a managed policy from
 `/etc/chromium/policies/managed/openbase.json` (`images/browser/policy.json`)
-that blocks `file://` URLs. `chrome:` pages are refused by the gateway's CDP
-filter instead (see `docs/DECISIONS.md`).
+that blocks `file://` URLs. The gateway's and the agent's CDP filter also
+refuse `file:` URLs (and `chrome:`, `chrome-untrusted:` and `devtools:`
+pages, also behind `view-source:` or `filesystem:`) in every image, so the
+headless-shell image, which reads no managed policy, is covered too (see
+`docs/DECISIONS.md`).
 Per-project navigation policies are enforced by the agent; see
 [navigation-policies.md](navigation-policies.md).
 
@@ -122,6 +125,44 @@ desktop one. Leave it on when pages need WebGL (maps, charts, canvas apps);
 turn it off per session with `browserSettings.softwareWebGL: false`, or for
 every session with `OPENBASE_BROWSER_SOFTWARE_WEBGL=false`, when the
 workload doesn't.
+
+## Resource blocking
+
+`browserSettings.blockResources` (an OpenBase extension; Browserbase has no
+such field) takes any of `"image"`, `"font"`, `"media"` and
+`"stylesheet"`. The agent then writes a small MV3 extension into the
+session's work directory with one static `declarativeNetRequest` rule that
+blocks those resource types, and loads it next to the session's own
+extensions. Requests are refused inside Chromium, before they reach the
+egress proxy or the network. Extensions do not run in browser contexts a
+client makes with `Target.createBrowserContext` (Playwright's
+`browser.newContext()`, Puppeteer's `createBrowserContext()`), so there the
+agent blocks the same types itself: it attaches to each new target in such a
+context, pauses only requests of the blocked types with the CDP `Fetch`
+domain, and fails them as `BlockedByClient`. Both are covered by a live
+conformance case. It is off by default, so sessions behave like
+Browserbase's unless a client asks. Other values answer `400`.
+
+Blocking changes what pages see: images report zero size, web fonts fall back
+to system fonts, and pages without their stylesheets lay out differently, so
+screenshots and visual checks differ. Use it for reading and extraction, not
+for flows that depend on layout. The gain is measured in
+[benchmarks](benchmarks.md#speed).
+
+## Headless-shell image (experimental)
+
+`images/browser/Dockerfile.headless-shell` builds the same image with
+Debian's `chromium-headless-shell` package (same Chromium version) instead of
+headful Chromium and Xvfb. The agent sees `OPENBASE_BROWSER_FLAVOR=headless-shell`
+from the image and runs every session headless with that binary. That binary
+reads no managed policy, so the image relies on the CDP filter's `file:`
+guard; the agent checks the guard at start and refuses to run the flavor
+without it. It loads no extensions, so a session that asks for
+`blockResources` ends at start with a configuration error (exit 64) instead
+of running unblocked. It pins the same Chromium build as the default image,
+and the freshness check fails if the two differ. It is not
+built or shipped by default; see [benchmarks](benchmarks.md#speed) for what it
+saves and which suite cases it fails.
 
 ## Lifecycle and traffic
 

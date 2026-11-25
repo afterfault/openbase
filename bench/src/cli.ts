@@ -3,6 +3,7 @@
 //   tsx src/cli.ts perf  --provider openbase [--quick] [--only create,cdp-rtt]
 //   tsx src/cli.ts report [--results .results] [--out RESULTS.md]
 //   tsx src/cli.ts gate  --results <dir> [--thresholds thresholds.json]
+//   tsx src/cli.ts compare --arms main=<dir>,branch=<dir> --out COMPARISON.md
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -36,6 +37,7 @@ async function main() {
       results: { type: "string", default: ".results" },
       out: { type: "string" },
       thresholds: { type: "string", default: "thresholds.json" },
+      arms: { type: "string" },
     },
   });
   const results = String(values.results);
@@ -107,7 +109,12 @@ async function main() {
     process.exitCode = (await gate(results, String(values.thresholds))) ? 0 : 1;
     return;
   }
-  console.error("usage: cli.ts suite|perf|report|gate [options]");
+  if (command === "compare") {
+    const { writeComparison } = await import("./compare.ts");
+    writeComparison(String(values.arms ?? ""), values.out ?? "COMPARISON.md");
+    return;
+  }
+  console.error("usage: cli.ts suite|perf|report|gate|compare [options]");
   process.exitCode = 2;
 }
 
