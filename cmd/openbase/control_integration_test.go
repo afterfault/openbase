@@ -24,6 +24,7 @@ import (
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/store/storetest"
 )
@@ -407,11 +408,18 @@ func TestControlPlane(t *testing.T) {
 		rejoined := f.create(t, f.otherKey, "{}")
 		f.stop()
 		f.start(t)
+		// Start reattaches before it serves, so every reattached session must
+		// end by now + ReattachWindow + DisconnectGrace unless a client rejoins.
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		abandonedBy := time.Now().Add(session.ReattachWindow + cfg.DisconnectGrace + 10*time.Second)
 		conn := dial(t, rejoined.ConnectURL)
 		stopReading := keepReading(conn)
 		f.waitStatus(t, b, store.TimedOut, "", 65*time.Second)
 		f.waitStatus(t, keep, store.Completed, "", 10*time.Second)
-		f.waitStatus(t, abandoned, store.Completed, "", 8*time.Second)
+		f.waitStatus(t, abandoned, store.Completed, "", max(time.Until(abandonedBy), 8*time.Second))
 		if err := stopReading(); err != nil {
 			t.Fatalf("rejoined connection failed while waiting: %v", err)
 		}
