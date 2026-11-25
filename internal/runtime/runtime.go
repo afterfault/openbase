@@ -44,6 +44,9 @@ type Maintainer interface {
 // Job is a one-shot, network-less container: a function build or invocation.
 type Job struct {
 	ID, Image string
+	// Owner is the control-plane replica running the job; it labels the
+	// container so a sweep can tell live work from leftovers.
+	Owner string
 	// Volume, when set, is mounted at contract.FunctionMount: the session's
 	// shared function volume.
 	Volume                 string
@@ -64,8 +67,9 @@ type JobResult struct {
 // container is killed and ctx's error returned.
 type Jobs interface {
 	RunJob(ctx context.Context, j Job, onLine func(line []byte, stderr bool)) (JobResult, error)
-	// SweepJobs removes job containers a previous process left behind.
-	SweepJobs(ctx context.Context) error
+	// SweepJobs removes job containers left behind, except those keep
+	// reports as live (by their job ID and owner label).
+	SweepJobs(ctx context.Context, keep func(job, owner string) bool) error
 }
 
 // Runtime manages only session containers on this installation's network.

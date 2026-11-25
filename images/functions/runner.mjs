@@ -1,7 +1,9 @@
 // OpenBase function runner. One process handles one build or one
 // invocation, reading its job as JSON on stdin. Control messages go to
 // stdout as lines that start with the job's nonce: "<nonce> PART <chunk>"
-// lines, then "<nonce> END <KIND>", where the joined chunks are a JSON value.
+// lines, then "<nonce> END <KIND>". Each chunk is the base64 of up to 24 KiB of
+// the value's UTF-8 JSON, so a chunk line is ASCII, stays far below the line
+// reader's limit and never splits a character.
 import { readFileSync, writeFileSync, mkdirSync, symlinkSync, existsSync, readdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import net from "node:net";
@@ -16,9 +18,9 @@ const job = JSON.parse(readFileSync(0, "utf8"));
 const nonce = job.nonce;
 
 function send(kind, value) {
-  const text = JSON.stringify(value ?? null);
+  const bytes = Buffer.from(JSON.stringify(value ?? null), "utf8");
   let out = "\n";
-  for (let i = 0; i < text.length; i += 32768) out += nonce + " PART " + text.slice(i, i + 32768) + "\n";
+  for (let i = 0; i < bytes.length; i += 24576) out += nonce + " PART " + bytes.subarray(i, i + 24576).toString("base64") + "\n";
   out += nonce + " END " + kind + "\n";
   return new Promise((resolve) => process.stdout.write(out, resolve));
 }

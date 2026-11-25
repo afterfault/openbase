@@ -34,6 +34,17 @@
 | `OPENBASE_OBSERVE_MAX_BYTES` | `256m` | Recording, console and network data one session may store, e.g. `1g`. See [observability.md](observability.md). |
 | `OPENBASE_RETENTION_DAYS` | `30` | Days after a session ends before its recording, logs and downloads are removed; `0` keeps them, e.g. `7`. |
 | `OPENBASE_FFMPEG` | `ffmpeg` | ffmpeg binary used to render replays and MP4 downloads; the server image includes it, e.g. `/usr/bin/ffmpeg`. |
+| `OPENBASE_FUNCTIONS_ENABLED` | Unset: on only under a sandboxing `OPENBASE_DOCKER_RUNTIME` (`runsc`, `kata`) | `true` enables Functions under any Docker runtime (a warning is logged under `runc`), `false` disables them. See [functions.md](functions.md#isolation-and-limits). |
+| `OPENBASE_FUNCTION_CONCURRENCY` | `4` | Builds and invocations running at once on this server, 1 to 256. |
+| `OPENBASE_FUNCTION_PROJECT_CONCURRENCY` | `2` | Builds and invocations running at once per project on this server. |
+| `OPENBASE_FUNCTION_QUEUE_MAX` | `50` | Deploys and invocations per project that may wait for a slot; more answer `429`. |
+| `OPENBASE_FUNCTION_QUEUE_TIMEOUT` | `5m` | Longest wait for a slot before the work fails with `TIMED_OUT`. |
+| `OPENBASE_FUNCTION_LEASE` | `60s` | Lease on running function work (at least `3s`); other servers fail the work of a server that stopped renewing it for this long. |
+| `OPENBASE_WEBHOOK_MAX_ENDPOINTS` | `20` | Webhook endpoints per project, 1 to 1000. |
+| `OPENBASE_WEBHOOK_WORKERS` | `16` | Concurrent webhook senders on this server. |
+| `OPENBASE_WEBHOOK_ENDPOINT_CONCURRENCY` | `2` | Deliveries in flight per endpoint, 1 to 64. |
+| `OPENBASE_WEBHOOK_PROJECT_CONCURRENCY` | `8` | Deliveries in flight per project, 1 to 256. |
+| `OPENBASE_WEBHOOK_LOG_RETENTION` | `720h` | How long delivered and failed deliveries stay in the log. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_INBOX_SMTP_ADDR` | Unset (compose: `0.0.0.0:2525`) | Enables the test inbox: a catch-all SMTP sink on this `host:port` that accepts mail for inboxes created through `POST /v1/x/inboxes`, so agents can finish signup and email-verification flows, e.g. `127.0.0.1:2525`. Plain SMTP without TLS or AUTH, and it never relays: mail to any other address is refused. Expose it only to the apps under test. |
 | `OPENBASE_INBOX_DOMAIN` | `inbox.openbase.test` | Domain of every inbox address; the app under test must deliver this domain's mail to the SMTP listener (configure its SMTP host directly, no DNS is needed), e.g. `mail.test.example.org`. |

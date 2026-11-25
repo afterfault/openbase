@@ -104,6 +104,9 @@ func (a *API) deployFunctions(w http.ResponseWriter, r *http.Request, p store.Pr
 		return bad("archive must be a gzip-compressed tar")
 	}
 	b, err := a.platform.Functions.Deploy(r.Context(), p.ID, e, archive)
+	if errors.Is(err, functions.ErrBusy) {
+		return problem{429, err.Error()}
+	}
 	if err != nil {
 		return err
 	}
@@ -309,6 +312,9 @@ func (a *API) invokeFunction(w http.ResponseWriter, r *http.Request, p store.Pro
 	inv, err := a.platform.Functions.Invoke(r.Context(), p, id, v.Params, v.SessionCreateParams)
 	if errors.Is(err, functions.ErrNoVersion) {
 		return problem{409, "function has no built version yet"}
+	}
+	if errors.Is(err, functions.ErrBusy) {
+		return problem{429, err.Error()}
 	}
 	if err != nil {
 		return err

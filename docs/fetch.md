@@ -55,4 +55,10 @@ The address policy is the one sessions use (see `docs/DECISIONS.md`): names are
 resolved by OpenBase and only checked addresses are dialled, every redirect hop
 is checked again, and `OPENBASE_EGRESS_ALLOW` opens specific ranges. The browser
 engine goes through the session's egress proxy, so the page's subresources are
-held to the same policy.
+held to the same policy. Requests sent through an `OPENBASE_PROXY_POOL` proxy are
+checked the same way at every hop, but the proxy itself resolves and dials the
+target, so pool proxies must enforce their own deny list (loopback, private,
+link-local and metadata ranges); OpenBase cannot see where a proxy connects.
+
+With `allowRedirects` false (the default) both engines answer with the redirect
+itself: its status code and its `location` header, without following it.

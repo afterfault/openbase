@@ -26,6 +26,9 @@ var ErrCapacity = errors.New("project concurrency limit reached")
 
 // CreateParams contains validated admission settings.
 type CreateParams struct {
+	// ID, when set, is the new session's ID (a function invocation names its
+	// session before starting it); otherwise one is generated.
+	ID                                             string
 	ProjectID, Region, ExtensionID, IdempotencyKey string
 	PublicBase, ConnectBase                        string
 	Timeout                                        int
@@ -157,11 +160,11 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			p.CACertificates = []string{}
 		}
 		var e error
-		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
+		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
 			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge)
-			VALUES($1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19) RETURNING `+sessionCols,
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)

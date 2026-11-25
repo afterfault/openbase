@@ -19,7 +19,15 @@ import (
 
 type recorded struct {
 	attempts []store.Attempt
+	released []string
 	mu       sync.Mutex
+}
+
+func (r *recorded) release(_ context.Context, d store.Due) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = append(r.released, d.ID)
+	return nil
 }
 
 func (r *recorded) record(_ context.Context, _ store.Due, a store.Attempt, _ int) error {
@@ -45,7 +53,7 @@ func dispatcher(t *testing.T, allow []string) (*Dispatcher, *recorded) {
 		t.Fatal(err)
 	}
 	r := &recorded{}
-	d.record = r.record
+	d.record, d.release = r.record, r.release
 	return d, r
 }
 
@@ -86,10 +94,12 @@ func TestDeliverRetriesWithBackoffThenGivesUp(t *testing.T) {
 	due := store.Due{Endpoint: localURL(t, srv.URL), SealedSecret: sealed}
 	due.ID, due.EventID, due.Payload = "d1", "evt_1", []byte(`{"type":"session.created"}`)
 
-	d.deliver(context.Background(), due) // attempt 1: 500, retry after base
+	// A claim counts its attempt, so Attempts is 1 on the first try.
 	due.Attempts = 1
-	d.deliver(context.Background(), due) // attempt 2: 503, retry after 2x base
+	d.deliver(context.Background(), due) // attempt 1: 500, retry after base
 	due.Attempts = 2
+	d.deliver(context.Background(), due) // attempt 2: 503, retry after 2x base
+	due.Attempts = 3
 	d.deliver(context.Background(), due) // attempt 3: 200
 
 	if len(rec.attempts) != 3 {
@@ -116,7 +126,7 @@ func TestDeliverRetriesWithBackoffThenGivesUp(t *testing.T) {
 
 	// The last allowed attempt fails without a retry: the delivery is final.
 	codes = []int{500}
-	due.Attempts = 2
+	due.Attempts = 3
 	rec.attempts = nil
 	d.deliver(context.Background(), due)
 	if a := rec.attempts[0]; a.OK || a.Retry != nil {
@@ -185,5 +195,37 @@ func TestRotationSignsWithBothSecrets(t *testing.T) {
 	d.attempt(context.Background(), due)
 	if Verify(oldSecret, got, body, time.Minute, time.Now()) == nil {
 		t.Fatal("the expired previous secret still signs")
+	}
+}
+
+// An attempt cut short by shutdown is not a failure: the claim is released
+// uncounted and nothing is recorded against the endpoint.
+func TestDeliverReleasesClaimOnShutdown(t *testing.T) {
+	started, stop := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	d, rec := dispatcher(t, []string{"127.0.0.0/8", "::1/128"})
+	secret, _ := NewSecret()
+	sealed, err := d.SealSecret(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := store.Due{Endpoint: localURL(t, srv.URL), SealedSecret: sealed}
+	due.ID, due.EventID, due.Payload, due.Attempts = "d1", "evt_1", []byte("{}"), 1
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	d.deliver(ctx, due)
+	if len(rec.attempts) != 0 || len(rec.released) != 1 || rec.released[0] != "d1" {
+		t.Fatalf("attempts %+v released %v, want only a release", rec.attempts, rec.released)
 	}
 }

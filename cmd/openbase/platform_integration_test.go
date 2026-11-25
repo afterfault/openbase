@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/hpke"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -80,6 +81,16 @@ defineFn("visit", async (ctx, params) => {
   return { title, fetched, session: ctx.session.id, token: createHash("sha256").update(ctx.secrets.TOKEN ?? "").digest("hex") };
 }, { parametersSchema: z.object({ url: z.string(), json: z.string() }) });
 
+defineFn("leak", async (ctx) => {
+  const pem = ctx.secrets.PEM ?? "";
+  console.log(pem);
+  console.error("as json " + JSON.stringify({ key: pem }));
+  console.log("as base64 " + Buffer.from(pem).toString("base64"));
+  console.log("as url https://x.example/?k=" + encodeURIComponent(pem));
+  const big = "é🙂漢字".repeat(60000);
+  return { big, size: big.length };
+});
+
 defineFn("boom", async () => { throw new TypeError("kaboom"); });
 
 defineFn("hang", async () => { await new Promise(() => setInterval(() => {}, 1000)); });
@@ -136,6 +147,25 @@ type delivered struct {
 func (h hook) event() (e delivered) {
 	_ = json.Unmarshal([]byte(h.Body), &e)
 	return e
+}
+
+// fakePEM is a PEM block with a random body, shaped like a private key, for
+// checking that a multi-line secret never reaches function logs.
+func fakePEM(t *testing.T) string {
+	t.Helper()
+	body := make([]byte, 900)
+	if _, err := rand.Read(body); err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.StdEncoding.EncodeToString(body)
+	var b strings.Builder
+	b.WriteString("-----BEGIN PRIVATE KEY-----\n")
+	for len(enc) > 64 {
+		b.WriteString(enc[:64] + "\n")
+		enc = enc[64:]
+	}
+	b.WriteString(enc + "\n-----END PRIVATE KEY-----\n")
+	return b.String()
 }
 
 func dockerIP(t *testing.T, id string) string {
@@ -207,7 +237,7 @@ func TestPlatform(t *testing.T) {
 	waitHTTP(t, base+"/json", 30*time.Second)
 	env := map[string]string{
 		"OPENBASE_EGRESS_ALLOW": ip + "/32", "OPENBASE_FUNCTION_IMAGE": fnImage, "OPENBASE_FUNCTION_MEMORY": "256m",
-		"OPENBASE_FUNCTION_MAX_DURATION": "40s", "OPENBASE_FETCH_MAX_BYTES": "1m", "OPENBASE_WEBHOOK_ALLOW_HTTP": "true",
+		"OPENBASE_FUNCTION_MAX_DURATION": "40s", "OPENBASE_FETCH_MAX_BYTES": "1m", "OPENBASE_WEBHOOK_ALLOW_HTTP": "true", "OPENBASE_FUNCTIONS_ENABLED": "true",
 		"OPENBASE_WEBHOOK_RETRY_BASE": "1s", "OPENBASE_WEBHOOK_MAX_ATTEMPTS": "3", "OPENBASE_SEARCH_URL": "",
 	}
 	searx := os.Getenv("OPENBASE_TEST_SEARXNG_IMAGE")
@@ -241,7 +271,7 @@ func TestPlatform(t *testing.T) {
 			t.Fatalf("markdown fetch = %+v", res)
 		}
 		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop", "engine": "http"}, 200, &res)
-		if res.StatusCode != 302 {
+		if res.StatusCode != 302 || res.Headers["location"] != "/page" {
 			t.Fatalf("allowRedirects false followed the redirect: %d", res.StatusCode)
 		}
 		r = post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop", "engine": "http", "allowRedirects": true, "format": "text"}, 200, &res)
@@ -275,6 +305,16 @@ func TestPlatform(t *testing.T) {
 		png, err := base64.StdEncoding.DecodeString(res.Screenshot)
 		if err != nil || !bytes.HasPrefix(png, []byte("\x89PNG")) {
 			t.Fatal("screenshot is not a PNG")
+		}
+		// Without allowRedirects the browser engine, like the http engine,
+		// returns the redirect itself.
+		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop"}, 200, &res)
+		if res.StatusCode != 302 || res.Headers["location"] != "/page" || strings.Contains(res.Content, "Hello fixture") {
+			t.Fatalf("browser fetch with allowRedirects false = %+v", res)
+		}
+		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/hop", "allowRedirects": true, "format": "text"}, 200, &res)
+		if res.StatusCode != 200 || !strings.Contains(res.Content, "Hello fixture") {
+			t.Fatalf("browser fetch following the redirect = %+v", res)
 		}
 		post(t, "/v1/fetch", f.key, map[string]any{"url": internal + "/healthz"}, 400, nil)
 		post(t, "/v1/fetch", f.key, map[string]any{"url": base + "/slow", "timeout": 3}, 504, nil)
@@ -430,8 +470,9 @@ func TestPlatform(t *testing.T) {
 		}
 	})
 
-	var tokenID string
+	var tokenID, pemID string
 	const token = "tok-very-secret-value-123"
+	pemKey := fakePEM(t)
 	t.Run("secrets", func(t *testing.T) {
 		var kp struct{ ID, PublicKey string }
 		f.json(t.Context(), "GET", "/v1/secrets/keypair", f.key, "").expect(t, 200, &kp)
@@ -457,6 +498,13 @@ func TestPlatform(t *testing.T) {
 		post(t, "/v1/secrets", f.key, body, 409, nil)
 		post(t, "/v1/secrets", f.key, map[string]any{"secretKey": "OTHER", "sealedSecretValue": body["sealedSecretValue"], "keypairId": uuid.NewString()}, 400, nil)
 		post(t, "/v1/secrets", f.key, map[string]any{"secretKey": "OTHER", "sealedSecretValue": "bm90IHNlYWxlZA==", "keypairId": kp.ID}, 400, nil)
+		pemSealed, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), nil, []byte(pemKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ps struct{ ID string }
+		post(t, "/v1/secrets", f.key, map[string]any{"secretKey": "PEM", "sealedSecretValue": base64.StdEncoding.EncodeToString(pemSealed), "keypairId": kp.ID}, 201, &ps)
+		pemID = ps.ID
 		f.json(t.Context(), "GET", "/v1/secrets/"+s.ID, f.otherKey, "").expect(t, 404, nil)
 		list := f.json(t.Context(), "GET", "/v1/secrets", f.key, "")
 		list.expect(t, 200, nil)
@@ -485,7 +533,7 @@ func TestPlatform(t *testing.T) {
 			id, name, _ := strings.Cut(line, "\t")
 			fns[name] = id
 		}
-		if len(fns) != 5 || fns["visit"] == "" {
+		if len(fns) != 6 || fns["visit"] == "" || fns["leak"] == "" {
 			t.Fatalf("deployed functions = %v", fns)
 		}
 		var list struct {
@@ -493,7 +541,7 @@ func TestPlatform(t *testing.T) {
 			Total int
 		}
 		f.json(t.Context(), "GET", "/v1/functions", f.key, "").expect(t, 200, &list)
-		if list.Total != 5 {
+		if list.Total != 6 {
 			t.Fatalf("function list = %+v", list)
 		}
 		f.json(t.Context(), "GET", "/v1/functions", f.otherKey, "").expect(t, 200, &list)
@@ -501,6 +549,7 @@ func TestPlatform(t *testing.T) {
 			t.Fatal("another project sees the functions")
 		}
 		post(t, "/v1/functions/"+fns["visit"]+"/secrets", f.key, map[string]any{"secretId": tokenID}, 204, nil)
+		post(t, "/v1/functions/"+fns["leak"]+"/secrets", f.key, map[string]any{"secretId": pemID}, 204, nil)
 	})
 	if fns == nil {
 		t.Fatal("no functions deployed")
@@ -523,6 +572,27 @@ func TestPlatform(t *testing.T) {
 		}
 		return inv
 	}
+	// released fails if the invocation's session is still running: every
+	// outcome, failures included, gives the session back.
+	released := func(t *testing.T, inv invocation) {
+		t.Helper()
+		var s struct{ Status string }
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			r := f.json(t.Context(), "GET", "/v1/sessions/"+inv.SessionID, f.key, "")
+			if r.status == 404 {
+				return
+			}
+			r.expect(t, 200, &s)
+			if s.Status != "RUNNING" && s.Status != "PENDING" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the session of %s invocation %s is still %s", inv.Status, inv.ID, s.Status)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
 	t.Run("invoke success with a browser and a secret", func(t *testing.T) {
 		inv := invoke(t, "visit", map[string]any{"url": base + "/page", "json": base + "/json"}, 90*time.Second)
 		if inv.Status != "COMPLETED" {
@@ -544,27 +614,65 @@ func TestPlatform(t *testing.T) {
 		if !bytes.Contains(logs.data, []byte("visited")) || bytes.Contains(logs.data, []byte(token)) || !bytes.Contains(logs.data, []byte("[REDACTED]")) {
 			t.Fatalf("invocation logs = %s", logs.data)
 		}
-		var s struct{ Status string }
-		f.json(t.Context(), "GET", "/v1/sessions/"+inv.SessionID, f.key, "").expect(t, 200, &s)
-		if s.Status == "RUNNING" {
-			t.Fatal("the invocation session is still running")
-		}
+		released(t, inv)
 		bad := invoke(t, "visit", map[string]any{"url": 1}, 60*time.Second)
 		if bad.Status != "FAILED" || bad.Cause == nil {
 			t.Fatalf("invalid params = %+v", bad)
 		}
+		released(t, bad)
+	})
+	t.Run("large unicode results; secrets redacted in every form", func(t *testing.T) {
+		inv := invoke(t, "leak", map[string]any{}, 90*time.Second)
+		if inv.Status != "COMPLETED" {
+			t.Fatalf("leak = %+v", inv)
+		}
+		var res struct {
+			Big  string
+			Size int
+		}
+		if err := json.Unmarshal(inv.Results, &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Size != 300000 || res.Big != strings.Repeat("é🙂漢字", 60000) {
+			t.Fatalf("result came back changed: %d bytes, size %d", len(res.Big), res.Size)
+		}
+		logs := f.json(t.Context(), "GET", "/v1/functions/invocations/"+inv.ID+"/logs", f.key, "")
+		logs.expect(t, 200, nil)
+		out := string(logs.data)
+		var forms []string
+		for l := range strings.SplitSeq(strings.TrimSpace(pemKey), "\n") {
+			if !strings.HasPrefix(l, "-----") {
+				forms = append(forms, l)
+			}
+		}
+		enc := base64.StdEncoding.EncodeToString([]byte(pemKey))
+		uri := strings.ReplaceAll(url.QueryEscape(pemKey), "+", "%20")
+		forms = append(forms, enc[8:72], uri[40:100])
+		for _, s := range forms {
+			if strings.Contains(out, s) {
+				t.Fatalf("secret fragment %q leaked in the logs:\n%s", s, out)
+			}
+		}
+		for _, want := range []string{"[REDACTED]", "as json", "as base64", "as url"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("logs miss %q:\n%s", want, out)
+			}
+		}
+		released(t, inv)
 	})
 	t.Run("invoke thrown error", func(t *testing.T) {
 		inv := invoke(t, "boom", map[string]any{}, 60*time.Second)
 		if inv.Status != "FAILED" || inv.Cause == nil || inv.Cause.Code != "WORKLOAD_ERROR" || !strings.Contains(inv.Cause.Message, "kaboom") {
 			t.Fatalf("boom = %+v", inv)
 		}
+		released(t, inv)
 	})
 	t.Run("invoke timeout", func(t *testing.T) {
 		inv := invoke(t, "hang", map[string]any{}, 90*time.Second)
 		if inv.Status != "FAILED" || inv.Cause == nil || inv.Cause.Code != "TIMED_OUT" {
 			t.Fatalf("hang = %+v", inv)
 		}
+		released(t, inv)
 	})
 	t.Run("invoke memory limit", func(t *testing.T) {
 		inv := invoke(t, "hog", map[string]any{}, 90*time.Second)

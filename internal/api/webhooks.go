@@ -119,7 +119,7 @@ func (a *API) createWebhook(w http.ResponseWriter, r *http.Request, p store.Proj
 	if err != nil {
 		return err
 	}
-	hook, err := a.db.CreateWebhook(r.Context(), p.ID, v.Endpoint, types, sealed)
+	hook, err := a.db.CreateWebhook(r.Context(), p.ID, v.Endpoint, types, sealed, a.cfg.WebhookMaxEndpoints)
 	if err != nil {
 		return err
 	}

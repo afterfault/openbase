@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,14 +165,23 @@ func (s *Store) count(ctx context.Context, query string, args ...any) (int, erro
 	return n, err
 }
 
-// CreateBuild records a deployment whose archive is stored in archiveBlob.
-func (s *Store) CreateBuild(ctx context.Context, project, entrypoint, archiveBlob string) (FunctionBuild, error) {
-	return scanBuild(s.db.QueryRow(ctx, "INSERT INTO function_builds AS b (project_id,entrypoint,archive_blob) VALUES($1,$2,$3) RETURNING "+buildCols, project, entrypoint, archiveBlob))
+// Lease is a replica's claim on function work: Owner runs it until Duration
+// passes without a renewal.
+type Lease struct {
+	Owner    string
+	Duration time.Duration
 }
 
-// StartBuild marks a build RUNNING.
-func (s *Store) StartBuild(ctx context.Context, id string) (FunctionBuild, error) {
-	return scanBuild(s.db.QueryRow(ctx, "UPDATE function_builds b SET status='RUNNING',started_at=now(),updated_at=now() WHERE id=$1 AND status='PENDING' RETURNING "+buildCols, id))
+// CreateBuild records a deployment whose archive is stored in archiveBlob,
+// leased to the replica that will run it.
+func (s *Store) CreateBuild(ctx context.Context, project, entrypoint, archiveBlob string, l Lease) (FunctionBuild, error) {
+	return scanBuild(s.db.QueryRow(ctx, `INSERT INTO function_builds AS b (project_id,entrypoint,archive_blob,owner,lease_until)
+		VALUES($1,$2,$3,$4,now()+$5*interval '1 millisecond') RETURNING `+buildCols, project, entrypoint, archiveBlob, l.Owner, l.Duration.Milliseconds()))
+}
+
+// StartBuild marks a build RUNNING if owner still holds it.
+func (s *Store) StartBuild(ctx context.Context, id, owner string) (FunctionBuild, error) {
+	return scanBuild(s.db.QueryRow(ctx, "UPDATE function_builds b SET status='RUNNING',started_at=now(),updated_at=now() WHERE id=$1 AND status='PENDING' AND owner=$2 RETURNING "+buildCols, id, owner))
 }
 
 // FailBuild ends a build with a cause.
@@ -307,15 +317,17 @@ func (s *Store) LatestVersion(ctx context.Context, project, function string) (Fu
 	return scanVersion(s.db.QueryRow(ctx, "SELECT "+versionCols+" FROM function_versions v WHERE v.project_id=$1 AND v.function_id=$2 ORDER BY v.created_at DESC,v.id DESC LIMIT 1", project, function))
 }
 
-// CreateInvocation records a PENDING invocation bound to its session.
-func (s *Store) CreateInvocation(ctx context.Context, v FunctionVersion, session, region string, params json.RawMessage, expires time.Time) (Invocation, error) {
-	return scanInvocation(s.db.QueryRow(ctx, `INSERT INTO function_invocations AS i (project_id,function_id,version_id,session_id,region,params,expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+invocationCols, v.ProjectID, v.FunctionID, v.ID, session, region, params, expires))
+// CreateInvocation records a PENDING invocation bound to the ID its session
+// will have, leased to the replica that will run it.
+func (s *Store) CreateInvocation(ctx context.Context, v FunctionVersion, session, region string, params json.RawMessage, expires time.Time, l Lease) (Invocation, error) {
+	return scanInvocation(s.db.QueryRow(ctx, `INSERT INTO function_invocations AS i (project_id,function_id,version_id,session_id,region,params,expires_at,owner,lease_until)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+$9*interval '1 millisecond') RETURNING `+invocationCols, v.ProjectID, v.FunctionID, v.ID, session, region, params, expires,
+		l.Owner, l.Duration.Milliseconds()))
 }
 
-// StartInvocation marks an invocation RUNNING.
-func (s *Store) StartInvocation(ctx context.Context, id string) (Invocation, error) {
-	return scanInvocation(s.db.QueryRow(ctx, "UPDATE function_invocations i SET status='RUNNING',started_at=now(),updated_at=now() WHERE id=$1 AND status='PENDING' RETURNING "+invocationCols, id))
+// StartInvocation marks an invocation RUNNING if owner still holds it.
+func (s *Store) StartInvocation(ctx context.Context, id, owner string) (Invocation, error) {
+	return scanInvocation(s.db.QueryRow(ctx, "UPDATE function_invocations i SET status='RUNNING',started_at=now(),updated_at=now() WHERE id=$1 AND status='PENDING' AND owner=$2 RETURNING "+invocationCols, id, owner))
 }
 
 // FinishInvocation ends an invocation with its results or a cause.
@@ -346,15 +358,114 @@ func (s *Store) Invocations(ctx context.Context, project, version, status string
 	return list, n, err
 }
 
-// FailAbandoned ends builds and invocations a previous process left running.
-func (s *Store) FailAbandoned(ctx context.Context) error {
-	if _, err := s.db.Exec(ctx, `UPDATE function_builds SET status='FAILED',cause_code='TIMED_OUT',cause_message='the server restarted during the build',
-		started_at=coalesce(started_at,now()),ended_at=now(),updated_at=now() WHERE status IN ('PENDING','RUNNING')`); err != nil {
+// RenewFunctionLeases extends the leases of every unfinished build and
+// invocation owner holds.
+func (s *Store) RenewFunctionLeases(ctx context.Context, l Lease) error {
+	for _, table := range []string{"function_builds", "function_invocations"} {
+		if _, err := s.db.Exec(ctx, "UPDATE "+table+" SET lease_until=now()+$2*interval '1 millisecond' WHERE owner=$1 AND status IN ('PENDING','RUNNING')",
+			l.Owner, l.Duration.Milliseconds()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HandBack ends owner's lease on an unfinished build or invocation at once, so
+// the next sweep on any replica fails it. A replica that stops mid-run uses it.
+func (s *Store) HandBack(ctx context.Context, id, owner string) error {
+	for _, table := range []string{"function_builds", "function_invocations"} {
+		if _, err := s.db.Exec(ctx, "UPDATE "+table+" SET lease_until=now()-interval '1 second' WHERE id=$1 AND owner=$2 AND status IN ('PENDING','RUNNING')", id, owner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FailAbandoned fails the unfinished builds and invocations whose owner's
+// lease has lapsed (the replica that ran them stopped) and returns them.
+// Work other replicas still hold is left alone.
+func (s *Store) FailAbandoned(ctx context.Context) ([]FunctionBuild, []Invocation, error) {
+	builds, err := scanAll(collect(s.db.Query(ctx, `UPDATE function_builds b SET status='FAILED',cause_code='TIMED_OUT',cause_message='the server running the build stopped',
+		started_at=coalesce(started_at,now()),ended_at=now(),updated_at=now() WHERE status IN ('PENDING','RUNNING') AND lease_until<now() RETURNING `+buildCols)), scanBuild)
+	if err != nil {
+		return nil, nil, err
+	}
+	invs, err := scanAll(collect(s.db.Query(ctx, `UPDATE function_invocations i SET status='FAILED',cause_code='INTERNAL_ERROR',cause_message='the server running the invocation stopped',
+		started_at=coalesce(started_at,now()),ended_at=now(),updated_at=now() WHERE status IN ('PENDING','RUNNING') AND lease_until<now() RETURNING `+invocationCols)), scanInvocation)
+	return builds, invs, err
+}
+
+// JobLeased reports whether a job container ("build-<id>" or "invoke-<id>")
+// runs work that owner still holds an unexpired lease on.
+func (s *Store) JobLeased(ctx context.Context, job, owner string) (bool, error) {
+	kind, id, _ := strings.Cut(job, "-")
+	table := map[string]string{"build": "function_builds", "invoke": "function_invocations"}[kind]
+	if table == "" || owner == "" {
+		return false, nil
+	}
+	var live bool
+	err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM "+table+" WHERE id=$1 AND owner=$2 AND status IN ('PENDING','RUNNING') AND lease_until>now())", id, owner).Scan(&live)
+	return live, err
+}
+
+// TrackFunctionBlob records a blob before it is written, so it can be
+// collected once nothing references it.
+func (s *Store) TrackFunctionBlob(ctx context.Context, id string) error {
+	_, err := s.db.Exec(ctx, "INSERT INTO function_blobs(id) VALUES($1) ON CONFLICT DO NOTHING", id)
+	return err
+}
+
+// ForgetFunctionBlob drops the record of a blob that was removed.
+func (s *Store) ForgetFunctionBlob(ctx context.Context, id string) error {
+	_, err := s.db.Exec(ctx, "DELETE FROM function_blobs WHERE id=$1", id)
+	return err
+}
+
+// ExpireFunctionRecords deletes invocations and builds past their expiresAt,
+// with their logs. A build that produced versions keeps its row, which the
+// versions reference, but loses its logs. Unfinished work is never deleted.
+func (s *Store) ExpireFunctionRecords(ctx context.Context) (int64, error) {
+	var total int64
+	for _, q := range []string{
+		`DELETE FROM function_invocations WHERE id IN (SELECT id FROM function_invocations WHERE expires_at<now() AND status IN ('COMPLETED','FAILED') LIMIT 1000)`,
+		`DELETE FROM function_builds WHERE id IN (SELECT b.id FROM function_builds b WHERE b.expires_at<now() AND b.status IN ('COMPLETED','FAILED')
+			AND NOT EXISTS (SELECT FROM function_versions v WHERE v.build_id=b.id) LIMIT 1000)`,
+		`DELETE FROM function_logs WHERE seq IN (SELECT l.seq FROM function_logs l JOIN function_builds b ON b.id=l.build_id
+			WHERE b.expires_at<now() AND b.status IN ('COMPLETED','FAILED') LIMIT 10000)`,
+	} {
+		tag, err := s.db.Exec(ctx, q)
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+	}
+	return total, nil
+}
+
+// CollectFunctionBlobs removes archive and bundle blobs that no unfinished
+// build and no version references (their functions or projects were deleted,
+// or a build failed after storing them). Blobs younger than an hour are kept,
+// since their build may still be recording them.
+func (s *Store) CollectFunctionBlobs(ctx context.Context, remove func(context.Context, string) error) error {
+	rows, err := s.db.Query(ctx, `SELECT id FROM function_blobs fb WHERE created_at<now()-interval '1 hour'
+		AND NOT EXISTS (SELECT FROM function_versions v WHERE v.bundle_blob=fb.id)
+		AND NOT EXISTS (SELECT FROM function_builds b WHERE b.archive_blob=fb.id AND b.status IN ('PENDING','RUNNING')) LIMIT 100`)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(ctx, `UPDATE function_invocations SET status='FAILED',cause_code='INTERNAL_ERROR',cause_message='the server restarted during the invocation',
-		started_at=coalesce(started_at,now()),ended_at=now(),updated_at=now() WHERE status IN ('PENDING','RUNNING')`)
-	return err
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := remove(ctx, id); err != nil {
+			return err
+		}
+		if err := s.ForgetFunctionBlob(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AppendFunctionLogs adds output lines to a build or invocation.
@@ -362,7 +473,8 @@ func (s *Store) AppendFunctionLogs(ctx context.Context, owner string, lines []st
 	if len(lines) == 0 {
 		return nil
 	}
-	_, err := s.db.Exec(ctx, "INSERT INTO function_logs(owner_id,message) SELECT $1,unnest($2::text[])", owner, lines)
+	_, err := s.db.Exec(ctx, `INSERT INTO function_logs(owner_id,message,build_id,invocation_id)
+		SELECT $1,unnest($2::text[]),(SELECT id FROM function_builds WHERE id=$1),(SELECT id FROM function_invocations WHERE id=$1)`, owner, lines)
 	return err
 }
 

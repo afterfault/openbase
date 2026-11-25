@@ -75,7 +75,7 @@ export OPENBASE_BROWSER_IMAGE="$browser_image" OPENBASE_FUNCTION_IMAGE="$functio
 export BROWSER_IMAGE="$browser_image" SERVER_IMAGE="$server_image"
 printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_BROWSER_IMAGE=%s\nOPENBASE_FUNCTION_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\nBROWSER_IMAGE=%s\nSERVER_IMAGE=%s\n' \
   "$OPENBASE_SECRET_KEY" "$OPENBASE_BOOTSTRAP_API_KEY" "$browser_image" "$function_image" "$server_image" "$browser_image" "$server_image" > "$scratch/.env"
-printf 'services:\n  openbase:\n    image: %s\n    environment:\n      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}\n      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}\n      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}\n      OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE}\n' "$server_image" > "$scratch/images.yml"
+printf 'services:\n  openbase:\n    image: %s\n    environment:\n      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}\n      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}\n      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}\n      OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE}\n      OPENBASE_FUNCTIONS_ENABLED: "true"\n' "$server_image" > "$scratch/images.yml"
 
 # Preflight the resolved stack without emitting any interpolated secret values.
 base_url="$("${compose[@]}" config --format json 2>/dev/null | node -e '

@@ -143,7 +143,14 @@ func (f *Fetcher) HTTP(ctx context.Context, req Request) (*Result, error) {
 		if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
 			return fail(502, "redirect to a non-HTTP URL")
 		}
-		return nil
+		// A hop through a trusted pool proxy is dialled by the proxy, not
+		// through the guard, so every hop's host is checked here too. The
+		// proxy resolves the name itself, so pool proxies must also enforce
+		// their own deny list (docs/fetch.md).
+		lookup, cancel := context.WithTimeout(next.Context(), 5*time.Second)
+		defer cancel()
+		_, err := f.Guard.Resolve(lookup, next.URL.Hostname())
+		return err
 	}}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL.String(), nil)
 	if err != nil {

@@ -75,6 +75,8 @@ func Problem(err error) (int, string) {
 		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrContextInUse):
 		p = problem{409, "context is in use by another session that persists it"}
+	case errors.Is(err, store.ErrWebhookLimit):
+		p = problem{400, "the project has reached its webhook endpoint limit (OPENBASE_WEBHOOK_MAX_ENDPOINTS)"}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
 	case errors.Is(err, session.ErrStart):

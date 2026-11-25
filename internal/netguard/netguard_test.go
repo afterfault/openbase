@@ -16,6 +16,9 @@ func TestDenied(t *testing.T) {
 		"127.0.0.1": true, "169.254.169.254": true, "10.0.0.5": true, "10.1.2.3": false, "172.17.0.1": true,
 		"192.168.1.1": true, "100.64.0.1": true, "::1": true, "fd00::1": true, "fe80::1": true, "::ffff:127.0.0.1": true,
 		"93.184.216.34": false, "2606:4700::1111": false,
+		// IPv6 forms that embed an IPv4 address: IPv4-compatible, 6to4, Teredo.
+		"::10.0.0.1": true, "::169.254.169.254": true, "2002:a00:1::1": true, "2002:5db8:d822::1": true, "2001:0:4136:e378:8000:63bf:3fff:fdd2": true,
+		"2001:4860:4860::8888": false,
 	} {
 		if got := g.Denied(netip.MustParseAddr(addr)); got != denied {
 			t.Errorf("Denied(%s) = %v, want %v", addr, got, denied)

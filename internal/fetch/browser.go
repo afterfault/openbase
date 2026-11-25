@@ -188,9 +188,15 @@ func (f *Fetcher) Browser(ctx context.Context, req Request, o BrowserOptions) (*
 	var redirect *cdpResponse
 	hops := 0
 	navigated := false
+	// Stopping the load at a redirect can end the navigation with an error
+	// before the redirect's event is read; grace waits briefly for it.
+	var navErr error
+	var grace <-chan time.Time
 wait:
 	for {
 		select {
+		case <-grace:
+			return nil, navError(navErr.Error())
 		case <-load.Done():
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return nil, ctx.Err()
@@ -200,12 +206,15 @@ wait:
 			}
 			break wait // a page that never finishes loading still has a document
 		case err := <-nav:
-			if err != nil {
-				return nil, navError(err.Error())
-			}
 			navigated = true
 			if redirect != nil {
-				break wait
+				break wait // the redirect is the result, whatever stopping it did to the navigation
+			}
+			if err != nil {
+				if req.AllowRedirects {
+					return nil, navError(err.Error())
+				}
+				navErr, grace = err, time.After(2*time.Second)
 			}
 		case m := <-c.events:
 			if m.SessionID != s {

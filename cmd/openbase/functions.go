@@ -63,9 +63,20 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 	p := &platform{}
 	p.wg.Go(func() { d.Run(ctx) })
 	// Functions need one-shot job containers sharing a volume with the
-	// session; a runtime without them (Kubernetes) leaves Functions off.
+	// session; a runtime without them (Kubernetes) leaves Functions off. They
+	// run customer code, so on Docker they are opt-in unless the runtime puts
+	// each container in its own kernel (docs/functions.md, "Isolation").
 	var m *functions.Manager
-	if jobs, ok := rt.(runtime.Jobs); ok {
+	jobs, ok := rt.(runtime.Jobs)
+	switch {
+	case !ok:
+		logger.Info("functions are disabled: this runtime cannot run function containers")
+	case cfg.FunctionsMode == "off" || (cfg.FunctionsMode == "auto" && !cfg.Sandboxed()):
+		logger.Info("functions are disabled: set OPENBASE_FUNCTIONS_ENABLED=true, ideally with a sandboxing runtime (runsc or kata)")
+	default:
+		if !cfg.Sandboxed() {
+			logger.Warn("functions are enabled under the " + cfg.DockerRuntime + " runtime: function code shares the host kernel, so a kernel exploit escapes the container; use runsc or kata for untrusted code")
+		}
 		if m, err = functions.New(ctx, cfg, db, jobs, blobs, svc, d, a.SessionParams, logger); err != nil {
 			return nil, err
 		}
@@ -75,8 +86,6 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 			return nil, fmt.Errorf("functions: %w", err)
 		}
 		p.functions = m
-	} else {
-		logger.Info("functions are disabled: this runtime cannot run function containers")
 	}
 	var backend search.Backend
 	if cfg.SearchURL != "" {

@@ -59,6 +59,9 @@ services:
       OPENBASE_EGRESS_ALLOW: ${OPENBASE_EGRESS_ALLOW:-}
       OPENBASE_PROXY_POOL: ${OPENBASE_PROXY_POOL:-}
       OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY:-}
+      # Functions run customer code; off unless enabled here or the runtime
+      # is runsc or kata (docs/functions.md, "Isolation").
+      OPENBASE_FUNCTIONS_ENABLED: ${OPENBASE_FUNCTIONS_ENABLED:-}
       OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE:-ghcr.io/afterfault/openbase-functions:latest}
       OPENBASE_FUNCTION_MEMORY: ${OPENBASE_FUNCTION_MEMORY:-512m}
       OPENBASE_FUNCTION_MAX_DURATION: ${OPENBASE_FUNCTION_MAX_DURATION:-15m}

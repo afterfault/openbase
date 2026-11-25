@@ -19,13 +19,15 @@ import (
 var ErrDenied = errors.New("destination address is not allowed")
 
 // Ranges are denied unless allowed: loopback, private, link-local (including
-// cloud metadata), carrier-grade NAT, benchmarking, documentation, multicast
-// and NAT64.
+// cloud metadata), carrier-grade NAT, benchmarking, documentation, multicast,
+// NAT64, IPv4-compatible IPv6 (::/96), 6to4 (2002::/16) and Teredo
+// (2001::/32), the last three because they embed an IPv4 address that may be
+// private.
 var Ranges = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
-		"::/127", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8"} {
+		"::/96", "::/127", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:db8::/32", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8"} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out

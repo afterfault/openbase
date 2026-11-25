@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/webhook"
@@ -44,6 +46,10 @@ type Events interface {
 // parameters, with the same validation as POST /v1/sessions.
 type SessionParams func(project store.Project, raw json.RawMessage) (store.CreateParams, error)
 
+// ErrBusy means a project already has as many builds and invocations queued
+// as it may.
+var ErrBusy = errors.New("too many function runs are queued for this project")
+
 // Manager runs builds and invocations.
 type Manager struct {
 	cfg     config.Config
@@ -56,7 +62,8 @@ type Manager struct {
 	logger  *slog.Logger
 	blobKey []byte
 	secrets []byte
-	slots   chan struct{}
+	lim     *limiter
+	owner   string // this replica, as recorded on the work it leases
 	ctx     context.Context
 	wg      sync.WaitGroup
 }
@@ -81,25 +88,129 @@ func New(ctx context.Context, cfg config.Config, db *store.Store, jobs runtime.J
 	if err != nil {
 		return nil, err
 	}
+	host, _ := os.Hostname()
 	return &Manager{cfg: cfg, db: db, jobs: jobs, blobs: blobs, svc: svc, events: events, params: params, logger: logger,
-		blobKey: bk, secrets: sk, slots: make(chan struct{}, 4), ctx: ctx}, nil
+		blobKey: bk, secrets: sk, ctx: ctx, owner: host + "-" + uuid.NewString()[:8],
+		lim: newLimiter(cfg.FunctionConcurrency, cfg.FunctionProjectConcurrency, cfg.FunctionQueueMax)}, nil
 }
 
-// Start fails work a previous process left unfinished and removes its
-// containers.
+// Owner names this replica on the work it leases.
+func (m *Manager) Owner() string { return m.owner }
+
+func (m *Manager) lease() store.Lease {
+	return store.Lease{Owner: m.owner, Duration: m.cfg.FunctionLease}
+}
+
+// Start fails work whose replica stopped (its lease lapsed), removes job
+// containers nobody holds a lease on, and starts renewing this replica's
+// leases and reaping, every third of a lease, until the manager's context ends.
 func (m *Manager) Start(ctx context.Context) error {
-	if err := m.db.FailAbandoned(ctx); err != nil {
+	if err := m.reap(ctx); err != nil {
 		return err
 	}
-	return m.jobs.SweepJobs(ctx)
+	m.wg.Go(m.maintain)
+	return nil
+}
+
+// reap fails abandoned work, releasing its sessions and archives, and removes
+// job containers whose work nobody holds a lease on.
+func (m *Manager) reap(ctx context.Context) error {
+	builds, invs, err := m.db.FailAbandoned(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range builds {
+		m.dropBlob(ctx, b.ArchiveBlob)
+		m.emit(b.ProjectID, webhook.BuildFailed, b)
+	}
+	for _, inv := range invs {
+		// Releasing can wait on the session; never hold up lease renewal.
+		m.wg.Go(func() { m.releaseSession(inv.ProjectID, inv.SessionID) })
+		m.emit(inv.ProjectID, webhook.InvocationFailed, inv)
+	}
+	return m.jobs.SweepJobs(ctx, func(job, owner string) bool {
+		live, err := m.db.JobLeased(ctx, job, owner)
+		return live || err != nil // when unsure, leave the container for the next sweep
+	})
+}
+
+// maintain renews leases and reaps until the manager's context ends, and
+// sweeps expired records hourly.
+func (m *Manager) maintain() {
+	tick := time.NewTicker(m.cfg.FunctionLease / 3)
+	defer tick.Stop()
+	var swept time.Time
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, m.cfg.FunctionLease/3)
+		if err := m.db.RenewFunctionLeases(ctx, m.lease()); err != nil && m.ctx.Err() == nil {
+			m.logger.Warn("function leases were not renewed", "error", err.Error())
+		}
+		if err := m.reap(ctx); err != nil && m.ctx.Err() == nil {
+			m.logger.Warn("abandoned function work was not reaped", "error", err.Error())
+		}
+		if time.Since(swept) > time.Hour {
+			swept = time.Now()
+			if err := m.Expire(ctx); err != nil && m.ctx.Err() == nil {
+				m.logger.Warn("expired function records were not removed", "error", err.Error())
+			}
+		}
+		cancel()
+	}
+}
+
+// Expire deletes builds, invocations and their logs past expiresAt, and
+// removes bundles and archives nothing references any more.
+func (m *Manager) Expire(ctx context.Context) error {
+	if _, err := m.db.ExpireFunctionRecords(ctx); err != nil {
+		return err
+	}
+	return m.db.CollectFunctionBlobs(ctx, m.blobs.Remove)
 }
 
 // Wait blocks until running jobs end; their contexts end with the parent.
 func (m *Manager) Wait() { m.wg.Wait() }
 
+// emit outlives the manager's context, so work that ends during shutdown is
+// still announced.
 func (m *Manager) emit(project, eventType string, data any) {
 	if m.events != nil {
-		m.events.Emit(m.ctx, project, eventType, data)
+		m.events.Emit(context.WithoutCancel(m.ctx), project, eventType, data)
+	}
+}
+
+// releaseSession ends a function's session; one that never started or has
+// already ended is fine.
+func (m *Manager) releaseSession(project, id string) {
+	if id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), 15*time.Second)
+	defer cancel()
+	if _, err := m.svc.Release(ctx, project, id); err != nil && !errors.Is(err, contract.ErrNotFound) {
+		m.logger.Warn("function session was not released", "session_id", id, "error", err.Error())
+	}
+}
+
+// dropBlob removes an archive that served its build.
+func (m *Manager) dropBlob(ctx context.Context, id string) {
+	ctx = context.WithoutCancel(ctx)
+	if err := m.blobs.Remove(ctx, id); err == nil {
+		_ = m.db.ForgetFunctionBlob(ctx, id)
+	}
+}
+
+// handBack gives up this replica's lease on unfinished work it could not
+// record an end for, so the next reap on any replica fails it.
+func (m *Manager) handBack(id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), 5*time.Second)
+	defer cancel()
+	if err := m.db.HandBack(ctx, id, m.owner); err != nil {
+		m.logger.Warn("function work was not handed back", "id", id)
 	}
 }
 
@@ -129,13 +240,22 @@ func (m *Manager) SealSecret(value []byte) ([]byte, error) { return blob.SealByt
 
 // Deploy stores an archive and queues its build.
 func (m *Manager) Deploy(ctx context.Context, project, entrypoint string, archive []byte) (store.FunctionBuild, error) {
+	if !m.lim.reserve(project) {
+		return store.FunctionBuild{}, ErrBusy
+	}
 	id := uuid.NewString()
-	if err := m.put(ctx, id, archive); err != nil {
+	err := m.db.TrackFunctionBlob(ctx, id)
+	if err == nil {
+		err = m.put(ctx, id, archive)
+	}
+	if err != nil {
+		m.lim.unreserve(project)
 		return store.FunctionBuild{}, err
 	}
-	b, err := m.db.CreateBuild(ctx, project, entrypoint, id)
+	b, err := m.db.CreateBuild(ctx, project, entrypoint, id, m.lease())
 	if err != nil {
-		_ = m.blobs.Remove(context.WithoutCancel(ctx), id)
+		m.lim.unreserve(project)
+		m.dropBlob(ctx, id)
 		return b, err
 	}
 	m.wg.Go(func() { m.build(b) })
@@ -148,7 +268,9 @@ func newNonce() string {
 	return hex.EncodeToString(b)
 }
 
-// output collects a job's control messages and log lines.
+// output collects a job's control messages and log lines. The job's result
+// arrives as "<nonce> PART <base64>" lines, each the encoding of a run of the
+// result's UTF-8 bytes, then "<nonce> END <KIND>".
 type output struct {
 	nonce   string
 	parts   bytes.Buffer
@@ -156,10 +278,11 @@ type output struct {
 	value   json.RawMessage
 	limit   int
 	over    bool
+	bad     bool // a chunk was not valid base64
 	mu      sync.Mutex
 	pending []string
 	logged  int
-	redact  []string
+	red     *redactor
 	oom     bool
 }
 
@@ -168,11 +291,15 @@ func (o *output) line(b []byte, _ bool) {
 	if rest, ok := strings.CutPrefix(s, o.nonce+" "); ok && o.kind == "" {
 		switch {
 		case strings.HasPrefix(rest, "PART "):
-			if o.parts.Len()+len(rest)-5 > o.limit {
+			chunk, err := base64.StdEncoding.DecodeString(rest[5:])
+			switch {
+			case err != nil:
+				o.bad = true
+			case o.parts.Len()+len(chunk) > o.limit:
 				o.over = true
-				return
+			default:
+				o.parts.Write(chunk)
 			}
-			o.parts.WriteString(rest[5:])
 		case strings.HasPrefix(rest, "END "):
 			o.kind = rest[4:]
 			o.value = json.RawMessage(o.parts.Bytes())
@@ -182,11 +309,27 @@ func (o *output) line(b []byte, _ bool) {
 	if strings.Contains(s, "JavaScript heap out of memory") {
 		o.oom = true
 	}
-	if s == "" {
+	if o.red == nil {
+		o.log(s)
 		return
 	}
-	for _, v := range o.redact {
-		s = strings.ReplaceAll(s, v, "[REDACTED]")
+	for _, l := range o.red.line(s) {
+		o.log(l)
+	}
+}
+
+// drain logs the lines the redactor still holds, once the job has ended.
+func (o *output) drain() {
+	if o.red != nil {
+		for _, l := range o.red.flush() {
+			o.log(l)
+		}
+	}
+}
+
+func (o *output) log(s string) {
+	if s == "" {
+		return
 	}
 	if len(s) > maxLineBytes {
 		s = s[:maxLineBytes] + "..."
@@ -234,22 +377,13 @@ func (m *Manager) run(ctx context.Context, owner string, j runtime.Job, o *outpu
 			}
 		}
 	}()
+	j.Owner = m.owner
 	res, err := m.jobs.RunJob(ctx, j, o.line)
+	o.drain()
 	close(stop)
 	<-flushed
 	return res, err
 }
-
-func (m *Manager) acquire() bool {
-	select {
-	case m.slots <- struct{}{}:
-		return true
-	case <-m.ctx.Done():
-		return false
-	}
-}
-
-func (m *Manager) release() { <-m.slots }
 
 type built struct {
 	Manifests []struct {
@@ -261,22 +395,31 @@ type built struct {
 }
 
 func (m *Manager) build(b store.FunctionBuild) {
-	if !m.acquire() {
-		return
-	}
-	defer m.release()
 	ctx := m.ctx
-	defer func() { _ = m.blobs.Remove(context.WithoutCancel(ctx), b.ArchiveBlob) }()
 	failed := func(code, message string) {
 		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if fb, err := m.db.FailBuild(end, b.ID, store.Cause{Code: code, Message: message}); err == nil {
+		fb, err := m.db.FailBuild(end, b.ID, store.Cause{Code: code, Message: message})
+		switch {
+		case err == nil:
 			m.emit(b.ProjectID, webhook.BuildFailed, fb)
+		case !errors.Is(err, contract.ErrNotFound):
+			m.handBack(b.ID)
 		}
 	}
-	started, err := m.db.StartBuild(ctx, b.ID)
-	if err != nil {
+	defer m.dropBlob(ctx, b.ArchiveBlob)
+	if err := m.wait(b.ProjectID); err != nil {
+		if ctx.Err() != nil {
+			failed("TIMED_OUT", "the server stopped before the build started")
+		} else {
+			failed("TIMED_OUT", "the build waited longer than "+m.cfg.FunctionQueueTimeout.String()+" for a run slot")
+		}
 		return
+	}
+	defer m.lim.release(b.ProjectID)
+	started, err := m.db.StartBuild(ctx, b.ID, m.owner)
+	if err != nil {
+		return // another replica failed it after this one's lease lapsed
 	}
 	m.emit(b.ProjectID, webhook.BuildRunning, started)
 	archive, err := m.read(ctx, b.ArchiveBlob, m.cfg.FunctionArchiveMaxBytes+1)
@@ -292,12 +435,18 @@ func (m *Manager) build(b store.FunctionBuild) {
 	mem := max(m.cfg.FunctionMemory, 1<<30)
 	res, err := m.run(jctx, b.ID, runtime.Job{ID: "build-" + b.ID, Image: m.cfg.FunctionImage, Memory: mem, NanoCPUs: m.cfg.FunctionNanoCPUs, PIDs: 256, Stdin: stdin}, o)
 	switch {
+	case err != nil && ctx.Err() != nil:
+		failed("TIMED_OUT", "the server stopped during the build")
+		return
 	case errors.Is(err, context.DeadlineExceeded):
 		failed("TIMED_OUT", "the build took longer than "+m.cfg.FunctionBuildTimeout.String())
 		return
 	case err != nil:
 		m.logger.Error("function build container failed", "build_id", b.ID, "error", err.Error())
 		failed("INTERNAL_ERROR", "the build container could not run")
+		return
+	case o.bad:
+		failed("BUILD_FAILED", "the build result is unreadable")
 		return
 	case o.over:
 		failed("MANIFEST_TOO_LARGE", "the bundle exceeds the "+strconv.Itoa(maxBundleBytes>>20)+" MiB limit")
@@ -363,13 +512,18 @@ func (m *Manager) build(b store.FunctionBuild) {
 		}
 		manifests = append(manifests, store.Manifest{Name: mf.Name, SessionCreateParams: mf.SessionCreateParams, UserParamsSchema: schema, BundleBlob: bundleID})
 	}
+	if err := m.db.TrackFunctionBlob(ctx, bundleID); err != nil {
+		failed("INTERNAL_ERROR", "the bundle could not be stored")
+		return
+	}
 	if err := m.put(ctx, bundleID, bundle); err != nil {
+		m.dropBlob(ctx, bundleID)
 		failed("INTERNAL_ERROR", "the bundle could not be stored")
 		return
 	}
 	done, err := m.db.CompleteBuild(ctx, b.ID, manifests)
 	if err != nil {
-		_ = m.blobs.Remove(context.WithoutCancel(ctx), bundleID)
+		m.dropBlob(ctx, bundleID)
 		failed("INTERNAL_ERROR", "the build could not be recorded")
 		return
 	}
@@ -379,9 +533,11 @@ func (m *Manager) build(b store.FunctionBuild) {
 // ErrNoVersion means a function has no version to invoke.
 var ErrNoVersion = errors.New("function has no version")
 
-// Invoke starts a session for the function's newest version and runs it.
-// The returned invocation is PENDING; the result arrives asynchronously.
-// A non-nil override replaces the session parameters the function declared.
+// Invoke queues a run of the function's newest version. The returned
+// invocation is PENDING and names the session it will run in; the session is
+// created only once a run slot is free, and the result arrives
+// asynchronously. A non-nil override replaces the session parameters the
+// function declared.
 func (m *Manager) Invoke(ctx context.Context, project store.Project, function string, params, override json.RawMessage) (store.Invocation, error) {
 	v, err := m.db.LatestVersion(ctx, project.ID, function)
 	if err != nil {
@@ -397,18 +553,26 @@ func (m *Manager) Invoke(ctx context.Context, project store.Project, function st
 	}
 	p.FunctionBridge = true
 	p.PublicBase, p.ConnectBase = m.cfg.PublicURL, m.cfg.ConnectURL
-	s, err := m.svc.Create(ctx, p)
-	if err != nil {
-		return store.Invocation{}, err
+	p.ID = uuid.NewString()
+	if !m.lim.reserve(project.ID) {
+		return store.Invocation{}, ErrBusy
 	}
-	inv, err := m.db.CreateInvocation(ctx, v, s.ID, s.Region, params, time.Now().Add(30*24*time.Hour))
+	inv, err := m.db.CreateInvocation(ctx, v, p.ID, p.Region, params, time.Now().Add(30*24*time.Hour), m.lease())
 	if err != nil {
-		_, _ = m.svc.Release(context.WithoutCancel(ctx), project.ID, s.ID)
+		m.lim.unreserve(project.ID)
 		return inv, err
 	}
 	m.emit(project.ID, webhook.InvocationPending, inv)
-	m.wg.Go(func() { m.invoke(inv, v, s, params) })
+	m.wg.Go(func() { m.invoke(inv, v, p, params) })
 	return inv, nil
+}
+
+// wait takes a run slot for a reserved build or invocation, giving up after
+// the queue timeout or when the manager stops.
+func (m *Manager) wait(project string) error {
+	ctx, cancel := context.WithTimeout(m.ctx, m.cfg.FunctionQueueTimeout)
+	defer cancel()
+	return m.lim.acquire(ctx, project)
 }
 
 type jobError struct {
@@ -417,16 +581,21 @@ type jobError struct {
 	StackTrace   []string `json:"stackTrace"`
 }
 
-func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.Session, params json.RawMessage) {
+// invoke runs a queued invocation. Every way out ends its session (if it was
+// created) and records the invocation's end; if that record cannot be
+// written, the lease is handed back so a reap fails it and ends the session.
+func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, p store.CreateParams, params json.RawMessage) {
 	ctx := m.ctx
 	finish := func(results json.RawMessage, cause *store.Cause) {
-		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		m.releaseSession(inv.ProjectID, inv.SessionID)
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if _, err := m.svc.Release(end, inv.ProjectID, s.ID); err != nil {
-			m.logger.Warn("function session was not released", "session_id", s.ID)
-		}
 		done, err := m.db.FinishInvocation(end, inv.ID, results, cause)
+		if errors.Is(err, contract.ErrNotFound) {
+			return // already ended, by a reap after this replica's lease lapsed
+		}
 		if err != nil {
+			m.handBack(inv.ID)
 			return
 		}
 		if cause == nil {
@@ -435,22 +604,46 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 			m.emit(inv.ProjectID, webhook.InvocationFailed, done)
 		}
 	}
-	if !m.acquire() {
+	stopped := func() {
+		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: "the server stopped during the invocation"})
+	}
+	if err := m.wait(inv.ProjectID); err != nil {
+		if ctx.Err() != nil {
+			stopped()
+		} else {
+			finish(nil, &store.Cause{Code: "TIMED_OUT", Message: "the invocation waited longer than " + m.cfg.FunctionQueueTimeout.String() + " for a run slot"})
+		}
 		return
 	}
-	defer m.release()
-	started, err := m.db.StartInvocation(ctx, inv.ID)
+	defer m.lim.release(inv.ProjectID)
+	started, err := m.db.StartInvocation(ctx, inv.ID, m.owner)
 	if err != nil {
-		return
+		if ctx.Err() != nil {
+			stopped()
+		}
+		return // otherwise another replica already failed it
 	}
 	m.emit(inv.ProjectID, webhook.InvocationRunning, started)
+	s, err := m.svc.Create(ctx, p)
+	if err != nil {
+		if ctx.Err() != nil {
+			stopped()
+			return
+		}
+		msg := "the session could not start"
+		if errors.Is(err, store.ErrCapacity) {
+			msg = "the project's session concurrency limit was reached"
+		}
+		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: msg})
+		return
+	}
 	bundle, err := m.read(ctx, v.BundleBlob, maxBundleBytes+1)
 	if err != nil {
 		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: "the function bundle could not be read"})
 		return
 	}
 	secrets := map[string]string{}
-	var redact []string
+	var values []string
 	attached, err := m.db.AttachedSecrets(ctx, v.FunctionID)
 	if err != nil {
 		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: "the function's secrets could not be read"})
@@ -463,9 +656,7 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 			return
 		}
 		secrets[sec.SecretKey] = string(value)
-		if len(value) >= 4 {
-			redact = append(redact, string(value))
-		}
+		values = append(values, string(value))
 	}
 	var name string
 	if f, err := m.db.GetFunction(ctx, inv.ProjectID, v.FunctionID); err == nil {
@@ -484,7 +675,8 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 	if left := time.Until(s.ExpiresAt); left > 0 && left < limit {
 		limit = left
 	}
-	o := &output{nonce: nonce, limit: maxResultBytes, redact: redact}
+	red := newRedactor(values)
+	o := &output{nonce: nonce, limit: maxResultBytes, red: red}
 	jctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	heap := m.cfg.FunctionMemory * 3 / 4 >> 20
@@ -496,7 +688,8 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 		finish(nil, &store.Cause{Code: "TIMED_OUT", Message: "the invocation ran longer than " + limit.Round(time.Second).String()})
 		return
 	case err != nil && ctx.Err() != nil:
-		return // shutting down; the next start marks it failed
+		stopped()
+		return
 	case err != nil:
 		m.logger.Error("function container failed", "invocation_id", inv.ID, "error", err.Error())
 		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: "the function container could not run"})
@@ -506,6 +699,9 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 		return
 	case o.over:
 		finish(nil, &store.Cause{Code: "WORKLOAD_ERROR", Message: "the function's result exceeds 4 MiB"})
+		return
+	case o.bad:
+		finish(nil, &store.Cause{Code: "INTERNAL_ERROR", Message: "the function's result is unreadable"})
 		return
 	}
 	switch o.kind {
@@ -520,12 +716,10 @@ func (m *Manager) invoke(inv store.Invocation, v store.FunctionVersion, s store.
 		var e jobError
 		_ = json.Unmarshal(o.value, &e)
 		msg := e.ErrorMessage
-		for _, v := range redact {
-			msg = strings.ReplaceAll(msg, v, "[REDACTED]")
-		}
 		if e.ErrorType != "" {
 			msg = e.ErrorType + ": " + msg
 		}
+		msg = red.text(msg)
 		finish(nil, &store.Cause{Code: "WORKLOAD_ERROR", Message: truncate(msg, 2000)})
 	default:
 		finish(nil, &store.Cause{Code: "WORKLOAD_ERROR", Message: "the function exited without a result (exit code " + strconv.Itoa(res.ExitCode) + ")"})

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/netguard"
 )
 
@@ -122,5 +125,37 @@ func TestBlockedAddresses(t *testing.T) {
 	u, _ := url.Parse("file:///etc/passwd")
 	if err := f.CheckTarget(ctx, u); status(t, err) != 400 {
 		t.Errorf("file URL: %v", err)
+	}
+}
+
+// A redirect is checked against the address policy even when a trusted pool
+// proxy, which the guard does not dial through, carries the request.
+func TestRedirectThroughTrustedProxyIsGuarded(t *testing.T) {
+	var leaked atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Hostname() {
+		case "public.test":
+			http.Redirect(w, r, "http://metadata.test/latest/meta-data/", http.StatusFound)
+		case "ok.test":
+			http.Redirect(w, r, "http://public.test/page", http.StatusFound)
+		default:
+			leaked.Store(true)
+			_, _ = w.Write([]byte("instance secrets"))
+		}
+	}))
+	defer proxy.Close()
+	f := fetcher(t)
+	f.Guard.Lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		return map[string][]netip.Addr{
+			"public.test":   {netip.MustParseAddr("93.184.216.34")},
+			"ok.test":       {netip.MustParseAddr("93.184.216.35")},
+			"metadata.test": {netip.MustParseAddr("169.254.169.254")},
+		}[host], nil
+	}
+	req := request(t, "http://ok.test/start")
+	req.Routes = []contract.ProxyRoute{{Server: proxy.URL, Trusted: true}}
+	_, err := f.HTTP(context.Background(), req)
+	if status(t, err) != 400 || leaked.Load() {
+		t.Fatalf("redirect to a metadata address: err %v, proxied %v", err, leaked.Load())
 	}
 }

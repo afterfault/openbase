@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,7 +23,8 @@ import (
 
 // Dispatcher queues events in Postgres and delivers them with retries. The
 // outbox survives restarts: a delivery leased by a process that died is
-// picked up again when its lease ends.
+// picked up again when its lease ends. Delivery is at least once and
+// unordered: receivers dedupe by the webhook-id header.
 type Dispatcher struct {
 	db     *store.Store
 	cfg    config.Platform
@@ -31,8 +33,10 @@ type Dispatcher struct {
 	logger *slog.Logger
 	wake   chan struct{}
 	now    func() time.Time
-	// record stores an attempt's outcome (the store; a fake in unit tests).
-	record func(context.Context, store.Due, store.Attempt, int) error
+	// record stores an attempt's outcome and release gives back a claim
+	// abandoned at shutdown (the store; fakes in unit tests).
+	record  func(context.Context, store.Due, store.Attempt, int) error
+	release func(context.Context, store.Due) error
 }
 
 const lease = 2 * time.Minute
@@ -49,7 +53,7 @@ func New(cfg config.Config, db *store.Store, guard *netguard.Guard, logger *slog
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	d := &Dispatcher{db: db, cfg: cfg.Platform, key: key, client: client, logger: logger, wake: make(chan struct{}, 1), now: time.Now}
 	if db != nil {
-		d.record = db.RecordAttempt
+		d.record, d.release = db.RecordAttempt, db.ReleaseClaim
 	}
 	return d, nil
 }
@@ -103,23 +107,46 @@ func (d *Dispatcher) Wake() {
 	}
 }
 
-// Run delivers due events until ctx ends.
+// Run delivers due events until ctx ends, with up to WebhookWorkers
+// deliveries in flight: a worker that finishes claims more at once, so one
+// slow endpoint holds only its own slots. Hourly it deletes delivery log
+// entries older than WebhookLogRetention.
 func (d *Dispatcher) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	workers := max(d.cfg.WebhookWorkers, 1)
+	slots := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var swept time.Time
 	for ctx.Err() == nil {
-		batch, err := d.db.ClaimDeliveries(ctx, 16, lease)
-		if err != nil && ctx.Err() == nil {
-			d.logger.Warn("webhook outbox unavailable", "error", err.Error())
+		if time.Since(swept) > time.Hour {
+			swept = time.Now()
+			if _, err := d.db.ExpireDeliveries(ctx, d.cfg.WebhookLogRetention); err != nil && ctx.Err() == nil {
+				d.logger.Warn("old webhook deliveries were not removed", "error", err.Error())
+			}
 		}
-		done := make(chan struct{}, len(batch))
+		free := workers - len(slots)
+		var batch []store.Due
+		if free > 0 {
+			var err error
+			batch, err = d.db.ClaimDeliveries(ctx, store.Claim{N: free, Lease: lease, PerEndpoint: d.cfg.WebhookEndpointConcurrency,
+				PerProject: d.cfg.WebhookProjectConcurrency, MaxAttempts: d.cfg.WebhookMaxAttempts})
+			if err != nil && ctx.Err() == nil {
+				d.logger.Warn("webhook outbox unavailable", "error", err.Error())
+			}
+		}
 		for _, due := range batch {
-			go func() { d.deliver(ctx, due); done <- struct{}{} }()
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() {
+					<-slots
+					d.Wake()
+				}()
+				d.deliver(ctx, due)
+			})
 		}
-		for range batch {
-			<-done
-		}
-		if len(batch) == 16 {
+		if free > 0 && len(batch) == free {
 			continue
 		}
 		select {
@@ -139,15 +166,27 @@ func (d *Dispatcher) backoff(attempt int) time.Duration {
 	return min(wait, 24*time.Hour)
 }
 
+// deliver makes the attempt due's claim is for (its Attempts-th) and records
+// it. An attempt cut short by shutdown is not a failure: its claim goes back
+// uncounted for the next sender.
 func (d *Dispatcher) deliver(ctx context.Context, due store.Due) {
 	a := d.attempt(ctx, due)
-	if !a.OK && due.Attempts+1 < d.cfg.WebhookMaxAttempts {
-		next := d.now().Add(d.backoff(due.Attempts + 1))
-		a.Retry = &next
-	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := d.record(write, due, a, d.cfg.WebhookDisableAfter); err != nil {
+	if !a.OK && ctx.Err() != nil {
+		if err := d.release(write, due); err != nil {
+			d.logger.Warn("webhook delivery was not released", "delivery_id", due.ID)
+		}
+		return
+	}
+	if !a.OK && due.Attempts < d.cfg.WebhookMaxAttempts {
+		next := d.now().Add(d.backoff(due.Attempts))
+		a.Retry = &next
+	}
+	switch err := d.record(write, due, a, d.cfg.WebhookDisableAfter); {
+	case errors.Is(err, store.ErrStaleClaim):
+		d.logger.Info("webhook attempt outlived its claim", "delivery_id", due.ID)
+	case err != nil:
 		d.logger.Warn("webhook attempt was not recorded", "delivery_id", due.ID)
 	}
 }

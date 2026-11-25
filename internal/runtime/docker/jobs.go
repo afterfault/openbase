@@ -20,6 +20,7 @@ import (
 )
 
 const jobLabel = "openbase.job"
+const jobOwnerLabel = "openbase.job_owner"
 const volumeLabel = "openbase.function_volume"
 
 // functionUID is the browser image's user, which owns the shared volume.
@@ -40,38 +41,57 @@ func (d *Driver) removeFunctionVolume(ctx context.Context, name string) error {
 	return err
 }
 
-// lineWriter splits a stream into lines of at most 64 KiB.
+// maxJobLine caps one output line. The rest of a longer line is dropped
+// rather than split, so a line never starts in the middle of what the job
+// printed (a secret cut in two would escape redaction). Control lines stay
+// far below it.
+const maxJobLine = 1 << 20
+
+// lineWriter splits a stream into lines of at most maxJobLine bytes.
 type lineWriter struct {
 	mu     *sync.Mutex
 	buf    bytes.Buffer
 	stderr bool
+	skip   bool // dropping the rest of an over-long line
 	emit   func([]byte, bool)
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf.Write(p)
-	for {
-		b := w.buf.Bytes()
-		i := bytes.IndexByte(b, '\n')
-		if i < 0 {
-			if len(b) >= 64<<10 {
-				w.flush()
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if w.skip {
+			if i < 0 {
+				return n, nil
 			}
-			return len(p), nil
+			w.skip = false
+			p = p[i+1:]
+			continue
 		}
-		line := append([]byte(nil), b[:i]...)
-		w.buf.Next(i + 1)
-		w.mu.Lock()
-		w.emit(bytes.TrimSuffix(line, []byte("\r")), w.stderr)
-		w.mu.Unlock()
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
+		}
+		w.buf.Write(chunk[:min(len(chunk), maxJobLine-w.buf.Len())])
+		if i < 0 {
+			if w.buf.Len() >= maxJobLine {
+				w.flush()
+				w.skip = true
+			}
+			return n, nil
+		}
+		w.flush()
+		p = p[i+1:]
 	}
+	return n, nil
 }
 
+// flush emits the buffered line, if any.
 func (w *lineWriter) flush() {
 	if w.buf.Len() == 0 {
 		return
 	}
-	line := append([]byte(nil), w.buf.Bytes()...)
+	line := bytes.TrimSuffix(append([]byte(nil), w.buf.Bytes()...), []byte("\r"))
 	w.buf.Reset()
 	w.mu.Lock()
 	w.emit(line, w.stderr)
@@ -79,10 +99,13 @@ func (w *lineWriter) flush() {
 }
 
 // RunJob runs one function container to completion. It has no network, a
-// read-only root, no capabilities and the given memory, CPU and PID limits.
+// read-only root, no capabilities, the sessions' seccomp profile, no log
+// driver (output reaches OpenBase only through the attach stream, so nothing
+// lands on the host's disk) and the given memory, CPU and PID limits.
 func (d *Driver) RunJob(ctx context.Context, j runtime.Job, onLine func([]byte, bool)) (runtime.JobResult, error) {
 	hc := &container.HostConfig{
-		NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, ReadonlyRootfs: true,
+		NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
+		LogConfig: container.LogConfig{Type: "none"},
 		Tmpfs:     map[string]string{"/tmp": "rw,nosuid,nodev,size=256m,mode=1777"},
 		Runtime:   d.cfg.DockerRuntime,
 		Resources: container.Resources{Memory: j.Memory, MemorySwap: j.Memory, NanoCPUs: j.NanoCPUs, PidsLimit: &j.PIDs},
@@ -94,7 +117,7 @@ func (d *Driver) RunJob(ctx context.Context, j runtime.Job, onLine func([]byte, 
 		Name: "openbase-job-" + j.ID,
 		Config: &container.Config{Image: j.Image, Env: j.Env, User: functionUID + ":" + functionUID, OpenStdin: true, StdinOnce: true,
 			AttachStdin: true, AttachStdout: true, AttachStderr: true,
-			Labels: map[string]string{jobLabel: j.ID, networkLabel: d.cfg.SessionNetwork}},
+			Labels: map[string]string{jobLabel: j.ID, jobOwnerLabel: j.Owner, networkLabel: d.cfg.SessionNetwork}},
 		HostConfig: hc,
 	})
 	if err != nil {
@@ -156,13 +179,18 @@ func (d *Driver) RunJob(ctx context.Context, j runtime.Job, onLine func([]byte, 
 // The control plane enables Functions only for runtimes that run jobs.
 var _ runtime.Jobs = (*Driver)(nil)
 
-// SweepJobs removes this installation's leftover job containers and function volumes.
-func (d *Driver) SweepJobs(ctx context.Context) error {
+// SweepJobs removes this installation's job containers that keep does not
+// report as live work. With several control-plane replicas on one host, keep
+// spares the jobs other replicas still hold leases on.
+func (d *Driver) SweepJobs(ctx context.Context, keep func(job, owner string) bool) error {
 	r, err := d.c.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", jobLabel).Add("label", networkLabel+"="+d.cfg.SessionNetwork)})
 	if err != nil {
 		return err
 	}
 	for _, item := range r.Items {
+		if keep != nil && keep(item.Labels[jobLabel], item.Labels[jobOwnerLabel]) {
+			continue
+		}
 		if _, err := d.c.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			return err
 		}

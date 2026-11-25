@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -325,6 +326,11 @@ func TestControlPlane(t *testing.T) {
 		f.json(ctx, "GET", "/", "", "").expect(t, 404, nil)
 		f.json(ctx, "GET", "/internal/v1/sessions/one/extensions/two", f.key, "").expect(t, 404, nil)
 		f.json(ctx, "POST", "/webdriver/session", f.key, "{}").expect(t, 501, nil)
+		// Functions run customer code, so on Docker's default runc runtime
+		// they stay off unless OPENBASE_FUNCTIONS_ENABLED turns them on.
+		if rt := os.Getenv("OPENBASE_DOCKER_RUNTIME"); (rt == "" || rt == "runc") && os.Getenv("OPENBASE_FUNCTIONS_ENABLED") == "" {
+			f.json(ctx, "POST", "/v1/functions/builds", f.key, "{}").expect(t, 501, nil)
+		}
 	})
 	t.Run("extension delivery and project boundaries", func(t *testing.T) {
 		archive, body, content := extension(t)

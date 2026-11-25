@@ -69,7 +69,7 @@ returns `404` like an unknown route).
 | `POST /v1/webhooks` | 4 | done | HTTPS endpoints (`OPENBASE_WEBHOOK_ALLOW_HTTP` for http), SSRF-checked at create and on every delivery. Event types beyond Browserbase's: `session.*`, `recording.ready`, `run.completed`. See `docs/webhooks.md`. |
 | `GET /v1/webhooks` | 4 | done | Cursor pagination; secrets are never listed. |
 | `GET /v1/webhooks/{id}` | 4 | done | |
-| `PATCH /v1/webhooks/{id}` | 4 | done | `{"enabled": true}` re-enables an endpoint disabled after repeated failures. |
+| `PATCH /v1/webhooks/{id}` | 4 | done | `{"enabled": true}` re-enables an endpoint disabled after repeated failed deliveries and resumes its paused deliveries gradually. Delivery is at least once, unordered; dedupe by `webhook-id`. |
 | `DELETE /v1/webhooks/{id}` | 4 | done | |
 | `POST /v1/webhooks/{id}/secret` | 4 | done | 24 h overlap with both signatures; 429 inside it unless `revokeImmediately`. |
 
@@ -88,7 +88,7 @@ returns `404` like an unknown route).
 | `GET /v1/functions/versions/{id}` | 4 | done | |
 | `GET /v1/functions/versions/{id}/invocations` | 4 | done | Cross-function history at `GET /v1/x/functions/invocations`. |
 | `GET /v1/functions/{id}` | 4 | done | |
-| `POST /v1/functions/{id}/invoke` | 4 | done | Isolated container, no network; CDP and HTTP only through the session agent. See `docs/functions.md`. |
+| `POST /v1/functions/{id}/invoke` | 4 | done | Isolated container, no network; CDP and HTTP only through the session agent. On Docker, opt-in (`OPENBASE_FUNCTIONS_ENABLED`) unless under runsc or kata; otherwise 501. Bounded queue (429 when full). See `docs/functions.md`. |
 | `POST /v1/functions/{id}/secrets` | 4 | done | |
 | `GET /v1/functions/{id}/secrets` | 4 | done | |
 | `DELETE /v1/functions/{id}/secrets/{secretId}` | 4 | done | |
