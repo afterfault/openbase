@@ -182,7 +182,9 @@ func TestObserve(t *testing.T) {
 			time.Sleep(500 * time.Millisecond)
 		}
 		if report.Served < 4 || report.Failed < 1 || !slices.ContainsFunc(report.Unmapped, func(e json.RawMessage) bool { return strings.Contains(string(e), "/missing") }) {
-			t.Fatalf("map report %+v", report)
+			var net json.RawMessage
+			f.json(ctx, "GET", "/v1/x/sessions/"+b.ID+"/network", f.key, "").expect(t, 200, &net)
+			t.Fatalf("map report %+v\nnetwork: %.1500s", report, net)
 		}
 	})
 
@@ -196,7 +198,10 @@ func TestObserve(t *testing.T) {
 		}
 		f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/explain-slow", f.key, "").expect(t, 200, &rep)
 		if rep.Network.Requests < 4 || rep.Network.Timed < 1 || len(rep.Network.ByHost) == 0 {
-			t.Fatalf("explain-slow %+v", rep)
+			var net, raw json.RawMessage
+			f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/network", f.key, "").expect(t, 200, &net)
+			f.json(ctx, "GET", "/v1/x/sessions/"+recordID+"/explain-slow", f.key, "").expect(t, 200, &raw)
+			t.Fatalf("explain-slow %+v\n%.1500s\nnetwork: %.2500s", rep, raw, net)
 		}
 		var har struct {
 			Log struct {

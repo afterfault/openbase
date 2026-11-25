@@ -60,3 +60,15 @@ func TestSanitizeCrash(t *testing.T) {
 		t.Fatal("agent may not file a sandbox report")
 	}
 }
+
+// TestParseMapEvent reads the line format the agent writes (internal/agent
+// pinned.event), with "at" in Unix milliseconds.
+func TestParseMapEvent(t *testing.T) {
+	e, ok := parseMapEvent([]byte(`{"at":1795644091348,"outcome":"miss","method":"GET","url":"http://example.test/missing","resourceType":"Document"}`))
+	if !ok || e.Outcome != "miss" || e.URL != "http://example.test/missing" || e.ResourceType != "Document" || e.At.UnixMilli() != 1795644091348 {
+		t.Fatalf("parsed %+v %v", e, ok)
+	}
+	if _, ok := parseMapEvent([]byte(`{"at":"x"}`)); ok {
+		t.Fatal("a malformed line parsed")
+	}
+}

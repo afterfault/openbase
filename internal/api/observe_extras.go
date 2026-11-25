@@ -269,7 +269,7 @@ func (a *API) serveResourceMap(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// mapEvent is one line of the agent's mapevents stream.
+// mapEvent is one request in a session's resource-map report.
 type mapEvent struct {
 	At           time.Time `json:"at"`
 	Outcome      string    `json:"outcome"`
@@ -277,6 +277,23 @@ type mapEvent struct {
 	URL          string    `json:"url"`
 	Status       int       `json:"status,omitempty"`
 	ResourceType string    `json:"resourceType,omitempty"`
+}
+
+// parseMapEvent reads one line of the agent's mapevents stream, whose "at"
+// is Unix milliseconds.
+func parseMapEvent(line []byte) (mapEvent, bool) {
+	var v struct {
+		At           int64  `json:"at"`
+		Outcome      string `json:"outcome"`
+		Method       string `json:"method"`
+		URL          string `json:"url"`
+		Status       int    `json:"status"`
+		ResourceType string `json:"resourceType"`
+	}
+	if json.Unmarshal(line, &v) != nil || v.Outcome == "" {
+		return mapEvent{}, false
+	}
+	return mapEvent{At: time.UnixMilli(v.At).UTC(), Outcome: v.Outcome, Method: v.Method, URL: v.URL, Status: v.Status, ResourceType: v.ResourceType}, true
 }
 
 // sessionResourceMap reports how a session used its map: what was served,
@@ -296,8 +313,8 @@ func (a *API) sessionResourceMap(w http.ResponseWriter, r *http.Request, p store
 	served, passed, missed, captured := 0, 0, 0, 0
 	misses := []mapEvent{}
 	err = a.eachLine(r.Context(), record.ID, "mapevents", func(line []byte) error {
-		var e mapEvent
-		if json.Unmarshal(line, &e) != nil {
+		e, ok := parseMapEvent(line)
+		if !ok {
 			return nil
 		}
 		switch e.Outcome {

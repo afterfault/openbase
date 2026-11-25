@@ -304,6 +304,13 @@ func (r *recorder) run(ctx context.Context, endpoint string) {
 	if err := r.mux.call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
 		r.st.log.Warn("recorder target discovery failed")
 	}
+	// Auto-attach holds each new page until the recorder has enabled its
+	// domains, so a page that loads at once (a resource map answers in
+	// microseconds) still has its first requests logged. Pages already open
+	// are attached too, without waiting.
+	if err := r.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil); err != nil {
+		r.st.log.Warn("recorder could not attach to pages")
+	}
 	if r.streams[statsKind] != nil {
 		go r.sample(ctx)
 	}
@@ -320,7 +327,6 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 			r.kinds.Store(v.TargetInfo.TargetID, v.TargetInfo.Type)
 			if v.TargetInfo.Type == "page" {
 				r.agentEvent("page_opened")
-				go r.attach(v.TargetInfo.TargetID)
 			}
 		}
 	case "Target.targetDestroyed":
@@ -347,6 +353,14 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 				time.Sleep(300 * time.Millisecond)
 				r.crash(target, "crashed", -1)
 			}()
+		}
+	case "Target.attachedToTarget":
+		var v struct {
+			SessionID  string
+			TargetInfo struct{ TargetID, Type string }
+		}
+		if json.Unmarshal(params, &v) == nil && session == "" {
+			go r.attach(v.SessionID, v.TargetInfo.TargetID, v.TargetInfo.Type == "page")
 		}
 	case "Target.detachedFromTarget":
 		var v struct{ SessionID string }
@@ -401,15 +415,25 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 	}
 }
 
-func (r *recorder) attach(target string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var a struct{ SessionID string }
-	if err := r.mux.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target, "flatten": true}, &a); err != nil {
+// attach sets up a target the recorder auto-attached to, then lets it run.
+// Only pages are recorded; other targets are released at once.
+func (r *recorder) attach(s, target string, page bool) {
+	defer func() {
+		// The target waits for every auto-attached client, so this runs even
+		// when setup failed or timed out.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = r.mux.call(ctx, s, "Runtime.runIfWaitingForDebugger", nil, nil)
+		if !page {
+			_ = r.mux.call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": s}, nil)
+		}
+	}()
+	if !page {
 		return
 	}
-	r.pages.Store(a.SessionID, target)
-	s := a.SessionID
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r.pages.Store(s, target)
 	if r.cfg.Recording {
 		// Scripts registered for new documents only run while Page is enabled
 		// on this CDP session, so without it a navigation ends the recording.
