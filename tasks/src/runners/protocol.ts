@@ -12,6 +12,8 @@ export type AgentRequest = {
   session_id: string;
   model: PricedModel;
   upload_path?: string;
+  /** The upload's bytes, for a runner that sends local files through the page (browser-use). */
+  upload_content?: string;
   remote?: { apiKey: string; baseUrl: string };
 };
 
@@ -19,6 +21,8 @@ export const replySchema = z.strictObject({
   answer: z.string(),
   usage: usageSchema.nullable(),
   failure: failureSchema.nullable(),
+  /** usage covers only the calls that finished: the run stopped part way. */
+  usagePartial: z.literal(true).optional(),
 });
 
 export type AgentReply = z.infer<typeof replySchema>;

@@ -16,7 +16,7 @@ returns `404` like an unknown route).
 
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| `POST /v1/sessions` | 0 | partial | Supports viewport, extension, timeout, keepAlive, region, metadata, labels, idempotency and project admission, plus `browserSettings.context`, `proxies` (external, none, and the operator pool for `browserbase`; geolocation returns 400), `allowedDomains`, `ignoreCertificateErrors` and `proxySettings.caCertificates`. logSession=false suppresses CDP persistence. blockAds, captcha solving, os, verified and risk policies return `400`. |
+| `POST /v1/sessions` | 0 | partial | Supports viewport, extension, timeout, keepAlive, region, metadata, labels, idempotency and project admission, plus `browserSettings.context`, `proxies` (external, none, and the operator pool for `browserbase`; geolocation returns 400), `allowedDomains`, `ignoreCertificateErrors` and `proxySettings.caCertificates`. logSession=false suppresses CDP persistence. `browserSettings.softwareWebGL` (OpenBase extension, default `OPENBASE_BROWSER_SOFTWARE_WEBGL`, true) turns Chromium's SwiftShader WebGL off when false. blockAds, captcha solving, os, verified and risk policies return `400`. |
 | `GET /v1/sessions` | 0 | done | Newest first, scoped to the key's project. Filters by status and by `q`: `user_metadata['key']['nested']:'value'` clauses joined by AND, compared as JSON equality. |
 | `GET /v1/sessions/{id}` | 0 | done | Returns connection fields while running; `includeLabels=true` adds `{id, name}` labels. |
 | `POST /v1/sessions/{id}` | 0 | partial | REQUEST_RELEASE persists COMPLETED before closing connections and stopping the browser. Repeated releases return the final session. |
@@ -42,7 +42,7 @@ returns `404` like an unknown route).
 | `GET /v1/contexts/{id}` | 1 | done | |
 | `PUT /v1/contexts/{id}` *SDK* | 1 | done | Deprecated upload response; its `uploadUrl` answers 410. |
 | `DELETE /v1/contexts/{id}` | 1 | done | 409 while a live session persists to it. |
-| `GET /v1/downloads` | 1 | done | The agent collects finished files every second and once more as the session ends. |
+| `GET /v1/downloads` | 1 | done | The agent collects finished files every second and once more as the session ends. Downloads are allowed without a prompt, including plain-HTTP files and repeated automatic downloads, unless a connected client sets its own `Browser.setDownloadBehavior`. A client's `deny` outlives its connection, an abandoned session (no client for the idle timeout) returns to Chromium's prompt, and each session is capped by `OPENBASE_DOWNLOAD_MAX_FILES` (200) and `OPENBASE_DOWNLOAD_MAX_SESSION_BYTES` (2g); past a cap the control plane answers 429 and the browser denies further downloads. |
 | `GET /v1/downloads/{id}` | 1 | done | Metadata or file content, chosen by `Accept`. |
 | `DELETE /v1/downloads/{id}` | 1 | done | |
 | `POST /v1/certificates` | 1 | done | One PEM or DER CA certificate. Sessions trust it through `proxySettings.caCertificates` (NSS database). |

@@ -35,10 +35,18 @@ describe("results", () => {
       { ...row, provider: "browserbase", runner: "stagehand", model: "openai/gpt-5.4-mini" },
     ]);
     expect(table).toContain(
-      "| nested-frames | local | oracle | 1/2 | 50.0% | 9.5%–90.5% | 223 ms | site_changed (1) |",
+      "| nested-frames | local | oracle | 1/2 | 50.0% | 9.5%–90.5% | — | 223 ms | site_changed (1) |",
     );
     expect(table).toContain("| Overall | browserbase | stagehand | 1/1 | 100.0%");
     expect(table).toContain("| Overall | local | oracle | 1/2");
+    // Two tasks give the overall row clusters to resample.
+    const two = report([
+      row,
+      { ...row, taskId: "shadow-dom", pass: false, failureCategory: "site_changed" },
+    ]);
+    expect(two).toMatch(
+      /\| Overall \| local \| oracle \| 1\/2 \| 50\.0% \| 9\.5%–90\.5% \| 0\.0%–100\.0% \|/,
+    );
   });
 
   it("validates JSONL and rejects inconsistent or invalid rows", () => {

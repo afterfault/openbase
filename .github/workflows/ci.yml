@@ -117,3 +117,62 @@ jobs:
           name: conformance-results
           path: conformance/.results/
           if-no-files-found: ignore
+
+  bench:
+    name: Bench (deterministic subset, quick perf, regression gate)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    # One bench job at a time: they share the self-hosted host's ports and the
+    # cached image tags below. Queued jobs wait rather than cancel.
+    concurrency:
+      group: openbase-bench-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      BENCH_TAG: ci-${{ github.run_id }}
+      # Stable tags, kept between runs, so a rebuild reuses cached layers instead
+      # of fetching the Debian snapshot again; stack.sh removes the image a
+      # rebuild replaces.
+      BENCH_BROWSER_IMAGE: openbase/browser:ci-bench
+      BENCH_SERVER_IMAGE: openbase/openbase:ci-bench
+      BENCH_KEEP_IMAGES: "1"
+      OPENBASE_PORT: "18190"
+      FIX_HTTP_PORT: "18191"
+      FIX_HTTPS_PORT: "18192"
+      FIX_PROXY_PORT: "18193"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Typecheck, lint and unit-test the bench
+        working-directory: bench
+        run: bun install --frozen-lockfile && bun run check && bun run test
+      - name: Start an OpenBase stack with the fixture server
+        run: bench/scripts/stack.sh up
+      - name: Deterministic suite (light subset, one retry per case)
+        working-directory: bench
+        run: |
+          set -a; . ".state/$BENCH_TAG/env"; set +a
+          bunx tsx src/cli.ts suite --provider openbase --light --retries 1 --out .results/ci/suite-openbase.jsonl
+      - name: Quick perf
+        working-directory: bench
+        run: |
+          set -a; . ".state/$BENCH_TAG/env"; set +a
+          bunx tsx src/cli.ts perf --provider openbase --quick --out .results/ci/perf-openbase.jsonl
+      - name: Regression gate
+        working-directory: bench
+        run: bunx tsx src/cli.ts gate --results .results/ci --thresholds thresholds.json
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench/.results/ci/
+          if-no-files-found: ignore
+      - name: Stop the stack
+        if: always()
+        run: bench/scripts/stack.sh down

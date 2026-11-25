@@ -8,6 +8,7 @@ import {
   defaultContext,
   type Lease,
   type Provider,
+  uploadContent,
 } from "./provider.js";
 import {
   addUsage,
@@ -133,6 +134,7 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
   let operation = "Create browser session";
   let answer = "";
   let runnerFailure: Failure | null = null;
+  let usagePartial = false;
 
   try {
     attempt = await provider.attempt(task.requires);
@@ -180,6 +182,9 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
           })) ?? "";
       } else {
         const startingUrl = page.url();
+        // Stagehand's browser extension serves one client at a time and the runner
+        // subprocess must be that client. The driver connection keeps the session alive.
+        if (config.runner === "stagehand") await lease.detachOwner();
         const previousUsage: Usage | null = usage;
         usage = null;
         const reply = await runModel(config.runner, {
@@ -189,12 +194,15 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
           cdp_url: lease.cdpUrl,
           session_id: lease.id,
           upload_path: lease.uploadPath,
+          ...(config.runner === "browser-use" &&
+            lease.uploadPath && { upload_content: uploadContent }),
           ...(config.runner === "stagehand" && { remote: lease.remote }),
         });
         usage = previousUsage && reply.usage ? addUsage(previousUsage, reply.usage) : null;
         answer = reply.answer;
         runnerFailure = reply.failure;
-        if (runnerFailure === "infra_error" || usage === null) {
+        if (reply.usagePartial) usagePartial = true;
+        if (runnerFailure === "infra_error" || usage === null || reply.usagePartial) {
           const category = runnerFailure ?? "agent_error";
           throw new RunError(category, details[category]);
         }
@@ -266,8 +274,9 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
       try {
         if (resource && "release" in resource) await resource.release();
         else if (resource) await resource.close();
-      } catch {
-        detail = `${detail ? `${detail}. ` : ""}Provider resource cleanup failed`;
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        detail = `${detail ? `${detail}. ` : ""}Provider resource cleanup failed (${why.slice(0, 200)})`;
         failureCategory = "infra_error";
       }
     }
@@ -285,5 +294,6 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
     sessionId,
     tokenUsage: usage,
     costUsd: usage === null ? null : model ? costUsd(model, usage) : 0,
+    ...(usagePartial && usage !== null && { usagePartial: true as const }),
   };
 }

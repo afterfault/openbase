@@ -78,6 +78,12 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
 		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
+	if !cfg.Browser.DisableSoftwareWebGL {
+		// Containers have no GPU; without this Chromium refuses its SwiftShader
+		// fallback and pages get no WebGL context at all. It exposes SwiftShader's
+		// shader compiler to pages (docs/browser-image.md, "Sandbox boundary").
+		args = append(args, "--enable-unsafe-swiftshader")
+	}
 	if cfg.Browser.Headless {
 		args = append(args, "--headless=new")
 	}
@@ -126,6 +132,8 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	api.state.log = logger
 	api.state.tunnels = newTunnels(session, cfg, logger)
 	defer api.state.tunnels.close()
+	api.downloads = newDownloadGuard(api.state.downloads, logger)
+	api.state.onDownloadLimit = api.downloads.limit
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
 	if err != nil {
 		logger.Error("agent listener unavailable")
@@ -247,6 +255,9 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	}
 	if err := restoreSessionCookies(startup, ready.Endpoint, profile); err != nil {
 		logger.Warn("saved session cookies could not be restored")
+	}
+	if err := api.downloads.start(ctx, ready.Endpoint); err != nil {
+		logger.Warn("download behavior unavailable; some downloads will wait for confirmation")
 	}
 	finishStartup()
 	api.ready.Store(ready)

@@ -16,7 +16,7 @@ type settings struct {
 	ExtensionID                                                                 string
 	Viewport                                                                    *struct{ Width, Height *int }
 	BlockAds, SolveCaptchas, AdvancedStealth, Verified, IgnoreCertificateErrors bool
-	RecordSession, LogSession                                                   *bool
+	RecordSession, LogSession, SoftwareWebGL                                    *bool
 	Context, OS, RiskPolicyID, CaptchaImageSelector, CaptchaInputSelector       json.RawMessage
 	AllowedDomains                                                              []string
 }
@@ -35,7 +35,7 @@ type createRequest struct {
 
 func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateParams, error) {
 	b := v.BrowserSettings
-	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, Viewport: contract.Viewport{Width: 1024, Height: 768}}
+	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, SoftwareWebGL: cfg.SoftwareWebGL, Viewport: contract.Viewport{Width: 1024, Height: 768}}
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
 		return in, contract.ErrUnauthorized
 	}
@@ -109,6 +109,9 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 	}
 	if b.LogSession != nil {
 		in.LogSession = *b.LogSession
+	}
+	if b.SoftwareWebGL != nil {
+		in.SoftwareWebGL = *b.SoftwareWebGL
 	}
 	return in, nil
 }

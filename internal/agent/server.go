@@ -32,10 +32,11 @@ type browserVersion struct {
 }
 
 type api struct {
-	id    string
-	auth  [sha256.Size]byte
-	ready atomic.Pointer[browserVersion]
-	state *state
+	id        string
+	auth      [sha256.Size]byte
+	ready     atomic.Pointer[browserVersion]
+	state     *state
+	downloads *downloadGuard
 }
 
 func readJSON(ctx context.Context, path string, out any) error {
@@ -122,10 +123,15 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, accept *websocket.AcceptOptions) {
+func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, accept *websocket.AcceptOptions) {
 	if !wsrelay.Upgrade(r) {
 		wsrelay.HTTPError(w, 400, "WebSocket upgrade required")
 		return
+	}
+	if g := s.downloads; g != nil {
+		// Deferred first so it runs after both sockets are closed.
+		g.opened()
+		defer g.closed()
 	}
 	up, err := wsrelay.Dial(r.Context(), endpoint, "", nil)
 	if err != nil {
@@ -142,12 +148,18 @@ func (*api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, accep
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var workers sync.WaitGroup
-	for _, pair := range [][2]*websocket.Conn{{up, client}, {client, up}} {
-		workers.Go(func() {
-			_, _ = wsrelay.Copy(ctx, pair[0], pair[1], nil, nil)
-			cancel()
-		})
+	var watch func() wsrelay.Tap
+	if s.downloads != nil {
+		watch = s.downloads.watchCommands()
 	}
+	workers.Go(func() {
+		_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
+		cancel()
+	})
+	workers.Go(func() {
+		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
+		cancel()
+	})
 	workers.Wait()
 }
 

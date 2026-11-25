@@ -27,6 +27,9 @@
 | `OPENBASE_CONTEXT_MAX_BYTES` | `512m` | Largest saved browser profile. A larger profile is not saved and the context keeps its previous version, e.g. `1g`. |
 | `OPENBASE_UPLOAD_MAX_BYTES` | `100m` | Largest file accepted by the session uploads API, e.g. `25m`. |
 | `OPENBASE_DOWNLOAD_MAX_BYTES` | `500m` | Largest browser download the control plane stores, e.g. `2g`. |
+| `OPENBASE_DOWNLOAD_MAX_FILES` | `200` | Most downloads one session may store (1 to 100000). Past it the control plane answers 429 and the browser denies further downloads for that session. |
+| `OPENBASE_DOWNLOAD_MAX_SESSION_BYTES` | `2g` | Total download bytes one session may store, with the same 429 and deny once reached. |
+| `OPENBASE_BROWSER_SOFTWARE_WEBGL` | `true` | Default for `browserSettings.softwareWebGL`: run Chromium with SwiftShader so pages get WebGL without a GPU. See [Software WebGL](browser-image.md#software-webgl). |
 | `OPENBASE_EGRESS_PROXY` | `on` | Routes every session's browser traffic through the agent's egress proxy, which refuses loopback, private, link-local (cloud metadata), carrier-grade NAT and other special ranges. `off` gives browsers direct connections and disables `proxies`, `allowedDomains` and `ignoreCertificateErrors`. |
 | `OPENBASE_EGRESS_ALLOW` | Unset | Comma-separated CIDR ranges sessions may reach despite the deny list, e.g. `10.20.0.0/16` for an internal staging app. |
 | `OPENBASE_PROXY_POOL` | Unset | Comma-separated upstream proxies (`http`, `https` or `socks5` URLs, credentials allowed) used for `proxies: true` and `type: "browserbase"` entries, e.g. `http://user:pass@proxy.internal:3128`. Each session picks one at random. Without a pool those requests return 400. |

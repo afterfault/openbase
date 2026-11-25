@@ -1,0 +1,24 @@
+{
+  "name": "openbase-bench",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && biome ci .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "jpeg-js": "^0.4.4",
+    "playwright": "1.65.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "latest",
+    "@types/node": "^22",
+    "tsx": "latest",
+    "typescript": "^5",
+    "vitest": "4.1.12"
+  }
+}

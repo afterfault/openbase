@@ -49,6 +49,9 @@ type state struct {
 	recorder  atomic.Pointer[recorder]
 	reported  atomic.Int64
 	tunnels   *tunnels
+	// onDownloadLimit runs when the control plane refuses a download because
+	// the session reached its download caps.
+	onDownloadLimit func()
 }
 
 type stamp struct {
@@ -309,8 +312,17 @@ func (st *state) collect(ctx context.Context) error {
 			continue
 		}
 		if err := st.push(ctx, name, info.Size()); err != nil {
-			failed = err
-			continue
+			var refused downloadRefused
+			if !errors.As(err, &refused) {
+				failed = err
+				continue
+			}
+			// The control plane will not take this file; retrying it every scan
+			// would only resend it. At the session caps, stop new downloads too.
+			st.log.Warn("download refused by the control plane", "status", int(refused))
+			if refused == http.StatusTooManyRequests && st.onDownloadLimit != nil {
+				st.onDownloadLimit()
+			}
 		}
 		st.sent[name] = s
 	}
@@ -341,11 +353,21 @@ func (st *state) push(ctx context.Context, name string, size int64) error {
 		return errors.New("download upload failed")
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusRequestEntityTooLarge, http.StatusTooManyRequests:
+		return downloadRefused(resp.StatusCode)
+	default:
 		return fmt.Errorf("download upload returned HTTP %d", resp.StatusCode)
 	}
-	return nil
 }
+
+// downloadRefused is a permanent refusal: 413 for a file over the per-file cap,
+// 429 once the session has reached its download count or total-size cap.
+type downloadRefused int
+
+func (d downloadRefused) Error() string { return fmt.Sprintf("download refused with HTTP %d", int(d)) }
 
 func (st *state) watch(ctx context.Context) {
 	tick := time.NewTicker(time.Second)

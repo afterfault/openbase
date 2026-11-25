@@ -19,6 +19,7 @@ class Request(BaseModel):
     cdp_url: str = Field(pattern=r"^wss?://")
     model: str = Field(pattern=r"^(openai|anthropic|google)/[^/]+$")
     upload_path: str | None = None
+    upload_content: str | None = None
 
 
 def failure(error: str) -> str:
@@ -30,19 +31,48 @@ def failure(error: str) -> str:
     return "agent_error"
 
 
+def adopt_harness_tab(browser: Any, start_url: str) -> None:
+    """browser-use 1.0.3 gives its daemon a new about:blank tab and closes that tab when it stops. The agent would
+    start away from the page the harness prepared, and the grader would find the agent's tab gone. Point the daemon
+    at the prepared tab with the same reattach step browser-use uses between keep_alive runs, which also closes the
+    blank tab, so stop() has nothing of ours to close."""
+    from browser_use.browser.browser import _daemon_cdp
+
+    pages = [t for t in _daemon_cdp(browser.name, "Target.getTargets")["targetInfos"] if t["type"] == "page"]
+    prepared = [t for t in pages if t["url"] == start_url] or [t for t in pages if t["url"] != "about:blank"]
+    if not prepared:
+        raise RuntimeError("browser-use could not find the prepared tab")
+    browser._agent_tab = prepared[-1]["targetId"]
+    browser._attach_agent_tab()
+    current = _daemon_cdp(browser.name, "Target.getTargets")["targetInfos"]
+    if not any(t["targetId"] == browser._agent_tab for t in current):
+        raise RuntimeError("browser-use lost the prepared tab while attaching")
+
+
 async def execute(
     req: Request,
     workspace: Path,
     make_model: Callable[[str], Any],
     make_browser: Callable[..., Any],
     make_agent: Callable[..., Any],
+    adopt_tab: Callable[[Any, str], None] = adopt_harness_tab,
 ) -> dict[str, Any]:
     model = make_model(req.model)
     browser = make_browser(cdp_url=req.cdp_url, keep_alive=True)
     goal = f"The browser is already positioned at {req.start_url}. {req.goal}"
-    if req.upload_path:
-        goal += f" The file is already on the browser host at {req.upload_path}. Attach it with DOM.setFileInputFiles."
+    upload = req.upload_path
+    if upload and req.upload_content is not None and not Path(upload).is_file():
+        # browser-use reads an upload on this machine and sends its bytes through the page, also to a remote
+        # browser, so a path that exists only on the browser host cannot be attached. Give it a local copy.
+        local = workspace / "uploads" / Path(upload).name
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(req.upload_content)
+        upload = str(local)
+    if upload:
+        goal += f" The file to upload is at {upload}. Attach it with DOM.setFileInputFiles."
     try:
+        await browser.start()
+        await asyncio.to_thread(adopt_tab, browser, req.start_url)
         agent = make_agent(
             task=goal,
             llm=model,

@@ -1,0 +1,41 @@
+# Overlay on deploy/compose/docker-compose.yml used by bench/scripts/stack.sh.
+services:
+  openbase:
+    image: ${OPENBASE_SERVER_IMAGE}
+    environment:
+      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}
+      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}
+      OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY}
+      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}
+      OPENBASE_DEFAULT_CONCURRENCY: ${OPENBASE_DEFAULT_CONCURRENCY}
+      # Sessions may reach the fixture server and nothing else private.
+      OPENBASE_EGRESS_ALLOW: ${BENCH_EGRESS_ALLOW}
+  fixture:
+    image: oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373
+    working_dir: /fixture
+    command: ["bun", "server.ts"]
+    user: "1000:1000"
+    read_only: true
+    environment:
+      FIX_HTTP_PORT: ${FIX_HTTP_PORT}
+      FIX_HTTPS_PORT: ${FIX_HTTPS_PORT}
+      FIX_PROXY_PORT: ${FIX_PROXY_PORT}
+      FIX_CERT_DIR: /certs
+      FIX_GRADER_TOKEN: ${FIX_GRADER_TOKEN}
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+    tmpfs: [/tmp]
+    volumes:
+      - ${BENCH_FIXTURE_DIR}:/fixture:ro
+      - ${BENCH_CERT_DIR}:/certs:ro
+    ports:
+      - "127.0.0.1:${FIX_HTTP_PORT}:${FIX_HTTP_PORT}"
+      - "127.0.0.1:${FIX_HTTPS_PORT}:${FIX_HTTPS_PORT}"
+      - "127.0.0.1:${FIX_PROXY_PORT}:${FIX_PROXY_PORT}"
+    networks:
+      sessions:
+        aliases: [fixa.test, fixb.test, proxy.test]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${FIX_HTTP_PORT}/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -25,6 +25,11 @@ type Config struct {
 	StartTimeout, DisconnectGrace                                                time.Duration
 	DefaultConcurrency                                                           int
 	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes                            int64
+	// DownloadMaxFiles and DownloadMaxSessionBytes cap one session's stored downloads.
+	DownloadMaxFiles        int
+	DownloadMaxSessionBytes int64
+	// SoftwareWebGL is the default for browserSettings.softwareWebGL.
+	SoftwareWebGL bool
 	// ProxyPool is the operator's managed proxy pool (proxies: true); EgressAllow
 	// lists CIDR ranges sessions may reach despite the private-range deny.
 	ProxyPool, EgressAllow []string
@@ -187,6 +192,15 @@ func Load() (Config, error) {
 	}
 	if c.DownloadMaxBytes, err = byteSize("DOWNLOAD_MAX_BYTES", "500m"); err != nil {
 		return c, err
+	}
+	if c.DownloadMaxSessionBytes, err = byteSize("DOWNLOAD_MAX_SESSION_BYTES", "2g"); err != nil {
+		return c, err
+	}
+	if c.DownloadMaxFiles, err = strconv.Atoi(setting("DOWNLOAD_MAX_FILES", "200")); err != nil || c.DownloadMaxFiles < 1 || c.DownloadMaxFiles > 100000 {
+		return c, errors.New("OPENBASE_DOWNLOAD_MAX_FILES must be 1 to 100000")
+	}
+	if c.SoftwareWebGL, err = strconv.ParseBool(setting("BROWSER_SOFTWARE_WEBGL", "true")); err != nil {
+		return c, errors.New("OPENBASE_BROWSER_SOFTWARE_WEBGL must be true or false")
 	}
 	if err = egressSettings(&c); err != nil {
 		return c, err

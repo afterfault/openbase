@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,9 +16,14 @@ import type { ProviderName, RunnerName } from "./result.js";
 import type { Requirement } from "./task.js";
 
 export const uploadName = "report-q3.csv";
-const uploadContent = "quarter,total\nQ3,42\n";
+export const uploadContent = "quarter,total\nQ3,42\n";
 const remoteUpload = `/tmp/.uploads/${uploadName}`;
 const allRequirements: Requirement[] = ["contexts", "uploads", "downloads", "keepAlive"];
+// Extra Chromium flags for local runs, e.g. --host-resolver-rules for the fixture hosts.
+const localArgs = (process.env.TASKS_LOCAL_CHROMIUM_ARGS ?? "")
+  .split("\n")
+  .map((arg) => arg.trim())
+  .filter(Boolean);
 
 export type RemoteOptions = { apiKey: string; baseUrl: string };
 export type Lease = {
@@ -43,15 +48,15 @@ async function attach(cdpUrl: string, isLocal: boolean, grader = false): Promise
 
 function cleanup(...actions: (() => Promise<unknown>)[]): () => Promise<void> {
   return async () => {
-    let failed = false;
+    const failures: string[] = [];
     for (const action of actions) {
       try {
         await action();
-      } catch {
-        failed = true;
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
       }
     }
-    if (failed) throw new Error("Provider resource cleanup failed");
+    if (failures.length) throw new Error(failures.join("; ").slice(0, 300));
   };
 }
 
@@ -154,7 +159,8 @@ async function localAttempt(
   const profile = join(dir, "profile");
   const downloadsDir = join(dir, "downloads");
   const uploadPath = requires.includes("uploads") ? join(dir, uploadName) : undefined;
-  const close = () => rm(dir, { recursive: true, force: true });
+  // Retries cover Chromium helper processes that exit a moment after the browser.
+  const close = () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   try {
     await mkdir(downloadsDir);
     if (uploadPath) await writeFile(uploadPath, uploadContent);
@@ -165,13 +171,23 @@ async function localAttempt(
   async function launch(): Promise<Lease> {
     if (runner === "stagehand") {
       const browser = await localBrowser.launch({
-        headless: true,
+        // TASKS_LOCAL_HEADFUL=1 runs a windowed browser (give it a DISPLAY, or an
+        // executable that brings its own); TASKS_LOCAL_IGNORE_DEFAULT_ARGS=1 drops
+        // Stagehand's default flags so TASKS_LOCAL_CHROMIUM_ARGS is the whole set.
+        // Together they let the local baseline match another provider's launch.
+        headless: process.env.TASKS_LOCAL_HEADFUL !== "1",
+        ...(process.env.TASKS_LOCAL_IGNORE_DEFAULT_ARGS === "1" && {
+          ignoreDefaultArgs: true as const,
+        }),
+        // The same window as the OpenBase and Playwright paths below.
+        viewport: { width: 1440, height: 1000 },
         locale: "en-US",
         userDataDir: profile,
         preserveUserDataDir: true,
         acceptDownloads: true,
         downloadsPath: downloadsDir,
-        args: ["--restore-last-session"],
+        // Playwright adds this itself; without it the first cookie read waits ~25 s for a D-Bus keyring.
+        args: ["--restore-last-session", "--password-store=basic", ...localArgs],
         ...(process.env.STAGEHAND_CHROME_PATH
           ? { executablePath: process.env.STAGEHAND_CHROME_PATH }
           : {}),
@@ -181,14 +197,16 @@ async function localAttempt(
         await browser.close();
         throw new Error("Stagehand local browser did not expose a CDP URL");
       }
-      let detached = false;
+      // Stagehand's extension serves one client at a time and the runner subprocess
+      // must be that client, so the harness gives up its launch handle at once. The
+      // browser keeps running; release closes it over plain CDP.
+      await browser.disconnect();
       return localLease(
         randomUUID(),
         cdpUrl,
         downloadsDir,
         uploadPath,
         async () => {
-          if (!detached) return browser.close();
           const connection = await attach(cdpUrl, true, true);
           try {
             const session = await connection.newBrowserCDPSession();
@@ -198,11 +216,26 @@ async function localAttempt(
           } finally {
             await connection.close();
           }
+          // Browser.close returns before Chromium exits. Removing or reusing the
+          // profile while it still writes fails (ENOTEMPTY, profile in use), so wait
+          // for the endpoint to go and for Chromium to drop its SingletonLock.
+          const version = `http://${new URL(cdpUrl).host}/json/version`;
+          const lock = join(profile, "SingletonLock");
+          for (let i = 0; i < 100; i++) {
+            const up = await fetch(version, { signal: AbortSignal.timeout(1_000) }).then(
+              () => true,
+              () => false,
+            );
+            const locked = await lstat(lock).then(
+              () => true,
+              () => false,
+            );
+            if (!up && !locked) return;
+            await delay(100);
+          }
+          throw new Error("Stagehand local browser did not exit after Browser.close");
         },
-        async () => {
-          await browser.disconnect();
-          detached = true;
-        },
+        async () => {},
       );
     }
 
@@ -211,6 +244,7 @@ async function localAttempt(
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
         "--restore-last-session",
+        ...localArgs,
       ],
       locale: "en-US",
       acceptDownloads: true,
@@ -373,7 +407,7 @@ async function remoteAttempt(
             }
           },
           detachOwner: async () => {
-            if (owner) await owner.disconnect();
+            if (owner && !detached) await owner.disconnect();
             detached = true;
           },
           release,
