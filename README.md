@@ -56,6 +56,26 @@ storage holds extensions, browser contexts, files and recordings. See
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design, the session
 lifecycle, the isolation boundaries and the failure model.
 
+## Watch and drive sessions from a terminal
+
+`openbase term` streams a live session into your terminal and sends your mouse
+and keyboard to the page. It picks the best graphics protocol the terminal
+supports (kitty, iTerm2 inline images, sixel, or truecolor half blocks), works
+inside tmux, and runs in PowerShell on Windows. `--readonly` watches an agent
+at work, and one key takes control.
+
+```sh
+openbase term https://example.com      # new session, released on exit
+openbase term --readonly --session ID  # watch an agent-driven session
+```
+
+![openbase term in kitty](docs/media/term/linux-kitty.png)
+
+![openbase term in Windows Terminal](docs/media/term/windows-terminal-input.png)
+
+See [`docs/terminal.md`](docs/terminal.md) for keys, renderers and the
+terminals it was verified in.
+
 ## Development
 
 ```sh

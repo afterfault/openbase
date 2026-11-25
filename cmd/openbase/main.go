@@ -32,7 +32,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := run(ctx, os.Args[1:], os.Stdout)
 	stop()
 	if err != nil {
@@ -42,7 +42,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | version"
+	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -53,6 +53,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		_, err := fmt.Fprintln(out, version.Version)
 		return err
+	case "term":
+		return termCommand(ctx, args[1:], out)
 	case "serve":
 		if len(args) != 1 {
 			return errors.New(usage)
