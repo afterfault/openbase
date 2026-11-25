@@ -112,7 +112,15 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			s.finish(l, i.ID, ending{status: store.Completed})
 			return
 		}
+		if err != nil && errors.Is(err, runtime.ErrUnsupported) {
+			// The runtime cannot enforce a setting: the create is refused
+			// with the reason, and nothing was started.
+			s.fork.refused.Store(r.ID, err)
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, err.Error()})
+			return
+		}
 		if err != nil {
+			s.logger.Warn("session sandbox did not start", "session_id", r.ID, "error", err.Error())
 			end := ending{store.Failed, contract.FailureBrowserStart, "could not start session container", nil}
 			if i.ID != "" {
 				state, e := s.inspect(i.ID)
@@ -123,12 +131,16 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			s.finish(l, i.ID, end)
 			return
 		}
+		s.mu.Lock()
+		l.sandbox = i.ID
+		s.mu.Unlock()
 	}
 	nextInspect := time.Now()
 	for l.ctx.Err() == nil {
 		now := time.Now()
 		s.mu.Lock()
 		release, disconnect, inspect, oom := l.release, l.disconnectAt, l.inspect, l.oom
+		checkpointing, detail := l.checkpointing, l.endDetail
 		l.inspect = false
 		s.mu.Unlock()
 		switch {
@@ -136,7 +148,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			s.finish(l, i.ID, exit(runtime.Instance{OOMKilled: true}))
 			return
 		case release || (!disconnect.IsZero() && !disconnect.After(now)):
-			s.finish(l, i.ID, ending{status: store.Completed})
+			s.finish(l, i.ID, ending{status: store.Completed, detail: detail})
 			return
 		case !r.ExpiresAt.After(now):
 			status := store.TimedOut
@@ -146,7 +158,10 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			s.finish(l, i.ID, ending{status: status})
 			return
 		}
-		if inspect || !now.Before(nextInspect) {
+		if checkpointing {
+			// A memory snapshot is ending the sandbox on purpose.
+			nextInspect = now.Add(time.Second)
+		} else if inspect || !now.Before(nextInspect) {
 			state, err := s.inspect(i.ID)
 			if errors.Is(err, contract.ErrNotFound) {
 				s.finish(l, i.ID, lost())

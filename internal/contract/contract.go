@@ -128,6 +128,10 @@ const (
 	// AgentPathClaim (POST, ClaimRequest JSON, pool token) hands a pooled
 	// agent to a session once. 409 means the session needs a cold start.
 	AgentPathClaim = "/v1/claim"
+	// AgentPathRebind (POST, RebindRequest JSON, current token) gives a
+	// restored copy of a session's agent the identity of a new session: the
+	// experimental fork of a checkpoint.
+	AgentPathRebind = "/v1/x/rebind"
 )
 
 // TunnelTarget is the body of PUT AgentPathTunnels + port.
@@ -218,6 +222,17 @@ type ClaimRequest struct {
 	SessionID string        `json:"sessionId"`
 	Token     string        `json:"token"`
 	Config    SessionConfig `json:"config"`
+}
+
+// RebindRequest is the identity a forked agent takes over from the session
+// it was checkpointed from.
+type RebindRequest struct {
+	SessionID     string `json:"sessionId"`
+	Token         string `json:"token"`
+	UsageURL      string `json:"usageUrl,omitempty"`
+	ViolationsURL string `json:"violationsUrl,omitempty"`
+	// SelfConnectSHA256 is the new session's self-connect key digest.
+	SelfConnectSHA256 string `json:"selfConnectSha256,omitempty"`
 }
 
 // FunctionMount is where a function session's shared volume is mounted.

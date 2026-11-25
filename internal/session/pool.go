@@ -142,6 +142,10 @@ var errPoolEmpty = errors.New("warm pool is empty")
 // startSandbox gets a session its sandbox: a warm claim when a pool matches,
 // else a cold start. path records which, and why a pool was bypassed.
 func (s *Service) startSandbox(ctx context.Context, r store.Session, l runtime.Launch) (runtime.Instance, string, error) {
+	if f, ok := s.fork.starts.Load(r.ID); ok {
+		i, err := s.restore(ctx, r, l, f.(forkSource))
+		return i, "fork", err
+	}
 	pool, why := s.pools.match(l)
 	if pool == nil {
 		i, err := s.rt.Start(ctx, l)

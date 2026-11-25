@@ -94,6 +94,45 @@ func (s *api) claim(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// rebind gives a forked agent (a memory-snapshot restore of another
+// session's sandbox) its new session's identity. Only the current token may
+// ask, so only the control plane can: the old token stops working at once.
+func (s *api) rebind(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		wsrelay.HTTPError(w, 405, "POST required")
+		return
+	}
+	var req contract.RebindRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || req.SessionID == "" ||
+		strings.TrimSpace(req.Token) == "" || strings.ContainsAny(req.Token+req.SessionID, "\r\n\x00") {
+		wsrelay.HTTPError(w, 400, "Invalid rebind")
+		return
+	}
+	if s.self != nil && req.SelfConnectSHA256 != "" {
+		if err := s.self.setDigest(req.SelfConnectSHA256); err != nil {
+			wsrelay.HTTPError(w, 400, "Invalid self-connect settings")
+			return
+		}
+	}
+	if st := s.state; st != nil {
+		old := st.who()
+		ident := identity{ID: req.SessionID, Token: req.Token, UsageURL: req.UsageURL, ViolationsURL: req.ViolationsURL}
+		if ident.UsageURL == "" {
+			ident.UsageURL = old.UsageURL
+		}
+		if ident.ViolationsURL == "" {
+			ident.ViolationsURL = old.ViolationsURL
+		}
+		st.setIdentity(ident)
+		if st.tunnels != nil {
+			st.tunnels.retarget(req.SessionID, req.Token)
+		}
+		st.log.Info("forked sandbox rebound", "sessionId", req.SessionID)
+	}
+	s.setAuth(req.SessionID, req.Token)
+	w.WriteHeader(http.StatusOK)
+}
+
 func (s *api) setAuth(id, token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

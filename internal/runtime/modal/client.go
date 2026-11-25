@@ -38,7 +38,7 @@ type Box struct {
 }
 
 // API is the part of Modal the driver uses. The SDK implements it through
-// sdkClient; tests use a fake.
+// Client; tests use a fake.
 type API interface {
 	Create(ctx context.Context, s Spec) (string, error)
 	// Tunnel returns the HTTPS URL of the sandbox's tunnel to port.
@@ -64,9 +64,9 @@ type API interface {
 // ErrGone reports a sandbox (or snapshot) Modal does not know.
 var ErrGone = errors.New("modal: no such sandbox")
 
-// sdkClient adapts the Modal Go SDK. Sandbox handles are cached, since each
+// Client adapts the Modal Go SDK. Sandbox handles are cached, since each
 // FromID is a round trip.
-type sdkClient struct {
+type Client struct {
 	mc  *sdk.Client
 	app *sdk.App
 	env string
@@ -80,7 +80,7 @@ type sdkClient struct {
 // Connect opens the Modal client for environment and app (created when
 // missing). The token comes from MODAL_TOKEN_ID and MODAL_TOKEN_SECRET or the
 // Modal config file, as for the Modal CLI.
-func Connect(ctx context.Context, environment, app string, log *slog.Logger) (*sdkClient, error) {
+func Connect(ctx context.Context, environment, app string, log *slog.Logger) (*Client, error) {
 	mc, err := sdk.NewClientWithOptions(&sdk.ClientParams{Environment: environment})
 	if err != nil {
 		return nil, fmt.Errorf("modal client: %w", err)
@@ -90,12 +90,13 @@ func Connect(ctx context.Context, environment, app string, log *slog.Logger) (*s
 		mc.Close()
 		return nil, fmt.Errorf("modal app %s in environment %s: %w", app, environment, err)
 	}
-	return &sdkClient{mc: mc, app: a, env: environment, log: log, boxes: map[string]*sdk.Sandbox{}, images: map[string]*sdk.Image{}}, nil
+	return &Client{mc: mc, app: a, env: environment, log: log, boxes: map[string]*sdk.Sandbox{}, images: map[string]*sdk.Image{}}, nil
 }
 
-func (c *sdkClient) Close() { c.mc.Close() }
+// Close implements API.
+func (c *Client) Close() { c.mc.Close() }
 
-func (c *sdkClient) image(ctx context.Context, ref string) (*sdk.Image, error) {
+func (c *Client) image(ctx context.Context, ref string) (*sdk.Image, error) {
 	c.mu.Lock()
 	im := c.images[ref]
 	c.mu.Unlock()
@@ -117,7 +118,8 @@ func (c *sdkClient) image(ctx context.Context, ref string) (*sdk.Image, error) {
 	return im, nil
 }
 
-func (c *sdkClient) Create(ctx context.Context, s Spec) (string, error) {
+// Create implements API.
+func (c *Client) Create(ctx context.Context, s Spec) (string, error) {
 	im, err := c.image(ctx, s.Image)
 	if err != nil {
 		return "", fmt.Errorf("modal image %s: %w", s.Image, err)
@@ -148,13 +150,13 @@ func (c *sdkClient) Create(ctx context.Context, s Spec) (string, error) {
 	return sb.SandboxID, nil
 }
 
-func (c *sdkClient) keep(sb *sdk.Sandbox) {
+func (c *Client) keep(sb *sdk.Sandbox) {
 	c.mu.Lock()
 	c.boxes[sb.SandboxID] = sb
 	c.mu.Unlock()
 }
 
-func (c *sdkClient) box(ctx context.Context, id string) (*sdk.Sandbox, error) {
+func (c *Client) box(ctx context.Context, id string) (*sdk.Sandbox, error) {
 	c.mu.Lock()
 	sb := c.boxes[id]
 	c.mu.Unlock()
@@ -172,12 +174,13 @@ func (c *sdkClient) box(ctx context.Context, id string) (*sdk.Sandbox, error) {
 func gone(err error) error {
 	var nf sdk.NotFoundError
 	if errors.As(err, &nf) {
-		return fmt.Errorf("%w: %v", ErrGone, err)
+		return fmt.Errorf("%w: %w", ErrGone, err)
 	}
 	return err
 }
 
-func (c *sdkClient) Tunnel(ctx context.Context, id string, port int, timeout time.Duration) (string, error) {
+// Tunnel implements API.
+func (c *Client) Tunnel(ctx context.Context, id string, port int, timeout time.Duration) (string, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return "", err
@@ -193,7 +196,8 @@ func (c *sdkClient) Tunnel(ctx context.Context, id string, port int, timeout tim
 	return tun.URL(), nil
 }
 
-func (c *sdkClient) Poll(ctx context.Context, id string) (*int, error) {
+// Poll implements API.
+func (c *Client) Poll(ctx context.Context, id string) (*int, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return nil, err
@@ -202,7 +206,8 @@ func (c *sdkClient) Poll(ctx context.Context, id string) (*int, error) {
 	return code, gone(err)
 }
 
-func (c *sdkClient) Terminate(ctx context.Context, id string) error {
+// Terminate implements API.
+func (c *Client) Terminate(ctx context.Context, id string) error {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return err
@@ -216,7 +221,8 @@ func (c *sdkClient) Terminate(ctx context.Context, id string) error {
 	return gone(err)
 }
 
-func (c *sdkClient) List(ctx context.Context, tags map[string]string) ([]Box, error) {
+// List implements API.
+func (c *Client) List(ctx context.Context, tags map[string]string) ([]Box, error) {
 	seq, err := c.mc.Sandboxes.List(ctx, &sdk.SandboxListParams{AppID: c.app.AppID, Tags: tags, Environment: c.env})
 	if err != nil {
 		return nil, err
@@ -239,7 +245,8 @@ func (c *sdkClient) List(ctx context.Context, tags map[string]string) ([]Box, er
 	return out, nil
 }
 
-func (c *sdkClient) Tags(ctx context.Context, id string) (map[string]string, error) {
+// Tags implements API.
+func (c *Client) Tags(ctx context.Context, id string) (map[string]string, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return nil, err
@@ -248,7 +255,8 @@ func (c *sdkClient) Tags(ctx context.Context, id string) (map[string]string, err
 	return t, gone(err)
 }
 
-func (c *sdkClient) SetTags(ctx context.Context, id string, tags map[string]string) error {
+// SetTags implements API.
+func (c *Client) SetTags(ctx context.Context, id string, tags map[string]string) error {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return err
@@ -256,7 +264,8 @@ func (c *sdkClient) SetTags(ctx context.Context, id string, tags map[string]stri
 	return gone(sb.SetTags(ctx, tags, nil))
 }
 
-func (c *sdkClient) Logs(ctx context.Context, id string, lines int) (string, error) {
+// Logs implements API.
+func (c *Client) Logs(ctx context.Context, id string, lines int) (string, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return "", err
@@ -276,7 +285,8 @@ func (c *sdkClient) Logs(ctx context.Context, id string, lines int) (string, err
 	return b.String(), nil
 }
 
-func (c *sdkClient) Snapshot(ctx context.Context, id string) (string, error) {
+// Snapshot implements API.
+func (c *Client) Snapshot(ctx context.Context, id string) (string, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return "", err
@@ -291,7 +301,8 @@ func (c *sdkClient) Snapshot(ctx context.Context, id string) (string, error) {
 	return snap.SnapshotID, nil
 }
 
-func (c *sdkClient) SnapshotFilesystem(ctx context.Context, id string, ttl time.Duration) (string, error) {
+// SnapshotFilesystem implements API.
+func (c *Client) SnapshotFilesystem(ctx context.Context, id string, ttl time.Duration) (string, error) {
 	sb, err := c.box(ctx, id)
 	if err != nil {
 		return "", err
@@ -303,7 +314,8 @@ func (c *sdkClient) SnapshotFilesystem(ctx context.Context, id string, ttl time.
 	return im.ImageID, nil
 }
 
-func (c *sdkClient) Restore(ctx context.Context, snapshot string) (string, error) {
+// Restore implements API.
+func (c *Client) Restore(ctx context.Context, snapshot string) (string, error) {
 	snap, err := c.mc.SandboxSnapshots.FromID(ctx, snapshot, nil)
 	if err != nil {
 		return "", gone(err)
@@ -318,7 +330,7 @@ func (c *sdkClient) Restore(ctx context.Context, snapshot string) (string, error
 }
 
 // LookupImage returns a published image's ID, or "" when there is none.
-func (c *sdkClient) LookupImage(ctx context.Context, ref string) (string, error) {
+func (c *Client) LookupImage(ctx context.Context, ref string) (string, error) {
 	im, err := c.mc.Images.FromName(ctx, ref, &sdk.ImageFromNameParams{Environment: c.env})
 	var nf sdk.NotFoundError
 	if errors.As(err, &nf) {
@@ -331,7 +343,7 @@ func (c *sdkClient) LookupImage(ctx context.Context, ref string) (string, error)
 }
 
 // BuildBase has Modal build the registry base and the recipe's commands.
-func (c *sdkClient) BuildBase(ctx context.Context, base string, commands []string) (string, error) {
+func (c *Client) BuildBase(ctx context.Context, base string, commands []string) (string, error) {
 	im, err := c.mc.Images.FromRegistry(base, nil).DockerfileCommands(commands, nil).Build(ctx, c.app, nil)
 	if err != nil {
 		return "", err
@@ -341,7 +353,7 @@ func (c *sdkClient) BuildBase(ctx context.Context, base string, commands []strin
 
 // Assemble copies files into a network-less build sandbox and saves its
 // filesystem as an image that does not expire.
-func (c *sdkClient) Assemble(ctx context.Context, image string, files []File) (string, error) {
+func (c *Client) Assemble(ctx context.Context, image string, files []File) (string, error) {
 	im, err := c.mc.Images.FromID(ctx, image, nil)
 	if err != nil {
 		return "", err
@@ -363,7 +375,7 @@ func (c *sdkClient) Assemble(ctx context.Context, image string, files []File) (s
 			return "", err
 		}
 		if code, err := p.Wait(ctx, nil); err != nil || code != 0 {
-			return "", fmt.Errorf("chmod %s: exit %d: %v", f.Remote, code, err)
+			return "", fmt.Errorf("chmod %s: exit %d: %w", f.Remote, code, err)
 		}
 	}
 	out, err := sb.SnapshotFilesystem(ctx, &sdk.SandboxSnapshotFilesystemParams{Timeout: 5 * time.Minute, TTL: sdk.NoExpiryTTL})
@@ -374,7 +386,7 @@ func (c *sdkClient) Assemble(ctx context.Context, image string, files []File) (s
 }
 
 // PublishImage names an image in the environment.
-func (c *sdkClient) PublishImage(ctx context.Context, image, ref string) error {
+func (c *Client) PublishImage(ctx context.Context, image, ref string) error {
 	im, err := c.mc.Images.FromID(ctx, image, nil)
 	if err != nil {
 		return err

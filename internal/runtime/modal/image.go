@@ -197,9 +197,9 @@ func instructions(r io.Reader) ([]string, error) {
 // every copied file, so any change to either publishes a new image.
 func (r Recipe) Tag() (string, error) {
 	h := sha256.New()
-	fmt.Fprintf(h, "base %s\n", r.Base)
+	_, _ = fmt.Fprintf(h, "base %s\n", r.Base)
 	for _, c := range r.Commands {
-		fmt.Fprintf(h, "cmd %s\n", c)
+		_, _ = fmt.Fprintf(h, "cmd %s\n", c)
 	}
 	keys := make([]string, 0, len(r.Env))
 	for k := range r.Env {
@@ -207,11 +207,11 @@ func (r Recipe) Tag() (string, error) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(h, "env %s=%s\n", k, r.Env[k])
+		_, _ = fmt.Fprintf(h, "env %s=%s\n", k, r.Env[k])
 	}
-	fmt.Fprintf(h, "entrypoint %q\n", r.Entrypoint)
+	_, _ = fmt.Fprintf(h, "entrypoint %q\n", r.Entrypoint)
 	for _, f := range r.Files {
-		fmt.Fprintf(h, "file %s %o\n", f.Remote, f.Mode)
+		_, _ = fmt.Fprintf(h, "file %s %o\n", f.Remote, f.Mode)
 		fh, err := os.Open(f.Local)
 		if err != nil {
 			return "", err

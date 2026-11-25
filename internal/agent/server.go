@@ -125,6 +125,10 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.claim(w, r)
 		return
 	}
+	if r.URL.EscapedPath() == contract.AgentPathRebind {
+		s.rebind(w, r)
+		return
+	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
 		return
 	}

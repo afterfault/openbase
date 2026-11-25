@@ -27,7 +27,7 @@ import (
 //	OPENBASE_TEST_MODAL_IMAGE           published image (openbase modal image)
 //	OPENBASE_TEST_MODAL_INBOUND         this machine's public address(es), CIDR
 //	OPENBASE_TEST_MODAL_ENVIRONMENT     optional; the token's default otherwise
-func realDriver(t *testing.T, mutate func(*Config)) (*Driver, *sdkClient) {
+func realDriver(t *testing.T, mutate func(*Config)) (*Driver, *Client) {
 	t.Helper()
 	for _, k := range []string{"MODAL_TOKEN_ID", "OPENBASE_TEST_MODAL_IMAGE", "OPENBASE_TEST_MODAL_INBOUND"} {
 		if os.Getenv(k) == "" {
@@ -124,6 +124,7 @@ type cdp struct {
 
 func dial(ctx context.Context, t *testing.T, agent, path, token string) *cdp {
 	t.Helper()
+	//nolint:bodyclose // Dial owns the response body.
 	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(agent, "http")+path, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
 	if err != nil {
@@ -233,7 +234,7 @@ func TestModalSessionStartsAndServesCDP(t *testing.T) {
 
 // exec runs a command in the sandbox as root, outside the agent and its
 // proxy, so it sees only Modal's network policy.
-func exec(ctx context.Context, t *testing.T, api *sdkClient, id string, cmd ...string) (int, string) {
+func exec(ctx context.Context, t *testing.T, api *Client, id string, cmd ...string) (int, string) {
 	t.Helper()
 	sb, err := api.box(ctx, id)
 	if err != nil {

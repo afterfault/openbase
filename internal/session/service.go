@@ -67,6 +67,7 @@ type Service struct {
 	lead   func(ctx context.Context)
 	pools  *pools
 	events Events
+	fork   forkState
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -96,6 +97,12 @@ type live struct {
 	disconnectAt          time.Time
 	release, inspect, oom bool
 	wake, ready, done     chan struct{}
+	// sandbox is the runtime's ID once started; checkpointing pauses
+	// inspection while a snapshot ends the sandbox on purpose; endDetail is
+	// the detail of a release's ending.
+	sandbox       string
+	checkpointing bool
+	endDetail     string
 }
 
 // New constructs the directory and observer before the gateway is wired.
@@ -239,7 +246,7 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{})}
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID}
 	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,6 +320,9 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		}
 	}
 	if r.RunningAt == nil {
+		if e, ok := s.fork.refused.LoadAndDelete(r.ID); ok {
+			return r, Refusal{Err: e.(error)}
+		}
 		return r, ErrStart
 	}
 	return r.Original(), nil
