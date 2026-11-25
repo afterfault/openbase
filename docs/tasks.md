@@ -104,7 +104,10 @@ and understates the cost of runs with long prompts.
 
 The budget caps scheduling based on completed runs. Runs already in flight finish,
 so estimated spend can exceed the cap. The harness stops scheduling if a runner
-exits without a usable usage report. Pricing estimates cover model tokens.
+exits without a usable usage report. The Stagehand runner stops its agent at
+200 s, inside the 240 s subprocess deadline, and replies with the usage of the
+steps that finished, marked `usagePartial`; the run is recorded as a timeout
+and still counts toward the budget. Pricing estimates cover model tokens.
 Browser time, proxies and other provider charges are billed separately.
 
 Each final grader attaches via fresh CDP to the same live browser, before release.
