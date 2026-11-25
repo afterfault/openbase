@@ -156,10 +156,14 @@ func (s *Store) UnlockContexts(ctx context.Context, session string) error {
 }
 
 // UnlockStale releases locks held by sessions that already ended, for example
-// after a control-plane restart reconciled them as lost.
+// after a control-plane restart reconciled them as lost. A session saves its
+// context after it is marked ended (within two minutes), so a lock stays with
+// a session that ended in the last five minutes; releasing it then would fail
+// that save.
 func (s *Store) UnlockStale(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, `UPDATE contexts c SET locked_by=NULL WHERE locked_by IS NOT NULL
-		AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by AND s.status IN ('PENDING','RUNNING'))`)
+		AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by
+			AND (s.status IN ('PENDING','RUNNING') OR s.ended_at > now()-interval '5 minutes'))`)
 	return err
 }
 
