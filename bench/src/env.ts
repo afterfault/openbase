@@ -20,9 +20,7 @@ export function machineSpec(): MachineSpec {
   const cpu = cpus();
   return {
     // A label, not the real host name, so published results don't name a machine.
-    host: (process.env.BENCH_HOST_LABEL || "bench-host")
-      .replace(/[^\w.-]/g, "")
-      .slice(0, 40),
+    host: (process.env.BENCH_HOST_LABEL || "bench-host").replace(/[^\w.-]/g, "").slice(0, 40),
     os: process.platform + " " + release(),
     cpu: cpu[0]?.model ?? "unknown",
     cores: cpu.length,
