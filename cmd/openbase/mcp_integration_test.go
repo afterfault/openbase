@@ -23,8 +23,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/afterfault/openbase/internal/auth"
+	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/tunnel"
 )
 
@@ -433,6 +436,8 @@ func TestMCP(t *testing.T) {
 		if msg := a.fail("wait_for_human", map[string]any{"handoffId": hid, "timeoutSeconds": 1}); !strings.Contains(msg, "no one pressed Done") {
 			t.Fatalf("wait timeout: %s", msg)
 		}
+		// A live view opened through the link is closed when someone presses Done.
+		viewer := openLive(t, f, state.LiveURL)
 		go func() {
 			time.Sleep(1500 * time.Millisecond)
 			f.json(context.Background(), "POST", "/handoff/"+hid+"/done?token="+token, "", `{"note":"looks good"}`)
@@ -440,6 +445,9 @@ func TestMCP(t *testing.T) {
 		done, _ := a.call("wait_for_human", map[string]any{"handoffId": hid, "timeoutSeconds": 30})
 		if !strings.Contains(done, "note: looks good") {
 			t.Fatalf("wait_for_human: %s", done)
+		}
+		if code := closeCode(t, viewer, 10*time.Second); code != 4001 {
+			t.Fatalf("open live view after Done: close code %d, want 4001", code)
 		}
 		// Done is idempotent and keeps the first note; the live view ends.
 		var again struct{ Done bool }
@@ -453,6 +461,23 @@ func TestMCP(t *testing.T) {
 		}
 		if h, _ := a.call("wait_for_human", map[string]any{"handoffId": hid, "timeoutSeconds": 1}); !strings.Contains(h, "note: looks good") {
 			t.Fatalf("note after a second Done: %s", h)
+		}
+	})
+
+	t.Run("handoff expiry closes an open live view", func(t *testing.T) {
+		token := "expiring-handoff-token-0123456789"
+		h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: sid, Message: "short",
+			ExpiresAt: time.Now().Add(4 * time.Second)}, auth.Digest(token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewer := openLive(t, f, "/live/"+sid+"?handoff="+h.ID+"&token="+token)
+		start := time.Now()
+		if code := closeCode(t, viewer, 15*time.Second); code != 4001 {
+			t.Fatalf("open live view after expiry: close code %d, want 4001", code)
+		}
+		if time.Now().Before(h.ExpiresAt.Add(-time.Second)) {
+			t.Fatalf("closed %s after opening, before the handoff expired", time.Since(start))
 		}
 	})
 
@@ -574,4 +599,28 @@ func sessionLogs(f *stack) string {
 		b.WriteString("== " + id + "\n" + string(out))
 	}
 	return b.String()
+}
+
+// openLive opens a live-view socket on the session's first page.
+func openLive(t *testing.T, f *stack, liveURL string) *websocket.Conn {
+	t.Helper()
+	var pages []struct{ ID string }
+	f.json(t.Context(), "GET", strings.Replace(liveURL, "?", "/pages?", 1), "", "").expect(t, 200, &pages)
+	if len(pages) == 0 {
+		t.Fatal("live view lists no pages")
+	}
+	return dial(t, "ws"+strings.TrimPrefix(f.base, "http")+strings.Replace(liveURL, "?", "/ws?", 1)+"&pageId="+pages[0].ID)
+}
+
+// closeCode reads until the server closes the socket and returns its close
+// code, or -1 when it stays open past within.
+func closeCode(t *testing.T, c *websocket.Conn, within time.Duration) websocket.StatusCode {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	for {
+		if _, _, err := c.Read(ctx); err != nil {
+			return websocket.CloseStatus(err)
+		}
+	}
 }
