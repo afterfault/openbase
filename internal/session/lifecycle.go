@@ -37,7 +37,7 @@ func exit(i runtime.Instance) ending {
 }
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(),
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}

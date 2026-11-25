@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { percentile, summarize, wilson } from "../src/stats.ts";
+import { percentile, summarize, taskBootstrap, wilson } from "../src/stats.ts";
 
 describe("percentile", () => {
   it("uses nearest rank on unsorted samples", () => {
@@ -25,5 +25,22 @@ describe("wilson", () => {
     expect(wilson(0, 5)[0]).toBe(0);
     expect(wilson(5, 5)[1]).toBe(1);
     expect(wilson(0, 0)).toEqual([0, 1]);
+  });
+});
+
+describe("taskBootstrap", () => {
+  it("is reproducible and wider than Wilson when tasks differ", () => {
+    const tasks = [
+      { pass: 5, runs: 5 },
+      { pass: 5, runs: 5 },
+      { pass: 0, runs: 5 },
+      { pass: 4, runs: 5 },
+    ];
+    const a = taskBootstrap(tasks);
+    expect(taskBootstrap(tasks)).toEqual(a);
+    const [wlo, whi] = wilson(14, 20);
+    expect(a[0]).toBeLessThan(wlo);
+    expect(a[1]).toBeGreaterThanOrEqual(whi - 0.05);
+    expect(taskBootstrap([{ pass: 3, runs: 3 }])).toEqual([1, 1]);
   });
 });

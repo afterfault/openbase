@@ -27,7 +27,7 @@ both long-lived service processes.
 | `--no-first-run --no-default-browser-check` | Keep startup dialogs off the initial page. Chromium uses its native CDP behavior and receives no automation switch. |
 | `--disable-sync --disable-background-networking` | Limit browser-initiated background traffic. |
 | `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Limit WebRTC UDP to proxied connections. |
-| `--enable-unsafe-swiftshader` | Allow Chromium's SwiftShader software renderer, so pages get WebGL and WebGL2 in a container without a GPU. The renderer runs in Chromium's GPU process inside the same container sandbox. |
+| `--enable-unsafe-swiftshader` | Allow Chromium's SwiftShader software renderer, so pages get WebGL and WebGL2 in a container without a GPU. On by default; `browserSettings.softwareWebGL: false` (or `OPENBASE_BROWSER_SOFTWARE_WEBGL=false` for every session) leaves it out, and pages then get no WebGL context. See [Software WebGL](#software-webgl). |
 | `--lang`, profile language preferences, `TZ`, `--user-agent` | Apply the session's locale, timezone and requested user agent. |
 | `--load-extension` and `--disable-extensions-except` | Load the session's unpacked extensions. |
 
@@ -38,6 +38,23 @@ an unconfirmed `.crdownload`, and it blocks a page's later automatic downloads
 behind a prompt. Chromium resets the behavior when the connection that set it
 closes, so the agent applies it again after the last client disconnects. A
 client that sets its own behavior keeps it while it stays connected.
+
+Three rules narrow what the agent re-applies:
+
+- A client that sets `deny` keeps it after it disconnects. The agent re-applies
+  `deny`, never `allow`, until a client sets another behavior.
+- When no client has been connected for ten minutes (the gateway's idle
+  timeout), the agent hands the decision back to Chromium (`default`), so an
+  abandoned `keepAlive` session prompts again instead of saving every file.
+- Each session may store at most `OPENBASE_DOWNLOAD_MAX_FILES` files (200) and
+  `OPENBASE_DOWNLOAD_MAX_SESSION_BYTES` in total (2 GiB), on top of the
+  per-file `OPENBASE_DOWNLOAD_MAX_BYTES`. Once the control plane refuses a
+  download for reaching a session cap (HTTP 429), the agent sets `deny` for
+  the rest of the session.
+
+The agent's private connection retries after a dropped socket with backoff
+(0.25 s, 1 s, 4 s) and gives each command 30 seconds to answer, so a slow
+reply delays the guard rather than stopping it.
 
 The agent fetches each archive from the configured control-plane origin with
 its bearer token. Redirects fail. Each compressed archive and its total
@@ -84,6 +101,20 @@ checks the renderer sandbox and looks for zombie processes after closing pages.
 On a host that restricts user namespaces through AppArmor, verify the local
 profile permits the browser's user namespace before admitting sessions. A
 startup failure leaves the agent unhealthy and the sandbox stays enabled.
+
+### Software WebGL
+
+`--enable-unsafe-swiftshader` is what Chromium calls "unsafe" for a reason:
+it lets any page run shaders through SwiftShader's JIT compiler on the CPU, a
+larger attack surface than a GPU process that refuses WebGL. The compiler runs
+in Chromium's GPU process inside the container sandbox above, so an exploit
+still has to escape that sandbox and the container. It also changes the
+browser's fingerprint: `WEBGL_debug_renderer_info` reports a SwiftShader
+renderer, which sites can use to tell a headless or container browser from a
+desktop one. Leave it on when pages need WebGL (maps, charts, canvas apps);
+turn it off per session with `browserSettings.softwareWebGL: false`, or for
+every session with `OPENBASE_BROWSER_SOFTWARE_WEBGL=false`, when the
+workload doesn't.
 
 ## Lifecycle and traffic
 

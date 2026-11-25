@@ -77,10 +77,13 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
 		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
+	if !cfg.Browser.DisableSoftwareWebGL {
 		// Containers have no GPU; without this Chromium refuses its SwiftShader
-		// fallback and pages get no WebGL context at all.
-		"--enable-unsafe-swiftshader"}
+		// fallback and pages get no WebGL context at all. It exposes SwiftShader's
+		// shader compiler to pages (docs/browser-image.md, "Sandbox boundary").
+		args = append(args, "--enable-unsafe-swiftshader")
+	}
 	if cfg.Browser.Headless {
 		args = append(args, "--headless=new")
 	}
@@ -130,6 +133,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	api.state.tunnels = newTunnels(session, cfg, logger)
 	defer api.state.tunnels.close()
 	api.downloads = newDownloadGuard(api.state.downloads, logger)
+	api.state.onDownloadLimit = api.downloads.limit
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
 	if err != nil {
 		logger.Error("agent listener unavailable")

@@ -165,6 +165,9 @@ type SessionConfig struct {
 	// Headless selects Chromium's new headless mode instead of a headful
 	// browser on a virtual display.
 	Headless bool `json:"headless,omitempty"`
+	// DisableSoftwareWebGL drops Chromium's SwiftShader WebGL fallback
+	// (browserSettings.softwareWebGL false), so pages get no WebGL context.
+	DisableSoftwareWebGL bool `json:"disableSoftwareWebGL,omitempty"`
 	// SelfConnect lets software inside the browser, such as Stagehand 4's
 	// extension, reach the session's own connectUrl (stagehand-gate track).
 	SelfConnect *SelfConnect `json:"selfConnect,omitempty"`

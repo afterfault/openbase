@@ -6,11 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/coder/websocket"
 )
 
@@ -18,6 +22,20 @@ import (
 type fakeChromium struct {
 	mu    sync.Mutex
 	calls []map[string]any
+	// delay holds the reply to the next setDownloadBehavior; drop closes the
+	// connection instead of replying to it. Each applies once.
+	delay time.Duration
+	drop  bool
+}
+
+func (f *fakeChromium) behaviors() []any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]any, len(f.calls))
+	for i, c := range f.calls {
+		out[i] = c["behavior"]
+	}
+	return out
 }
 
 func (f *fakeChromium) count() int {
@@ -47,8 +65,16 @@ func (f *fakeChromium) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if msg.Method == "Browser.setDownloadBehavior" {
 			f.mu.Lock()
-			f.calls = append(f.calls, msg.Params)
+			drop, delay := f.drop, f.delay
+			f.drop, f.delay = false, 0
+			if !drop {
+				f.calls = append(f.calls, msg.Params)
+			}
 			f.mu.Unlock()
+			if drop {
+				return
+			}
+			time.Sleep(delay)
 		}
 		reply, _ := json.Marshal(map[string]any{"id": msg.ID, "result": map[string]any{}})
 		if conn.Write(r.Context(), websocket.MessageText, reply) != nil {
@@ -59,7 +85,7 @@ func (f *fakeChromium) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func waitCalls(t *testing.T, f *fakeChromium, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for f.count() < want {
 		if time.Now().After(deadline) {
 			t.Fatalf("setDownloadBehavior called %d times, want %d", f.count(), want)
@@ -76,6 +102,7 @@ func startGuard(t *testing.T) (*downloadGuard, *fakeChromium, string) {
 	endpoint := "ws" + strings.TrimPrefix(srv.URL, "http")
 	g := newDownloadGuard("/tmp/openbase-x/downloads", slog.New(slog.DiscardHandler))
 	g.settle = 10 * time.Millisecond
+	g.backoff = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := g.start(ctx, endpoint); err != nil {
@@ -119,8 +146,9 @@ func TestDownloadGuardSkipsWhenAClientReturns(t *testing.T) {
 	}
 }
 
-func TestProxyRestoresDownloadBehavior(t *testing.T) {
-	g, fake, endpoint := startGuard(t)
+// cdpThroughProxy connects a CDP client through the agent proxy and sends one command.
+func cdpThroughProxy(t *testing.T, g *downloadGuard, endpoint, command string) {
+	t.Helper()
 	a := &api{downloads: g}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.proxy(w, r, endpoint, nil)
@@ -132,16 +160,118 @@ func TestProxyRestoresDownloadBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Write(ctx, websocket.MessageText, []byte(`{"id":7,"method":"Browser.setDownloadBehavior","params":{"behavior":"deny"}}`)); err != nil {
+	if err := client.Write(ctx, websocket.MessageText, []byte(command)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := client.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_ = client.Close(websocket.StatusNormalClosure, "")
+}
+
+func TestProxyRestoresAllowAfterClientDefault(t *testing.T) {
+	g, fake, endpoint := startGuard(t)
+	cdpThroughProxy(t, g, endpoint, `{"id":7,"method":"Browser.setDownloadBehavior","params":{"behavior":"default"}}`)
 	waitCalls(t, fake, 4) // start, the client's own call, then two restores
-	last := fake.calls[len(fake.calls)-1]
-	if last["behavior"] != "allow" {
-		t.Fatalf("last behavior %v", last)
+	if got := fake.behaviors(); got[3] != "allow" {
+		t.Fatalf("behaviors %v", got)
+	}
+}
+
+func TestProxyKeepsAClientDeny(t *testing.T) {
+	g, fake, endpoint := startGuard(t)
+	cdpThroughProxy(t, g, endpoint, `{"id":7,"method":"Browser.setDownloadBehavior","params":{"behavior":"deny"}}`)
+	waitCalls(t, fake, 4)
+	for _, b := range fake.behaviors()[1:] {
+		if b != "deny" {
+			t.Fatalf("an explicit deny was overridden: %v", fake.behaviors())
+		}
+	}
+}
+
+func TestDownloadGuardSurvivesASlowReply(t *testing.T) {
+	g, fake, _ := startGuard(t)
+	fake.mu.Lock()
+	fake.delay = 2500 * time.Millisecond // longer than the old 2 s command timeout
+	fake.mu.Unlock()
+	if err := g.apply(false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.apply(false, 0); err != nil {
+		t.Fatalf("guard unusable after a slow reply: %v", err)
+	}
+	if fake.count() != 3 {
+		t.Fatalf("calls %d", fake.count())
+	}
+}
+
+func TestDownloadGuardRedialsAfterALostConnection(t *testing.T) {
+	g, fake, _ := startGuard(t)
+	fake.mu.Lock()
+	fake.drop = true
+	fake.mu.Unlock()
+	if err := g.apply(false, 0); err != nil {
+		t.Fatalf("guard did not reconnect: %v", err)
+	}
+	if fake.count() != 2 {
+		t.Fatalf("calls %d", fake.count())
+	}
+}
+
+func TestDownloadGuardHandsBackAnAbandonedSession(t *testing.T) {
+	g, fake, _ := startGuard(t)
+	g.abandonAfter = 150 * time.Millisecond
+	g.opened()
+	g.closed()
+	waitCalls(t, fake, 4) // start, two restores, then the hand-back
+	if got := fake.behaviors(); got[3] != "default" {
+		t.Fatalf("behaviors %v", got)
+	}
+	g.opened() // a client returns
+	waitCalls(t, fake, 5)
+	if got := fake.behaviors(); got[4] != "allow" {
+		t.Fatalf("behaviors %v", got)
+	}
+}
+
+func TestDownloadGuardDeniesAtTheSessionCap(t *testing.T) {
+	g, fake, _ := startGuard(t)
+	g.limit()
+	g.opened()
+	g.closed()
+	waitCalls(t, fake, 4)
+	for _, b := range fake.behaviors()[1:] {
+		if b != "deny" {
+			t.Fatalf("behaviors %v", fake.behaviors())
+		}
+	}
+}
+
+func TestCollectStopsAtTheSessionCap(t *testing.T) {
+	var puts, limits int
+	var mu sync.Mutex
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		puts++
+		mu.Unlock()
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer control.Close()
+	u, _ := url.Parse(control.URL)
+	st := newState(config.Agent{ID: "s1", Token: "t", Control: u}, t.TempDir())
+	st.onDownloadLimit = func() { limits++ }
+	if err := os.MkdirAll(st.downloads, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.downloads, "f.bin"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := st.collect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if puts != 1 || limits != 1 {
+		t.Fatalf("puts %d limits %d; a refused file must not be resent", puts, limits)
 	}
 }

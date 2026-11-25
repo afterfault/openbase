@@ -171,7 +171,16 @@ async function localAttempt(
   async function launch(): Promise<Lease> {
     if (runner === "stagehand") {
       const browser = await localBrowser.launch({
-        headless: true,
+        // TASKS_LOCAL_HEADFUL=1 runs a windowed browser (give it a DISPLAY, or an
+        // executable that brings its own); TASKS_LOCAL_IGNORE_DEFAULT_ARGS=1 drops
+        // Stagehand's default flags so TASKS_LOCAL_CHROMIUM_ARGS is the whole set.
+        // Together they let the local baseline match another provider's launch.
+        headless: process.env.TASKS_LOCAL_HEADFUL !== "1",
+        ...(process.env.TASKS_LOCAL_IGNORE_DEFAULT_ARGS === "1" && {
+          ignoreDefaultArgs: true as const,
+        }),
+        // The same window as the OpenBase and Playwright paths below.
+        viewport: { width: 1440, height: 1000 },
         locale: "en-US",
         userDataDir: profile,
         preserveUserDataDir: true,

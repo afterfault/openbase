@@ -30,20 +30,32 @@ outside the repository can change the answer. They are added when
 `TASKS_FIXTURE_URL` is set: the origin the browser opens, for example
 `http://fixa.test:18110` on the bench session network. `TASKS_FIXTURE_API` is the
 same server as the harness reaches it, for example `http://127.0.0.1:18110`. Each
-run gets its own id from an `evrun` cookie, so runs do not share state.
+run gets its own id from an `evrun` cookie (HttpOnly, so page scripts cannot read
+or change it), so runs do not share state. The server's `/…/state` endpoints that
+graders read answer only requests carrying `x-fixture-grader: $FIX_GRADER_TOKEN`;
+`bench/scripts/stack.sh` generates the token and the harness reads it from
+`TASKS_FIXTURE_TOKEN` (or `BENCH_FIXTURE_GRADER_TOKEN` in the bench state file).
+An agent's page JavaScript gets 403, so it cannot read the expected answer.
 
 | Task | Requires | What makes it hard | Grader |
 | --- | --- | --- | --- |
 | `fx-cheapest-multitab` | - | Product details open in new tabs; the price is only on the details page. | The reported SKU and price match the cheapest product and the server saw every details page. |
 | `fx-login-otp-context` | contexts | Sign in with a one-time code, then change the display name in a second session that reuses the saved context. | The server records exactly one sign-in and the new display name. |
 | `fx-report-download-verify` | downloads | Download a CSV over plain HTTP, confirm it with a code shown after the download, and count its rows. | The server checks the downloaded file's SHA-256 and the confirmation; the answer must give the row count. |
-| `fx-crash-recovery` | - | The renderer crashes on the first visit to the review step; the agent must reload and finish. | An order exists with the requested name and city. |
+| `fx-crash-recovery` | - | The renderer crashes on the first visit to the review step; the agent must reload and finish. | An order exists with the requested name and city, and the server saw the review step load at least twice; a run whose crash never fired is an infrastructure error, not a pass. |
 | `fx-blocked-popup-invoice` | - | The invoice opens in a popup after 5.5 seconds; a direct link is the fallback. | The reported invoice id and total match the server. |
 | `fx-iframe-shadow-checkout` | - | Checkout runs in a cross-site iframe with a shadow-DOM quantity stepper. | The server records 3 Teal Mugs and the reported order number. |
 
 Local runs need the fixture host names to resolve: pass
 `TASKS_LOCAL_CHROMIUM_ARGS='--host-resolver-rules=MAP fixa.test 127.0.0.1,MAP fixb.test 127.0.0.1'`
 (newline-separated for several flags).
+
+To match another provider's launch, `TASKS_LOCAL_HEADFUL=1` runs the local
+Stagehand browser windowed instead of `--headless`, and
+`TASKS_LOCAL_IGNORE_DEFAULT_ARGS=1` drops Stagehand's default flags so
+`TASKS_LOCAL_CHROMIUM_ARGS` is the whole set. `STAGEHAND_CHROME_PATH` picks the
+executable; `bench/scripts/chromium-docker.sh` is an executable that runs the OpenBase
+browser image's own Chromium for the matched baseline ([benchmarks](benchmarks.md#agent-eval)).
 
 ## Run the suite
 

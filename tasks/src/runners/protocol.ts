@@ -21,6 +21,8 @@ export const replySchema = z.strictObject({
   answer: z.string(),
   usage: usageSchema.nullable(),
   failure: failureSchema.nullable(),
+  /** usage covers only the calls that finished: the run stopped part way. */
+  usagePartial: z.literal(true).optional(),
 });
 
 export type AgentReply = z.infer<typeof replySchema>;

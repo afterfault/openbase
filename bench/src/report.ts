@@ -2,7 +2,7 @@
 // every row it used to one combined raw JSONL next to it.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { round, wilson } from "./stats.ts";
+import { round, taskBootstrap, wilson } from "./stats.ts";
 
 type Row = Record<string, unknown> & { kind?: string; provider?: string };
 
@@ -210,10 +210,17 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
   if (perf.length) {
     L.push("## Performance", "");
     L.push(
-      "p50 / p95 / p99 in the unit shown; n is the sample count; CV is the coefficient of variation of the samples (a rough noise measure).",
+      "p50 / p95 / p99 in the unit shown; n is the sample count; CV is the coefficient of variation of the samples (a rough noise measure). Percentiles are nearest-rank, so p95 is shown only at n >= 20 and p99 only at n >= 100 (below that they are just the maximum); a dash marks a percentile the sample is too small for.",
       "",
     );
-    const metrics = [...new Set(perf.filter((r) => r.summary).map((r) => String(r.metric)))];
+    // Per-session resources appear per step in the concurrency table below.
+    const metrics = [
+      ...new Set(
+        perf
+          .filter((r) => r.summary && !String(r.metric).startsWith("resources.perSession."))
+          .map((r) => String(r.metric)),
+      ),
+    ];
     L.push(
       "| Metric | Unit | " + present.map((p) => p + " p50 / p95 / p99 (n, CV)").join(" | ") + " |",
       "|---|---|" + present.map(() => "---|").join(""),
@@ -227,9 +234,9 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
         return (
           fmt(s.p50) +
           " / " +
-          fmt(s.p95) +
+          (s.n >= 20 ? fmt(s.p95) : "–") +
           " / " +
-          fmt(s.p99) +
+          (s.n >= 100 ? fmt(s.p99) : "–") +
           " (" +
           s.n +
           ", " +
@@ -276,8 +283,8 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
         "",
       );
       L.push(
-        "| Provider | N | Stable | Errors | Create p95 ms | CDP p95 ms | Mem per session MiB | CPU per session % | Host free GiB |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Provider | N | Stable | Errors | Create p95 ms | CDP p95 ms | Mem per session MiB (tree PSS) | Chromium only MiB | CPU per session % | Host free GiB |",
+        "|---|---|---|---|---|---|---|---|---|---|",
       );
       for (const r of steps) {
         const q = r.params as Record<string, unknown>;
@@ -297,6 +304,8 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
             " | " +
             q.memMiBMean +
             " | " +
+            (q.chromiumMemMiBMean ?? "–") +
+            " | " +
             q.cpuPctMean +
             " | " +
             q.hostFreeGiB +
@@ -310,13 +319,13 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
   if (agent.length) {
     L.push("## Agent eval", "");
     L.push(
-      "Success rate with a 95% Wilson interval; cost is the mean estimated USD per run from token counts; duration is the mean wall time.",
+      "Success rate with two 95% intervals. Wilson treats every run as independent. The task bootstrap resamples whole tasks (10,000 resamples, fixed seed), so it also counts how much the rate depends on which tasks are in the set; it is the honest one for comparing providers. Cost is the mean estimated USD per run from token counts (a lower bound when a run's usage is partial or unknown); duration is the mean wall time.",
       "",
     );
     const keys = [...new Set(agent.map((a) => a.runner + "|" + a.model + "|" + a.provider))].sort();
     L.push(
-      "| Runner | Model | Provider | Pass | Rate (95% CI) | Mean cost $ | Mean duration s |",
-      "|---|---|---|---|---|---|---|",
+      "| Runner | Model | Provider | Pass | Rate (95% Wilson) | 95% task bootstrap | Mean cost $ | Mean duration s |",
+      "|---|---|---|---|---|---|---|---|",
     );
     for (const k of keys) {
       const [runner, model, provider] = k.split("|");
@@ -325,6 +334,14 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
       );
       const pass = mine.filter((a) => a.pass === true).length;
       const [lo, hi] = wilson(pass, mine.length);
+      const perTask = new Map<string, { pass: number; runs: number }>();
+      for (const a of mine) {
+        const c = perTask.get(String(a.taskId)) ?? { pass: 0, runs: 0 };
+        c.runs++;
+        if (a.pass === true) c.pass++;
+        perTask.set(String(a.taskId), c);
+      }
+      const [blo, bhi] = taskBootstrap([...perTask.values()]);
       const costs = mine.map((a) => a.costUsd).filter((c): c is number => typeof c === "number");
       const dur = mine.map((a) => Number(a.durationMs) / 1000);
       L.push(
@@ -345,6 +362,10 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
           "–" +
           pct(hi) +
           ") | " +
+          pct(blo) +
+          "–" +
+          pct(bhi) +
+          " | " +
           (costs.length ? (costs.reduce((a, b) => a + b, 0) / costs.length).toFixed(4) : "–") +
           " | " +
           (dur.reduce((a, b) => a + b, 0) / dur.length).toFixed(1) +
@@ -391,8 +412,8 @@ export function renderReport(rows: Row[], meta: { generatedAt: string }): string
   L.push("## Known variance and limits", "");
   L.push(
     "- All providers ran on the same shared VPS; other tenants' load moves latency numbers. Compare p50s across providers from the same run, and treat differences under ~20% as noise unless repeated.",
-    "- The local baseline is Playwright's Chromium build on the host (no container, no gateway); OpenBase runs its Debian Chromium in a container behind the CDP gateway, so the browser versions differ.",
-    "- Agent-eval rates come from few runs per task; read the Wilson interval, not the point estimate.",
+    "- The local baseline is Playwright's Chromium build on the host, launched with --headless=new, with no container and no gateway, and with --no-sandbox when the harness runs as root (as on the VPS). OpenBase runs its Debian Chromium headful under Xvfb in a container behind the CDP gateway, with the sandbox on, so the browser versions differ. The local launch sets no download behaviour, no SwiftShader flag and no stealth settings, so its download, WebGL and fingerprint results describe this harness's launch config, not what Chromium can do.",
+    "- Agent-eval rates come from few runs per task; read the task-bootstrap interval, not the point estimate.",
     "",
   );
   return L.join("\n");

@@ -134,6 +134,7 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
   let operation = "Create browser session";
   let answer = "";
   let runnerFailure: Failure | null = null;
+  let usagePartial = false;
 
   try {
     attempt = await provider.attempt(task.requires);
@@ -200,7 +201,8 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
         usage = previousUsage && reply.usage ? addUsage(previousUsage, reply.usage) : null;
         answer = reply.answer;
         runnerFailure = reply.failure;
-        if (runnerFailure === "infra_error" || usage === null) {
+        if (reply.usagePartial) usagePartial = true;
+        if (runnerFailure === "infra_error" || usage === null || reply.usagePartial) {
           const category = runnerFailure ?? "agent_error";
           throw new RunError(category, details[category]);
         }
@@ -292,5 +294,6 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
     sessionId,
     tokenUsage: usage,
     costUsd: usage === null ? null : model ? costUsd(model, usage) : 0,
+    ...(usagePartial && usage !== null && { usagePartial: true as const }),
   };
 }

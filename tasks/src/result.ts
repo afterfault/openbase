@@ -69,6 +69,8 @@ export const resultSchema = z
     sessionId: z.string().min(1).nullable(),
     tokenUsage: usageSchema.nullable(),
     costUsd: z.number().nonnegative().nullable(),
+    /** tokenUsage and costUsd are a lower bound: the runner stopped mid-call. */
+    usagePartial: z.literal(true).optional(),
   })
   .refine(
     (row) =>

@@ -475,13 +475,32 @@ func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]string{"status": "recorded"})
 }
 
+// errSessionDownloads is a 429: the agent stops the session's downloads when it sees one.
+var errSessionDownloads = problem{http.StatusTooManyRequests, "the session reached OPENBASE_DOWNLOAD_MAX_FILES or OPENBASE_DOWNLOAD_MAX_SESSION_BYTES"}
+
 func (a *API) storeDownload(r *http.Request, sessionID, name string) error {
+	// The agent pushes one file at a time per session, so this check and the
+	// insert below do not race with another push of the same session.
+	count, used, err := a.db.DownloadUsage(r.Context(), sessionID, name)
+	if err != nil {
+		return err
+	}
+	if count >= a.cfg.DownloadMaxFiles || used >= a.cfg.DownloadMaxSessionBytes {
+		return errSessionDownloads
+	}
+	limit, sessionCap := a.cfg.DownloadMaxBytes, false
+	if left := a.cfg.DownloadMaxSessionBytes - used; left < limit {
+		limit, sessionCap = left, true
+	}
 	hash := sha256.New()
-	counted := &countingReader{r: io.TeeReader(&session.Capped{R: r.Body, N: a.cfg.DownloadMaxBytes}, hash)}
+	counted := &countingReader{r: io.TeeReader(&session.Capped{R: r.Body, N: limit}, hash)}
 	id := uuid.NewString()
 	if err := a.blobs.Put(r.Context(), id, counted); err != nil {
 		_ = a.blobs.Remove(r.Context(), id)
 		if errors.Is(err, session.ErrTooLarge) {
+			if sessionCap {
+				return errSessionDownloads
+			}
 			return problem{http.StatusRequestEntityTooLarge, "the download exceeds OPENBASE_DOWNLOAD_MAX_BYTES"}
 		}
 		return err

@@ -41,5 +41,43 @@ export function wilson(k: number, n: number, z = 1.96): [number, number] {
   return [Math.max(0, center - half), Math.min(1, center + half)];
 }
 
+/**
+ * 95% task-clustered bootstrap interval for a pass rate: resamples whole tasks
+ * with replacement (pooled passes over pooled runs), so runs of the same task
+ * are not treated as independent. Fixed seed, so reports are reproducible.
+ */
+export function taskBootstrap(
+  byTask: readonly { pass: number; runs: number }[],
+  resamples = 10_000,
+  seed = 20261125,
+): [number, number] {
+  if (!byTask.length) return [0, 1];
+  let s = seed >>> 0;
+  const rand = () => {
+    // mulberry32
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rates = new Float64Array(resamples);
+  for (let r = 0; r < resamples; r++) {
+    let pass = 0;
+    let runs = 0;
+    for (let i = 0; i < byTask.length; i++) {
+      const c = byTask[Math.floor(rand() * byTask.length)] as { pass: number; runs: number };
+      pass += c.pass;
+      runs += c.runs;
+    }
+    rates[r] = runs ? pass / runs : 0;
+  }
+  rates.sort();
+  return [
+    rates[Math.floor(0.025 * (resamples - 1))] as number,
+    rates[Math.ceil(0.975 * (resamples - 1))] as number,
+  ];
+}
+
 export const round = (v: number, digits = 1) =>
   Number.isFinite(v) ? Number(v.toFixed(digits)) : v;

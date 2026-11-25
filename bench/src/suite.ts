@@ -6,6 +6,7 @@ import { gitCommit, machineSpec } from "./env.ts";
 import type { Fixture } from "./fixture.ts";
 import { CheckFailed, Ctx, Skip } from "./harness.ts";
 import type { Provider } from "./providers.ts";
+import { redact } from "./redact.ts";
 
 export type CaseResult = {
   kind: "case";
@@ -64,7 +65,7 @@ async function runOne(
     return { status: "pass", ms: performance.now() - t0, notes: ctx.notes };
   } catch (error) {
     const ms = performance.now() - t0;
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redact(error instanceof Error ? error.message : String(error));
     if (error instanceof Skip) return { status: "skip", ms, error: message, notes: ctx.notes };
     return {
       status: error instanceof CheckFailed ? "fail" : "error",
@@ -116,7 +117,7 @@ export async function runSuite(
           ...r,
           ms: Math.round(r.ms),
         };
-        appendFileSync(opts.out, JSON.stringify(row) + "\n");
+        appendFileSync(opts.out, redact(JSON.stringify(row)) + "\n");
         results.push(row);
         const tag = row.status.toUpperCase().padEnd(5);
         console.log(

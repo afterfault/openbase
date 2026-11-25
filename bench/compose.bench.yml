@@ -21,6 +21,7 @@ services:
       FIX_HTTPS_PORT: ${FIX_HTTPS_PORT}
       FIX_PROXY_PORT: ${FIX_PROXY_PORT}
       FIX_CERT_DIR: /certs
+      FIX_GRADER_TOKEN: ${FIX_GRADER_TOKEN}
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
     tmpfs: [/tmp]
     volumes:

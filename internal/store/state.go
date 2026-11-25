@@ -133,6 +133,15 @@ func (s *Store) PutDownload(ctx context.Context, session string, d Download) (st
 	return old, missing(err)
 }
 
+// DownloadUsage returns how many downloads a session has stored and their
+// total size, leaving out except (a push of that name replaces its copy).
+func (s *Store) DownloadUsage(ctx context.Context, session, except string) (int, int64, error) {
+	var n int
+	var size int64
+	err := s.db.QueryRow(ctx, "SELECT count(*),coalesce(sum(size),0)::bigint FROM downloads WHERE session_id=$1 AND filename<>$2", session, except).Scan(&n, &size)
+	return n, size, err
+}
+
 // DownloadFilter narrows GET /v1/downloads. Zero values mean no filter.
 type DownloadFilter struct {
 	SessionID, Filename, MimeType string

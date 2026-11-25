@@ -148,12 +148,18 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var workers sync.WaitGroup
-	for _, pair := range [][2]*websocket.Conn{{up, client}, {client, up}} {
-		workers.Go(func() {
-			_, _ = wsrelay.Copy(ctx, pair[0], pair[1], nil, nil)
-			cancel()
-		})
+	var watch func() wsrelay.Tap
+	if s.downloads != nil {
+		watch = s.downloads.watchCommands()
 	}
+	workers.Go(func() {
+		_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
+		cancel()
+	})
+	workers.Go(func() {
+		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
+		cancel()
+	})
 	workers.Wait()
 }
 

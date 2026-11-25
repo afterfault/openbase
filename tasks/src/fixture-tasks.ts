@@ -2,19 +2,25 @@
 // graders read the server's own record of what the agent did instead of
 // scraping a public site. They need TASKS_FIXTURE_URL (the origin the browser
 // loads, e.g. http://fixa.test:18110) and TASKS_FIXTURE_API (the same server as
-// the harness reaches it, e.g. http://127.0.0.1:18110).
+// the harness reaches it, e.g. http://127.0.0.1:18110). Graders read task state
+// with TASKS_FIXTURE_TOKEN (bench/scripts/stack.sh writes it as
+// BENCH_FIXTURE_GRADER_TOKEN), which the pages never see.
 import { createHash } from "node:crypto";
 import type { Page } from "playwright";
 import { z } from "zod";
 import { RunError } from "./failure.js";
 import type { Task } from "./task.js";
 
-export type FixtureEnv = { origin: string; api: string };
+export type FixtureEnv = { origin: string; api: string; token: string };
 
 export function fixtureEnv(env: NodeJS.ProcessEnv = process.env): FixtureEnv | undefined {
   const origin = env.TASKS_FIXTURE_URL?.replace(/\/+$/, "");
   if (!origin) return undefined;
-  return { origin, api: (env.TASKS_FIXTURE_API ?? origin).replace(/\/+$/, "") };
+  return {
+    origin,
+    api: (env.TASKS_FIXTURE_API ?? origin).replace(/\/+$/, ""),
+    token: env.TASKS_FIXTURE_TOKEN ?? env.BENCH_FIXTURE_GRADER_TOKEN ?? "",
+  };
 }
 
 const mismatch = (detail: string) => new RunError("grader_mismatch", detail);
@@ -43,11 +49,13 @@ async function runId(pages: Page[], fx: FixtureEnv): Promise<string> {
 
 async function state<T>(fx: FixtureEnv, path: string, run: string): Promise<T | null> {
   const res = await fetch(`${fx.api + path}?run=${encodeURIComponent(run)}`, {
+    headers: { "x-fixture-grader": fx.token },
     signal: AbortSignal.timeout(10_000),
   }).catch(() => {
     throw infra("The fixture server could not be reached by the grader");
   });
   if (res.status === 404) return null;
+  if (res.status === 403) throw infra("The grader token was refused; set TASKS_FIXTURE_TOKEN");
   if (!res.ok) throw infra(`Fixture state returned HTTP ${res.status}`);
   return (await res.json()) as T;
 }
@@ -237,8 +245,13 @@ export function fixtureTasks(fx: FixtureEnv): Task[] {
         const st = await state<{
           shipping: { name: string; city: string } | null;
           order: string | null;
+          reviewLoads: number;
         }>(fx, "/ship/state", await runId(pages, fx));
         if (!st?.order) return mismatch("No order was placed");
+        // The crash fires on the first review load, so a run where it fired loads
+        // the review page again to recover. One load means the crash never happened.
+        if (st.reviewLoads < 2)
+          return infra("The renderer crash was not triggered, so the run tested nothing");
         if (st.shipping?.name !== "Grace Hopper" || st.shipping.city !== "Arlington")
           return mismatch("Shipping details are wrong");
         if (parseAnswer(answer, z.object({ order: z.string() }))?.order.trim() !== st.order)

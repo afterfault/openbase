@@ -74,6 +74,84 @@ it("routes a mocked Stagehand agent thought through its browser tools and bills 
   });
 });
 
+it("keeps the usage of finished steps when a later model call fails", async () => {
+  const usage = {
+    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 3, text: 3, reasoning: 0 },
+  };
+  let calls = 0;
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      calls++;
+      if (calls > 1) throw new Error("connection reset");
+      return {
+        content: [{ type: "tool-call", toolCallId: "read", toolName: "snapshot", input: "{}" }],
+        finishReason: { unified: "tool-calls", raw: undefined },
+        usage,
+        warnings: [],
+      };
+    },
+  });
+  const stagehand = {
+    act: vi.fn(),
+    extract: vi.fn(),
+    metrics: vi.fn().mockResolvedValue({
+      totalPromptTokens: 7,
+      totalCompletionTokens: 5,
+      totalCachedInputTokens: 0,
+      totalReasoningTokens: 0,
+    }),
+  };
+  const result = await runStagehandAgent(
+    stagehand,
+    { snapshot: vi.fn().mockResolvedValue("page"), scroll: vi.fn() },
+    model,
+    request.goal,
+  );
+  expect(result.failure).not.toBeNull();
+  expect(result.usagePartial).toBe(true);
+  expect(result.usage?.inputTokens).toBe(17);
+  expect(result.usage?.outputTokens).toBe(8);
+});
+
+it("returns at its deadline with the usage so far when a tool call hangs", async () => {
+  const usage = {
+    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 3, text: 3, reasoning: 0 },
+  };
+  const model = new MockLanguageModelV4({
+    doGenerate: [
+      {
+        content: [{ type: "tool-call", toolCallId: "read", toolName: "snapshot", input: "{}" }],
+        finishReason: { unified: "tool-calls", raw: undefined },
+        usage,
+        warnings: [],
+      },
+      {
+        content: [
+          { type: "tool-call", toolCallId: "click", toolName: "act", input: '{"instruction":"x"}' },
+        ],
+        finishReason: { unified: "tool-calls", raw: undefined },
+        usage,
+        warnings: [],
+      },
+    ],
+  });
+  // The second step's call is lost with its hung tool; the first step counts.
+  const never = () => new Promise<never>(() => {});
+  const result = await runStagehandAgent(
+    { act: vi.fn(never), extract: vi.fn(), metrics: vi.fn(never) },
+    { snapshot: vi.fn().mockResolvedValue("page"), scroll: vi.fn() },
+    model,
+    request.goal,
+    { deadlineMs: 300, metricsWaitMs: 50 },
+  );
+  expect(result.failure).toBe("timeout");
+  expect(result.usagePartial).toBe(true);
+  expect(result.usage?.inputTokens).toBe(10);
+  expect(result.usage?.outputTokens).toBe(3);
+});
+
 it("passes the task spec to the browser-use adapter and parses its usage and output", async () => {
   const root = fileURLToPath(new URL("../browser_use/", import.meta.url));
   const fixture = fileURLToPath(new URL("./fixtures/browser-use-double.py", import.meta.url));

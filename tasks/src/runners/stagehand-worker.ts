@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -79,7 +80,8 @@ async function execute(request: AgentRequest): Promise<AgentReply> {
     );
     return browser.connected ? result : { ...result, failure: "infra_error" };
   } finally {
-    await browser.disconnect();
+    // Disconnecting can wait on a hung call; the reply matters more.
+    await Promise.race([browser.disconnect().catch(() => {}), delay(5_000)]);
   }
 }
 
@@ -91,4 +93,6 @@ try {
 } catch (error) {
   result = { answer: "", usage: null, failure: classify(error, "stagehand", "execute") };
 }
-process.stdout.write(JSON.stringify(result));
+// Exit once the reply is flushed: a hung tool call would otherwise keep the
+// process alive until the parent's deadline kills it and the reply is lost.
+process.stdout.write(JSON.stringify(result), () => process.exit(0));

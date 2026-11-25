@@ -13,6 +13,7 @@ import { gitCommit, machineSpec } from "./env.ts";
 import type { Fixture } from "./fixture.ts";
 import { evaluate, navigate, type PageCdp, sleep, until } from "./harness.ts";
 import type { Provider, Session, SessionOptions } from "./providers.ts";
+import { redact } from "./redact.ts";
 import { summarize } from "./stats.ts";
 
 const exec = promisify(execFile);
@@ -59,46 +60,28 @@ async function closeAll(sessions: Session[]) {
 
 // ---- resource sampling -------------------------------------------------
 
-type Usage = { memMiB: number; cpuPct: number };
+type Usage = { memMiB: number; chromiumMemMiB?: number; cpuPct: number };
 
-/** Per-session memory (MiB) and CPU% for OpenBase session containers on our network. */
-async function containerUsage(network: string): Promise<Usage[]> {
-  const ids = (
-    await exec("docker", ["ps", "-q", "--filter", "label=openbase.network=" + network])
-  ).stdout
-    .trim()
-    .split("\n")
-    .filter(Boolean);
-  if (!ids.length) return [];
-  const { stdout } = await exec(
-    "docker",
-    ["stats", "--no-stream", "--format", "{{.MemUsage}}|{{.CPUPerc}}", ...ids],
-    { timeout: 60_000 },
-  );
-  return stdout
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const [mem = "", cpu = ""] = line.split("|");
-      const m = mem
-        .split("/")[0]
-        ?.trim()
-        .match(/([\d.]+)\s*([KMG]i?B)/);
-      const scale: Record<string, number> = {
-        KiB: 1 / 1024,
-        MiB: 1,
-        GiB: 1024,
-        kB: 1 / 1000,
-        MB: 1,
-        GB: 1000,
-        B: 1 / 2 ** 20,
-      };
-      return {
-        memMiB: m ? Number(m[1]) * (scale[m[2] ?? "MiB"] ?? 1) : Number.NaN,
-        cpuPct: Number.parseFloat(cpu),
-      };
-    });
+/**
+ * Root PID of one OpenBase session's container, found by its session label.
+ * Its process tree (agent, Xvfb, Chromium) is measured with the same PSS and
+ * CPU-tick method as a local Chromium tree, so the two providers compare.
+ */
+async function containerPid(sessionId: string): Promise<number | undefined> {
+  const network = process.env.BENCH_SESSION_NETWORK ?? "openbase-sessions-evals";
+  const id = (
+    await exec("docker", [
+      "ps",
+      "-q",
+      "--filter",
+      "label=openbase.session_id=" + sessionId,
+      "--filter",
+      "label=openbase.network=" + network,
+    ])
+  ).stdout.trim();
+  if (!id || id.includes("\n")) return undefined;
+  const pid = Number((await exec("docker", ["inspect", "-f", "{{.State.Pid}}", id])).stdout.trim());
+  return pid > 0 ? pid : undefined;
 }
 
 function processTree(root: number): number[] {
@@ -141,6 +124,14 @@ function cpuTicks(pids: number[]): number {
   return t;
 }
 
+const isChromium = (pid: number) => {
+  try {
+    return readFileSync("/proc/" + pid + "/comm", "utf8").startsWith("chrom");
+  } catch {
+    return false;
+  }
+};
+
 function pssMiB(pids: number[]): number {
   let kb = 0;
   for (const pid of pids) {
@@ -154,22 +145,30 @@ function pssMiB(pids: number[]): number {
   return kb / 1024;
 }
 
-/** Per-session memory (PSS) and CPU% over a window, for local Chromium process trees. */
+/**
+ * Per-session memory and CPU% over a window, from each session's process
+ * tree: PSS (shared pages split between the processes that map them) of the
+ * whole tree and of its Chromium processes alone, and CPU ticks.
+ */
 async function processUsage(pids: number[], windowMs = 5000): Promise<Usage[]> {
   const trees = pids.map(processTree);
   const before = trees.map(cpuTicks);
   await sleep(windowMs);
   return trees.map((t, i) => ({
     memMiB: pssMiB(t),
+    chromiumMemMiB: pssMiB(t.filter(isChromium)),
     cpuPct: ((cpuTicks(t) - (before[i] as number)) / 100 / (windowMs / 1000)) * 100,
   }));
 }
 
+/** Same method for both providers; another provider has no process to measure. */
 async function usage(p: Provider, sessions: Session[]): Promise<Usage[]> {
   if (p.name === "local")
     return processUsage(sessions.map((s) => s.pid).filter((x): x is number => !!x));
-  if (p.name === "openbase")
-    return containerUsage(process.env.BENCH_SESSION_NETWORK ?? "openbase-sessions-evals");
+  if (p.name === "openbase") {
+    const pids = await Promise.all(sessions.map((s) => containerPid(s.id).catch(() => undefined)));
+    return processUsage(pids.filter((x): x is number => !!x));
+  }
   return [];
 }
 
@@ -474,6 +473,7 @@ async function concurrency(p: Provider, fx: Fixture, emit: Emit, steps: number[]
       );
       const use = await usage(p, sessions).catch(() => []);
       const mem = use.map((u) => u.memMiB).filter(Number.isFinite);
+      const chrome = use.map((u) => u.chromiumMemMiB ?? Number.NaN).filter(Number.isFinite);
       const cpu = use.map((u) => u.cpuPct).filter(Number.isFinite);
       const r = summarize(rtt);
       const c = summarize(create);
@@ -489,17 +489,28 @@ async function concurrency(p: Provider, fx: Fixture, emit: Emit, steps: number[]
           createP95: Math.round(c.p95),
           rttP95: Math.round(r.p95 * 10) / 10,
           memMiBMean: Math.round(summarize(mem).mean),
+          chromiumMemMiBMean: Math.round(summarize(chrome).mean),
+          measured: mem.length,
           cpuPctMean: Math.round(summarize(cpu).mean * 10) / 10,
           hostFreeGiB: Number(hostAvailableGiB().toFixed(1)),
         },
       });
-      if (n === steps[Math.min(2, steps.length - 1)] || n === 1) {
+      // Every step, so providers compare at the same session counts.
+      {
+        const method = "PSS of the session's process tree, /load/heavy idle after load";
         emit({
           metric: "resources.perSession.memMiB",
           unit: "MiB",
           summary: summarize(mem),
           samples: mem,
-          params: { sessions: n, page: "/load/heavy, idle after load" },
+          params: { sessions: n, method },
+        });
+        emit({
+          metric: "resources.perSession.chromiumMemMiB",
+          unit: "MiB",
+          summary: summarize(chrome),
+          samples: chrome,
+          params: { sessions: n, method: "PSS of the Chromium processes only" },
         });
         emit({
           metric: "resources.perSession.cpuPct",
@@ -538,49 +549,60 @@ async function waitForNoContainers(timeoutMs: number) {
 }
 
 async function recordingOverhead(p: Provider, fx: Fixture, emit: Emit, n: number) {
-  for (const record of [false, true]) {
-    const s = await p.open({ trustFixture: true, recordSession: record });
-    try {
-      const pg = await connectPage(s);
-      const wall: number[] = [];
-      const rtt: number[] = [];
-      for (let i = 0; i < n; i++) {
-        wall.push(await navigate(pg, fx.httpA + "/load/heavy?r=" + i));
+  // Both sessions run at once and take turns, swapping order each round, so host
+  // load drifts hit off and on alike instead of whichever ran second.
+  const sessions: Session[] = [];
+  try {
+    const off = await p.open({ trustFixture: true, recordSession: false });
+    sessions.push(off);
+    const on = await p.open({ trustFixture: true, recordSession: true });
+    sessions.push(on);
+    const arms = [
+      { tag: "off", s: off, pg: await connectPage(off), wall: [] as number[], rtt: [] as number[] },
+      { tag: "on", s: on, pg: await connectPage(on), wall: [] as number[], rtt: [] as number[] },
+    ];
+    for (let i = 0; i < n; i++) {
+      for (const arm of i % 2 ? [...arms].reverse() : arms) {
+        arm.wall.push(await navigate(arm.pg, fx.httpA + "/load/heavy?r=" + i));
         for (let j = 0; j < 10; j++) {
           const t0 = performance.now();
-          await pg.cdp.send(
+          await arm.pg.cdp.send(
             "Runtime.evaluate",
             { expression: "document.body.dataset.x=String(Math.random())", returnByValue: true },
-            pg.sid,
+            arm.pg.sid,
           );
-          rtt.push(performance.now() - t0);
+          arm.rtt.push(performance.now() - t0);
         }
       }
-      const use = await usage(p, [s]).catch(() => []);
-      const tag = record ? "on" : "off";
+    }
+    for (const arm of arms) {
+      const use = await usage(p, [arm.s]).catch(() => []);
       emit({
-        metric: "recording." + tag + ".heavyLoad",
+        metric: "recording." + arm.tag + ".heavyLoad",
         unit: "ms",
-        summary: summarize(wall),
-        samples: wall,
+        summary: summarize(arm.wall),
+        samples: arm.wall,
+        params: { interleaved: true },
       });
       emit({
-        metric: "recording." + tag + ".rttWithMutations",
+        metric: "recording." + arm.tag + ".rttWithMutations",
         unit: "ms",
-        summary: summarize(rtt),
-        samples: rtt,
+        summary: summarize(arm.rtt),
+        samples: arm.rtt,
+        params: { interleaved: true },
       });
       if (use[0])
         emit({
-          metric: "recording." + tag + ".memMiB",
+          metric: "recording." + arm.tag + ".memMiB",
           unit: "MiB",
           value: Math.round(use[0].memMiB),
+          params: { method: "PSS of the session's process tree" },
         });
-      pg.cdp.close();
-    } finally {
-      await s.release();
-      if (p.name === "openbase") await waitForNoContainers(60_000);
+      arm.pg.cdp.close();
     }
+  } finally {
+    await closeAll(sessions);
+    if (p.name === "openbase") await waitForNoContainers(60_000);
   }
 }
 
@@ -836,7 +858,7 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
       at: new Date().toISOString(),
       ...row,
     };
-    appendFileSync(opts.out, JSON.stringify(full) + "\n");
+    appendFileSync(opts.out, redact(JSON.stringify(full)) + "\n");
     const s = row.summary;
     console.log(
       row.metric.padEnd(46) +
@@ -859,14 +881,16 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     .split(",")
     .map(Number);
   const plan: [string, () => Promise<void>, boolean][] = [
-    ["create", () => createToFirstCommand(p, fx, emit, q ? 5 : 20), true],
-    ["warm", () => warmConnect(p, emit, q ? 10 : 50), true],
+    // Quick runs still take 20 samples of every gated metric: the gate reads p95,
+    // and nearest-rank p95 of fewer than 20 samples is just the maximum.
+    ["create", () => createToFirstCommand(p, fx, emit, q ? 20 : 50), true],
+    ["warm", () => warmConnect(p, emit, q ? 20 : 50), true],
     ["cdp-rtt", () => cdpRtt(p, fx, emit, q ? 100 : 500), true],
-    ["pageload", () => pageLoad(p, fx, emit, q ? 5 : 20), true],
+    ["pageload", () => pageLoad(p, fx, emit, q ? 20 : 40), true],
     ["throughput", () => throughput(p, fx, emit, q ? 20 : 60, 8), true],
     ["concurrency", () => concurrency(p, fx, emit, q ? steps.slice(0, 3) : steps), true],
-    ["recording", () => recordingOverhead(p, fx, emit, q ? 3 : 10), p.caps.has("recording")],
-    ["liveview", () => liveViewLatency(p, fx, emit, q ? 10 : 40), p.caps.has("liveView")],
+    ["recording", () => recordingOverhead(p, fx, emit, q ? 4 : 20), p.caps.has("recording")],
+    ["liveview", () => liveViewLatency(p, fx, emit, q ? 20 : 40), p.caps.has("liveView")],
     ["replay", () => replayRender(p, fx, emit), p.caps.has("recording")],
     ["api", () => apiUnderLoad(p, emit, q ? 5 : 20), p.caps.has("lifecycle")],
   ];

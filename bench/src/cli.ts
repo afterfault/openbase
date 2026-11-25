@@ -3,9 +3,11 @@
 //   tsx src/cli.ts perf  --provider openbase [--quick] [--only create,cdp-rtt]
 //   tsx src/cli.ts report [--results .results] [--out RESULTS.md]
 //   tsx src/cli.ts gate  --results <dir> [--thresholds thresholds.json]
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { fixtureFromEnv } from "./fixture.ts";
+import { evaluateCases, readThresholds } from "./gate.ts";
 import { provider as makeProvider } from "./providers.ts";
 import { runSuite } from "./suite.ts";
 
@@ -66,7 +68,18 @@ async function main() {
           " skip -> " +
           out,
       );
-      process.exitCode = count("fail") + count("error") ? 1 : 0;
+      // Exit with the gate's case verdict: a case fails only if no attempt
+      // passed and thresholds.json does not list it as known-failing.
+      const known = existsSync(String(values.thresholds))
+        ? readThresholds(String(values.thresholds))
+        : undefined;
+      const verdict = evaluateCases(
+        rows,
+        p.name,
+        known?.provider === p.name ? known.knownFailing : {},
+      );
+      for (const l of verdict.lines) console.log(l);
+      process.exitCode = verdict.ok ? 0 : 1;
     } finally {
       await p.close();
     }

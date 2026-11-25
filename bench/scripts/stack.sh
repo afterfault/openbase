@@ -72,18 +72,33 @@ up() {
   mkdir -p "$state"
   trap 'rc=$?; if (( rc )); then down; fi' EXIT
   certs
-  local secret key admin
+  local secret key admin grader
   secret="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
   key="ob_bench_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')"
   admin="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+  # Graders read task state with this token; pages on the fixture origins never see it.
+  grader="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')"
   {
     printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_ADMIN_KEY=%s\n' "$secret" "$key" "$admin"
     printf 'OPENBASE_BROWSER_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\n' "$browser_image" "$server_image"
     printf 'OPENBASE_DEFAULT_CONCURRENCY=%s\nBENCH_EGRESS_ALLOW=\n' "${BENCH_CONCURRENCY:-40}"
+    printf 'FIX_GRADER_TOKEN=%s\n' "$grader"
   } > "$state/.env"
   if [[ "${BENCH_SKIP_BUILD:-0}" != 1 ]]; then
+    local old_browser old_server
+    old_browser="$(docker image inspect -f '{{.Id}}' "$browser_image" 2>/dev/null || true)"
+    old_server="$(docker image inspect -f '{{.Id}}' "$server_image" 2>/dev/null || true)"
     locked make image BROWSER_IMAGE="$browser_image"
     locked make image-server SERVER_IMAGE="$server_image"
+    # A rebuild over a kept tag leaves the image it replaced untagged; remove it
+    # (it fails harmlessly while a container still uses it).
+    local id
+    for pair in "$browser_image=$old_browser" "$server_image=$old_server"; do
+      id="${pair#*=}"
+      if [[ -n "$id" && "$id" != "$(docker image inspect -f '{{.Id}}' "${pair%%=*}" 2>/dev/null || true)" ]]; then
+        docker image rm "$id" >/dev/null 2>&1 || true
+      fi
+    done
   fi
   "${compose[@]}" up -d --wait fixture
   local fixture ip
@@ -97,6 +112,7 @@ up() {
     printf 'BENCH_FIXTURE_HTTP_PORT=%s\nBENCH_FIXTURE_HTTPS_PORT=%s\nBENCH_FIXTURE_PROXY_PORT=%s\n' "$FIX_HTTP_PORT" "$FIX_HTTPS_PORT" "$FIX_PROXY_PORT"
     printf 'BENCH_FIXTURE_CA=%s\nBENCH_FIXTURE_LEAF=%s\nBENCH_SESSION_NETWORK=%s\nBENCH_COMPOSE_PROJECT=%s\n' "$state/certs/ca.pem" "$state/certs/leaf.pem" "$network" "$project"
     printf 'BENCH_BROWSER_IMAGE=%s\nBENCH_SERVER_IMAGE=%s\n' "$browser_image" "$server_image"
+    printf 'BENCH_FIXTURE_GRADER_TOKEN=%s\n' "$grader"
   } > "$state/env"
   trap - EXIT
   printf 'bench-stack: up (%s); settings in %s/env\n' "$project" "$state"

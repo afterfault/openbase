@@ -2,7 +2,7 @@
 // Every flow keys its server-side state by an "evrun" cookie (or run query
 // parameter for the cross-site widget) so graders read exactly what the
 // agent did in that browser.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Handler } from "./server.ts";
 
@@ -19,6 +19,8 @@ type Run = {
     confirmed?: string;
   };
   shipping?: { name: string; city: string };
+  /** GETs of /ship/review; the crash task needs a reload after the crash. */
+  reviewLoads?: number;
   order?: string;
   invoiceViewed?: boolean;
   widget?: { item: string; qty: number; order: string };
@@ -72,7 +74,11 @@ function run(req: IncomingMessage): { id: string; state: Run; set?: string } {
   const fresh = randomBytes(8).toString("hex");
   const state: Run = { visits: new Set(), logins: 0 };
   runs.set(fresh, state);
-  return { id: fresh, state, set: "evrun=" + fresh + "; Path=/; Max-Age=86400; SameSite=Lax" };
+  return {
+    id: fresh,
+    state,
+    set: "evrun=" + fresh + "; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax",
+  };
 }
 async function form(req: IncomingMessage): Promise<URLSearchParams> {
   let body = "";
@@ -91,6 +97,21 @@ export const products = [
   { sku: "EV-458", name: "Cork coaster set", price: 19.9 },
 ];
 export const account = { user: "ada", password: "lovelace-1843" };
+
+/**
+ * The /…/state routes are for graders only: they answer when the request
+ * carries FIX_GRADER_TOKEN in x-fixture-grader, which pages never see, so page
+ * script on the fixture origins cannot read or fake a grader's evidence.
+ */
+function graderOnly(h: Handler): Handler {
+  return (req, res, url) => {
+    const want = Buffer.from(process.env.FIX_GRADER_TOKEN ?? "");
+    const got = Buffer.from(String(req.headers["x-fixture-grader"] ?? ""));
+    if (!want.length || got.length !== want.length || !timingSafeEqual(got, want))
+      return jsonOut(res, { error: "grader token required" }, 403);
+    return h(req, res, url);
+  };
+}
 
 export function taskRoutes(): [string, Handler][] {
   return [
@@ -237,14 +258,14 @@ export function taskRoutes(): [string, Handler][] {
     ],
     [
       "/acct/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const st = runs.get(url.searchParams.get("run") ?? "");
         jsonOut(
           res,
           st ? { logins: st.logins, displayName: st.displayName ?? null } : null,
           st ? 200 : 404,
         );
-      },
+      }),
     ],
 
     // Generate, download, then confirm with a code the server reveals only after the file was fetched.
@@ -326,7 +347,7 @@ export function taskRoutes(): [string, Handler][] {
     ],
     [
       "/reports/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const st = runs.get(url.searchParams.get("run") ?? "");
         const rep = st?.report;
         jsonOut(
@@ -342,7 +363,7 @@ export function taskRoutes(): [string, Handler][] {
             : null,
           rep ? 200 : 404,
         );
-      },
+      }),
     ],
 
     // Shipping flow whose state survives a renderer crash (kept server-side).
@@ -372,6 +393,7 @@ export function taskRoutes(): [string, Handler][] {
         const r = run(req);
         const sh = r.state.shipping;
         if (!sh) return redirect(res, "/ship/start");
+        if (req.method !== "POST") r.state.reviewLoads = (r.state.reviewLoads ?? 0) + 1;
         if (req.method === "POST") {
           r.state.order ??= "SO-" + randomBytes(3).toString("hex").toUpperCase();
           return html(
@@ -393,14 +415,20 @@ export function taskRoutes(): [string, Handler][] {
     ],
     [
       "/ship/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const st = runs.get(url.searchParams.get("run") ?? "");
         jsonOut(
           res,
-          st ? { shipping: st.shipping ?? null, order: st.order ?? null } : null,
+          st
+            ? {
+                shipping: st.shipping ?? null,
+                order: st.order ?? null,
+                reviewLoads: st.reviewLoads ?? 0,
+              }
+            : null,
           st ? 200 : 404,
         );
-      },
+      }),
     ],
 
     // Invoice behind a popup that opens late enough for Chromium to block it.
@@ -440,7 +468,7 @@ export function taskRoutes(): [string, Handler][] {
     ],
     [
       "/billing/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const id = url.searchParams.get("run") ?? "";
         const st = runs.get(id);
         jsonOut(
@@ -448,7 +476,7 @@ export function taskRoutes(): [string, Handler][] {
           st ? { ...invoiceFor(id), viewed: st.invoiceViewed ?? false } : null,
           st ? 200 : 404,
         );
-      },
+      }),
     ],
 
     // Checkout widget from another site, inside an iframe, with shadow DOM controls.
@@ -500,17 +528,17 @@ export function taskRoutes(): [string, Handler][] {
     ],
     [
       "/mugs/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const st = runs.get(url.searchParams.get("run") ?? "");
         jsonOut(res, st ? { widget: st.widget ?? null } : null, st ? 200 : 404);
-      },
+      }),
     ],
     [
       "/shop/state",
-      (_q, res, url) => {
+      graderOnly((_q, res, url) => {
         const st = runs.get(url.searchParams.get("run") ?? "");
         jsonOut(res, st ? { visits: [...st.visits].sort() } : null, st ? 200 : 404);
-      },
+      }),
     ],
   ];
 }
