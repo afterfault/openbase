@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in: Fieldnotes</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .card { width: 420px; margin: 40px auto 0; background: #efede6; border-radius: 12px; padding: 28px 32px; }
+  .card h1 { font-size: 28px; margin-bottom: 18px; }
+  .card label { display: block; font-weight: 600; margin: 14px 0 6px; }
+  .card input { width: 100%; font: inherit; padding: 12px 14px; border: 0; border-radius: 8px; background: #fbfaf7; }
+  .card input:focus { outline: none; background: #dfe5f7; }
+  .card button { margin-top: 22px; width: 100%; font: inherit; font-weight: 600; padding: 12px; border: 0; border-radius: 8px; background: #2448c8; color: #fff; }
+  #welcome { font-size: 22px; font-weight: 600; color: #1f7a4d; }
+</style>
+</head>
+<body>
+<header><strong>Fieldnotes</strong><nav><a href="/">Home</a></nav></header>
+<main>
+  <form class="card" id="login">
+    <h1>Sign in</h1>
+    <p class="lead" style="font-size:16px;margin:0">Single sign-on is required for this workspace.</p>
+    <label for="user">Username</label>
+    <input id="user" autocomplete="username" required>
+    <label for="pass">Password</label>
+    <input id="pass" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+  <div class="card" id="signed" hidden>
+    <h1>Workspace</h1>
+    <p id="welcome"></p>
+    <p>3 notes synced from the field this week.</p>
+  </div>
+</main>
+<script>
+  const show = (name) => {
+    document.getElementById("login").hidden = true;
+    document.getElementById("signed").hidden = false;
+    document.getElementById("welcome").textContent = "Signed in as " + name;
+  };
+  if (localStorage.getItem("fieldnotes.user")) show(localStorage.getItem("fieldnotes.user"));
+  document.getElementById("login").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = document.getElementById("user").value.trim();
+    localStorage.setItem("fieldnotes.user", name);
+    show(name);
+  });
+</script>
+</body>
+</html>

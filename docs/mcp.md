@@ -5,6 +5,10 @@ OpenBase serves the [Model Context Protocol](https://modelcontextprotocol.io) so
 - **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API.
 - **stdio** through `openbase mcp`, a small bridge that forwards a local stdio client to a server's `/mcp`. Use it for clients that only launch MCP servers as commands.
 
+[![A coding agent checks a local dev server through OpenBase MCP](media/demos/mcp-coding-agent.png)](media/demos/mcp-coding-agent.mp4)
+
+*A scripted coding agent: `openbase tunnel`, `check_page`, `visual_compare`, `record_flow` and a graded run ([MP4](media/demos/mcp-coding-agent.mp4)). Tool output (real results, laid out for these pages): [check_page](media/demos/check-page.png), [visual diff](media/demos/visual-diff.png). Also: [runs and verdicts](media/demos/runs-verdict.png), [the `record_flow` MP4 as the agent received it](media/demos/record-flow.mp4), [human handoff](media/demos/human-handoff.mp4) and [its page](media/demos/handoff.png).*
+
 Every MCP connection keeps a *current session* (set by `session_create` or `session_use`); every tool also takes an explicit `sessionId`, and page tools take a `tab` (default: the active tab).
 
 ## Connect a client

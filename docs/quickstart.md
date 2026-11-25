@@ -4,6 +4,8 @@ Run OpenBase on one Linux host and point existing Browserbase code at it. Every
 example on this page was run against a local install; only the base URL and the
 API key differ from the same code against Browserbase.
 
+[![An SDK script drives a session while the dashboard shows it live](media/demos/hero.png)](media/demos/hero.mp4)
+
 ## 1. Start OpenBase
 
 You need a Linux host with Docker Engine and Docker Compose v2. Download the

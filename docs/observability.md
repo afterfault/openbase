@@ -2,6 +2,10 @@
 
 OpenBase records what happens in each session's browser and keeps it for `OPENBASE_RETENTION_DAYS` after the session ends.
 
+![A session in the dashboard: live view and agent runs](media/demos/session-live-view.png)
+
+![After the session ends: the replay player](media/demos/replay.png)
+
 ## Live view
 
 `GET /v1/sessions/{id}/debug` returns `debuggerFullscreenUrl` and per-page `debuggerUrl` links. Each opens `/live/{id}` on the public URL with the session's signing key in the query string. The page shows the browser as a stream of screenshots and forwards mouse, wheel, keyboard and paste input. It has tabs for open pages; `navbar=false` hides them, which suits an embedded `<iframe>`.

@@ -1,6 +1,12 @@
 # OpenBase
 
-**Self-hosted cloud browsers for AI agents, compatible with the Browserbase API.**
+**Secure cloud browser sandboxes for AI agents, compatible with the Browserbase API.**
+
+<a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
+
+<sub>An agent script (left) opens a session with the Browserbase SDK and works
+through a real bookstore; the OpenBase dashboard (right) shows the same browser
+live. [MP4](docs/media/demos/hero.mp4) · [how this was made](scripts/demos/README.md)</sub>
 
 OpenBase gives every agent session its own isolated Chromium, reachable over the
 Chrome DevTools Protocol, with persistent logins, file transfer, live view and
@@ -35,6 +41,41 @@ const browser = await browserbase.launch({
 - **Isolated by default.** One sandbox per session: hardened containers or Pods,
   optionally under gVisor, with Firecracker on the roadmap. Kubernetes installs
   use the Helm chart or the operator; see [docs/kubernetes.md](docs/kubernetes.md).
+
+## See it working
+
+<table>
+<tr>
+<td width="50%"><a href="docs/media/demos/mcp-coding-agent.mp4"><img src="docs/media/demos/mcp-coding-agent.png" alt="A coding agent checks a local dev server through OpenBase MCP"></a><br>
+<b>Coding agents test what they build.</b> A local dev server is tunnelled into a
+cloud browser; the agent checks it at three viewports, compares it with a
+baseline after an edit and proves sign-up works with a captioned MP4.
+<a href="docs/media/demos/mcp-coding-agent.mp4">Watch</a></td>
+<td width="50%"><a href="docs/media/demos/human-handoff.mp4"><img src="docs/media/demos/human-handoff.png" alt="A person signs in through the handoff page, then the agent continues"></a><br>
+<b>Hand the browser to a person.</b> At a sign-in the agent must not do, it sends
+a link; the person signs in, presses Done, and the agent carries on in the same
+session. <a href="docs/media/demos/human-handoff.mp4">Watch</a></td>
+</tr>
+<tr>
+<td><img src="docs/media/demos/check-page.png" alt="check_page tool output at mobile, tablet and desktop, laid out for this page"><br>
+<b>One call finds the bugs.</b> <code>check_page</code> reports failed requests,
+console errors, contrast and overflow at three viewports, with a screenshot of each.
+<i>The check_page tool's output (a real result, laid out for this page).</i></td>
+<td><img src="docs/media/demos/runs-verdict.png" alt="The dashboard's runs panel with a grader verdict"><br>
+<b>Proof for every run.</b> Each agent run lists its steps, outcome and grader
+verdicts next to the live browser.</td>
+</tr>
+<tr>
+<td><a href="docs/media/demos/terminal-wikipedia.mp4"><img src="docs/media/demos/terminal-wikipedia.png" alt="openbase term browsing Wikipedia in kitty"></a><br>
+<b>A real browser in your terminal.</b> <code>openbase term</code> streams a session
+into kitty and takes mouse and keyboard. <a href="docs/media/demos/terminal-wikipedia.mp4">Watch</a></td>
+<td><a href="docs/media/demos/fetch-search.mp4"><img src="docs/media/demos/fetch-search.png" alt="Fetch and Search API calls with curl"></a><br>
+<b>Fetch and Search.</b> Any page as clean markdown, with or without a browser,
+and ranked web results, with no paid keys. <a href="docs/media/demos/fetch-search.mp4">Watch</a></td>
+</tr>
+</table>
+
+More screenshots and clips, and how each was made: [`docs/demos.md`](docs/demos.md).
 
 ## Roadmap
 

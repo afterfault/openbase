@@ -3,6 +3,8 @@
 `POST /v1/fetch` retrieves one URL and returns its status, headers, final URL
 and content. It is Browserbase's Fetch API with two engines.
 
+[![Fetch and Search API calls with curl](media/demos/fetch-search.png)](media/demos/fetch-search.mp4)
+
 ```bash
 curl -s http://127.0.0.1:8080/v1/fetch -H "X-BB-API-Key: $KEY" \
   -H 'content-type: application/json' \

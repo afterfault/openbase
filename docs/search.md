@@ -5,6 +5,8 @@ needs no paid keys: it queries a [SearXNG](https://docs.searxng.org) instance
 the operator runs, set with `OPENBASE_SEARCH_URL`. Without one the endpoint
 answers `501`.
 
+[![Fetch and Search API calls with curl](media/demos/fetch-search.png)](media/demos/fetch-search.mp4)
+
 ## Running SearXNG
 
 The compose file has an opt-in `search` profile, pinned by image digest, with

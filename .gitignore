@@ -20,3 +20,6 @@ tasks/.results/
 # Built dashboard (make web)
 internal/web/dist/*
 !internal/web/dist/.gitkeep
+
+# make demos work dir (stack keys, raw captures)
+/.demos-work/
