@@ -1,0 +1,61 @@
+# text
+{"Kind":1,"Key":"a","Rune":97,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"Z","Rune":90,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"9","Rune":57,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":" ","Rune":32,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"é","Rune":233,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# enter-tab-backspace
+{"Kind":1,"Key":"Enter","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"Tab","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"Backspace","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"Backspace","Rune":0,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# ctrl-letters
+{"Kind":1,"Key":"a","Rune":97,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"c","Rune":99,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"z","Rune":122,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"]","Rune":93,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# alt-letter
+{"Kind":1,"Key":"x","Rune":120,"Mods":1,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"X","Rune":88,"Mods":1,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# arrows
+{"Kind":1,"Key":"ArrowUp","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowDown","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowRight","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowLeft","Rune":0,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# modified-arrows
+{"Kind":1,"Key":"ArrowUp","Rune":0,"Mods":8,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowDown","Rune":0,"Mods":1,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowRight","Rune":0,"Mods":10,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# tilde-keys
+{"Kind":1,"Key":"Delete","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"PageUp","Rune":0,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"F5","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"F12","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# shift-tab
+{"Kind":1,"Key":"Tab","Rune":0,"Mods":8,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# kitty-keys
+{"Kind":1,"Key":"a","Rune":97,"Mods":2,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"Enter","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"ArrowUp","Rune":0,"Mods":8,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"A","Rune":65,"Mods":8,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# sgr-mouse
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":10,"Y":5,"Button":0,"Action":1,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":10,"Y":5,"Button":0,"Action":2,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":11,"Y":5,"Button":0,"Action":3,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":12,"Y":6,"Button":-1,"Action":3,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":3,"Y":3,"Button":0,"Action":4,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":0,"Text":"","X":3,"Y":3,"Button":1,"Action":4,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":3,"Key":"","Rune":0,"Mods":2,"Text":"","X":4,"Y":4,"Button":2,"Action":1,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# paste
+{"Kind":2,"Key":"","Rune":0,"Mods":0,"Text":"hello\nworld \u001b[A","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+{"Kind":1,"Key":"x","Rune":120,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# focus
+{"Kind":4,"Key":"","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":true,"ReplyKind":0,"ReplyParams":""}
+{"Kind":4,"Key":"","Rune":0,"Mods":0,"Text":"","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":0,"ReplyParams":""}
+# replies
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001b[?62;4;22c","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":99,"ReplyParams":"?62;4;22"}
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001b[6;18;9t","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":116,"ReplyParams":"6;18;9"}
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001b[?1016;2$y","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":121,"ReplyParams":"?1016;2$"}
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001b[?0u","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":117,"ReplyParams":"?0"}
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001bP\u003e|kitty(0.35)\u001b\\","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":80,"ReplyParams":"\u003e|kitty(0.35)"}
+{"Kind":5,"Key":"","Rune":0,"Mods":0,"Text":"\u001b_Gi=31;OK\u001b\\","X":0,"Y":0,"Button":0,"Action":0,"Pixels":false,"FocusIn":false,"ReplyKind":71,"ReplyParams":"Gi=31;OK"}

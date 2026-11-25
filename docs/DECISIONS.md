@@ -167,6 +167,12 @@ Apache License 2.0 for the whole repository.
 - **Abandoned runs** are swept to `aborted` with outcome `abandoned: no activity` rather than a new status, keeping migration 051's status set. MCP runs idle 2 hours (twice the MCP session idle timeout) and API runs idle 24 hours.
 - **Inbox storage** is capped per inbox (200 messages) and per project (100 MiB), evicting oldest first in the insert's transaction; one SMTP connection may name 100 recipients and send 32 MiB. Oversized request bodies stay `400`, as everywhere else in the API.
 
+## 2026-11-25: the terminal client is a live-view viewer
+
+- `openbase term` connects through the live-view relay (`/live/{id}/ws`, `/live/{id}/pages`) with the session's signing key, not the CDP gateway. It gets the same method allowlist as the dashboard and never counts as a session client, so watching cannot keep a session alive or end it. Because of that, the client releases sessions it created when it quits, unless `--keep`.
+- It needs no new dependency: the kitty, iTerm2 and sixel encoders, the half-block renderer, the input parser and the raw-mode code are in `internal/term`, using the standard library (`syscall` for raw mode) and the already approved coder/websocket. Windows uses console virtual-terminal mode, so PowerShell and Windows Terminal work without a PTY layer.
+- Inside tmux, the terminal's replies to graphics queries do not come back and tmux claims sixel itself, so the client trusts only an inherited `KITTY_WINDOW_ID` for kitty (drawn with Unicode placeholders, which tmux moves like text) and otherwise uses half blocks.
+
 ## Observability (Phase 1)
 
 - The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.
