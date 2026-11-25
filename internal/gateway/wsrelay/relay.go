@@ -40,9 +40,28 @@ var PrivateHTTP = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// Handshake bounds for Dial. An agent on the local network answers in
+// milliseconds; one behind a remote runtime's TLS tunnel (Modal) needs a
+// name lookup for a host seen for the first time, a TLS handshake across
+// the internet and the tunnel's routing, which under a burst of new sessions
+// can take several seconds.
+const (
+	LocalHandshake  = 5 * time.Second
+	RemoteHandshake = 20 * time.Second
+)
+
+// HandshakeTimeout is Dial's bound for endpoint: RemoteHandshake for wss
+// (a TLS tunnel), LocalHandshake otherwise.
+func HandshakeTimeout(endpoint string) time.Duration {
+	if strings.HasPrefix(endpoint, "wss://") || strings.HasPrefix(endpoint, "https://") {
+		return RemoteHandshake
+	}
+	return LocalHandshake
+}
+
 // Dial opens an upstream socket with a bounded handshake.
 func Dial(ctx context.Context, endpoint, token string, onPing func(context.Context, []byte) bool) (*websocket.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout(endpoint))
 	defer cancel()
 	header := http.Header{}
 	if token != "" {

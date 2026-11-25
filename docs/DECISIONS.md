@@ -4,6 +4,38 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-26: Modal as a session runtime, with an experimental checkpoint and fork (modal)
+
+Browsers that scale past one host without running a cluster: `OPENBASE_RUNTIME=modal`
+puts each session in a Modal Sandbox while the control plane stays put
+([runtimes/modal.md](runtimes/modal.md)). Choices:
+
+- **The agent is reached through a Modal tunnel restricted to the control
+  plane's CIDRs**, not a public port. The per-session token still guards every
+  request, so a leaked tunnel URL alone reaches nothing.
+- **Isolation by tag, not by environment.** A Modal workspace and environment
+  are often shared with other projects, so every sandbox carries
+  `openbase=1` and an installation tag, and lists and sweeps select only by
+  them inside one app. The control plane never lists or deletes broadly.
+- **Egress never widens.** Modal enforces an allowlist under the agent's proxy:
+  public IPv4 only by default (metadata and private ranges blocked), a domain
+  allowlist for `allowedDomains`. A setting Modal cannot enforce at least as
+  strictly is refused with `400` instead of run weaker.
+- **Warm pools and Functions are refused on Modal.** A pool would pay for idle
+  sandboxes, and Functions need a shared volume Modal sandboxes do not have.
+  Revisit pools if cold starts on Modal matter more than idle cost
+  ([benchmarks](benchmarks.md#modal)).
+- **Checkpoint/fork is experimental and ends the source.** Modal's memory
+  snapshot terminates the sandbox it snapshots, so a checkpoint ends its
+  session (`COMPLETED`, detail `checkpointed`) and forks are new sessions
+  restored from the snapshot, with the restored agent re-identified as the new
+  session before it is returned. Recorded, context-saving, function and
+  egress-configured sessions are refused rather than half-copied. The 30-day
+  filesystem image is kept for persistence only: starting a browser from it is
+  not built. The API lives under `/v1/x/` and is off unless
+  `OPENBASE_MODAL_SNAPSHOTS=true`; revisit the semantics once Modal can
+  snapshot a sandbox without ending it.
+
 ## 2026-11-25: Replica leases live in Postgres, not Kubernetes Lease objects (p2b)
 
 Several control-plane replicas need to agree on who owns each live session and

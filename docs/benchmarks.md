@@ -1,12 +1,13 @@
 # Benchmarks
 
-OpenBase runs four kinds of benchmark, all in this repository:
+OpenBase runs five kinds of benchmark, all in this repository:
 
 | What | Where | Measures |
 | --- | --- | --- |
 | Deterministic hard suite | `bench/` (`src/cases.ts`) | 34 pass/fail cases on browser features agents rely on |
 | Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency and gateway overhead, page load with and without resource blocking, throughput, concurrency, memory and CPU (idle and busy), compact page view tokens, recording, live view, replay, API latency |
 | Agent eval | `tasks/` ([tasks.md](tasks.md)) | Success rate, cost and duration of Stagehand and browser-use agents on 16 tasks |
+| Modal runtime | `cmd/openbase/bench_integration_test.go` ([below](#modal)) | Create and first-CDP latency against local Docker, a burst of 90, checkpoint, restore and fork 20, cost per session-hour |
 | Kubernetes scale and chaos | `scripts/k8s-scale.sh` ([below](#kubernetes)) | Cold and warm create latency, load ramps, replica, partition and node failures on a kind cluster |
 
 The latest full numbers are in [bench/RESULTS.md](../bench/RESULTS.md), generated from the raw rows in
@@ -398,6 +399,102 @@ Use `--provider local` for the baseline. Agent runs: see [tasks.md](tasks.md); a
 ## CI gate
 
 The `bench` job in `.github/workflows/ci.yml` starts a stack, runs the light subset of the suite (30 cases, one retry each) and a quick perf pass, then runs `gate` against `bench/thresholds.json`. A required case fails the job only if both attempts failed and the case is not listed in `knownFailing`. The gate also fails when a required case was skipped on every attempt, when a gated perf metric is missing, recorded errors or comes from a phase that crashed, and when a p95 rests on fewer than 20 samples (p99: 100); the command's exit code is the verdict. Perf ceilings are p95 values well above the numbers above, to catch large regressions rather than noise on shared runners.
+
+## Modal
+
+OpenBase sessions on the Modal runtime ([runtimes/modal.md](runtimes/modal.md)), against the local Docker
+runtime on the same control plane. The harness is `cmd/openbase/bench_integration_test.go` (`TestBenchmark`);
+each run writes a JSON file with every sample.
+
+```sh
+# Modal: needs a Modal token and an image from `openbase modal image`
+OPENBASE_BENCH=modal OPENBASE_TEST_MODAL_IMAGE=openbase-browser:v... OPENBASE_TEST_MODAL_INBOUND=<this host>/32 \
+  OPENBASE_BENCH_CASES=seq,restore,fork,burst OPENBASE_BENCH_OUT=modal.json \
+  go test -tags integration -run '^TestBenchmark$' -v -timeout 24m ./cmd/openbase
+# Docker, without and with a warm pool of 2
+OPENBASE_BENCH=docker OPENBASE_BENCH_OUT=docker.json go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
+OPENBASE_BENCH=docker-warm OPENBASE_BENCH_OUT=docker-warm.json go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
+```
+
+Setup:
+
+- Control plane and client: the same shared VPS as above (Xeon Platinum 8280, 8 cores, 62 GiB, load
+  average 7 to 15 during the runs), Go 1.27, measured on 2026-11-25 from branch `feat/modal`.
+- Modal: workspace environment `main`, Modal picks the region (no region pinning), image
+  `openbase-browser:ve8ff19cd5a78a34db137` (Chromium plus the agent), 2 CPUs and 2 GiB per session (the
+  OpenBase defaults). Every session is a new sandbox; Modal has no warm pool in OpenBase.
+- Docker: `openbase/browser:modal` built by `make image`, 384 MiB per session (the integration-test
+  setting), no warm pool for "docker" and `OPENBASE_WARM_POOL_SIZE=2` for "docker-warm".
+- **create** is `POST /v1/sessions` until it returns (the session is RUNNING). **first CDP** is create plus
+  a WebSocket dial through the gateway and one `Browser.getVersion` answer, timed from the same start.
+- Name lookups: each Modal sandbox has a new tunnel hostname, so every first CDP needs a DNS lookup nobody has
+  cached. The VPS's systemd-resolved (127.0.0.53) answers lookups for new names one at a time: 30 parallel
+  lookups took 6.6 s through it and 0.33 s straight to 1.1.1.1. The rows marked "direct DNS" ran with
+  `/etc/resolv.conf` pointed at 1.1.1.1 for the test process only (a private mount namespace); the others used
+  the host resolver.
+
+### Create and first CDP, sequential (seconds)
+
+| runtime | samples | create p50 | p95 | p99 | first CDP p50 | p95 | p99 | errors |
+|---|---|---|---|---|---|---|---|---|
+| Modal, direct DNS | 30 | 2.33 | 3.41 | 3.44 | 3.34 | 4.59 | 4.59 | 0 |
+| Modal, host DNS | 30 | 4.58 | 6.73 | 6.74 | 5.99 | 7.91 | 8.80 | 0 |
+| Modal, new image, direct DNS | 5 | 2.33 | 3.00 | 3.00 | 3.36 | 4.17 | 4.17 | 0 |
+| Docker, no pool | 30 | 1.05 | 1.12 | 1.14 | 1.06 | 1.12 | 1.15 | 0 |
+| Docker, warm pool of 2 | 30 | 0.03 | 1.30 | 1.33 | 0.04 | 1.31 | 1.33 | 0 |
+
+- **Cold vs warm on Modal.** OpenBase keeps no running sandboxes, so every Modal session is a cold sandbox
+  start; what can be warm is the image on Modal's workers. The "new image" row used an image built a minute
+  before (the same agent with a new build ID, so no worker had it): its first session took 3.0 s to create
+  against a p50 of 2.33 s for a cached image, and later ones matched the cached image. Building and pushing that
+  image took 18.6 s, once.
+- **Modal against Docker.** A Modal session is about 1.3 s slower to create than a local Docker container
+  without a pool (p50 2.33 s against 1.05 s) and adds about 1 s more before the first CDP answer (TLS through
+  Modal's tunnel, against a local socket). Docker's warm pool claims in 30 ms, but a pool of 2 refills more
+  slowly than back-to-back creates arrive: 10 of the 30 warm samples found it empty and took a cold start.
+- The host-resolver row is the same workload with the slow resolver; about 2 s of its create time is the
+  control plane's own lookups for the new sandbox's tunnel.
+
+### Burst of 90
+
+90 creates released at once, each followed by a first CDP (Modal, `OPENBASE_DEFAULT_CONCURRENCY=100`).
+
+| run | ok | create p50 | p95 | first CDP p50 | p95 | p99 | wall |
+|---|---|---|---|---|---|---|---|
+| direct DNS | 90/90 | 3.10 | 5.42 | 4.17 | 6.56 | 7.02 | 8.0 s |
+| host DNS | 90/90 | 12.22 | 12.48 | 23.09 | 23.44 | 23.63 | 34.8 s |
+| host DNS, before the fix below | 2/90 | | | | | | 25.8 s |
+
+The first burst run lost 88 of 90 first CDPs with `502 Session agent unavailable`: the gateway gave the
+agent handshake 5 s, and the queued name lookups alone took longer. The gateway now allows 20 s for an agent
+reached over TLS (a remote runtime's tunnel) and keeps 5 s for local agents, and logs why a dial failed. With
+that, the same burst through the slow resolver completes 90/90, and with a resolver that answers in parallel
+all 90 sessions answer CDP within 8 s of the first request.
+
+### Checkpoint, restore and fork (experimental)
+
+The checkpoint is a Modal memory snapshot of a running session ([runtimes/modal.md](runtimes/modal.md#checkpoint-and-fork-experimental)).
+Direct DNS.
+
+| what | samples | result |
+|---|---|---|
+| checkpoint a running session | 1 | 7.56 s |
+| restore one fork (fork with count 1), create | 10 | p50 2.21 s, p95 2.27 s, p99 2.27 s |
+| restore one fork, first CDP | 10 | p50 3.30 s, p95 3.37 s, p99 3.37 s |
+| fresh session for comparison (seq above), create / first CDP | 30 | p50 2.33 s / 3.34 s |
+| fork 20 from one checkpoint | 20 | 20/20 RUNNING, response 2.68 s, all 20 answering CDP by 3.90 s (p50 3.86 s) |
+
+A memory restore starts a session in about the same time as a fresh one (2.21 s against 2.33 s p50), but the
+restored browser already has the source's pages, cookies and page state; a fresh session would have to rebuild
+those. Through the host resolver the same fork 20 took 12.4 s to respond and 17.6 s until all 20 answered CDP.
+
+### Cost
+
+At Modal's list prices for sandboxes (\$0.0000131 per CPU-second, \$0.00000222 per GiB-second), the default
+2 CPUs and 2 GiB cost **\$0.110 per session-hour** (\$0.094 CPU, \$0.016 memory), billed per second while the
+sandbox runs. Modal bills the requested CPU as a floor and higher use on top, so a busy page can cost more.
+All of the runs on this page, about 430 sandboxes of a few seconds to a minute each, came to \$0.65 on Modal's
+billing report for the `openbase-bench` app.
 
 ## Kubernetes
 

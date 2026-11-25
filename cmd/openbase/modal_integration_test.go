@@ -202,16 +202,17 @@ func newModalStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	run := "itest-cp-" + uuid.NewString()[:8]
+	app := envOr("OPENBASE_TEST_MODAL_APP", "openbase-itest") // a separate app keeps a run's cost visible in modal billing report
 	for k, v := range map[string]string{
 		"OPENBASE_RUNTIME": "modal", "OPENBASE_MODAL_IMAGE": os.Getenv("OPENBASE_TEST_MODAL_IMAGE"),
 		"OPENBASE_MODAL_INBOUND_CIDRS": os.Getenv("OPENBASE_TEST_MODAL_INBOUND"), "OPENBASE_MODAL_SNAPSHOTS": "true",
-		"OPENBASE_MODAL_ENVIRONMENT": os.Getenv("OPENBASE_TEST_MODAL_ENVIRONMENT"), "OPENBASE_MODAL_APP": "openbase-itest",
+		"OPENBASE_MODAL_ENVIRONMENT": os.Getenv("OPENBASE_TEST_MODAL_ENVIRONMENT"), "OPENBASE_MODAL_APP": app,
 		"OPENBASE_MODAL_INSTALLATION": "openbase-itest", "OPENBASE_MODAL_RUN": run, "OPENBASE_MODAL_MAX_LIFETIME": "15m",
 		// Sessions here never call back, so the internal URL need not resolve.
 		"OPENBASE_INTERNAL_URL": "https://control.openbase.invalid", "OPENBASE_INTERNAL_LISTEN_ADDR": internal,
 		"OPENBASE_LISTEN_ADDR": addr, "OPENBASE_PUBLIC_URL": f.base, "OPENBASE_CONNECT_URL": "",
 		"OPENBASE_DATABASE_URL": dsn, "OPENBASE_BOOTSTRAP_API_KEY": f.key, "OPENBASE_SECRET_KEY": f.secret,
-		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": "8", "OPENBASE_DISCONNECT_GRACE": "800ms",
+		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": envOr("OPENBASE_TEST_MODAL_CONCURRENCY", "8"), "OPENBASE_DISCONNECT_GRACE": "800ms",
 	} {
 		t.Setenv(k, v)
 	}
@@ -221,7 +222,7 @@ func newModalStack(t *testing.T) *stack {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		api, err := modal.Connect(ctx, os.Getenv("OPENBASE_TEST_MODAL_ENVIRONMENT"), "openbase-itest", nil)
+		api, err := modal.Connect(ctx, os.Getenv("OPENBASE_TEST_MODAL_ENVIRONMENT"), app, nil)
 		if err != nil {
 			t.Error(err)
 			return

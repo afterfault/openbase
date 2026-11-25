@@ -137,3 +137,17 @@ func TestFilterCopyOversize(t *testing.T) {
 		t.Fatal("browser received a refused message")
 	}
 }
+
+func TestHandshakeTimeoutByScheme(t *testing.T) {
+	for endpoint, want := range map[string]time.Duration{
+		"ws://172.18.0.5:9223/cdp":               LocalHandshake,
+		"ws://127.0.0.1:9223/page/1":             LocalHandshake,
+		"wss://ta-1-9223-abc.w.modal.host/cdp":   RemoteHandshake,
+		"https://ta-1-9223-abc.w.modal.host/cdp": RemoteHandshake,
+		"http://172.18.0.5:9223/cdp":             LocalHandshake,
+	} {
+		if got := HandshakeTimeout(endpoint); got != want {
+			t.Errorf("%s: %v, want %v", endpoint, got, want)
+		}
+	}
+}
