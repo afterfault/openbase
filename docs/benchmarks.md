@@ -308,7 +308,7 @@ The compact view keeps every interactive element with its ref and the page's tex
 
 ### Window size 0 at parse time
 
-CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It is not caused by readiness: at readiness the window always has its size (30 of 30 sessions). The fixture's inline script reads `outerWidth`/`outerHeight` while the page is parsed, and a page that commits to a fresh renderer process can run that script before Chromium has sent the new renderer its window rectangle (a separate, later IPC). Plain Chromium with no OpenBase in front shows the same thing on 4-15 of 40 cross-site navigations, with or without the flags tried. On main the old check failed 13 of 30 repeats. The case now records a parse-time zero as a note and fails only if the window still has no size after the page has loaded.
+CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It is not caused by readiness: at readiness the window always has its size (30 of 30 sessions). The fixture's inline script reads `outerWidth`/`outerHeight` while the page is parsed, and a page that commits to a fresh renderer process can run that script before Chromium has sent the new renderer its window rectangle (a separate, later IPC). Plain Chromium with no OpenBase in front shows the same thing on 4-15 of 40 cross-site navigations, with or without the flags tried. On main the old check failed 13 of 30 repeats. The case now records a parse-time zero as a note and fails only if the window still has no size after the page has loaded: 30 of 30 repeats passed, and 10 of them noted a parse-time zero (each would have failed the old check).
 
 ## Before and after
 
