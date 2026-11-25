@@ -6,7 +6,8 @@ browser. They follow Browserbase Functions: you define handlers with
 a function by id. Each invocation gets a fresh browser session.
 
 Functions need the function runtime image (`openbase/functions`, built by
-`make image`), named by `OPENBASE_FUNCTION_IMAGE`.
+`make image`), named by `OPENBASE_FUNCTION_IMAGE`, and the Docker runtime: with
+`OPENBASE_RUNTIME=kubernetes` the Functions endpoints answer `501`.
 
 ## Write
 
