@@ -73,10 +73,10 @@ func TestCompactView(t *testing.T) {
 … 4 more links (snapshot ref=e3 lists them)
 == main ==
 ## Red shoes
-Comfortable and light.
+"Comfortable and light."
 [e24] textbox Quantity
 [e25] button Add to cart
-Free returns
+"Free returns"
 == contentinfo ==
 `
 	if got != want {

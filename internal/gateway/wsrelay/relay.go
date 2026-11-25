@@ -83,7 +83,12 @@ func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observ
 		if activity != nil {
 			activity()
 		}
-		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+		// Identity, not errors.Is: the message reader returns a bare io.EOF only
+		// at the real end of a message (ReadFull turns a short one into a bare
+		// ErrUnexpectedEOF). A connection cut mid-message is reported as a
+		// wrapped unexpected EOF, and that prefix must never go out as a whole
+		// message.
+		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF { //nolint:errorlint // see above
 			// The whole message is in buf.
 			if tap != nil {
 				_, _ = tap.Write(buf[:n])

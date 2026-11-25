@@ -19,6 +19,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/coder/websocket"
 )
 
@@ -211,12 +212,10 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 		stopped.Wait()
 	}()
-	// The experimental headless-shell image (images/browser/Dockerfile.headless-shell)
-	// has no Xvfb and no headful binary; it always runs headless.
-	binary := "chromium"
-	if os.Getenv(contract.EnvBrowserFlavor) == contract.BrowserFlavorHeadlessShell {
-		binary = "chromium-headless-shell"
-		cfg.Browser.Headless = true
+	binary, err := browserBinary(os.Getenv(contract.EnvBrowserFlavor), &cfg.Browser)
+	if err != nil {
+		logger.Error("session cannot run on this browser image", "error", err.Error())
+		return contract.AgentExitConfigInvalid
 	}
 	env := childEnv(cfg, work)
 	// The display does not depend on the profile, so it starts first and comes
@@ -304,6 +303,12 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitBrowserStart
 		}
 	}
+	if types := cfg.Browser.BlockResources; len(types) > 0 {
+		if err := applyOffRecordBlocking(ctx, ready.Endpoint, types); err != nil {
+			logger.Error("resource blocking could not be applied to new browser contexts")
+			return contract.AgentExitBrowserStart
+		}
+	}
 	finishStartup()
 	api.markReady(ready)
 	defer api.ready.Store(nil)
@@ -359,4 +364,24 @@ func startupTimeout(c contract.SessionConfig) time.Duration {
 		return time.Duration(c.StartTimeoutMS) * time.Millisecond
 	}
 	return 20 * time.Second
+}
+
+// browserBinary picks the Chromium binary for the image's flavor. The
+// experimental headless-shell image (images/browser/Dockerfile.headless-shell)
+// has no Xvfb and no headful binary, so it always runs headless. It reads no
+// managed policy, so it runs only while the CDP filter refuses local files,
+// and it loads no extensions, so it refuses a session that blocks resources
+// rather than silently not blocking them.
+func browserBinary(flavor string, b *contract.SessionConfig) (string, error) {
+	if flavor != contract.BrowserFlavorHeadlessShell {
+		return "chromium", nil
+	}
+	if !navpolicy.GuardsLocalFiles() {
+		return "", errors.New("the headless-shell image needs the CDP filter's file: guard")
+	}
+	if len(b.BlockResources) > 0 {
+		return "", errors.New("browserSettings.blockResources is not supported by the headless-shell browser image (it loads no extensions); use the default image")
+	}
+	b.Headless = true
+	return "chromium-headless-shell", nil
 }

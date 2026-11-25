@@ -120,8 +120,10 @@ type renderer struct {
 	issues      []AXIssue
 	frames      int
 	compact     bool
-	// text holds adjacent text in compact mode until an element line flushes it.
-	text []string
+	// text holds adjacent text in compact mode until an element line or a
+	// block boundary flushes it; textRef is the nearest node with a ref.
+	text    []string
+	textRef int64
 }
 
 func quote(s string, n int) string {
@@ -324,14 +326,43 @@ var landmarks = map[string]bool{"banner": true, "navigation": true, "main": true
 // cuts the rest to a count.
 const compactLinkRun = 8
 
-// flush writes the pending text as one line.
+// blockRoles end a run of text in the compact view, so each paragraph, list
+// item, cell and so on is its own line.
+var blockRoles = map[string]bool{"paragraph": true, "listitem": true, "cell": true, "gridcell": true, "columnheader": true,
+	"rowheader": true, "row": true, "article": true, "section": true, "blockquote": true, "figure": true, "caption": true,
+	"term": true, "definition": true, "list": true, "table": true, "group": true, "note": true, "status": true, "alert": true}
+
+// flush writes the pending text as one quoted line, so page text can never
+// read as an element, heading or section line. Text is never cut except by
+// MaxChars, and then the cut says which ref shows the rest.
 func (r *renderer) flush() {
 	if len(r.text) == 0 {
 		return
 	}
-	s := strings.Join(r.text, " ")
+	s := strings.Join(strings.Fields(strings.Join(r.text, " ")), " ")
 	r.text = r.text[:0]
-	r.line(0, quoteless(s, 240))
+	q := strconv.Quote(s)
+	if r.truncated || r.max <= 0 || r.sb.Len()+len(q) <= r.max {
+		r.line(0, q)
+		return
+	}
+	note := " … (text cut: snapshot with ref=" + Ref(r.textRef) + " and a larger maxChars shows the rest)"
+	if r.textRef == 0 {
+		note = " … (text cut)"
+	}
+	room := r.max - r.sb.Len() - len(note) - 1
+	for n := len(s); room > 40 && n > 0; {
+		n = min(n, room)
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		if q = strconv.Quote(s[:n]); len(q) <= room {
+			r.sb.WriteString(q + note + "\n")
+			break
+		}
+		n -= len(q) - room
+	}
+	r.truncated = true
 }
 
 // quoteless collapses whitespace and cuts s at n bytes on a rune boundary.
@@ -393,6 +424,9 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		return
 	case "StaticText":
 		if name != "" && !strings.Contains(parentName, name) {
+			if len(r.text) == 0 {
+				r.textRef = nearest
+			}
 			r.text = append(r.text, name)
 		}
 		return
@@ -430,6 +464,12 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		return
 	}
 	if !interactiveRoles[role] || n.Backend == 0 {
+		if blockRoles[role] {
+			r.flush()
+			children(parentName)
+			r.flush()
+			return
+		}
 		children(parentName)
 		return
 	}

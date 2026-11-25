@@ -1264,6 +1264,55 @@ async function apiUnderLoad(p: Provider, emit: Emit, seconds: number) {
   }
 }
 
+/**
+ * How often an inline script reads outerWidth/outerHeight 0 while the first
+ * page of a fresh session parses (a known upstream Chromium race: the window's
+ * screen rects reach a new renderer in a separate IPC after the widget is
+ * created; docs/benchmarks.md). Reported as a rate, not gated: the
+ * stealth.fingerprint case only fails when the size is still 0 after load.
+ */
+async function parseTimeWindow(p: Provider, fx: Fixture, emit: Emit, n: number) {
+  let zero = 0;
+  let measured = 0;
+  let errors = 0;
+  let first = "";
+  for (let i = 0; i < n; i++) {
+    let s: Session | undefined;
+    try {
+      s = await p.open({ trustFixture: true });
+      const pg = await connectPage(s);
+      await navigate(pg, fx.httpA + "/fingerprint");
+      const raw = await until(
+        () => evaluate<string | undefined>(pg, "document.body && document.body.dataset.result"),
+        5_000,
+        "fingerprint result",
+      );
+      const outer = (JSON.parse(raw) as { outer: number[] }).outer;
+      measured++;
+      if (!((outer[0] ?? 0) > 0 && (outer[1] ?? 0) > 0)) zero++;
+      pg.cdp.close();
+    } catch (error) {
+      errors++;
+      first ||= String(error).slice(0, 160);
+    } finally {
+      await s?.release().catch(() => {});
+    }
+  }
+  emit({
+    metric: "fingerprint.outerZeroAtParse.rate",
+    unit: "ratio",
+    value: measured ? zero / measured : null,
+    errors,
+    params: { sessions: measured, zero },
+    note:
+      first ||
+      zero +
+        " of " +
+        measured +
+        " fresh sessions read outer size 0 at parse time (upstream Chromium race; not gated)",
+  });
+}
+
 export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
   mkdirSync(dirname(opts.out), { recursive: true });
   const commit = gitCommit();
@@ -1326,6 +1375,7 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     ["pageload", () => pageLoad(p, fx, emit, q ? 20 : 40), true],
     ["firstpage", () => firstPage(p, fx, emit, q ? 20 : 40, q ? 0 : 10), p.name === "openbase"],
     ["cost", () => sessionCost(p, fx, emit), p.name === "openbase" || p.name === "local"],
+    ["parsezero", () => parseTimeWindow(p, fx, emit, q ? 20 : 30), true],
     ["pageview", () => pageView(p, fx, emit, !q), p.name === "openbase"],
     ["throughput", () => throughput(p, fx, emit, q ? 20 : 60, 8), true],
     ["concurrency", () => concurrency(p, fx, emit, q ? steps.slice(0, 3) : steps), true],

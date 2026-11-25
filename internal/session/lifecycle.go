@@ -162,7 +162,8 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			}
 			// The agent holds ?wait=1 open until Chromium is ready (up to 1 s), so
 			// readiness is pushed instead of found by the next poll. Release
-			// cancels the wait through cancelStart.
+			// cancels the wait through cancelStart; other wakes (OOM, inspect,
+			// disconnect) are handled when the wait returns, within the hold.
 			poll, cancel := context.WithDeadline(l.ctx, deadline)
 			s.mu.Lock()
 			l.cancelStart = cancel
@@ -170,6 +171,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 				cancel()
 			}
 			s.mu.Unlock()
+			asked := time.Now()
 			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth+"?wait=1", nil)
 			s.mu.Lock()
 			l.cancelStart = nil
@@ -186,7 +188,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 					return
 				}
 			}
-			next = minTime(next, minTime(time.Now().Add(150*time.Millisecond), deadline))
+			next = minTime(next, minTime(nextHealthAsk(asked, time.Now()), deadline))
 		}
 		if r.Status == store.Running && !ready {
 			close(l.ready)
@@ -263,4 +265,20 @@ func (s *Service) finish(l *live, container string, end ending) {
 			s.logger.Warn("sandbox cleanup will retry", "session_id", id)
 		}
 	}
+}
+
+// healthHold is how long an agent that supports ?wait=1 holds the request
+// before answering "not ready" (agent healthWaitLimit is 1 s), less a margin.
+const healthHold = 900 * time.Millisecond
+
+// nextHealthAsk is when to ask a starting agent again after a health request
+// sent at asked returned at now without readiness. A request the agent held
+// for the full wait is asked again at once, so Chromium starts over 1 s lose
+// no time; a quick answer (agent not listening yet, or an older agent that
+// does not wait) is retried after 150 ms.
+func nextHealthAsk(asked, now time.Time) time.Time {
+	if now.Sub(asked) >= healthHold {
+		return now
+	}
+	return now.Add(150 * time.Millisecond)
 }
