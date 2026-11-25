@@ -127,7 +127,6 @@ jobs:
       TAG: ci-examples-${{ github.run_id }}
       # A stack, ports and saved key of its own, apart from other jobs on the host.
       STACK: ci-examples-${{ github.run_id }}
-      OPENBASE_HOME: ${{ runner.temp }}/openbase-home-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -143,6 +142,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Build images and the CLI
         run: |
+          echo "OPENBASE_HOME=$RUNNER_TEMP/openbase-home-$TAG" >> "$GITHUB_ENV"
           make image image-server BROWSER_IMAGE=openbase/browser:$TAG SERVER_IMAGE=openbase/openbase:$TAG
           go build -o "$RUNNER_TEMP/openbase-$TAG" ./cmd/openbase
       - name: openbase up
