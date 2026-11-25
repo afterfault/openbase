@@ -1,0 +1,18 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 17px/1.5 "Liberation Sans", Arial, Helvetica, sans-serif; color: #1a1a18; background: #fbfaf7; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 18px 40px; background: #efede6; }
+nav a { margin-left: 22px; color: #1a1a18; text-decoration: none; }
+main { max-width: 760px; margin: 0 auto; padding: 56px 24px; }
+h1 { font-size: 44px; line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+.lead { font-size: 20px; color: #4a4943; margin: 0 0 40px; }
+.plans { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 40px; }
+.plans div { background: #efede6; border-radius: 10px; padding: 18px 22px; }
+.plans h2 { margin: 0; font-size: 18px; }
+.plans p { margin: 4px 0 0; color: #4a4943; }
+.signup { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.signup label { width: 100%; font-weight: 600; }
+.signup input { flex: 1; min-width: 220px; font: inherit; padding: 12px 14px; border: 0; border-radius: 8px; background: #efede6; }
+.signup button { font: inherit; font-weight: 600; padding: 12px 20px; border: 0; border-radius: 8px; background: #2448c8; color: #fff; }
+#thanks { font-size: 20px; font-weight: 600; color: #1f7a4d; }
+/* A bug for check_page to find: the footer text is too faint to read. */
+footer.small { padding: 24px 40px; color: #c9c7bf; font-size: 13px; }

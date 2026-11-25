@@ -6,6 +6,10 @@ binary as the server, for Linux, macOS and Windows on amd64 and arm64.
 
 ![openbase term in kitty](media/term/linux-kitty.png)
 
+[![openbase term browsing Wikipedia in kitty](media/demos/terminal-wikipedia.png)](media/demos/terminal-wikipedia.mp4)
+
+*Browsing Wikipedia: scroll, edit the URL, go back ([MP4](media/demos/terminal-wikipedia.mp4)).*
+
 ## Install
 
 Download the `openbase` binary for your platform from a release, or build it:

@@ -11,7 +11,7 @@ HELM_CHART := deploy/helm/openbase
 HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-0000 \
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 
-.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance
+.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance demos
 
 web:
 	cd web && bun install --frozen-lockfile && bun run build
@@ -97,3 +97,7 @@ spec-check:
 
 clean:
 	rm -rf bin dist
+
+# Rebuild the README and docs demo media (scripts/demos/README.md).
+demos:
+	scripts/demos/run.sh

@@ -5,6 +5,8 @@ browser. They follow Browserbase Functions: you define handlers with
 `defineFn` from `@browserbasehq/sdk-functions`, deploy the project, then invoke
 a function by id. Each invocation gets a fresh browser session.
 
+![The dashboard's Functions tab with recent invocations](media/demos/functions.png)
+
 Functions need the function runtime image (`openbase/functions`, built by
 `make image`), named by `OPENBASE_FUNCTION_IMAGE`, and the Docker runtime: with
 `OPENBASE_RUNTIME=kubernetes` the Functions endpoints answer `501`.
@@ -43,7 +45,7 @@ defineFn("title", async (ctx, params) => {
 ## Deploy
 
 ```bash
-OPENBASE_API_URL=http://127.0.0.1:8080 OPENBASE_API_KEY=... \
+OPENBASE_URL=http://127.0.0.1:8080 OPENBASE_API_KEY=... \
   openbase functions deploy --dir . --entrypoint index.ts
 ```
 
