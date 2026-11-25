@@ -32,11 +32,16 @@ type browserVersion struct {
 }
 
 type api struct {
+	mu        sync.RWMutex
 	id        string
 	auth      [sha256.Size]byte
 	ready     atomic.Pointer[browserVersion]
 	state     *state
 	downloads *downloadGuard
+	// warm is set while the agent belongs to a warm pool; self is the
+	// self-connect listener, whose key a claim replaces.
+	warm *warmSlot
+	self *selfConnect
 }
 
 func readJSON(ctx context.Context, path string, out any) error {
@@ -76,9 +81,14 @@ func pages(ctx context.Context) ([]contract.PageTarget, error) {
 
 func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	presented := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-	if subtle.ConstantTimeCompare(presented[:], s.auth[:]) != 1 {
+	id, auth := s.identity()
+	if subtle.ConstantTimeCompare(presented[:], auth[:]) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		wsrelay.HTTPError(w, 401, "Unauthorized")
+		return
+	}
+	if r.URL.EscapedPath() == contract.AgentPathClaim {
+		s.claim(w, r)
 		return
 	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
@@ -109,7 +119,7 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(contract.AgentInfo{SessionID: s.id, AgentVersion: version.Version,
+		_ = json.NewEncoder(w).Encode(contract.AgentInfo{SessionID: id, AgentVersion: version.Version,
 			BrowserVersion: v.Browser, UserAgent: v.UserAgent, Pages: list})
 	case contract.AgentPathBrowserCDP:
 		s.proxy(w, r, v.Endpoint, nil)
@@ -153,11 +163,18 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		watch = s.downloads.watchCommands()
 	}
 	workers.Go(func() {
-		_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
+		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
 		cancel()
 	})
 	workers.Go(func() {
-		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
+		// Every CDP client reaches Chromium here, through the gateway or as a
+		// self-connect client, so commands that would bypass the navigation
+		// policy are checked here.
+		if filter := s.state.cdpFilter(); filter != nil {
+			_, _ = wsrelay.FilterCopy(ctx, up, client, nil, watch, filter)
+		} else {
+			_, _ = wsrelay.Copy(ctx, up, client, nil, watch)
+		}
 		cancel()
 	})
 	workers.Wait()

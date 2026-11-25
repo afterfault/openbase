@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/netguard"
 )
 
@@ -39,18 +40,29 @@ type route struct {
 }
 
 // egress is the session's forward proxy. Chromium sends every request through
-// it, so the destination checks, allowed domains and upstream proxies apply
-// to pages, workers and extensions alike.
+// it, so the destination checks, allowed domains, navigation policy and
+// upstream proxies apply to pages, workers and extensions alike.
 type egress struct {
-	routes  []route
-	allow   []netip.Prefix
-	domains []string
-	bytes   atomic.Int64
-	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
-	dialer  net.Dialer
+	// rules is replaced whole by configure; each connection reads it once.
+	rules  atomic.Pointer[egressRules]
+	bytes  atomic.Int64
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+	dialer net.Dialer
 	// loopback reports whether a developer tunnel listens on a loopback port
 	// (tunnel.go). Nil allows none.
 	loopback func(port int) bool
+	// report records a refused destination. Nil drops it.
+	report func(contract.NavigationViolation)
+}
+
+// egressRules is one immutable configuration of the proxy.
+type egressRules struct {
+	routes  []route
+	allow   []netip.Prefix
+	domains []string
+	nav     *navpolicy.Policy
+	policy  *contract.NavigationPolicy
+	filter  *navpolicy.CDPFilter
 }
 
 func newEgress(cfg *contract.Egress) (*egress, error) {
@@ -58,6 +70,30 @@ func newEgress(cfg *contract.Egress) (*egress, error) {
 	e.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}
+	if err := e.configure(cfg); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// configure validates cfg and then replaces the routes, operator ranges,
+// allowed domains and navigation policy in one step. Connections already
+// open keep the rules they were opened under; new ones use cfg. On error the
+// previous rules stay in force.
+func (e *egress) configure(cfg *contract.Egress) error {
+	if cfg == nil {
+		return errors.New("missing egress settings")
+	}
+	rules, err := compileRules(cfg)
+	if err != nil {
+		return err
+	}
+	e.rules.Store(rules)
+	return nil
+}
+
+func compileRules(cfg *contract.Egress) (*egressRules, error) {
+	e := &egressRules{}
 	for _, s := range cfg.Allow {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -66,7 +102,19 @@ func newEgress(cfg *contract.Egress) (*egress, error) {
 		e.allow = append(e.allow, p.Masked())
 	}
 	for _, d := range cfg.AllowedDomains {
-		e.domains = append(e.domains, strings.ToLower(strings.TrimPrefix(d, "*.")))
+		host, err := navpolicy.Host(strings.TrimPrefix(d, "*."))
+		if err != nil {
+			return nil, fmt.Errorf("invalid allowed domain %q", d)
+		}
+		e.domains = append(e.domains, host)
+	}
+	nav, err := navpolicy.Compile(cfg.Navigation)
+	if err != nil {
+		return nil, err
+	}
+	e.nav, e.policy = nav, cfg.Navigation
+	if e.filter, err = navpolicy.NewCDPFilter(cfg.Navigation); err != nil {
+		return nil, err
 	}
 	for _, r := range cfg.Routes {
 		var rt route
@@ -94,7 +142,7 @@ func newEgress(cfg *contract.Egress) (*egress, error) {
 
 func (e *egress) denied(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	for _, p := range e.allow {
+	for _, p := range e.rules.Load().allow {
 		if p.Contains(ip) {
 			return false
 		}
@@ -107,11 +155,11 @@ func (e *egress) denied(ip netip.Addr) bool {
 	return false
 }
 
-func (e *egress) domainAllowed(host string) bool {
+// domainAllowed applies browserSettings.allowedDomains to a canonical host.
+func (e *egressRules) domainAllowed(host string) bool {
 	if len(e.domains) == 0 {
 		return true
 	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, d := range e.domains {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
@@ -120,8 +168,7 @@ func (e *egress) domainAllowed(host string) bool {
 	return false
 }
 
-func (e *egress) match(host string) route {
-	host = strings.ToLower(host)
+func (e *egressRules) match(host string) route {
 	for _, r := range e.routes {
 		if r.pattern == nil || r.pattern.MatchString(host) {
 			return r
@@ -164,7 +211,7 @@ func (e *egress) tunnelPort(host, port string) bool {
 	if e.loopback == nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	switch host {
 	case "localhost", "127.0.0.1", "::1":
 	default:
 		return false
@@ -173,24 +220,54 @@ func (e *egress) tunnelPort(host, port string) bool {
 	return err == nil && e.loopback(n)
 }
 
-// open returns a connection to addr through the route for host. Bytes through
-// an upstream proxy are counted for usage.
+// refused reports a destination the proxy would not open.
+func (e *egress) refused(kind, target, rule string) {
+	if e.report != nil {
+		e.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: kind, Source: contract.SourceProxy, Target: target, Rule: rule})
+	}
+}
+
+// open returns a connection to addr through the route for host. The host is
+// canonicalised first (navpolicy.Host), so odd IP literals and IDN forms meet
+// the same checks as their plain spelling. Bytes through an upstream proxy
+// are counted for usage.
 func (e *egress) open(ctx context.Context, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
+	rawHost, rawPort, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
+	rules := e.rules.Load()
+	host, herr := navpolicy.Host(rawHost)
+	n, perr := strconv.Atoi(rawPort)
+	if herr != nil || perr != nil || n < 1 || n > 65535 || strings.TrimLeft(rawPort, "0123456789") != "" {
+		e.refused(contract.ViolationDomain, addr, "invalid host or port")
+		return nil, errDenied
+	}
+	port := strconv.Itoa(n)
+	addr = net.JoinHostPort(host, port)
 	if e.tunnelPort(host, port) {
 		return e.dialer.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
 	}
-	if !e.domainAllowed(host) {
+	if !rules.domainAllowed(host) {
+		e.refused(contract.ViolationDomain, addr, "allowedDomains")
 		return nil, errDenied
 	}
-	r := e.match(host)
+	if d := rules.nav.Host(host); !d.Allowed() {
+		e.refused(d.Kind, addr, d.Rule)
+		return nil, errDenied
+	}
+	r := rules.match(host)
 	if r.upstream == nil {
-		return e.dialChecked(ctx, addr)
+		c, err := e.dialChecked(ctx, addr)
+		if errors.Is(err, errDenied) {
+			e.refused(contract.ViolationPrivateNetwork, addr, "")
+		}
+		return c, err
 	}
 	c, err := e.dialUpstream(ctx, r)
+	if errors.Is(err, errDenied) {
+		e.refused(contract.ViolationPrivateNetwork, addr, "proxy server address")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +449,23 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !r.URL.IsAbs() || (r.URL.Scheme != "http" && r.URL.Scheme != "ws") {
 		http.Error(w, "OpenBase egress proxy", http.StatusBadRequest)
 		return
+	}
+	// Plain http and ws show the whole URL, so URL patterns apply here too.
+	if nav := e.rules.Load().nav; nav.URLRules() {
+		u, err := navpolicy.ParseURL(r.URL.String())
+		d := navpolicy.Decision{Kind: contract.ViolationURL, Rule: "invalid URL"}
+		if err == nil {
+			d = nav.URL(u)
+		}
+		if !d.Allowed() {
+			target := r.URL.Scheme + "://" + r.URL.Host
+			if err == nil {
+				target = u.String()
+			}
+			e.refused(d.Kind, target, d.Rule)
+			e.refuse(w, errDenied)
+			return
+		}
 	}
 	upstream, err := e.open(r.Context(), hostPort(r.URL))
 	if err != nil {

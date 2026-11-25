@@ -10,11 +10,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -29,8 +33,8 @@ const (
 	DefaultImageRepository        = "ghcr.io/afterfault/openbase"
 	DefaultBrowserImageRepository = "ghcr.io/afterfault/openbase-browser"
 	DefaultSeccompProfile         = "localhost/openbase/seccomp-chromium.json"
-	nodeSetupImage                = "busybox:1.37"
-	pauseImage                    = "registry.k8s.io/pause:3.10"
+	nodeSetupImage                = "busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+	pauseImage                    = "registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
 	// ManagedBy is the app.kubernetes.io/managed-by value on every object
 	// the operator creates; its cache sees only those.
 	ManagedBy = "openbase-operator"
@@ -93,10 +97,91 @@ func Defaults(ob *v1alpha1.OpenBase) v1alpha1.OpenBaseSpec {
 	def(&s.Sessions.SeccompProfile, DefaultSeccompProfile)
 	def(&s.Sessions.KubeletRoot, "/var/lib/kubelet")
 	def((*string)(&s.Service.Type), string(corev1.ServiceTypeClusterIP))
+	def((*string)(&s.Service.SessionAffinity), string(corev1.ServiceAffinityNone))
 	if s.Database.SecretRef.Key == "" {
 		s.Database.SecretRef.Key = "database-url"
 	}
+	def(&s.ReplicaLease, "10s")
+	if s.Replicas == nil {
+		s.Replicas = ptr(int32(1))
+	}
+	if s.WarmPool.Parallel == 0 {
+		s.WarmPool.Parallel = 2
+	}
+	a := &s.Autoscaling
+	if a.MinReplicas == nil {
+		a.MinReplicas = ptr(int32(2))
+	}
+	if a.MaxReplicas == nil {
+		a.MaxReplicas = ptr(max(int32(5), *a.MinReplicas))
+	}
+	if a.TargetCPUUtilizationPercentage == nil {
+		a.TargetCPUUtilizationPercentage = ptr(int32(70))
+	}
+	if len(s.Storage.AccessModes) == 0 {
+		s.Storage.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}
 	return s
+}
+
+// multiReplica reports whether more than one control-plane Pod can run at
+// once: a replica count above one or an autoscaler.
+func multiReplica(s v1alpha1.OpenBaseSpec) bool {
+	return s.Autoscaling.Enabled || (s.Replicas != nil && *s.Replicas > 1)
+}
+
+// sameNode reports whether the replicas must share a node: several of them
+// on a blob volume that only one node can mount (not ReadWriteMany).
+func sameNode(s v1alpha1.OpenBaseSpec) bool {
+	return multiReplica(s) && s.Storage.Size != nil && !slices.Contains(s.Storage.AccessModes, corev1.ReadWriteMany)
+}
+
+// WarmPoolsEnv renders spec.warmPool.pools as OPENBASE_WARM_POOLS
+// ("name:key=value,...;name2:..."), with only the keys that are set.
+func WarmPoolsEnv(pools []v1alpha1.WarmPool) string {
+	parts := make([]string, 0, len(pools))
+	for _, p := range pools {
+		var kv []string
+		num := func(k string, v *int32) {
+			if v != nil {
+				kv = append(kv, k+"="+strconv.Itoa(int(*v)))
+			}
+		}
+		str := func(k, v string) {
+			if v != "" {
+				kv = append(kv, k+"="+v)
+			}
+		}
+		num("size", p.Size)
+		num("min", p.Min)
+		num("max", p.Max)
+		if p.Headless {
+			kv = append(kv, "headless=true")
+		}
+		str("viewport", p.Viewport)
+		str("runtimeClass", p.RuntimeClass)
+		str("maxAge", p.MaxAge)
+		str("ratio", p.Ratio)
+		str("region", p.Region)
+		parts = append(parts, p.Name+":"+strings.Join(kv, ","))
+	}
+	return strings.Join(parts, ";")
+}
+
+// runtimeClasses are the RuntimeClasses session Pods may use: the
+// installation's and every warm pool's own. Empty when the installation sets
+// none (no restriction).
+func runtimeClasses(s v1alpha1.OpenBaseSpec) string {
+	if s.Sessions.RuntimeClassName == "" {
+		return ""
+	}
+	all := []string{s.Sessions.RuntimeClassName}
+	for _, p := range s.WarmPool.Pools {
+		if p.RuntimeClass != "" && !slices.Contains(all, p.RuntimeClass) {
+			all = append(all, p.RuntimeClass)
+		}
+	}
+	return strings.Join(all, ",")
 }
 
 func enabled(p *bool) bool { return p == nil || *p }
@@ -191,6 +276,16 @@ func controlEnv(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) []corev
 		{Name: "OPENBASE_K8S_CONTROL_NAMESPACE", Value: ob.Namespace},
 		{Name: "OPENBASE_K8S_CONTROL_SELECTOR", Value: fmt.Sprintf("app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s,app.kubernetes.io/component=%s",
 			sel["app.kubernetes.io/name"], sel["app.kubernetes.io/instance"], sel["app.kubernetes.io/component"])},
+		// Unique per live process: the Pod name.
+		{Name: "OPENBASE_REPLICA_ID", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"}}},
+		{Name: "OPENBASE_REPLICA_LEASE", Value: s.ReplicaLease},
+		{Name: "OPENBASE_WARM_POOL_PARALLEL", Value: strconv.Itoa(int(s.WarmPool.Parallel))},
+	}
+	switch {
+	case s.WarmPool.Size > 0:
+		env = append(env, corev1.EnvVar{Name: "OPENBASE_WARM_POOL_SIZE", Value: strconv.Itoa(int(s.WarmPool.Size))})
+	case len(s.WarmPool.Pools) > 0:
+		env = append(env, corev1.EnvVar{Name: "OPENBASE_WARM_POOLS", Value: WarmPoolsEnv(s.WarmPool.Pools)})
 	}
 	if s.ConnectURL != "" {
 		env = append(env, corev1.EnvVar{Name: "OPENBASE_CONNECT_URL", Value: s.ConnectURL})
@@ -212,18 +307,43 @@ func controlEnv(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) []corev
 
 func ptr[T any](v T) *T { return &v }
 
-// Deployment is the single control-plane replica.
+// Deployment is the control plane: spec.replicas Pods, or the autoscaler's
+// minimum when autoscaling (the reconciler then keeps the autoscaler's count).
 func Deployment(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *appsv1.Deployment {
 	data := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	if s.Storage.Size != nil {
 		data = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: n.base + "-data"}}
 	}
+	replicas := *s.Replicas
+	if s.Autoscaling.Enabled {
+		replicas = *s.Autoscaling.MinReplicas
+	}
+	// A single replica: Recreate keeps a ReadWriteOnce volume to one Pod and
+	// running sessions are re-attached on start. Several: they share
+	// Postgres and hand sessions to each other, so a rolling update never
+	// leaves sessions without an owner.
+	strategy := appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+	if multiReplica(s) {
+		zero, one := intstr.FromInt32(0), intstr.FromInt32(1)
+		strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateDeployment{MaxUnavailable: &zero, MaxSurge: &one}}
+	}
+	var affinity *corev1.Affinity
+	if sameNode(s) {
+		// A ReadWriteOnce volume mounts on one node only, so every replica
+		// joins the node of the others. ReadWriteMany spreads them out.
+		affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				LabelSelector: &metav1.LabelSelector{MatchLabels: selector(ob, "control-plane")},
+				TopologyKey:   corev1.LabelHostname,
+			}},
+		}}
+	}
 	return &appsv1.Deployment{
 		ObjectMeta: meta(ob, n.base, "control-plane"),
 		Spec: appsv1.DeploymentSpec{
-			// One control plane owns every live session's in-memory state.
-			Replicas: ptr(int32(1)),
-			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+			Replicas: &replicas,
+			Strategy: strategy,
 			Selector: &metav1.LabelSelector{MatchLabels: selector(ob, "control-plane")},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels(ob, "control-plane")},
@@ -237,7 +357,11 @@ func Deployment(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *appsv1
 						FSGroup:        ptr(int64(65532)),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
-					TerminationGracePeriodSeconds: ptr(int64(10)),
+					Affinity: affinity,
+					// Shutdown drains HTTP (5 s), stops warm-pool starts (up to 10 s
+					// of cleanup) and removes the replica row (5 s), so another
+					// replica adopts its sessions at once instead of after the lease.
+					TerminationGracePeriodSeconds: ptr(int64(30)),
 					Containers: []corev1.Container{{
 						Name:            "openbase",
 						Image:           s.Image,
@@ -286,7 +410,7 @@ func PVC(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *corev1.Persis
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: meta(ob, n.base+"-data", "control-plane"),
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			AccessModes:      s.Storage.AccessModes,
 			StorageClassName: s.Storage.StorageClassName,
 			Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: *s.Storage.Size}},
 		},
@@ -298,9 +422,10 @@ func Services(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) (*corev1.
 	public := &corev1.Service{
 		ObjectMeta: meta(ob, n.base, "control-plane"),
 		Spec: corev1.ServiceSpec{
-			Type:     s.Service.Type,
-			Selector: selector(ob, "control-plane"),
-			Ports:    []corev1.ServicePort{{Name: "http", Port: 8080, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP}},
+			Type:            s.Service.Type,
+			SessionAffinity: s.Service.SessionAffinity,
+			Selector:        selector(ob, "control-plane"),
+			Ports:           []corev1.ServicePort{{Name: "http", Port: 8080, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP}},
 		},
 	}
 	if s.Service.Type == corev1.ServiceTypeNodePort && s.Service.NodePort != 0 {
@@ -329,9 +454,50 @@ func SessionsNamespace(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) 
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s.Sessions.Namespace, Labels: l, Annotations: a}}
 }
 
-// sessionsAnnotations are what the session admission policy checks.
+// sessionsAnnotations are what the session admission policy checks. The
+// runtime class annotation lists every allowed class, comma-separated.
 func sessionsAnnotations(s v1alpha1.OpenBaseSpec) map[string]string {
-	return map[string]string{AnnotationBrowserImage: s.Browser.Image, AnnotationRuntimeClass: s.Sessions.RuntimeClassName}
+	return map[string]string{AnnotationBrowserImage: s.Browser.Image, AnnotationRuntimeClass: runtimeClasses(s)}
+}
+
+// PDB keeps one control plane serving through voluntary disruptions (node
+// drains) when there are several; nil with one replica, where it would block
+// every drain.
+func PDB(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *policyv1.PodDisruptionBudget {
+	if !multiReplica(s) {
+		return nil
+	}
+	one := intstr.FromInt32(1)
+	return &policyv1.PodDisruptionBudget{
+		ObjectMeta: meta(ob, n.base, "control-plane"),
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			MinAvailable: &one,
+			Selector:     &metav1.LabelSelector{MatchLabels: selector(ob, "control-plane")},
+		},
+	}
+}
+
+// HPA scales the control plane on CPU when spec.autoscaling.enabled.
+func HPA(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *autoscalingv2.HorizontalPodAutoscaler {
+	a := s.Autoscaling
+	if !a.Enabled {
+		return nil
+	}
+	return &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: meta(ob, n.base, "control-plane"),
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: n.base},
+			MinReplicas:    a.MinReplicas,
+			MaxReplicas:    *a.MaxReplicas,
+			Metrics: []autoscalingv2.MetricSpec{{
+				Type: autoscalingv2.ResourceMetricSourceType,
+				Resource: &autoscalingv2.ResourceMetricSource{
+					Name:   corev1.ResourceCPU,
+					Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: a.TargetCPUUtilizationPercentage},
+				},
+			}},
+		},
+	}
 }
 
 // SessionsRBAC grants the control plane its only rights: session Pods,

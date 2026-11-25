@@ -43,20 +43,22 @@ func (s *Service) nudgeReplays() {
 }
 
 // renderReplays renders queued replays and requested MP4s one at a time.
-func (s *Service) renderReplays() {
-	if err := s.db.ResetReplays(s.ctx); err != nil && s.ctx.Err() == nil {
+// renderReplays runs on the leader only: ResetReplays requeues every
+// interrupted render, which is safe only with one renderer.
+func (s *Service) renderReplays(ctx context.Context) {
+	if err := s.db.ResetReplays(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("could not requeue interrupted replays")
 	}
 	t := time.NewTicker(sweepInterval)
 	defer t.Stop()
 	for {
-		for s.ctx.Err() == nil {
+		for ctx.Err() == nil {
 			if !s.renderNext() {
 				break
 			}
 		}
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-s.renders:

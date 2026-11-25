@@ -1,8 +1,9 @@
 # Optional, Kubernetes >= 1.30: defense in depth behind RBAC and Pod
 # Security. In every namespace the operator runs sessions in (label
 # openbase.afterfault.dev/sessions-for), a ServiceAccount (the control plane)
-# can create only browser session Pods: the browser image and RuntimeClass
-# the operator recorded on the namespace, no host namespaces, only emptyDir
+# can create only browser session Pods: the browser image and RuntimeClasses
+# (the installation's and its warm pools', comma-separated) the operator
+# recorded on the namespace, no host namespaces, only emptyDir
 # volumes, no extra containers, no privilege escalation, no token.
 #   kubectl apply -f deploy/operator/admission-policy.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -40,8 +41,10 @@ spec:
       message: only OpenBase session Pods may run here
     - expression: "variables.image != '' && object.spec.containers.all(c, c.image == variables.image)"
       message: session Pods must run the installation's browser image
-    - expression: "variables.runtimeClass == '' || (has(object.spec.runtimeClassName) && object.spec.runtimeClassName == variables.runtimeClass)"
-      message: session Pods must use the installation's RuntimeClass
+    # UPDATE is validated too: a warm Pod's claim only relabels it
+    # (openbase.io/managed stays), so it passes every rule here.
+    - expression: "variables.runtimeClass == '' || (has(object.spec.runtimeClassName) && object.spec.runtimeClassName in variables.runtimeClass.split(','))"
+      message: session Pods must use the installation's RuntimeClass or a warm pool's
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

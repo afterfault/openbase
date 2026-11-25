@@ -460,7 +460,7 @@ func (r *recorder) flush(ctx context.Context) error {
 		if body == nil {
 			continue
 		}
-		target, err := r.st.controlURL("/internal/v1/sessions/" + r.st.cfg.ID + "/observe/" + kind + "?dropped=" + fmt.Sprint(s.dropped.Load()))
+		target, err := r.st.controlURL("/internal/v1/sessions/" + r.st.who().ID + "/observe/" + kind + "?dropped=" + fmt.Sprint(s.dropped.Load()))
 		if err != nil {
 			return err
 		}
@@ -470,7 +470,7 @@ func (r *recorder) flush(ctx context.Context) error {
 			cancel()
 			return err
 		}
-		req.Header.Set("Authorization", "Bearer "+r.st.cfg.Token)
+		req.Header.Set("Authorization", "Bearer "+r.st.who().Token)
 		req.Header.Set("Content-Type", "application/x-ndjson")
 		resp, err := wsrelay.PrivateHTTP.Do(req)
 		cancel()

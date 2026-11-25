@@ -1,0 +1,16 @@
+# Metrics arrive through the OTLP receiver (--web.enable-otlp-receiver);
+# nothing is scraped.
+global:
+  evaluation_interval: 30s
+
+otlp:
+  # Keep these resource attributes as labels, so replicas can be told apart.
+  promote_resource_attributes:
+    - service.instance.id
+    - service.version
+    - deployment.environment.name
+    - k8s.pod.name
+
+storage:
+  tsdb:
+    out_of_order_time_window: 30m

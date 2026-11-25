@@ -7,8 +7,12 @@ COPY cmd/openbase-agent/ cmd/openbase-agent/
 RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
-ARG SNAPSHOT=20261119T120000Z
-ARG CHROMIUM=156.0.8078.79-1~deb13u1
+# Chromium pin: the Debian trixie-security package version and an archive
+# snapshot that contains it for amd64 and arm64. Bump both together (see
+# docs/browser-image.md, "Updating Chromium"); scripts/chromium-freshness.sh
+# fails when CHROMIUM is more than one major behind Chrome stable.
+ARG SNAPSHOT=20261124T120000Z
+ARG CHROMIUM=156.0.8078.108-1~deb13u1
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}/ trixie-security main" >> /etc/apt/sources.list \
@@ -17,7 +21,8 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
       chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser
+ && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser \
+ && install -d -m 0755 /etc/chromium/policies/managed
 USER 10001:10001
 EXPOSE 9223
 
@@ -25,4 +30,11 @@ FROM runtime
 ENV PATH="/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin"
 COPY --from=build /openbase-agent /usr/local/bin/openbase-agent
 COPY --chmod=0755 images/browser/entrypoint /usr/local/bin/openbase-entrypoint
+# Chromium's managed policy: no file: pages in any session
+# (docs/navigation-policies.md). chrome: pages are refused by the gateway's CDP
+# filter instead: blocking any chrome: URL here makes Chromium 156 drop its
+# CDP connection, which ends the session.
+# The directory is created above as root with 0755: a directory COPY creates
+# here is unreadable to the browser user, and Chromium then ignores the policy.
+COPY --chmod=0644 images/browser/policy.json /etc/chromium/policies/managed/openbase.json
 ENTRYPOINT ["/usr/local/bin/openbase-entrypoint"]

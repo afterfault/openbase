@@ -85,14 +85,19 @@ func (a *API) phase4Routes() map[string]endpoint {
 
 // SessionParams parses Browserbase session-create parameters as POST
 // /v1/sessions does; the functions manager uses it for sessionCreateParams.
-func (a *API) SessionParams(p store.Project, raw json.RawMessage) (store.CreateParams, error) {
+// The project's navigation policy applies to these sessions too.
+func (a *API) SessionParams(ctx context.Context, p store.Project, raw json.RawMessage) (store.CreateParams, error) {
 	var v createRequest
 	if len(raw) > 0 && string(raw) != "null" {
 		if raw[0] != '{' || json.Unmarshal(raw, &v) != nil {
 			return store.CreateParams{}, bad("sessionCreateParams must be a session create object")
 		}
 	}
-	return v.params(a.cfg, p)
+	nav, err := a.db.NavigationPolicy(ctx, p.ID)
+	if err != nil {
+		return store.CreateParams{}, err
+	}
+	return v.params(a.cfg, p, nav)
 }
 
 // ---- Fetch ----
@@ -130,7 +135,7 @@ func (b fetchBrowsers) Open(ctx context.Context, o fetch.BrowserOptions) (fetch.
 		req["proxies"] = json.RawMessage(o.Proxies)
 	}
 	raw, _ := json.Marshal(req)
-	in, err := a.SessionParams(p, raw)
+	in, err := a.SessionParams(ctx, p, raw)
 	if err != nil {
 		return fetch.Browser{}, err
 	}

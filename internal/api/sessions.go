@@ -19,6 +19,7 @@ type settings struct {
 	RecordSession, LogSession, SoftwareWebGL                                    *bool
 	Context, OS, RiskPolicyID, CaptchaImageSelector, CaptchaInputSelector       json.RawMessage
 	AllowedDomains                                                              []string
+	NavigationPolicy                                                            json.RawMessage
 }
 type createRequest struct {
 	ProjectID             *string
@@ -33,7 +34,9 @@ type createRequest struct {
 	ProxySettings         struct{ CACertificates []string }
 }
 
-func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateParams, error) {
+// params validates a create request. nav is the project's navigation
+// policy, nil when it has none.
+func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.NavigationRules) (store.CreateParams, error) {
 	b := v.BrowserSettings
 	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, SoftwareWebGL: cfg.SoftwareWebGL, Viewport: contract.Viewport{Width: 1024, Height: 768}}
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
@@ -95,7 +98,11 @@ func (v createRequest) params(cfg config.Config, p store.Project) (store.CreateP
 	if err := stateParams(&in, b.Context, v.ProxySettings.CACertificates); err != nil {
 		return in, err
 	}
-	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors)
+	navigation, err := navigationParams(nav, b.NavigationPolicy)
+	if err != nil {
+		return in, err
+	}
+	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors, navigation)
 	if err != nil {
 		return in, err
 	}
@@ -162,7 +169,11 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 			return err
 		}
 	}
-	in, err := v.params(a.cfg, p)
+	nav, err := a.db.NavigationPolicy(r.Context(), p.ID)
+	if err != nil {
+		return err
+	}
+	in, err := v.params(a.cfg, p, nav)
 	if err != nil {
 		return err
 	}
@@ -308,6 +319,6 @@ func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) err
 	if err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"id": v.ID, "status": v.Status, "failureReason": v.FailureReason, "failureDetail": v.FailureDetail, "endedAt": v.EndedAt})
+	write(w, 200, map[string]any{"id": v.ID, "status": v.Status, "failureReason": v.FailureReason, "failureDetail": v.FailureDetail, "endedAt": v.EndedAt, "startPath": v.StartPath})
 	return nil
 }

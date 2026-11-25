@@ -10,6 +10,7 @@ HELM_CHART := deploy/helm/openbase
 # Fixed, non-secret values so helm lint/template render without a cluster.
 HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-0000 \
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
+HELM_OUT := $(or $(TMPDIR),/tmp)/openbase-helm-check.yaml
 
 .PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance demos
 
@@ -73,8 +74,52 @@ helm-check:
 	helm template ob $(HELM_CHART) -n openbase 2>&1 | grep -q "cannot generate secret-key"
 	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set sessions.namespace=kube-system 2>&1 | grep -q "is not allowed"
 	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.37.0 --set sessions.runtimeClassName=gvisor \
-	  | grep -q "object.spec.runtimeClassName == 'gvisor'"
+	  | grep -q "object.spec.runtimeClassName in \['gvisor'\]"
 	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.29.0 | grep -q ValidatingAdmissionPolicy
+	# Scaling: one replica keeps Recreate and no PDB; three replicas on a
+	# ReadWriteOnce volume roll, get a PDB and a required podAffinity.
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) | grep -q "type: Recreate"
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) | grep -q -e PodDisruptionBudget -e podAffinity
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.replicas=3 > $(HELM_OUT)
+	grep -q "replicas: 3" $(HELM_OUT) && grep -q "type: RollingUpdate" $(HELM_OUT) && grep -q "kind: PodDisruptionBudget" $(HELM_OUT)
+	grep -q "requiredDuringSchedulingIgnoredDuringExecution" $(HELM_OUT) && grep -q "fieldPath: metadata.name" $(HELM_OUT)
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.replicas=3 --set 'persistence.accessModes={ReadWriteMany}' | grep -q podAffinity
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.replicas=3 --set persistence.enabled=false 2>&1 | grep -q "needs shared blob storage"
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.autoscaling.enabled=true > $(HELM_OUT)
+	grep -q "kind: HorizontalPodAutoscaler" $(HELM_OUT) && grep -q "kind: PodDisruptionBudget" $(HELM_OUT)
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.autoscaling.enabled=true -s templates/deployment.yaml | grep -q "replicas:"
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.autoscaling.enabled=true --set controlPlane.autoscaling.keda.enabled=true > $(HELM_OUT)
+	grep -q "kind: ScaledObject" $(HELM_OUT) && grep -q "kind: TriggerAuthentication" $(HELM_OUT) && ! grep -q "kind: HorizontalPodAutoscaler" $(HELM_OUT)
+	grep -q "status IN ('PENDING','RUNNING')" $(HELM_OUT) && grep -q "kubernetes.io/metadata.name: keda" $(HELM_OUT)
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set controlPlane.autoscaling.keda.enabled=true 2>&1 | grep -q "keda.enabled needs"
+	# Warm pools: a gVisor pool on a gVisor installation and a runc default.
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.37.0 -f $(HELM_CHART)/ci/warm-values.yaml > $(HELM_OUT)
+	grep -q 'value: "fast:size=2,max=6,headless=true,viewport=1280x720,runtimeClass=gvisor,ratio=0.25;slow:size=1,maxAge=10m"' $(HELM_OUT)
+	grep -q "object.spec.runtimeClassName in \['kata', 'gvisor'\]" $(HELM_OUT) && grep -q "verbs: \[get, list, watch, create, delete, patch\]" $(HELM_OUT)
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set sessions.warmPool.size=3 | grep -q 'name: OPENBASE_WARM_POOL_SIZE, value: "3"'
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) -f $(HELM_CHART)/ci/warm-values.yaml --set sessions.warmPool.size=3 | grep -q OPENBASE_WARM_POOLS
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) -f $(HELM_CHART)/ci/warm-values.yaml --set sessions.warmPool.size=3 | grep -q OPENBASE_WARM_POOL_SIZE
+	# Defaults: gVisor sessions with a two-browser warm pool.
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) > $(HELM_OUT)
+	grep -q 'name: OPENBASE_K8S_RUNTIME_CLASS, value: "gvisor"' $(HELM_OUT) && grep -q 'name: OPENBASE_WARM_POOL_SIZE, value: "2"' $(HELM_OUT)
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set 'sessions.warmPool.pools[0].name=x' --set 'sessions.warmPool.pools[0].sise=2' 2>&1 | grep -q 'unknown key "sise"'
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.37.0 --set "sessions.runtimeClassName=a'b" 2>&1 | grep -q "not a valid RuntimeClass name"
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set service.sessionAffinity=ClientIP | grep -q "sessionAffinity: ClientIP"
+	rm -f $(HELM_OUT)
+	# Release pinning: the chart, its appVersion and the operator manifest
+	# carry one release tag, and no rendered image is :latest or unpinned
+	# (helper images also by digest).
+	./scripts/release-version.sh check
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) | ./scripts/check-pinned-images.sh
+	helm template ob $(HELM_CHART) -n openbase --set postgres.bundled=false --set postgres.external.existingSecret=db \
+	  --set secrets.existingSecret=keys --set browser.prepull=false | ./scripts/check-pinned-images.sh
+	./scripts/check-pinned-images.sh deploy/operator/operator.yaml deploy/operator/ci/postgres.yaml
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set image.tag=latest 2>/dev/null | ./scripts/check-pinned-images.sh 2>/dev/null
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set nodeSetup.image=busybox:1.37 2>/dev/null | ./scripts/check-pinned-images.sh 2>/dev/null
+	# The internal (agent) listener is never published: its Service stays
+	# ClusterIP whatever type the public Service has.
+	test "$$(helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) -s templates/service.yaml --set service.type=LoadBalancer \
+	  | grep -c '^  type: ClusterIP')" = 1
 
 # Reference cluster (kind + gVisor) and conformance on it; see docs/kubernetes.md.
 k8s-up:

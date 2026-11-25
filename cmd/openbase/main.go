@@ -29,6 +29,7 @@ import (
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/telemetry"
 	"github.com/afterfault/openbase/internal/tunnel"
 	"github.com/afterfault/openbase/internal/version"
 )
@@ -136,7 +137,20 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	shutdownTelemetry, err := telemetry.Setup(ctx, cfg.Telemetry)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTelemetry(flush)
+	}()
+	logger := slog.New(telemetry.LogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+	telemetry.SetErrorLogger(logger)
+	if cfg.Telemetry.Enabled() {
+		logger.Info("OpenTelemetry export on", "endpoint", cfg.Telemetry.Endpoint, "traces", cfg.Telemetry.Traces, "metrics", cfg.Telemetry.Metrics, "logs", cfg.Telemetry.Logs)
+	}
 	start, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	db, err := store.Open(start, cfg.DatabaseURL)
@@ -206,7 +220,7 @@ func serve(ctx context.Context) error {
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/", a.Public())
 	internal.Handle("/", a.Internal())
-	return listen(ctx, cfg, public, internal, mail, smtp, logger)
+	return listen(ctx, cfg, telemetry.HTTPHandler("openbase.public", public), telemetry.HTTPHandler("openbase.internal", internal), mail, smtp, logger)
 }
 
 // mcpBridge serves the remote server's MCP tools on stdin and stdout.

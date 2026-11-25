@@ -45,9 +45,11 @@ sessions:
   shm: 1g
   startTimeout: 30s
   disconnectGrace: 5s
-  # -- RuntimeClass for session Pods. Set "gvisor" (with gvisor.runtimeClass.create
-  # or a cluster-provided class) to run every browser under gVisor.
-  runtimeClassName: ""
+  # -- RuntimeClass for session Pods. gVisor by default: the cluster must
+  # provide a "gvisor" RuntimeClass (GKE Sandbox does), or set
+  # gvisor.runtimeClass.create on nodes with runsc. Set "" to run browsers
+  # under the node's default runtime (runc) instead.
+  runtimeClassName: gvisor
   seccomp:
     # -- localhost/<path under the kubelet seccomp root> or runtime/default.
     # Chromium's own sandbox needs the bundled profile (user namespaces);
@@ -72,17 +74,29 @@ sessions:
   # -- Managed proxy pool for proxies: true (OPENBASE_PROXY_POOL).
   proxyPool: []
 
-  # Reserved for the warm-pool and autoscaling work (Phase 2b). The control
-  # plane does not read these yet; the chart renders them as annotations on
-  # the Deployment so the next driver can pick them up without a values change.
+  # Warm pools: browsers started ahead of demand, so a matching session is
+  # claimed in well under a second instead of a cold start (most useful with
+  # gVisor). The leader replica keeps each pool filled. See docs/kubernetes.md.
   warmPool:
-    # -- Idle browsers kept started per installation (not implemented yet).
-    size: 0
-  autoscaling:
-    # -- Scale session capacity with demand (not implemented yet).
-    enabled: false
-    minSessions: 0
-    maxSessions: 0
+    # -- Shorthand for one pool named "default" with this many ready browsers
+    # (OPENBASE_WARM_POOL_SIZE). 0 is off. Cannot be combined with pools.
+    # Two by default, which hides gVisor's slower cold start.
+    size: 2
+    # -- Pools (OPENBASE_WARM_POOLS); empty is off. A session uses the first
+    # pool whose settings match its own. Each entry:
+    #   name: default            # required, [a-z0-9-], at most 32 characters
+    #   size: 2                  # ready browsers when idle (default 1)
+    #   min: 1                   # scaler floor (default size)
+    #   max: 8                   # scaler ceiling (default size, or max(4*size, 4) with ratio)
+    #   headless: false          # must match the session's setting
+    #   viewport: 1024x768       # must match the session's viewport
+    #   runtimeClass: gvisor     # RuntimeClass of the pool's Pods (default sessions.runtimeClassName)
+    #   maxAge: 30m              # retire an unclaimed browser after this long (at least 1m)
+    #   ratio: 0.2               # keep at least ratio x live sessions ready, and at least the last minute's claims
+    #   region: us-west-2        # only used when it equals controlPlane.region
+    pools: []
+    # -- Concurrent browser starts per pool (OPENBASE_WARM_POOL_PARALLEL).
+    parallel: 2
 
 gvisor:
   runtimeClass:
@@ -95,10 +109,47 @@ gvisor:
     nodeSelector: {}
 
 controlPlane:
+  # -- Control-plane replicas sharing one Postgres. Each live session is owned
+  # by one replica; when a replica stops heartbeating for replicaLease the
+  # others adopt its sessions. More than one replica needs shared blob
+  # storage: persistence with ReadWriteMany, or (ReadWriteOnce) all replicas
+  # are kept on one node with a required podAffinity. Ignored when
+  # autoscaling.enabled.
+  replicas: 1
+  # -- How long a replica may miss heartbeats before the others adopt its
+  # sessions and leader work (OPENBASE_REPLICA_LEASE, 1s to 10m).
+  replicaLease: 10s
+  autoscaling:
+    # -- Scale the control plane with a HorizontalPodAutoscaler (autoscaling/v2)
+    # on CPU. Session browsers are Pods of their own and need the cluster
+    # autoscaler, not this.
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    # -- Needs resources.requests.cpu.
+    targetCPUUtilizationPercentage: 70
+    keda:
+      # -- Use a KEDA ScaledObject instead of the HPA: scales on live sessions
+      # (PENDING or RUNNING rows in Postgres) as well as CPU. KEDA must already
+      # be installed in the cluster (https://keda.sh); the chart only renders
+      # the ScaledObject and its TriggerAuthentication. Needs enabled: true.
+      enabled: false
+      # -- Live sessions per control-plane replica (the query's target value).
+      sessionsPerReplica: 50
+      pollingInterval: 15
+      # -- Where the KEDA operator runs, so the bundled Postgres's
+      # NetworkPolicy admits its queries.
+      operatorNamespace: keda
+      operatorPodLabels:
+        app.kubernetes.io/name: keda-operator
   # -- Public base URL clients use (OPENBASE_PUBLIC_URL).
   publicURL: http://127.0.0.1:8080
   # -- WebSocket base URL for connectUrl; defaults to publicURL with ws(s).
   connectURL: ""
+  # -- Extra web origins (https://app.example.com) whose pages may open the
+  # live viewer's WebSocket (OPENBASE_LIVE_ALLOWED_ORIGINS). The publicURL
+  # origin is always allowed; an <iframe> of the viewer needs nothing here.
+  liveAllowedOrigins: []
   region: us-west-2
   defaultConcurrency: 25
   logLevel: info
@@ -118,12 +169,42 @@ controlPlane:
   affinity: {}
   podAnnotations: {}
 
+# OpenTelemetry export of traces, metrics and logs (docs/telemetry.md). Off
+# while endpoint is empty.
+telemetry:
+  # -- Collector OTLP/HTTP base URL (OPENBASE_OTEL_ENDPOINT), e.g.
+  # http://otel-collector.observability:4318. Only http/protobuf is supported.
+  endpoint: ""
+  # -- service.name of everything exported (OPENBASE_OTEL_SERVICE_NAME).
+  serviceName: openbase
+  # -- Share of new traces recorded, 0 to 1 (OPENBASE_OTEL_SAMPLE_RATIO).
+  sampleRatio: "1"
+  # -- Exported signals: any of traces, metrics, logs (OPENBASE_OTEL_SIGNALS).
+  signals: [traces, metrics]
+  # -- Metric export interval (OPENBASE_OTEL_METRIC_INTERVAL).
+  metricInterval: 30s
+  # -- Extra resource attributes, e.g. {deployment.environment.name: prod}.
+  # Values must not contain commas or equals signs. k8s.namespace.name and
+  # k8s.pod.name are always added.
+  resourceAttributes: {}
+  # -- Secret key holding OPENBASE_OTEL_HEADERS (comma-separated key=value
+  # pairs, e.g. "Authorization=Bearer%20<token>") for collector credentials.
+  headersSecret:
+    name: ""
+    key: headers
+
 service:
   type: ClusterIP
   port: 8080
   # -- Fixed nodePort when type is NodePort.
   nodePort: null
   annotations: {}
+  # -- None or ClientIP. CDP and live-view WebSockets work through any
+  # replica, but developer tunnels and MCP sessions live in one replica's
+  # memory: with several replicas, ClientIP keeps a client on one replica
+  # (only when the Service sees real client addresses, e.g. not behind an
+  # Ingress that hides them).
+  sessionAffinity: None
 
 ingress:
   enabled: false
@@ -137,6 +218,8 @@ ingress:
   tls: []
 
 # Blob storage (extensions, contexts, uploads, downloads, recordings).
+# Several control-plane replicas share it: use ReadWriteMany where the
+# storage class offers it; with ReadWriteOnce the replicas run on one node.
 persistence:
   enabled: true
   size: 10Gi
@@ -162,7 +245,8 @@ postgres:
   bundled: true
   # -- Explicit password for the bundled Postgres (see secrets.secretKey).
   password: ""
-  image: postgres:17
+  # -- Pinned by version and digest; never a moving tag.
+  image: postgres:17.12@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
   storage: 8Gi
   storageClass: ""
   resources:
@@ -177,8 +261,9 @@ postgres:
 # browser image (see browser.prepull and sessions.seccomp.install).
 nodeSetup:
   kubeletRoot: /var/lib/kubelet
-  image: busybox:1.37
-  pauseImage: registry.k8s.io/pause:3.10
+  # -- Helper images, pinned by version and digest.
+  image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+  pauseImage: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
   tolerations: []
   nodeSelector: {}
 

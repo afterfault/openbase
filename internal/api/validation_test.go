@@ -23,7 +23,7 @@ func TestUnsupportedCreateOptions(t *testing.T) {
 		if err := json.Unmarshal([]byte(option.value), &req); err != nil {
 			t.Fatal(err)
 		}
-		_, err := req.params(config.Config{}, store.Project{})
+		_, err := req.params(config.Config{}, store.Project{}, nil)
 		if err == nil || !strings.Contains(err.Error(), option.name+" is not supported yet") {
 			t.Errorf("missing option-specific rejection for %s", option.name)
 		}

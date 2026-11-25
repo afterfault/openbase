@@ -236,8 +236,26 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 	if c := condition(ob, ConditionSessionsNamespace); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("SessionsNamespace = %+v", c)
 	}
-	if condition(ob, ConditionWarmPool) != nil || condition(ob, ConditionAutoscaling) != nil {
-		t.Fatal("reserved conditions must be absent while unused")
+	if *dep.Spec.Template.Spec.TerminationGracePeriodSeconds != 30 || dep.Spec.Template.Spec.Affinity != nil {
+		t.Fatalf("single replica: grace %d, affinity %+v", *dep.Spec.Template.Spec.TerminationGracePeriodSeconds, dep.Spec.Template.Spec.Affinity)
+	}
+	env = envOf(dep)
+	if f := env["OPENBASE_REPLICA_ID"].ValueFrom; f == nil || f.FieldRef == nil || f.FieldRef.FieldPath != "metadata.name" {
+		t.Fatalf("OPENBASE_REPLICA_ID = %+v", env["OPENBASE_REPLICA_ID"])
+	}
+	if env["OPENBASE_REPLICA_LEASE"].Value != "10s" || env["OPENBASE_WARM_POOL_PARALLEL"].Value != "2" {
+		t.Fatalf("lease/parallel = %q/%q", env["OPENBASE_REPLICA_LEASE"].Value, env["OPENBASE_WARM_POOL_PARALLEL"].Value)
+	}
+	if _, ok := env["OPENBASE_WARM_POOLS"]; ok {
+		t.Fatal("no warm pools by default")
+	}
+	if _, ok := env["OPENBASE_WARM_POOL_SIZE"]; ok {
+		t.Fatal("no warm pool size by default")
+	}
+	for _, name := range []string{"WarmPool", "Autoscaling"} {
+		if condition(ob, name) != nil {
+			t.Fatalf("retired condition %s present", name)
+		}
 	}
 }
 
@@ -312,7 +330,9 @@ func TestReconcileAppliesSpec(t *testing.T) {
 	ob.Spec.Browser.Prepull = new(bool)
 	ob.Spec.Env = []corev1.EnvVar{{Name: "OPENBASE_SESSION_MEMORY", Value: "4g"}, {Name: "OPENBASE_LOG_LEVEL", Value: "debug"}}
 	ob.Spec.WarmPool.Size = 3
-	ob.Spec.Autoscaling = v1alpha1.AutoscalingSpec{Enabled: true, MaxSessions: 10}
+	ob.Spec.ReplicaLease = "30s"
+	// A status left by an operator from before warm pools existed.
+	ob.Status.Conditions = []metav1.Condition{{Type: "WarmPool", Status: metav1.ConditionFalse, Reason: "NotImplemented", LastTransitionTime: metav1.Now()}}
 	h := newHarness(t, ob)
 	if err := h.reconcile(); err != nil {
 		t.Fatal(err)
@@ -329,6 +349,8 @@ func TestReconcileAppliesSpec(t *testing.T) {
 		"OPENBASE_K8S_EGRESS_DENY":    "203.0.113.0/24,2001:db8::1",
 		"OPENBASE_SESSION_MEMORY":     "4g",
 		"OPENBASE_LOG_LEVEL":          "debug",
+		"OPENBASE_WARM_POOL_SIZE":     "3",
+		"OPENBASE_REPLICA_LEASE":      "30s",
 	} {
 		if env[k].Value != want {
 			t.Errorf("%s = %q, want %q", k, env[k].Value, want)
@@ -360,11 +382,8 @@ func TestReconcileAppliesSpec(t *testing.T) {
 	if err := h.c.Get(context.Background(), types.NamespacedName{Name: "main-node-setup", Namespace: "ob"}, &appsv1.DaemonSet{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("node setup must be absent: %v", err)
 	}
-	got := h.object()
-	for _, ct := range []string{ConditionWarmPool, ConditionAutoscaling} {
-		if c := condition(got, ct); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonNotImplemented {
-			t.Errorf("%s = %+v", ct, c)
-		}
+	if c := condition(h.object(), "WarmPool"); c != nil {
+		t.Fatalf("retired WarmPool condition kept: %+v", c)
 	}
 }
 

@@ -19,7 +19,15 @@ func (s *Service) target(r store.Session, err error) (contract.SessionTarget, er
 	if r.Status != store.Running {
 		return contract.SessionTarget{}, contract.ErrNotRunning
 	}
-	return contract.SessionTarget{SessionID: r.ID, ProjectID: r.ProjectID, KeepAlive: r.KeepAlive, AgentURL: r.AgentURL, AgentToken: s.signer.AgentToken(r.ID)}, nil
+	t := contract.SessionTarget{SessionID: r.ID, ProjectID: r.ProjectID, KeepAlive: r.KeepAlive, AgentURL: r.AgentURL, AgentToken: s.signer.AgentToken(r.ID)}
+	// The gateway filters CDP commands that would bypass the policy, so a
+	// policy it cannot read keeps the client out.
+	e, err := s.openEgress(r)
+	if err != nil {
+		return contract.SessionTarget{}, errors.New("session egress settings unreadable")
+	}
+	t.Navigation = e.Navigation
+	return t, nil
 }
 
 // ResolveSigningKey authenticates the gateway form of a running session.

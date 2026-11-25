@@ -129,7 +129,11 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work)}
+	if cfg.Browser.Warm {
+		api.warm = &warmSlot{launch: cfg.Browser, ctx: session}
+	}
 	api.state.log = logger
+	api.state.navLost = make(chan struct{}, 1)
 	api.state.tunnels = newTunnels(session, cfg, logger)
 	defer api.state.tunnels.close()
 	api.downloads = newDownloadGuard(api.state.downloads, logger)
@@ -149,6 +153,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 		plan, err := planSelfConnect(sc)
 		switch {
 		case err == nil:
+			api.self = plan
 			defer plan.serve(session, api, logger)()
 			extra = plan.flags
 		case errors.Is(err, errSelfConnectUnsupported):
@@ -165,6 +170,9 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 			return contract.AgentExitConfigInvalid
 		}
 		proxy.loopback = api.state.tunnels.active
+		api.state.violations = newViolations(api.state, eg.ViolationsURL)
+		proxy.report = api.state.violations.add
+		go api.state.violations.run(session)
 		more, err := startEgress(session, cfg.Browser, proxy, logger)
 		if err != nil {
 			logger.Error("egress proxy unavailable")
@@ -259,6 +267,14 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if err := api.downloads.start(ctx, ready.Endpoint); err != nil {
 		logger.Warn("download behavior unavailable; some downloads will wait for confirmation")
 	}
+	// The policy is in force before any client can connect.
+	navLost := st.navLost
+	if eg := cfg.Browser.Egress; eg != nil && eg.Navigation != nil {
+		if err := applyNavigation(withNavHooks(ctx, st.navHooks()), ready.Endpoint, eg.Navigation); err != nil {
+			logger.Error("navigation policy could not be applied")
+			return contract.AgentExitBrowserStart
+		}
+	}
 	finishStartup()
 	api.ready.Store(ready)
 	defer api.ready.Store(nil)
@@ -283,6 +299,14 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("Chromium exited unexpectedly")
 	case <-displayDone:
 		logger.Error("display exited unexpectedly")
+	case <-navLost:
+		if st.exporting.Load() {
+			<-ctx.Done()
+			return contract.AgentExitOK
+		}
+		// Without the interceptor URL rules would go unenforced: end the session.
+		logger.Error("navigation policy enforcement stopped")
+		closeBrowser(ready.Endpoint)
 	}
 	return contract.AgentExitBrowserCrashed
 }

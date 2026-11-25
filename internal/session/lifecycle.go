@@ -12,6 +12,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/telemetry"
 )
 
 type ending struct {
@@ -55,9 +56,13 @@ func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, 
 
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
 	ready := false
+	track := telemetry.TrackSession(l.id, r.Status == store.Running)
 	defer func() {
+		track.Close()
 		s.mu.Lock()
-		delete(s.live, l.id)
+		if s.live[l.id] == l {
+			delete(s.live, l.id)
+		}
 		if !ready {
 			close(l.ready)
 		}
@@ -66,7 +71,8 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 	}()
 	deadline := r.CreatedAt.Add(s.cfg.StartTimeout)
 	if fresh {
-		start, cancel := context.WithDeadline(s.ctx, deadline)
+		start, cancel := context.WithDeadline(l.ctx, deadline)
+		start = track.StartSandbox(start)
 		s.mu.Lock()
 		l.cancelStart = cancel
 		if l.release {
@@ -76,19 +82,22 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		spec, err := s.launch(start, r)
 		result := runtime.Instance{}
 		if err == nil {
-			result, err = s.rt.Start(start, spec)
+			var path string
+			result, path, err = s.startSandbox(start, r, spec)
+			s.recordStartPath(r.ID, path)
 		}
+		track.SandboxStarted(err)
 		s.mu.Lock()
 		l.cancelStart = nil
 		released := l.release
 		s.mu.Unlock()
 		cancel()
 		i = result
-		if s.ctx.Err() != nil {
+		if l.ctx.Err() != nil {
 			return
 		}
 		if released {
-			s.finish(l.id, i.ID, ending{status: store.Completed})
+			s.finish(l, i.ID, ending{status: store.Completed})
 			return
 		}
 		if err != nil {
@@ -99,12 +108,12 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 					end = exit(state)
 				}
 			}
-			s.finish(l.id, i.ID, end)
+			s.finish(l, i.ID, end)
 			return
 		}
 	}
 	nextInspect := time.Now()
-	for s.ctx.Err() == nil {
+	for l.ctx.Err() == nil {
 		now := time.Now()
 		s.mu.Lock()
 		release, disconnect, inspect, oom := l.release, l.disconnectAt, l.inspect, l.oom
@@ -112,28 +121,28 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		s.mu.Unlock()
 		switch {
 		case oom:
-			s.finish(l.id, i.ID, exit(runtime.Instance{OOMKilled: true}))
+			s.finish(l, i.ID, exit(runtime.Instance{OOMKilled: true}))
 			return
 		case release || (!disconnect.IsZero() && !disconnect.After(now)):
-			s.finish(l.id, i.ID, ending{status: store.Completed})
+			s.finish(l, i.ID, ending{status: store.Completed})
 			return
 		case !r.ExpiresAt.After(now):
 			status := store.TimedOut
 			if r.KeepAlive {
 				status = store.Completed
 			}
-			s.finish(l.id, i.ID, ending{status: status})
+			s.finish(l, i.ID, ending{status: status})
 			return
 		}
 		if inspect || !now.Before(nextInspect) {
 			state, err := s.inspect(i.ID)
 			if errors.Is(err, contract.ErrNotFound) {
-				s.finish(l.id, i.ID, lost())
+				s.finish(l, i.ID, lost())
 				return
 			}
 			if err == nil {
 				if !state.Running || state.OOMKilled {
-					s.finish(l.id, i.ID, exit(state))
+					s.finish(l, i.ID, exit(state))
 					return
 				}
 				i = state
@@ -148,14 +157,14 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if r.Status == store.Pending {
 			if !deadline.After(now) {
-				s.finish(l.id, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out"})
+				s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out"})
 				return
 			}
-			poll, cancel := context.WithDeadline(s.ctx, deadline)
+			poll, cancel := context.WithDeadline(l.ctx, deadline)
 			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth, nil)
 			cancel()
 			if err == nil {
-				write, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+				write, cancel := context.WithTimeout(l.ctx, 3*time.Second)
 				updated, e := s.db.Ready(write, r.ID, i.AgentURL)
 				cancel()
 				if e == nil {
@@ -170,10 +179,11 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		if r.Status == store.Running && !ready {
 			close(l.ready)
 			ready = true
+			track.Ready()
 		}
 		timer := time.NewTimer(time.Until(next))
 		select {
-		case <-s.ctx.Done():
+		case <-l.ctx.Done():
 			timer.Stop()
 			return
 		case <-l.wake:
@@ -194,11 +204,20 @@ func (s *Service) inspect(id string) (runtime.Instance, error) {
 	defer cancel()
 	return s.rt.Inspect(ctx, id)
 }
-func (s *Service) finish(id, container string, end ending) {
-	for s.ctx.Err() == nil {
-		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-		done, err := s.db.Finish(ctx, id, end.status, end.reason, end.detail)
+
+// finish ends the session while this replica still owns it, then closes its
+// clients on every replica and removes the sandbox. A replica that lost
+// ownership leaves both to the new owner.
+func (s *Service) finish(l *live, container string, end ending) {
+	id := l.id
+	for l.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(l.ctx, 3*time.Second)
+		done, err := s.db.FinishOwned(ctx, id, s.replica, end.status, end.reason, end.detail)
 		cancel()
+		if errors.Is(err, store.ErrNotOwner) {
+			s.logger.Warn("session is owned by another replica; leaving it", "session_id", id)
+			return
+		}
 		if err == nil {
 			reason := string(end.reason)
 			if reason == "" {
@@ -210,15 +229,16 @@ func (s *Service) finish(id, container string, end ending) {
 			break
 		}
 		select {
-		case <-s.ctx.Done():
+		case <-l.ctx.Done():
 			return
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	if s.ctx.Err() != nil {
+	if l.ctx.Err() != nil {
 		return
 	}
-	s.gateway.CloseSession(id, contract.DisconnectSessionEnded)
+	telemetry.SessionEnded(s.ctx, id, end.status, string(end.reason))
+	s.ended(id)
 	if container != "" {
 		s.saveState(id, end)
 	}

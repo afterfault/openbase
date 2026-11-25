@@ -20,11 +20,17 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/telemetry"
 )
 
 const managed = "openbase.managed"
 const sessionLabel = "openbase.session_id"
 const networkLabel = "openbase.network"
+const warmLabel = "openbase.warm"
+const warmIDLabel = "openbase.warm_id"
+
+const sessionPrefix = "openbase-session-"
+const warmPrefix = "openbase-warm-"
 
 // Driver uses the local Docker socket.
 type Driver struct {
@@ -88,26 +94,57 @@ func (d *Driver) Ping(ctx context.Context) error {
 
 // Start creates and starts one browser. A partial start returns the immutable
 // container ID so the lifecycle owner can persist the failure before cleanup.
-func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance, error) {
-	cfg := d.cfg
-	b, err := json.Marshal(l.Config)
+func (d *Driver) Start(ctx context.Context, l runtime.Launch) (_ runtime.Instance, err error) {
+	ctx, done := telemetry.StartRuntime(ctx, "docker")
+	defer func() { done(err) }()
+	labels := map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: d.cfg.SessionNetwork}
+	return d.start(ctx, sessionPrefix+l.SessionID, l.SessionID, labels, l.FunctionVolume, l.Token, l.ControlURL, l.Config)
+}
+
+// StartWarm starts a pooled sandbox. It carries no session label; Claim
+// renames it to the session's container name.
+func (d *Driver) StartWarm(ctx context.Context, l runtime.WarmLaunch) (_ runtime.Instance, err error) {
+	ctx, done := telemetry.StartRuntime(ctx, "docker")
+	defer func() { done(err) }()
+	labels := map[string]string{managed: "true", warmLabel: l.Pool, warmIDLabel: l.ID, networkLabel: d.cfg.SessionNetwork}
+	return d.start(ctx, warmPrefix+l.ID, runtime.WarmIdentity(l.ID), labels, "", l.Token, l.ControlURL, l.Config)
+}
+
+// Claim hands a ready pooled sandbox to a session. Docker labels are
+// immutable, so the container name carries the session from now on.
+func (d *Driver) Claim(ctx context.Context, id, sessionID string) (runtime.Instance, error) {
+	i, err := d.Inspect(ctx, id)
 	if err != nil {
 		return runtime.Instance{}, err
 	}
-	labels := map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: cfg.SessionNetwork}
+	if i.Pool == "" || !i.Running {
+		return runtime.Instance{}, errors.New("sandbox is not a running pooled sandbox")
+	}
+	if _, err := d.c.ContainerRename(ctx, i.ID, client.ContainerRenameOptions{NewName: sessionPrefix + sessionID}); err != nil {
+		return runtime.Instance{}, err
+	}
+	return d.Inspect(ctx, i.ID)
+}
+
+func (d *Driver) start(ctx context.Context, name, identity string, labels map[string]string, functionVolume, token, control string, sc contract.SessionConfig) (runtime.Instance, error) {
+	cfg := d.cfg
+	b, err := json.Marshal(sc)
+	if err != nil {
+		return runtime.Instance{}, err
+	}
 	var mounts []mount.Mount
-	if l.FunctionVolume != "" {
-		if err := d.createFunctionVolume(ctx, l.FunctionVolume); err != nil {
+	if functionVolume != "" {
+		if err := d.createFunctionVolume(ctx, functionVolume); err != nil {
 			return runtime.Instance{}, err
 		}
-		labels[volumeLabel] = l.FunctionVolume
-		mounts = []mount.Mount{{Type: mount.TypeVolume, Source: l.FunctionVolume, Target: contract.FunctionMount}}
+		labels[volumeLabel] = functionVolume
+		mounts = []mount.Mount{{Type: mount.TypeVolume, Source: functionVolume, Target: contract.FunctionMount}}
 	}
 	result, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: "openbase-session-" + l.SessionID,
+		Name: name,
 		Config: &container.Config{Image: cfg.BrowserImage, Labels: labels, Env: []string{
-			contract.EnvSessionID + "=" + l.SessionID, contract.EnvAgentToken + "=" + l.Token,
-			contract.EnvControlURL + "=" + l.ControlURL, contract.EnvSessionConfig + "=" + string(b),
+			contract.EnvSessionID + "=" + identity, contract.EnvAgentToken + "=" + token,
+			contract.EnvControlURL + "=" + control, contract.EnvSessionConfig + "=" + string(b),
 		}},
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(cfg.SessionNetwork), CapDrop: []string{"ALL"},
@@ -119,12 +156,12 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{cfg.SessionNetwork: {}}},
 	})
 	if err != nil {
-		if l.FunctionVolume != "" {
-			_ = d.removeFunctionVolume(context.WithoutCancel(ctx), l.FunctionVolume)
+		if functionVolume != "" {
+			_ = d.removeFunctionVolume(context.WithoutCancel(ctx), functionVolume)
 		}
 		return runtime.Instance{}, err
 	}
-	instance := runtime.Instance{ID: result.ID, SessionID: l.SessionID}
+	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
 	if _, err = d.c.ContainerStart(ctx, result.ID, client.ContainerStartOptions{}); err != nil {
 		return instance, err
 	}
@@ -149,6 +186,15 @@ func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, erro
 		return runtime.Instance{}, contract.ErrNotFound
 	}
 	i := runtime.Instance{ID: c.ID, SessionID: c.Config.Labels[sessionLabel], Running: c.State.Running, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
+	name := strings.TrimPrefix(c.Name, "/")
+	if pool := c.Config.Labels[warmLabel]; pool != "" {
+		// A pooled sandbox belongs to a session once Claim renamed it.
+		if sid, ok := strings.CutPrefix(name, sessionPrefix); ok {
+			i.SessionID = sid
+		} else {
+			i.Pool, i.WarmID = pool, c.Config.Labels[warmIDLabel]
+		}
+	}
 	if c.NetworkSettings != nil {
 		if ep := c.NetworkSettings.Networks[d.cfg.SessionNetwork]; ep != nil && ep.IPAddress.IsValid() {
 			i.AgentURL = "http://" + net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(contract.AgentPort))
@@ -232,7 +278,11 @@ func (d *Driver) Watch(ctx context.Context, notify func(runtime.Event)) error {
 			if n := a[networkLabel]; n != "" && n != d.cfg.SessionNetwork {
 				continue
 			}
-			if id := a[sessionLabel]; id != "" {
+			id := a[sessionLabel]
+			if id == "" && a[warmLabel] != "" {
+				id, _ = strings.CutPrefix(a["name"], sessionPrefix)
+			}
+			if id != "" {
 				notify(runtime.Event{SessionID: id, OOM: strings.EqualFold(string(e.Action), "oom")})
 			}
 		}

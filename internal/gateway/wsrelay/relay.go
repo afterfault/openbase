@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -108,6 +109,63 @@ func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observ
 			tap.Finish()
 		}
 		if err = w.Close(); err != nil {
+			return false, err
+		}
+	}
+}
+
+// FilterLimit bounds one client message the filter must read whole.
+const FilterLimit = 32 << 20
+
+// ErrFiltered closes a connection whose client sent a message the filter
+// cannot check.
+var ErrFiltered = errors.New("message cannot be checked")
+
+// Filter decides one whole client text message: forward it (possibly
+// rewritten) to the browser, or answer the client with reply instead.
+type Filter func(msg []byte) (forward, reply []byte)
+
+// FilterCopy is Copy for the client-to-browser direction when commands must
+// be checked first: each message is read whole (up to FilterLimit) and passed
+// to filter. Binary messages are refused, since Chromium can read them as
+// CBOR the filter does not parse. It returns like Copy; a message over the
+// limit or a binary one ends it with ErrFiltered after closing src with an
+// explanation.
+func FilterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter) (bool, error) {
+	for {
+		kind, r, err := src.Reader(ctx)
+		if err != nil {
+			return true, err
+		}
+		if kind != websocket.MessageText {
+			_ = src.Close(websocket.StatusUnsupportedData, "binary CDP messages are not accepted")
+			return true, ErrFiltered
+		}
+		msg, err := io.ReadAll(io.LimitReader(r, FilterLimit+1))
+		if activity != nil {
+			activity()
+		}
+		if err != nil {
+			return true, err
+		}
+		if len(msg) > FilterLimit {
+			_ = src.Close(websocket.StatusMessageTooBig, "CDP message too large to check")
+			return true, ErrFiltered
+		}
+		forward, reply := filter(msg)
+		if reply != nil {
+			if err := src.Write(ctx, websocket.MessageText, reply); err != nil {
+				return true, err
+			}
+			continue
+		}
+		if observe != nil {
+			if tap := observe(); tap != nil {
+				_, _ = tap.Write(forward)
+				tap.Finish()
+			}
+		}
+		if err := dst.Write(ctx, websocket.MessageText, forward); err != nil {
 			return false, err
 		}
 	}

@@ -20,7 +20,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: postgres
-          image: postgres:17
+          image: postgres:17.12@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
           env:
             - {name: POSTGRES_USER, value: openbase}
             - {name: POSTGRES_DB, value: openbase}

@@ -50,7 +50,11 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
 		return store.Session{}, contract.ErrUnauthorized
 	}
-	in, err := v.params(a.cfg, p)
+	nav, err := a.db.NavigationPolicy(ctx, p.ID)
+	if err != nil {
+		return store.Session{}, err
+	}
+	in, err := v.params(a.cfg, p, nav)
 	if err != nil {
 		return store.Session{}, err
 	}

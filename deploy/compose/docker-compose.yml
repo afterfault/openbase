@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17.12@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
     environment:
       POSTGRES_USER: openbase
       POSTGRES_DB: openbase
@@ -39,6 +39,7 @@ services:
       OPENBASE_DATABASE_URL: postgres:///openbase?user=openbase&host=/var/run/postgresql
       OPENBASE_PUBLIC_URL: ${OPENBASE_PUBLIC_URL:-http://127.0.0.1:${OPENBASE_PORT:-8080}}
       OPENBASE_CONNECT_URL: ${OPENBASE_CONNECT_URL:-}
+      OPENBASE_LIVE_ALLOWED_ORIGINS: ${OPENBASE_LIVE_ALLOWED_ORIGINS:-}
       OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY:-}
       OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY:-}
       OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE:-ghcr.io/afterfault/openbase-browser:latest}
@@ -51,6 +52,7 @@ services:
       OPENBASE_SESSION_SHM: ${OPENBASE_SESSION_SHM:-1g}
       OPENBASE_SESSION_START_TIMEOUT: ${OPENBASE_SESSION_START_TIMEOUT:-30s}
       OPENBASE_DISCONNECT_GRACE: ${OPENBASE_DISCONNECT_GRACE:-5s}
+      OPENBASE_WARM_POOL_SIZE: ${OPENBASE_WARM_POOL_SIZE:-}
       OPENBASE_DEFAULT_CONCURRENCY: ${OPENBASE_DEFAULT_CONCURRENCY:-25}
       OPENBASE_CONTEXT_MAX_BYTES: ${OPENBASE_CONTEXT_MAX_BYTES:-512m}
       OPENBASE_UPLOAD_MAX_BYTES: ${OPENBASE_UPLOAD_MAX_BYTES:-100m}
@@ -71,6 +73,9 @@ services:
       OPENBASE_LOG_LEVEL: ${OPENBASE_LOG_LEVEL:-info}
       OPENBASE_INBOX_SMTP_ADDR: ${OPENBASE_INBOX_SMTP_ADDR:-0.0.0.0:2525}
       OPENBASE_INBOX_DOMAIN: ${OPENBASE_INBOX_DOMAIN:-inbox.openbase.test}
+    # Only the public API (and the test inbox) on loopback. Never publish the
+    # internal listener (8081): session containers reach it on the sessions
+    # network, and nothing else should.
     ports:
       - "127.0.0.1:${OPENBASE_PORT:-8080}:8080"
       - "127.0.0.1:${OPENBASE_SMTP_PORT:-2525}:2525"

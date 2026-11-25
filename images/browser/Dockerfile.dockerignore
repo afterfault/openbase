@@ -14,9 +14,12 @@
 !internal/gateway/
 !internal/gateway/wsrelay/
 !internal/gateway/wsrelay/*.go
+!internal/navpolicy/
+!internal/navpolicy/*.go
 !internal/version/
 !internal/version/*.go
 **/*_test.go
 !images/
 !images/browser/
 !images/browser/entrypoint
+!images/browser/policy.json

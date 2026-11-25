@@ -1,6 +1,6 @@
 import type Hls from "hls.js";
 import { useEffect, useRef, useState } from "react";
-import { api, type ConsoleEntry, type FileDownload, type NetworkEntry, type ReplayPage, blob } from "./api";
+import { api, type ConsoleEntry, type FileDownload, type NavigationViolation, type NetworkEntry, type ReplayPage, blob } from "./api";
 import { RunsPanel } from "./runs";
 import { bytes, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
 
@@ -87,6 +87,7 @@ export function SessionView({ project, id }: { project: string; id: string }) {
               ["console", "Console"],
               ["network", "Network"],
               ["files", "Downloads"],
+              ["blocked", "Blocked"],
             ].map(([key, label]) => (
               <button type="button" key={key} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>
                 {label}
@@ -96,6 +97,7 @@ export function SessionView({ project, id }: { project: string; id: string }) {
           {tab === "console" && <Console project={project} id={id} running={live(s.status)} />}
           {tab === "network" && <Network project={project} id={id} running={live(s.status)} />}
           {tab === "files" && <Files project={project} id={id} />}
+          {tab === "blocked" && <Blocked project={project} id={id} running={live(s.status)} />}
         </>
       )}
     </section>
@@ -327,6 +329,52 @@ function Network({ project, id, running }: { project: string; id: string; runnin
                 <td>{r.resourceType}</td>
                 <td className="num">{bytes(r.encodedBytes)}</td>
                 <td className="num">{r.durationMs ? Math.round(r.durationMs) + " ms" : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+const kindLabel: Record<string, string> = {
+  domain: "Domain",
+  url: "URL",
+  private_network: "Private network",
+  download: "Download",
+};
+const sourceLabel: Record<string, string> = { proxy: "Proxy", browser: "Browser", download: "Download check" };
+
+// Blocked lists what the session's navigation policy refused.
+function Blocked({ project, id, running }: { project: string; id: string; running: boolean }) {
+  const { data, error } = useData(() => api.violations(project, id), [project, id], running ? 3000 : 0);
+  const rows: NavigationViolation[] = data?.violations ?? [];
+  return (
+    <>
+      <ErrorLine error={error} />
+      {!!data?.dropped && <p className="muted">{data.dropped} more not stored</p>}
+      {data && rows.length === 0 && <Empty>Nothing was blocked in this session.</Empty>}
+      {rows.length > 0 && (
+        <table className="log">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Kind</th>
+              <th>Where</th>
+              <th>Destination</th>
+              <th>Rule</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((v, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: violations have no ID
+              <tr key={i}>
+                <td className="mono muted">{new Date(v.at).toLocaleTimeString()}</td>
+                <td>{kindLabel[v.kind] ?? v.kind}</td>
+                <td>{sourceLabel[v.source] ?? v.source}</td>
+                <td className="mono wrap">{v.target}</td>
+                <td className="mono muted wrap">{v.rule}</td>
               </tr>
             ))}
           </tbody>

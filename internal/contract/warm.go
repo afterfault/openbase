@@ -1,0 +1,37 @@
+package contract
+
+import "slices"
+
+// WarmBypass says why a session with cfg cannot use a pooled browser that was
+// launched with launch, or "" when it can. Everything that changes Chromium's
+// command line, profile or trust store must match; egress routes,
+// self-connect key, recording and navigation are applied at claim time.
+func WarmBypass(launch, cfg SessionConfig) string {
+	switch {
+	case len(cfg.Extensions) > 0:
+		return "extension"
+	case cfg.FunctionSocket != "":
+		// A function's session shares a volume with its job container; pooled
+		// sandboxes are started without one.
+		return "function"
+	case cfg.Context != nil:
+		return "context"
+	case len(cfg.CACertificates) > 0:
+		return "ca_certificates"
+	case launch.UserAgent != cfg.UserAgent, launch.Locale != cfg.Locale, launch.Timezone != cfg.Timezone:
+		return "fingerprint"
+	case launch.Viewport != cfg.Viewport:
+		return "viewport"
+	case launch.Headless != cfg.Headless:
+		return "headless"
+	case launch.DisableSoftwareWebGL != cfg.DisableSoftwareWebGL:
+		return "software_webgl"
+	case (launch.Egress == nil) != (cfg.Egress == nil),
+		cfg.Egress != nil && (cfg.Egress.IgnoreCertificateErrors != launch.Egress.IgnoreCertificateErrors || !slices.Equal(cfg.Egress.Allow, launch.Egress.Allow)):
+		return "egress_settings"
+	case (launch.SelfConnect == nil) != (cfg.SelfConnect == nil),
+		cfg.SelfConnect != nil && cfg.SelfConnect.ConnectURL != launch.SelfConnect.ConnectURL:
+		return "self_connect"
+	}
+	return ""
+}

@@ -33,9 +33,13 @@ import (
 type stack struct {
 	ctx                                                         context.Context
 	base, network, key, otherKey, project, otherProject, secret string
+	dsn                                                         string
 	db                                                          *store.Store
 	stop                                                        func()
 }
+
+// liveEmbedOrigin is the stack's OPENBASE_LIVE_ALLOWED_ORIGINS entry.
+const liveEmbedOrigin = "https://embed.example.com"
 
 func command(t *testing.T, args ...string) string {
 	t.Helper()
@@ -84,7 +88,7 @@ func newStackOn(t *testing.T, network string) *stack {
 	if err = ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := &stack{ctx: t.Context(), db: db, base: "http://" + addr, network: network, secret: uuid.NewString()}
+	f := &stack{ctx: t.Context(), db: db, dsn: dsn, base: "http://" + addr, network: network, secret: uuid.NewString()}
 	f.key, err = auth.NewAPIKey()
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +101,7 @@ func newStackOn(t *testing.T, network string) *stack {
 		"OPENBASE_DATABASE_URL": dsn, "OPENBASE_BOOTSTRAP_API_KEY": f.key, "OPENBASE_SECRET_KEY": f.secret, "OPENBASE_BROWSER_IMAGE": image,
 		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": "2", "OPENBASE_DISCONNECT_GRACE": "800ms",
 		"OPENBASE_SESSION_MEMORY": "384m", "OPENBASE_SESSION_SHM": "128m", "OPENBASE_SESSION_START_TIMEOUT": "30s",
+		"OPENBASE_LIVE_ALLOWED_ORIGINS": liveEmbedOrigin,
 	} {
 		t.Setenv(k, v)
 	}

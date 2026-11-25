@@ -10,12 +10,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/telemetry"
 )
 
 const sweepInterval = 20 * time.Second
@@ -41,7 +44,21 @@ type Service struct {
 	live    map[string]*live
 	logs    *logBuffer
 	renders chan struct{}
-	events  Events
+
+	// Replica state (replicas.go): this process's name and nonce, sessions
+	// whose clients connect here while another replica owns them, and the
+	// leader-only workers.
+	replica, nonce string
+	reclaim        bool
+	remoteConns    map[string]string
+	clientQ        chan clientOp
+	recounts       chan string
+	saved          map[string]map[string]struct{}
+	leaderMu       sync.Mutex
+	leaderStop     context.CancelFunc
+	leaderDone     chan struct{}
+	pools          *pools
+	events         Events
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -59,10 +76,15 @@ func (s *Service) emit(project, eventType string, data any) {
 }
 
 type live struct {
+	// ctx ends when the replica stops running this session: shutdown, or
+	// fencing after it lost its replica lease. Neither ends the session.
+	ctx                   context.Context
+	stop                  context.CancelFunc
 	cancelStart           context.CancelFunc
 	id                    string
 	keepAlive             bool
 	clients               map[string]struct{}
+	remote                int
 	disconnectAt          time.Time
 	release, inspect, oom bool
 	wake, ready, done     chan struct{}
@@ -71,34 +93,86 @@ type live struct {
 // New constructs the directory and observer before the gateway is wired.
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
-	return &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
+	s := &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
+		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{},
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	s.pools = newPools(s)
+	if s.cfg.Replica.Lease == 0 {
+		s.cfg.Replica.Lease = 10 * time.Second
+	}
+	if s.replica == "" {
+		s.replica = "openbase"
+	}
+	return s
 }
 
-// Start reconciles the installation before public requests can be accepted.
+// Start registers this replica, removes sandboxes of ended sessions, adopts
+// the sessions no live replica runs and starts the workers, before public
+// requests can be accepted.
 func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.gateway = g
+	if err := s.register(ctx); err != nil {
+		return err
+	}
 	instances, err := s.rt.List(ctx)
 	if err != nil {
 		return err
 	}
-	records, err := s.db.Live(ctx)
-	if err != nil {
-		return err
-	}
-	wanted := make(map[string]bool, len(records))
-	for _, r := range records {
-		wanted[r.ID] = true
-	}
-	found := make(map[string]runtime.Instance, len(instances))
 	for _, i := range instances {
-		if !wanted[i.SessionID] {
+		if i.Pool != "" {
+			continue
+		}
+		r, err := s.db.Lookup(ctx, i.SessionID)
+		if err != nil && !errors.Is(err, contract.ErrNotFound) {
+			return err
+		}
+		if !r.Live() {
 			if err := s.rt.Remove(ctx, i.ID); err != nil {
 				return err
 			}
-			continue
 		}
-		found[i.SessionID] = i
+	}
+	if err := s.adopt(ctx, true); err != nil {
+		return err
+	}
+	s.elect(ctx)
+	s.wg.Go(s.watchEvents)
+	s.wg.Go(s.maintenance)
+	s.wg.Go(s.writeLogs)
+	s.wg.Go(s.heartbeat)
+	s.wg.Go(s.listen)
+	s.wg.Go(s.sendClients)
+	s.wg.Go(s.recountLoop)
+	return nil
+}
+
+// adopt takes over live sessions that no live replica runs and reconciles
+// each with its sandbox: a missing or exited sandbox ends the session, a
+// running one gets a lifecycle loop here.
+func (s *Service) adopt(ctx context.Context, reclaim bool) error {
+	s.mu.Lock()
+	local := make([]string, 0, len(s.live))
+	for id := range s.live {
+		local = append(local, id)
+	}
+	s.mu.Unlock()
+	records, err := s.db.Adopt(ctx, s.replica, s.cfg.Replica.Lease, local, reclaim)
+	if err != nil || len(records) == 0 {
+		return err
+	}
+	instances, err := s.rt.List(ctx)
+	if err != nil {
+		// Owned now but not attached: the next adoption reclaims them.
+		s.mu.Lock()
+		s.reclaim = true
+		s.mu.Unlock()
+		return err
+	}
+	found := make(map[string]runtime.Instance, len(instances))
+	for _, i := range instances {
+		if i.Pool == "" {
+			found[i.SessionID] = i
+		}
 	}
 	for _, r := range records {
 		i, ok := found[r.ID]
@@ -107,10 +181,11 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 			if !ok {
 				end = lost()
 			}
-			if _, err := s.db.Finish(ctx, r.ID, end.status, end.reason, end.detail); err != nil {
+			if _, err := s.db.FinishOwned(ctx, r.ID, s.replica, end.status, end.reason, end.detail); err != nil && !errors.Is(err, store.ErrNotOwner) {
 				return err
 			}
-			g.CloseSession(r.ID, contract.DisconnectSessionEnded)
+			telemetry.SessionEnded(ctx, r.ID, end.status, string(end.reason))
+			s.ended(r.ID)
 			if ok {
 				if err := s.rt.Remove(ctx, i.ID); err != nil {
 					return err
@@ -124,12 +199,9 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 				return err
 			}
 		}
+		s.logger.Info("session adopted", "session_id", r.ID, "replica", s.replica)
 		s.attach(r, i, false)
 	}
-	s.wg.Go(s.watchEvents)
-	s.wg.Go(s.maintenance)
-	s.wg.Go(s.writeLogs)
-	s.wg.Go(s.renderReplays)
 	return nil
 }
 
@@ -145,7 +217,9 @@ func (s *Service) Close() {
 	for _, id := range ids {
 		s.gateway.CloseSession(id, contract.DisconnectClientClosed)
 	}
+	s.stopLeading()
 	s.wg.Wait()
+	s.unregister()
 	s.http.CloseIdleConnections()
 }
 
@@ -154,30 +228,58 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{})}
-	if !fresh && !r.KeepAlive {
-		l.disconnectAt = time.Now().Add(ReattachWindow + s.cfg.DisconnectGrace)
-	}
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{})}
+	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || s.live[r.ID] != nil {
+		l.stop()
 		return
+	}
+	if kept := s.saved[r.ID]; kept != nil {
+		// Clients that stayed connected while this replica was fenced.
+		l.clients = kept
+		delete(s.saved, r.ID)
+	}
+	if !fresh && !r.KeepAlive && len(l.clients) == 0 {
+		l.disconnectAt = time.Now().Add(ReattachWindow + s.cfg.DisconnectGrace)
 	}
 	s.live[r.ID] = l
 	s.wg.Go(func() { s.run(l, r, i, fresh) })
 }
 
 // Create commits admission before launching the sandbox. The worker continues if the caller disconnects.
-func (s *Service) Create(ctx context.Context, p store.CreateParams) (store.Session, error) {
+func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Session, err error) {
+	ctx, op := telemetry.StartCreate(ctx)
+	defer func() { op.End(err, createOutcome(err)) }()
+	p.Owner = s.replica
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
 		return r, err
 	}
 	if fresh {
+		op.Admitted(r.ID)
 		s.emit(r.ProjectID, "session.created", map[string]any{"sessionId": r.ID, "status": r.Status, "createdAt": r.CreatedAt})
 		s.attach(r, runtime.Instance{}, true)
 	}
-	return s.createResult(ctx, r)
+	res, err := s.createResult(ctx, r)
+	if fresh {
+		op.SetPath(metricPath(res.StartPath))
+	}
+	return res, err
+}
+
+// metricPath maps a start path to the create-latency metric's fixed values:
+// warm, cold (no pool, pool empty, failed claim) or bypass (settings a pool
+// cannot serve).
+func metricPath(path string) string {
+	switch path {
+	case "warm":
+		return telemetry.PathWarm
+	case "", "cold", "cold:pool_empty", "cold:claim_failed":
+		return telemetry.PathCold
+	}
+	return telemetry.PathBypass
 }
 
 // Replay returns the original create result before interpreting a retried payload.
@@ -218,19 +320,18 @@ func (s *Service) Release(ctx context.Context, project, id string) (store.Sessio
 	if err != nil {
 		return r, err
 	}
+	asked := false
 	for {
-		s.mu.Lock()
-		l := s.live[id]
-		if l != nil {
-			l.release = true
-			if l.cancelStart != nil {
-				l.cancelStart()
-			}
-			signal(l)
-		}
-		s.mu.Unlock()
+		l := s.releaseLocal(id)
 		if l == nil && !r.Live() {
 			return r, nil
+		}
+		if l == nil && !asked {
+			// Another replica owns the session: ask it through Postgres.
+			if err := s.db.RequestRelease(ctx, id); err != nil {
+				return r, err
+			}
+			asked = true
 		}
 		if err := s.await(ctx, id, true); err != nil {
 			return r, err
@@ -254,7 +355,7 @@ func (s *Service) await(ctx context.Context, id string, ending bool) error {
 			done = l.done
 		}
 	} else {
-		fallback = time.After(25 * time.Millisecond)
+		fallback = time.After(50 * time.Millisecond)
 	}
 	select {
 	case <-ctx.Done():
@@ -267,21 +368,47 @@ func (s *Service) await(ctx context.Context, id string, ending bool) error {
 	return nil
 }
 
-// ClientConnected cancels a scheduled last-client or restart deadline.
+// releaseLocal asks the local lifecycle loop of a session, if any, to end it.
+func (s *Service) releaseLocal(id string) *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.live[id]
+	if l != nil {
+		l.release = true
+		if l.cancelStart != nil {
+			l.cancelStart()
+		}
+		signal(l)
+	}
+	return l
+}
+
+// ClientConnected cancels a scheduled last-client or restart deadline. A
+// client of a session another replica owns is recorded for that owner.
 func (s *Service) ClientConnected(id, conn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if l := s.live[id]; l != nil && !l.keepAlive {
-		l.clients[conn] = struct{}{}
-		l.disconnectAt = time.Time{}
-		signal(l)
+	if l := s.live[id]; l != nil {
+		if !l.keepAlive {
+			l.clients[conn] = struct{}{}
+			l.disconnectAt = time.Time{}
+			signal(l)
+		}
+		return
 	}
+	s.remoteConns[conn] = id
+	s.queueClient(clientOp{add: true, session: id, conn: conn})
 }
 
 // ClientDisconnected arms grace only when a known last client leaves.
 func (s *Service) ClientDisconnected(id, conn string, _ contract.DisconnectReason) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if sid, ok := s.remoteConns[conn]; ok && sid == id {
+		delete(s.remoteConns, conn)
+		s.queueClient(clientOp{session: id, conn: conn})
+		return
+	}
 	l := s.live[id]
 	if l == nil || l.keepAlive {
 		return
@@ -290,7 +417,7 @@ func (s *Service) ClientDisconnected(id, conn string, _ contract.DisconnectReaso
 		return
 	}
 	delete(l.clients, conn)
-	if len(l.clients) == 0 {
+	if len(l.clients) == 0 && l.remote == 0 {
 		l.disconnectAt = time.Now().Add(s.cfg.DisconnectGrace)
 		signal(l)
 	}
@@ -331,9 +458,6 @@ func (s *Service) maintenance() {
 		case <-t.C:
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-		if err := s.clean(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Warn("sandbox or extension cleanup will retry")
-		}
 		if m, ok := s.rt.(runtime.Maintainer); ok {
 			if err := m.Maintain(ctx, s.runtimeEvent); err != nil && ctx.Err() == nil {
 				s.logger.Warn("runtime maintenance will retry", "error", err.Error())
@@ -348,6 +472,9 @@ func (s *Service) clean(ctx context.Context) error {
 		return err
 	}
 	for _, i := range list {
+		if i.Pool != "" {
+			continue // the pool manager owns unclaimed pooled sandboxes
+		}
 		s.mu.Lock()
 		active := s.live[i.SessionID] != nil
 		s.mu.Unlock()

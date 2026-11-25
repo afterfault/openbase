@@ -56,29 +56,32 @@ spec:
               documented on each field (applied by the operator, see Defaults).
             properties:
               autoscaling:
-                description: Autoscaling is reserved for demand-driven session capacity.
-                  Not implemented yet.
+                description: Autoscaling scales the control plane with a HorizontalPodAutoscaler.
                 properties:
                   enabled:
                     type: boolean
-                  maxSessions:
+                  maxReplicas:
+                    description: MaxReplicas default 5.
                     format: int32
-                    minimum: 0
+                    minimum: 1
                     type: integer
-                  minSessions:
-                    description: MinSessions and MaxSessions bound running plus warm
-                      sessions.
+                  minReplicas:
+                    description: MinReplicas default 2.
                     format: int32
-                    minimum: 0
+                    minimum: 1
                     type: integer
-                  targetUtilization:
-                    description: TargetUtilization is the busy share of sessions to
-                      aim for, in percent.
+                  targetCPUUtilizationPercentage:
+                    description: TargetCPUUtilizationPercentage default 70; needs
+                      spec.resources.requests.cpu.
                     format: int32
                     maximum: 100
                     minimum: 1
                     type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: autoscaling.minReplicas must not exceed maxReplicas
+                  rule: '!has(self.minReplicas) || !has(self.maxReplicas) || self.minReplicas
+                    <= self.maxReplicas'
               browser:
                 description: BrowserSpec is the browser image every session Pod runs.
                 properties:
@@ -322,6 +325,20 @@ spec:
                 description: PublicURL is the base URL clients use (OPENBASE_PUBLIC_URL).
                 pattern: ^https?://
                 type: string
+              replicaLease:
+                description: |-
+                  ReplicaLease is how long a replica may miss heartbeats before the others
+                  adopt its sessions (OPENBASE_REPLICA_LEASE, Go duration, 1s to 10m). Default 10s.
+                pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m))+$
+                type: string
+              replicas:
+                description: |-
+                  Replicas of the control plane, sharing the database. Default 1.
+                  Ignored when autoscaling is enabled. More than one needs spec.storage.size
+                  (shared blobs); with a ReadWriteOnce volume the replicas run on one node.
+                format: int32
+                minimum: 1
+                type: integer
               resources:
                 description: Resources of the control-plane container.
                 properties:
@@ -400,6 +417,15 @@ spec:
                   nodePort:
                     format: int32
                     type: integer
+                  sessionAffinity:
+                    description: |-
+                      SessionAffinity None (default) or ClientIP. Developer tunnels and MCP
+                      sessions live in one replica's memory; ClientIP keeps a client on one
+                      replica. CDP and live-view connections work through any replica.
+                    enum:
+                    - None
+                    - ClientIP
+                    type: string
                   type:
                     description: Service Type string describes ingress methods for
                       a service
@@ -480,6 +506,13 @@ spec:
                 description: StorageSpec is the blob volume (extensions, contexts,
                   recordings).
                 properties:
+                  accessModes:
+                    description: |-
+                      AccessModes of the claim. Default [ReadWriteOnce]. ReadWriteMany lets
+                      control-plane replicas run on different nodes. Fixed once the claim exists.
+                    items:
+                      type: string
+                    type: array
                   size:
                     anyOf:
                     - type: integer
@@ -492,20 +525,98 @@ spec:
                     type: string
                 type: object
               warmPool:
-                description: WarmPool is reserved for pre-started browsers. Not implemented
-                  yet.
+                description: WarmPool keeps browsers started ahead of demand.
                 properties:
-                  maxAge:
-                    description: MaxAge recycles an idle warm browser after this long
-                      (Go duration).
-                    type: string
-                  size:
-                    description: Size is the number of started, unclaimed browsers
-                      to keep per installation.
+                  parallel:
+                    description: |-
+                      Parallel bounds concurrent browser starts per pool
+                      (OPENBASE_WARM_POOL_PARALLEL). Default 2.
                     format: int32
+                    maximum: 64
+                    minimum: 1
+                    type: integer
+                  pools:
+                    description: |-
+                      Pools in match order: a session takes a browser from the first pool
+                      whose settings match its own, else starts cold.
+                    items:
+                      description: |-
+                        WarmPool is one pool of pre-started browsers. Unset fields take the
+                        control plane's defaults (docs/configuration.md, OPENBASE_WARM_POOLS).
+                      properties:
+                        headless:
+                          description: Headless and Viewport must match a session's
+                            own for it to use the pool.
+                          type: boolean
+                        max:
+                          format: int32
+                          maximum: 500
+                          minimum: 0
+                          type: integer
+                        maxAge:
+                          description: |-
+                            MaxAge retires an unclaimed browser after this long (Go duration, at
+                            least 1m). Default 30m.
+                          pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                          type: string
+                        min:
+                          description: |-
+                            Min and Max bound the scaler. Default Min = Size; Max = Size, or
+                            max(4*Size, 4) with a Ratio.
+                          format: int32
+                          maximum: 500
+                          minimum: 0
+                          type: integer
+                        name:
+                          pattern: ^[a-z0-9-]{1,32}$
+                          type: string
+                        ratio:
+                          description: |-
+                            Ratio keeps at least Ratio x live sessions ready, and at least the
+                            claims of the last minute (decimal, 0 to 10).
+                          pattern: ^[0-9]+(\.[0-9]+)?$
+                          type: string
+                        region:
+                          description: Region limits the pool to an installation in
+                            this region (OPENBASE_REGION).
+                          type: string
+                        runtimeClass:
+                          description: RuntimeClass of the pool's Pods. Default spec.sessions.runtimeClassName.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                        size:
+                          description: Size is the number of ready browsers kept when
+                            idle. Default 1.
+                          format: int32
+                          maximum: 500
+                          minimum: 0
+                          type: integer
+                        viewport:
+                          description: Viewport is WIDTHxHEIGHT. Default 1024x768.
+                          pattern: ^[0-9]{3,4}x[0-9]{3,4}$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  size:
+                    description: |-
+                      Size is a shorthand for one pool named "default" with this many ready
+                      browsers (OPENBASE_WARM_POOL_SIZE). 0 is off.
+                    format: int32
+                    maximum: 500
                     minimum: 0
                     type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: set warmPool.size or warmPool.pools, not both
+                  rule: '!(has(self.size) && self.size > 0 && has(self.pools) && size(self.pools)
+                    > 0)'
             required:
             - database
             - publicURL
@@ -518,8 +629,7 @@ spec:
             description: OpenBaseStatus is the observed state.
             properties:
               conditions:
-                description: 'Conditions: Ready, Reconciled, SessionsNamespace, WarmPool,
-                  Autoscaling.'
+                description: 'Conditions: Ready, Reconciled, SessionsNamespace.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

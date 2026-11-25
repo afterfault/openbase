@@ -35,9 +35,14 @@ spec:
       message: only OpenBase session Pods may run here
     - expression: {{ printf "object.spec.containers.all(c, c.image == '%s')" (include "openbase.browserImage" .) | quote }}
       message: session Pods must run the configured browser image
-    {{- with .Values.sessions.runtimeClassName }}
-    - expression: {{ printf "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '%s'" . | quote }}
-      message: session Pods must use the configured RuntimeClass
+    {{- /* The installation's RuntimeClass or a warm pool's own. UPDATE is
+    validated too: a warm claim only relabels the Pod (openbase.io/managed
+    stays), so it passes every rule above. */}}
+    {{- with include "openbase.runtimeClasses" . }}
+    {{- $classes := list }}
+    {{- range splitList "," . }}{{ $classes = append $classes (printf "'%s'" .) }}{{ end }}
+    - expression: {{ printf "has(object.spec.runtimeClassName) && object.spec.runtimeClassName in [%s]" (join ", " $classes) | quote }}
+      message: session Pods must use the configured RuntimeClass or a warm pool's
     {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1

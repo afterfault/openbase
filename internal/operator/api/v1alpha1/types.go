@@ -67,10 +67,21 @@ type OpenBaseSpec struct {
 	// Entries override the operator's own values.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
-	// WarmPool is reserved for pre-started browsers. Not implemented yet.
+	// Replicas of the control plane, sharing the database. Default 1.
+	// Ignored when autoscaling is enabled. More than one needs spec.storage.size
+	// (shared blobs); with a ReadWriteOnce volume the replicas run on one node.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+	// ReplicaLease is how long a replica may miss heartbeats before the others
+	// adopt its sessions (OPENBASE_REPLICA_LEASE, Go duration, 1s to 10m). Default 10s.
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m))+$`
+	// +optional
+	ReplicaLease string `json:"replicaLease,omitempty"`
+	// WarmPool keeps browsers started ahead of demand.
 	// +optional
 	WarmPool WarmPoolSpec `json:"warmPool,omitempty"`
-	// Autoscaling is reserved for demand-driven session capacity. Not implemented yet.
+	// Autoscaling scales the control plane with a HorizontalPodAutoscaler.
 	// +optional
 	Autoscaling AutoscalingSpec `json:"autoscaling,omitempty"`
 }
@@ -161,6 +172,12 @@ type ServiceSpec struct {
 	Type corev1.ServiceType `json:"type,omitempty"`
 	// +optional
 	NodePort int32 `json:"nodePort,omitempty"`
+	// SessionAffinity None (default) or ClientIP. Developer tunnels and MCP
+	// sessions live in one replica's memory; ClientIP keeps a client on one
+	// replica. CDP and live-view connections work through any replica.
+	// +kubebuilder:validation:Enum=None;ClientIP
+	// +optional
+	SessionAffinity corev1.ServiceAffinity `json:"sessionAffinity,omitempty"`
 }
 
 // StorageSpec is the blob volume (extensions, contexts, recordings).
@@ -170,44 +187,111 @@ type StorageSpec struct {
 	Size *resource.Quantity `json:"size,omitempty"`
 	// +optional
 	StorageClassName *string `json:"storageClassName,omitempty"`
+	// AccessModes of the claim. Default [ReadWriteOnce]. ReadWriteMany lets
+	// control-plane replicas run on different nodes. Fixed once the claim exists.
+	// +optional
+	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
 }
 
-// WarmPoolSpec reserves the warm-pool API (Phase 2b). The operator reports
-// condition WarmPool=False reason NotImplemented when Size is set.
+// WarmPoolSpec configures warm pools (OPENBASE_WARM_POOLS). Set Size or
+// Pools, not both.
+// +kubebuilder:validation:XValidation:rule="!(has(self.size) && self.size > 0 && has(self.pools) && size(self.pools) > 0)",message="set warmPool.size or warmPool.pools, not both"
 type WarmPoolSpec struct {
-	// Size is the number of started, unclaimed browsers to keep per installation.
+	// Size is a shorthand for one pool named "default" with this many ready
+	// browsers (OPENBASE_WARM_POOL_SIZE). 0 is off.
 	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=500
 	// +optional
 	Size int32 `json:"size,omitempty"`
-	// MaxAge recycles an idle warm browser after this long (Go duration).
+	// Pools in match order: a session takes a browser from the first pool
+	// whose settings match its own, else starts cold.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=name
 	// +optional
-	MaxAge string `json:"maxAge,omitempty"`
+	Pools []WarmPool `json:"pools,omitempty"`
+	// Parallel bounds concurrent browser starts per pool
+	// (OPENBASE_WARM_POOL_PARALLEL). Default 2.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	Parallel int32 `json:"parallel,omitempty"`
 }
 
-// AutoscalingSpec reserves the autoscaling API (Phase 2b). The operator
-// reports condition Autoscaling=False reason NotImplemented when Enabled.
+// WarmPool is one pool of pre-started browsers. Unset fields take the
+// control plane's defaults (docs/configuration.md, OPENBASE_WARM_POOLS).
+type WarmPool struct {
+	// +kubebuilder:validation:Pattern=`^[a-z0-9-]{1,32}$`
+	Name string `json:"name"`
+	// Size is the number of ready browsers kept when idle. Default 1.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=500
+	// +optional
+	Size *int32 `json:"size,omitempty"`
+	// Min and Max bound the scaler. Default Min = Size; Max = Size, or
+	// max(4*Size, 4) with a Ratio.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=500
+	// +optional
+	Min *int32 `json:"min,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=500
+	// +optional
+	Max *int32 `json:"max,omitempty"`
+	// Headless and Viewport must match a session's own for it to use the pool.
+	// +optional
+	Headless bool `json:"headless,omitempty"`
+	// Viewport is WIDTHxHEIGHT. Default 1024x768.
+	// +kubebuilder:validation:Pattern=`^[0-9]{3,4}x[0-9]{3,4}$`
+	// +optional
+	Viewport string `json:"viewport,omitempty"`
+	// RuntimeClass of the pool's Pods. Default spec.sessions.runtimeClassName.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	// +optional
+	RuntimeClass string `json:"runtimeClass,omitempty"`
+	// MaxAge retires an unclaimed browser after this long (Go duration, at
+	// least 1m). Default 30m.
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +optional
+	MaxAge string `json:"maxAge,omitempty"`
+	// Ratio keeps at least Ratio x live sessions ready, and at least the
+	// claims of the last minute (decimal, 0 to 10).
+	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
+	// +optional
+	Ratio string `json:"ratio,omitempty"`
+	// Region limits the pool to an installation in this region (OPENBASE_REGION).
+	// +optional
+	Region string `json:"region,omitempty"`
+}
+
+// AutoscalingSpec scales the control plane with an autoscaling/v2
+// HorizontalPodAutoscaler on CPU. Browser capacity (nodes for session Pods)
+// belongs to the cluster autoscaler.
+// +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || !has(self.maxReplicas) || self.minReplicas <= self.maxReplicas",message="autoscaling.minReplicas must not exceed maxReplicas"
 type AutoscalingSpec struct {
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
-	// MinSessions and MaxSessions bound running plus warm sessions.
-	// +kubebuilder:validation:Minimum=0
+	// MinReplicas default 2.
+	// +kubebuilder:validation:Minimum=1
 	// +optional
-	MinSessions int32 `json:"minSessions,omitempty"`
-	// +kubebuilder:validation:Minimum=0
+	MinReplicas *int32 `json:"minReplicas,omitempty"`
+	// MaxReplicas default 5.
+	// +kubebuilder:validation:Minimum=1
 	// +optional
-	MaxSessions int32 `json:"maxSessions,omitempty"`
-	// TargetUtilization is the busy share of sessions to aim for, in percent.
+	MaxReplicas *int32 `json:"maxReplicas,omitempty"`
+	// TargetCPUUtilizationPercentage default 70; needs spec.resources.requests.cpu.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	// +optional
-	TargetUtilization int32 `json:"targetUtilization,omitempty"`
+	TargetCPUUtilizationPercentage *int32 `json:"targetCPUUtilizationPercentage,omitempty"`
 }
 
 // OpenBaseStatus is the observed state.
 type OpenBaseStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions: Ready, Reconciled, SessionsNamespace, WarmPool, Autoscaling.
+	// Conditions: Ready, Reconciled, SessionsNamespace.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

@@ -1,0 +1,16 @@
+{{- if include "openbase.multiReplica" . }}
+{{- $fullname := include "openbase.fullname" . }}
+# With several replicas, keep one serving through node drains; its peers
+# adopt the sessions of a drained replica.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {{- include "openbase.selector" . | nindent 6 }}
+{{- end }}

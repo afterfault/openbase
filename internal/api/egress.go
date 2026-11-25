@@ -9,20 +9,24 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/navpolicy"
 )
 
-// egressParams reads proxies, browserSettings.allowedDomains and
-// browserSettings.ignoreCertificateErrors. It returns nil when none is set.
-func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, ignoreCerts bool) (*contract.Egress, error) {
-	e := &contract.Egress{IgnoreCertificateErrors: ignoreCerts}
-	set := ignoreCerts
+// egressParams reads proxies, browserSettings.allowedDomains,
+// browserSettings.ignoreCertificateErrors and the effective navigation
+// policy. It returns nil when none is set.
+func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, ignoreCerts bool, nav *contract.NavigationPolicy) (*contract.Egress, error) {
+	e := &contract.Egress{IgnoreCertificateErrors: ignoreCerts, Navigation: nav}
+	set := ignoreCerts || nav != nil
 	if len(domains) > 0 {
 		if len(domains) > 100 {
 			return nil, bad("browserSettings.allowedDomains accepts at most 100 domains")
 		}
 		for _, d := range domains {
-			host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "*.")
-			if host == "" || len(host) > 253 || strings.ContainsAny(host, "/:@ ") {
+			// The proxy matches canonical names (navpolicy.Host), so IDN and
+			// odd IP spellings are stored in that form.
+			host, err := navpolicy.Host(strings.TrimPrefix(strings.TrimSpace(d), "*."))
+			if err != nil || strings.Contains(host, ":") {
 				return nil, bad("browserSettings.allowedDomains entries must be host names such as example.com")
 			}
 			e.AllowedDomains = append(e.AllowedDomains, host)
@@ -40,6 +44,9 @@ func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, 
 		return nil, nil
 	}
 	if cfg.EgressDisabled {
+		if nav != nil {
+			return nil, bad("navigation policies need the egress proxy, which this server disables")
+		}
 		return nil, bad("proxies, allowedDomains and ignoreCertificateErrors need the egress proxy, which this server disables")
 	}
 	return e, nil

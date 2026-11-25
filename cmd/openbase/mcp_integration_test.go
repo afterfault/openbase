@@ -484,6 +484,46 @@ func TestMCP(t *testing.T) {
 		}
 	})
 
+	t.Run("live view socket accepts only the public and allowed origins", func(t *testing.T) {
+		token := "origin-check-handoff-token-0123456789"
+		h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: sid, Message: "origin",
+			ExpiresAt: time.Now().Add(time.Minute)}, auth.Digest(token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := "/live/" + sid + "?handoff=" + h.ID + "&token=" + token
+		var pages []struct{ ID string }
+		f.json(t.Context(), "GET", strings.Replace(live, "?", "/pages?", 1), "", "").expect(t, 200, &pages)
+		if len(pages) == 0 {
+			t.Fatal("live view lists no pages")
+		}
+		socket := "ws" + strings.TrimPrefix(f.base, "http") + strings.Replace(live, "?", "/ws?", 1) + "&pageId=" + pages[0].ID
+		open := func(origin string) int {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			c, resp, err := websocket.Dial(ctx, socket, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}}) //nolint:bodyclose // Dial owns the upgrade response body.
+			if err == nil {
+				_ = c.Close(websocket.StatusNormalClosure, "")
+				return http.StatusSwitchingProtocols
+			}
+			if resp == nil {
+				t.Fatalf("dial from %s: %v", origin, err)
+			}
+			return resp.StatusCode
+		}
+		for origin, want := range map[string]int{
+			f.base:                     http.StatusSwitchingProtocols,
+			liveEmbedOrigin:            http.StatusSwitchingProtocols,
+			"https://evil.example.com": http.StatusForbidden,
+			"null":                     http.StatusForbidden,
+			strings.Replace(f.base, "http://", "https://", 1): http.StatusForbidden,
+		} {
+			if got := open(origin); got != want {
+				t.Errorf("live socket from Origin %q: HTTP %d, want %d", origin, got, want)
+			}
+		}
+	})
+
 	t.Run("handoff expiry closes an open live view", func(t *testing.T) {
 		token := "expiring-handoff-token-0123456789"
 		h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: sid, Message: "short",

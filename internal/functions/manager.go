@@ -44,7 +44,7 @@ type Events interface {
 
 // SessionParams turns a function's sessionCreateParams into session
 // parameters, with the same validation as POST /v1/sessions.
-type SessionParams func(project store.Project, raw json.RawMessage) (store.CreateParams, error)
+type SessionParams func(ctx context.Context, project store.Project, raw json.RawMessage) (store.CreateParams, error)
 
 // ErrBusy means a project already has as many builds and invocations queued
 // as it may.
@@ -502,7 +502,7 @@ func (m *Manager) build(b store.FunctionBuild) {
 			return
 		}
 		seen[mf.Name] = true
-		if _, err := m.params(project, mf.SessionCreateParams); err != nil {
+		if _, err := m.params(ctx, project, mf.SessionCreateParams); err != nil {
 			failed("INVALID_SESSION_CREATE_PARAMS", "function "+mf.Name+": "+err.Error())
 			return
 		}
@@ -547,7 +547,7 @@ func (m *Manager) Invoke(ctx context.Context, project store.Project, function st
 	if override != nil {
 		sessionParams = override
 	}
-	p, err := m.params(project, sessionParams)
+	p, err := m.params(ctx, project, sessionParams)
 	if err != nil {
 		return store.Invocation{}, err
 	}

@@ -1,0 +1,172 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+)
+
+// Replica identifies this control-plane process among the replicas sharing
+// one Postgres database.
+type Replica struct {
+	// ID is the replica name (OPENBASE_REPLICA_ID, else the host name). A
+	// restarted process with the same name reclaims its sessions at once.
+	ID string
+	// Lease is how long a replica may miss heartbeats before the others
+	// adopt its sessions and leader work (OPENBASE_REPLICA_LEASE).
+	Lease time.Duration
+}
+
+// WarmPool is one pool of pre-started sandboxes (OPENBASE_WARM_POOLS).
+type WarmPool struct {
+	Name         string
+	Size         int // target ready sandboxes when idle
+	Min, Max     int // scaler bounds
+	Headless     bool
+	Viewport     contract.Viewport
+	RuntimeClass string // Kubernetes runtime class; empty uses the installation default
+	MaxAge       time.Duration
+	// Ratio scales the pool with load: desired is at least Ratio × live
+	// sessions, and at least the claims of the last minute.
+	Ratio float64
+}
+
+// Pools holds the warm pool settings.
+type Pools struct {
+	Pools []WarmPool
+	// Parallel bounds concurrent sandbox starts per pool.
+	Parallel int
+}
+
+func scaleSettings(c *Config) error {
+	c.Replica.ID = setting("REPLICA_ID", "")
+	if c.Replica.ID == "" {
+		h, err := os.Hostname()
+		if err != nil || h == "" {
+			h = "openbase"
+		}
+		c.Replica.ID = h
+	}
+	if len(c.Replica.ID) > 128 || strings.ContainsAny(c.Replica.ID, " :\r\n\x00") {
+		return errors.New("invalid OPENBASE_REPLICA_ID")
+	}
+	var err error
+	if c.Replica.Lease, err = time.ParseDuration(setting("REPLICA_LEASE", "10s")); err != nil || c.Replica.Lease < time.Second || c.Replica.Lease > 10*time.Minute {
+		return errors.New("OPENBASE_REPLICA_LEASE must be a duration from 1s to 10m")
+	}
+	if c.Warm.Parallel, err = strconv.Atoi(setting("WARM_POOL_PARALLEL", "2")); err != nil || c.Warm.Parallel < 1 || c.Warm.Parallel > 64 {
+		return errors.New("OPENBASE_WARM_POOL_PARALLEL must be 1 to 64")
+	}
+	spec := setting("WARM_POOLS", "")
+	if n := setting("WARM_POOL_SIZE", ""); n != "" {
+		if spec != "" {
+			return errors.New("set OPENBASE_WARM_POOLS or OPENBASE_WARM_POOL_SIZE, not both")
+		}
+		spec = "default:size=" + n
+	}
+	c.Warm.Pools, err = ParsePools(spec, c.Region)
+	return err
+}
+
+// ParsePools reads "name:key=value,...;name2:..." pool specs. Keys: size,
+// min, max, headless, viewport (WxH), runtimeClass, maxAge, ratio, region.
+// A pool whose region differs from the installation's is ignored.
+func ParsePools(spec, region string) ([]WarmPool, error) {
+	var out []WarmPool
+	seen := map[string]bool{}
+	for _, part := range strings.Split(spec, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, opts, _ := strings.Cut(part, ":")
+		name = strings.TrimSpace(name)
+		if !poolName(name) || seen[name] {
+			return nil, fmt.Errorf("OPENBASE_WARM_POOLS: invalid or repeated pool name %q", name)
+		}
+		seen[name] = true
+		p := WarmPool{Name: name, Size: 1, Min: -1, Max: -1, Viewport: contract.Viewport{Width: 1024, Height: 768}, MaxAge: 30 * time.Minute}
+		keep := true
+		for _, kv := range strings.Split(opts, ",") {
+			kv = strings.TrimSpace(kv)
+			if kv == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("OPENBASE_WARM_POOLS %s: expected key=value, got %q", name, kv)
+			}
+			var err error
+			switch k {
+			case "size":
+				p.Size, err = strconv.Atoi(v)
+			case "min":
+				p.Min, err = strconv.Atoi(v)
+			case "max":
+				p.Max, err = strconv.Atoi(v)
+			case "headless":
+				p.Headless, err = strconv.ParseBool(v)
+			case "viewport":
+				w, h, _ := strings.Cut(v, "x")
+				if p.Viewport.Width, err = strconv.Atoi(w); err == nil {
+					p.Viewport.Height, err = strconv.Atoi(h)
+				}
+				if err == nil && (p.Viewport.Width < 100 || p.Viewport.Width > 7680 || p.Viewport.Height < 100 || p.Viewport.Height > 4320) {
+					err = errors.New("viewport out of range")
+				}
+			case "runtimeClass":
+				p.RuntimeClass = v
+			case "maxAge":
+				p.MaxAge, err = time.ParseDuration(v)
+				if err == nil && p.MaxAge < time.Minute {
+					err = errors.New("maxAge below 1m")
+				}
+			case "ratio":
+				p.Ratio, err = strconv.ParseFloat(v, 64)
+				if err == nil && (p.Ratio < 0 || p.Ratio > 10) {
+					err = errors.New("ratio out of range")
+				}
+			case "region":
+				keep = v == region
+			default:
+				err = errors.New("unknown key")
+			}
+			if err != nil {
+				return nil, fmt.Errorf("OPENBASE_WARM_POOLS %s: %s: %w", name, k, err)
+			}
+		}
+		if p.Min < 0 {
+			p.Min = p.Size
+		}
+		if p.Max < 0 {
+			p.Max = max(p.Size, p.Min)
+			if p.Ratio > 0 {
+				p.Max = max(p.Max, 4*p.Size, 4)
+			}
+		}
+		if p.Size < 0 || p.Min < 0 || p.Max > 500 || p.Min > p.Max || p.Size > p.Max {
+			return nil, fmt.Errorf("OPENBASE_WARM_POOLS %s: need 0 <= min <= size <= max <= 500", name)
+		}
+		if keep {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func poolName(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
