@@ -1,0 +1,11 @@
+{{- if .Values.sessions.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "openbase.sessionsNamespace" . }}
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    # Session Pods satisfy the restricted Pod Security Standard.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+{{- end }}

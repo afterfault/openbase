@@ -1,0 +1,108 @@
+# OpenBase operator: install the CRD first (deploy/operator/crd), then this.
+#   kubectl apply -f deploy/operator/crd/ -f deploy/operator/operator.yaml
+# The operator binary ships in the control-plane image.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openbase-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbase-operator
+  namespace: openbase-system
+---
+# The operator creates each installation's objects and grants its control
+# plane pod and NetworkPolicy rights in the sessions namespace, so it holds
+# those rights itself (Kubernetes forbids granting what you do not have).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openbase-operator
+rules:
+  - apiGroups: [openbase.afterfault.dev]
+    resources: [openbases]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [openbase.afterfault.dev]
+    resources: [openbases/status, openbases/finalizers]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [serviceaccounts, services, secrets, configmaps, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openbase-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openbase-operator
+subjects:
+  - kind: ServiceAccount
+    name: openbase-operator
+    namespace: openbase-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbase-operator
+  namespace: openbase-system
+  labels: {app.kubernetes.io/name: openbase-operator}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: openbase-operator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: openbase-operator}
+    spec:
+      serviceAccountName: openbase-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: operator
+          image: ghcr.io/afterfault/openbase:latest
+          command: [openbase-operator]
+          env:
+            - {name: OPENBASE_OPERATOR_LEADER_ELECT, value: "on"}
+          ports:
+            - {name: metrics, containerPort: 8090}
+            - {name: probes, containerPort: 8091}
+          readinessProbe:
+            httpGet: {path: /readyz, port: probes}
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+            initialDelaySeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}

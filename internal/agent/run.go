@@ -196,7 +196,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("CA certificates could not be installed")
 		return contract.AgentExitConfigInvalid
 	}
-	startup, finishStartup := context.WithTimeout(ctx, 20*time.Second)
+	startup, finishStartup := context.WithTimeout(ctx, startupTimeout(cfg.Browser))
 	defer finishStartup()
 	var children []*child
 	defer func() {
@@ -282,4 +282,13 @@ func closeBrowser(endpoint string) {
 	}
 	defer conn.CloseNow() //nolint:errcheck // shutdown
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Browser.close"}`))
+}
+
+// startupTimeout is how long the display and Chromium may take to become
+// ready: the control plane's start timeout when it sends one.
+func startupTimeout(c contract.SessionConfig) time.Duration {
+	if c.StartTimeoutMS > 0 {
+		return time.Duration(c.StartTimeoutMS) * time.Millisecond
+	}
+	return 20 * time.Second
 }

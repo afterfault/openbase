@@ -1,0 +1,385 @@
+package operator
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/afterfault/openbase/internal/operator/api/v1alpha1"
+)
+
+// Condition types reported in status.conditions.
+const (
+	ConditionReady       = "Ready"
+	ConditionReconciled  = "Reconciled"
+	ConditionWarmPool    = "WarmPool"
+	ConditionAutoscaling = "Autoscaling"
+	// ReasonNotImplemented marks spec fields reserved for later phases.
+	ReasonNotImplemented = "NotImplemented"
+)
+
+// resync repairs drift in objects the operator cannot watch through owner
+// references (the sessions namespace's Role and RoleBinding).
+const resync = 5 * time.Minute
+
+// Reconciler turns OpenBase resources into installations.
+type Reconciler struct {
+	Client client.Client
+	Scheme *runtime.Scheme
+	// SeccompProfile is the Chromium profile node setup installs.
+	SeccompProfile []byte
+}
+
+// SetupWithManager registers the controller.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1alpha1.OpenBase{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.DaemonSet{}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.Secret{}).
+		Owns(&corev1.ServiceAccount{}).
+		Owns(&corev1.ConfigMap{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
+		Owns(&networkingv1.NetworkPolicy{}).
+		Complete(r)
+}
+
+// Reconcile converges one OpenBase resource.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ob := &v1alpha1.OpenBase{}
+	if err := r.Client.Get(ctx, req.NamespacedName, ob); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !ob.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, ob)
+	}
+	if controllerutil.AddFinalizer(ob, Finalizer) {
+		if err := r.Client.Update(ctx, ob); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	s := Defaults(ob)
+	ready, err := r.apply(ctx, ob, s)
+	if statusErr := r.updateStatus(ctx, ob, s, ready, err); statusErr != nil && err == nil {
+		err = statusErr
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: resync}, nil
+}
+
+func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec) (int32, error) {
+	if s.Database.SecretRef.Name == "" {
+		return 0, errors.New("spec.database.secretRef.name is required")
+	}
+	if s.Sessions.Namespace == ob.Namespace {
+		return 0, errors.New("spec.sessions.namespace must differ from the OpenBase namespace")
+	}
+	n := nameSet(ob)
+
+	sa := &corev1.ServiceAccount{ObjectMeta: meta(ob, n.base, "control-plane")}
+	if err := r.owned(ctx, ob, sa, func() { sa.Labels = labels(ob, "control-plane") }); err != nil {
+		return 0, err
+	}
+	if s.Secrets.ExistingSecret == "" {
+		if err := r.keys(ctx, ob, s, n); err != nil {
+			return 0, err
+		}
+	}
+	if err := r.sessionsNamespace(ctx, ob, s); err != nil {
+		return 0, err
+	}
+	role, binding := SessionsRBAC(ob, s, n)
+	if err := r.unowned(ctx, role, func(cur client.Object) {
+		cur.(*rbacv1.Role).Rules = role.Rules
+	}); err != nil {
+		return 0, err
+	}
+	if err := r.unowned(ctx, binding, func(cur client.Object) {
+		b := cur.(*rbacv1.RoleBinding)
+		b.Subjects = binding.Subjects
+	}); err != nil {
+		return 0, err
+	}
+	if cm, ds := NodeSetup(ob, s, n, r.SeccompProfile); ds != nil {
+		if cm != nil {
+			want := cm.Data
+			if err := r.owned(ctx, ob, cm, func() { cm.Labels, cm.Data = labels(ob, "node-setup"), want }); err != nil {
+				return 0, err
+			}
+		}
+		spec := ds.Spec
+		if err := r.owned(ctx, ob, ds, func() { ds.Labels = labels(ob, "node-setup"); keepSelector(&ds.Spec, spec) }); err != nil {
+			return 0, err
+		}
+	} else if err := r.removeNodeSetup(ctx, ob, n); err != nil {
+		return 0, err
+	}
+	if pvc := PVC(ob, s, n); pvc != nil {
+		spec := pvc.Spec
+		if err := r.owned(ctx, ob, pvc, func() {
+			// A bound claim is immutable except for its size.
+			if pvc.CreationTimestamp.IsZero() {
+				pvc.Spec = spec
+			} else {
+				pvc.Spec.Resources.Requests = spec.Resources.Requests
+			}
+		}); err != nil {
+			return 0, err
+		}
+	}
+	public, internal := Services(ob, s, n)
+	for _, svc := range []*corev1.Service{public, internal} {
+		svc := svc
+		want := svc.Spec
+		if err := r.owned(ctx, ob, svc, func() {
+			svc.Labels = labels(ob, "control-plane")
+			svc.Spec.Type, svc.Spec.Selector, svc.Spec.Ports = want.Type, want.Selector, mergePorts(svc.Spec.Ports, want.Ports)
+		}); err != nil {
+			return 0, err
+		}
+	}
+	np := ControlPlanePolicy(ob, s, n)
+	npSpec := np.Spec
+	if err := r.owned(ctx, ob, np, func() { np.Labels, np.Spec = labels(ob, "control-plane"), npSpec }); err != nil {
+		return 0, err
+	}
+	dep := Deployment(ob, s, n)
+	depSpec := dep.Spec
+	if err := r.owned(ctx, ob, dep, func() {
+		dep.Labels = labels(ob, "control-plane")
+		sel := dep.Spec.Selector
+		dep.Spec = depSpec
+		if sel != nil { // the selector is immutable
+			dep.Spec.Selector = sel
+		}
+	}); err != nil {
+		return 0, err
+	}
+	return dep.Status.ReadyReplicas, nil
+}
+
+// keepSelector copies the desired DaemonSet spec but keeps an existing,
+// immutable selector.
+func keepSelector(cur *appsv1.DaemonSetSpec, want appsv1.DaemonSetSpec) {
+	sel := cur.Selector
+	*cur = want
+	if sel != nil {
+		cur.Selector = sel
+	}
+}
+
+// mergePorts keeps allocated nodePorts the user did not pin.
+func mergePorts(cur, want []corev1.ServicePort) []corev1.ServicePort {
+	out := make([]corev1.ServicePort, len(want))
+	copy(out, want)
+	for i := range out {
+		if out[i].NodePort != 0 {
+			continue
+		}
+		for _, c := range cur {
+			if c.Name == out[i].Name {
+				out[i].NodePort = c.NodePort
+			}
+		}
+	}
+	return out
+}
+
+// owned creates or updates an object in the OpenBase namespace, owned by it.
+func (r *Reconciler) owned(ctx context.Context, ob *v1alpha1.OpenBase, obj client.Object, mutate func()) error {
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+		mutate()
+		return controllerutil.SetControllerReference(ob, obj, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("%T %s: %w", obj, obj.GetName(), err)
+	}
+	return nil
+}
+
+// unowned creates or repairs an object in another namespace. Owner
+// references cannot cross namespaces, so it carries the owner annotation
+// and the finalizer deletes it.
+func (r *Reconciler) unowned(ctx context.Context, want client.Object, mutate func(client.Object)) error {
+	cur, ok := want.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T is not a client.Object", want)
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cur, func() error {
+		if owner := cur.GetAnnotations()[OwnerAnnotation]; cur.GetResourceVersion() != "" && owner != want.GetAnnotations()[OwnerAnnotation] {
+			return fmt.Errorf("%s/%s exists and belongs to %q", cur.GetNamespace(), cur.GetName(), owner)
+		}
+		cur.SetLabels(want.GetLabels())
+		cur.SetAnnotations(want.GetAnnotations())
+		mutate(cur)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%T %s/%s: %w", want, want.GetNamespace(), want.GetName(), err)
+	}
+	return nil
+}
+
+// keys generates the control plane's Secret once and never rotates it.
+func (r *Reconciler) keys(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) error {
+	sec := &corev1.Secret{ObjectMeta: meta(ob, n.keys, "control-plane")}
+	var genErr error
+	err := r.owned(ctx, ob, sec, func() {
+		sec.Labels = labels(ob, "control-plane")
+		if sec.Data == nil {
+			sec.Data = map[string][]byte{}
+		}
+		need := []string{"secret-key"}
+		if enabled(s.Secrets.GenerateAdminKey) {
+			need = append(need, "admin-key")
+		}
+		for _, k := range need {
+			if len(sec.Data[k]) > 0 {
+				continue
+			}
+			v, err := randomKey()
+			if err != nil {
+				genErr = err
+				return
+			}
+			sec.Data[k] = []byte(v)
+		}
+	})
+	if genErr != nil {
+		return genErr
+	}
+	return err
+}
+
+func randomKey() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate key: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// sessionsNamespace creates the namespace when missing and leaves an
+// existing one (and its labels) alone.
+func (r *Reconciler) sessionsNamespace(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec) error {
+	ns := &corev1.Namespace{}
+	err := r.Client.Get(ctx, client.ObjectKey{Name: s.Sessions.Namespace}, ns)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("sessions namespace: %w", err)
+	}
+	if err := r.Client.Create(ctx, SessionsNamespace(ob, s)); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create sessions namespace: %w", err)
+	}
+	return nil
+}
+
+func (r *Reconciler) removeNodeSetup(ctx context.Context, ob *v1alpha1.OpenBase, n names) error {
+	for _, obj := range []client.Object{
+		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: n.nodeSetup, Namespace: ob.Namespace}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: n.seccomp, Namespace: ob.Namespace}},
+	} {
+		if err := r.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finalize removes what owner references cannot: this installation's
+// session Pods and sessions-namespace RBAC, and the sessions namespace when
+// the operator created it for this resource and nothing else runs there.
+func (r *Reconciler) finalize(ctx context.Context, ob *v1alpha1.OpenBase) error {
+	if !controllerutil.ContainsFinalizer(ob, Finalizer) {
+		return nil
+	}
+	s := Defaults(ob)
+	n := nameSet(ob)
+	log.FromContext(ctx).Info("cleaning up installation", "sessionsNamespace", s.Sessions.Namespace)
+	if err := r.Client.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(s.Sessions.Namespace),
+		client.MatchingLabels{"openbase.io/managed": "true", "openbase.io/installation": n.installation}); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete session pods: %w", err)
+	}
+	for _, obj := range []client.Object{
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: n.sessionsRole, Namespace: s.Sessions.Namespace}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: n.sessionsRole, Namespace: s.Sessions.Namespace}},
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "openbase-sessions-" + n.installation, Namespace: s.Sessions.Namespace}},
+	} {
+		if err := r.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete %s: %w", obj.GetName(), err)
+		}
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: s.Sessions.Namespace}, ns); err == nil &&
+		ns.Annotations[OwnerAnnotation] == ownerRef(ob) {
+		pods := &corev1.PodList{}
+		if err := r.Client.List(ctx, pods, client.InNamespace(ns.Name), client.Limit(1)); err != nil {
+			return err
+		}
+		if len(pods.Items) == 0 {
+			if err := r.Client.Delete(ctx, ns); client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("delete sessions namespace: %w", err)
+			}
+		}
+	} else if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	controllerutil.RemoveFinalizer(ob, Finalizer)
+	return r.Client.Update(ctx, ob)
+}
+
+func (r *Reconciler) updateStatus(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, ready int32, applyErr error) error {
+	gen := ob.Generation
+	set := func(t string, ok bool, reason, msg string) {
+		st := metav1.ConditionFalse
+		if ok {
+			st = metav1.ConditionTrue
+		}
+		apimeta.SetStatusCondition(&ob.Status.Conditions, metav1.Condition{Type: t, Status: st, Reason: reason, Message: msg, ObservedGeneration: gen})
+	}
+	if applyErr != nil {
+		set(ConditionReconciled, false, "ApplyFailed", applyErr.Error())
+	} else {
+		set(ConditionReconciled, true, "Applied", "all objects are up to date")
+	}
+	if ready > 0 {
+		set(ConditionReady, true, "ControlPlaneReady", "the control plane is serving")
+	} else {
+		set(ConditionReady, false, "ControlPlaneNotReady", "waiting for the control plane Pod to become ready")
+	}
+	if s.WarmPool.Size > 0 {
+		set(ConditionWarmPool, false, ReasonNotImplemented, "warmPool is reserved; sessions still start on demand")
+	} else {
+		apimeta.RemoveStatusCondition(&ob.Status.Conditions, ConditionWarmPool)
+	}
+	if s.Autoscaling.Enabled {
+		set(ConditionAutoscaling, false, ReasonNotImplemented, "autoscaling is reserved; capacity is not scaled")
+	} else {
+		apimeta.RemoveStatusCondition(&ob.Status.Conditions, ConditionAutoscaling)
+	}
+	ob.Status.ObservedGeneration = gen
+	ob.Status.SessionsNamespace = s.Sessions.Namespace
+	ob.Status.ReadyReplicas = ready
+	return r.Client.Status().Update(ctx, ob)
+}

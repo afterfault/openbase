@@ -1,0 +1,38 @@
+{{- $fullname := include "openbase.fullname" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+---
+# Least privilege: the control plane manages session Pods and the session
+# NetworkPolicy in the sessions namespace only. It cannot exec into Pods,
+# read Secrets or touch any other namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-sessions
+  namespace: {{ include "openbase.sessionsNamespace" . }}
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-sessions
+  namespace: {{ include "openbase.sessionsNamespace" . }}
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-sessions
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}
+    namespace: {{ .Release.Namespace }}

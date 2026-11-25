@@ -1,0 +1,80 @@
+name: Kubernetes e2e
+
+# Creates the kind reference cluster (scripts/k8s-reference-cluster.sh), builds
+# the images, then runs the conformance suite against the Helm install and the
+# failure-path checks. Manual and nightly: it needs about 10 GB of memory and
+# 15-25 minutes, too much for every PR. See docs/kubernetes.md.
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_class:
+        description: Session RuntimeClass (empty for runc, gvisor for gVisor)
+        required: false
+        default: ""
+      install:
+        description: helm or operator
+        required: false
+        default: helm
+  schedule:
+    - cron: "40 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-e2e
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  kind:
+    name: kind conformance (${{ inputs.runtime_class || 'runc' }}, ${{ inputs.install || 'helm' }})
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      OPENBASE_K8S_STATE: ${{ runner.temp }}/k8s-reference
+      OPENBASE_K8S_CLUSTER: openbase-k8s-ci
+      OPENBASE_K8S_IMAGE_TAG: ci-${{ github.run_id }}
+      OPENBASE_K8S_RUNTIME_CLASS: ${{ inputs.runtime_class }}
+      OPENBASE_K8S_INSTALL: ${{ inputs.install || 'helm' }}
+      OPENBASE_K8S_KEEP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: Create the reference cluster
+        run: scripts/k8s-reference-cluster.sh up
+      - name: Build images
+        run: |
+          make image BROWSER_IMAGE=openbase/browser:$OPENBASE_K8S_IMAGE_TAG
+          make image-server SERVER_IMAGE=openbase/openbase:$OPENBASE_K8S_IMAGE_TAG
+      - name: Conformance
+        run: scripts/k8s-conformance.sh
+      - name: Failure paths and isolation
+        if: env.OPENBASE_K8S_INSTALL == 'helm'
+        run: scripts/k8s-e2e.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8s-conformance-results
+          path: conformance/.results/
+          if-no-files-found: ignore
+      - name: Delete the cluster and images
+        if: always()
+        run: |
+          scripts/k8s-reference-cluster.sh down || true
+          docker image rm -f openbase/browser:$OPENBASE_K8S_IMAGE_TAG openbase/openbase:$OPENBASE_K8S_IMAGE_TAG || true

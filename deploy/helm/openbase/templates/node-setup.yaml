@@ -1,0 +1,104 @@
+{{- $install := and .Values.sessions.seccomp.install (hasPrefix "localhost/" .Values.sessions.seccomp.profile) }}
+{{- if or $install .Values.browser.prepull }}
+{{- $fullname := include "openbase.fullname" . }}
+{{- $profile := trimPrefix "localhost/" .Values.sessions.seccomp.profile }}
+{{- if $install }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-seccomp
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+data:
+  seccomp-chromium.json: |-
+{{ .Files.Get "files/seccomp-chromium.json" | indent 4 }}
+---
+{{- end }}
+# Prepares every node for sessions: installs the Chromium seccomp profile
+# under the kubelet's seccomp root and pulls the browser image, then idles.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fullname }}-node-setup
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node-setup
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbase
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: node-setup
+  template:
+    metadata:
+      labels:
+        {{- include "openbase.labels" . | nindent 8 }}
+        app.kubernetes.io/component: node-setup
+      annotations:
+        checksum/profile: {{ .Files.Get "files/seccomp-chromium.json" | sha256sum | trunc 16 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- if $install }}
+        - name: seccomp
+          image: {{ .Values.nodeSetup.image }}
+          command: [sh, -ec]
+          args:
+            - |
+              target=/host/{{ $profile }}
+              mkdir -p "$(dirname "$target")"
+              cp /profile/seccomp-chromium.json "$target.tmp"
+              chmod 0644 "$target.tmp"
+              mv "$target.tmp" "$target"
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER]}
+          volumeMounts:
+            - {name: seccomp-root, mountPath: /host}
+            - {name: profile, mountPath: /profile, readOnly: true}
+        {{- end }}
+        {{- if .Values.browser.prepull }}
+        - name: prepull-browser
+          image: {{ include "openbase.browserImage" . }}
+          imagePullPolicy: {{ .Values.browser.image.pullPolicy }}
+          command: [/bin/true]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+        {{- end }}
+      containers:
+        - name: idle
+          image: {{ .Values.nodeSetup.pauseImage }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65535
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+      volumes:
+        {{- if $install }}
+        - name: seccomp-root
+          hostPath: {path: {{ printf "%s/seccomp" .Values.nodeSetup.kubeletRoot }}, type: DirectoryOrCreate}
+        - name: profile
+          configMap: {name: {{ $fullname }}-seccomp}
+        {{- end }}
+      {{- with .Values.nodeSetup.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSetup.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,32 @@
+{{- $fullname := include "openbase.fullname" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {{- include "openbase.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      {{- if and (eq .Values.service.type "NodePort") .Values.service.nodePort }}
+      nodePort: {{ .Values.service.nodePort }}
+      {{- end }}
+---
+# Session agents call the control plane here (extensions, contexts,
+# downloads); every request carries the per-session agent token.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-internal
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "openbase.selector" . | nindent 4 }}
+  ports:
+    - {name: internal, port: 8081, targetPort: internal}

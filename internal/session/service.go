@@ -294,7 +294,7 @@ func (s *Service) watchEvents() {
 		if s.ctx.Err() != nil {
 			return
 		}
-		s.logger.Warn("Docker event stream disconnected", "retry_in", "1s", "error_type", fmt.Sprintf("%T", err))
+		s.logger.Warn("runtime event stream disconnected", "retry_in", "1s", "error_type", fmt.Sprintf("%T", err))
 		select {
 		case <-s.ctx.Done():
 			return
