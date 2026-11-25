@@ -297,7 +297,14 @@ async function warmClaim(p: Provider, emit: Emit, n: number, gapMs: number) {
     }
   }
   const note = "start paths: " + [...paths].map(([k, v]) => (k || "?") + "=" + v).join(", ");
-  emit({ metric: "create.pool.api", unit: "ms", summary: summarize(api), samples: api, errors, note });
+  emit({
+    metric: "create.pool.api",
+    unit: "ms",
+    summary: summarize(api),
+    samples: api,
+    errors,
+    note,
+  });
   emit({
     metric: "create.pool.total",
     unit: "ms",
@@ -1309,7 +1316,11 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     ["create", () => createToFirstCommand(p, fx, emit, q ? 20 : 50), true],
     ["warm", () => warmConnect(p, emit, q ? 20 : 50), true],
     // Only with a warm pool: BENCH_WARM_POOL_SIZE when the stack starts.
-    ["pool", () => warmClaim(p, emit, q ? 20 : 50, 3000), p.name === "openbase" && !!process.env.BENCH_WARM_POOL_SIZE],
+    [
+      "pool",
+      () => warmClaim(p, emit, q ? 20 : 50, 3000),
+      p.name === "openbase" && !!process.env.BENCH_WARM_POOL_SIZE,
+    ],
     ["cdp-rtt", () => cdpRtt(p, fx, emit, q ? 100 : 500), true],
     ["gateway", () => gatewayOverhead(p, fx, emit, q ? 200 : 1000), p.name === "openbase"],
     ["pageload", () => pageLoad(p, fx, emit, q ? 20 : 40), true],
