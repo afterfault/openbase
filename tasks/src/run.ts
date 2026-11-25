@@ -180,6 +180,9 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
           })) ?? "";
       } else {
         const startingUrl = page.url();
+        // Stagehand's browser extension serves one client at a time and the runner
+        // subprocess must be that client. The driver connection keeps the session alive.
+        if (config.runner === "stagehand") await lease.detachOwner();
         const previousUsage: Usage | null = usage;
         usage = null;
         const reply = await runModel(config.runner, {
@@ -266,8 +269,9 @@ export async function runTask(task: Task, config: RunConfig): Promise<Result> {
       try {
         if (resource && "release" in resource) await resource.release();
         else if (resource) await resource.close();
-      } catch {
-        detail = `${detail ? `${detail}. ` : ""}Provider resource cleanup failed`;
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        detail = `${detail ? `${detail}. ` : ""}Provider resource cleanup failed (${why.slice(0, 200)})`;
         failureCategory = "infra_error";
       }
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,15 +48,15 @@ async function attach(cdpUrl: string, isLocal: boolean, grader = false): Promise
 
 function cleanup(...actions: (() => Promise<unknown>)[]): () => Promise<void> {
   return async () => {
-    let failed = false;
+    const failures: string[] = [];
     for (const action of actions) {
       try {
         await action();
-      } catch {
-        failed = true;
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
       }
     }
-    if (failed) throw new Error("Provider resource cleanup failed");
+    if (failures.length) throw new Error(failures.join("; ").slice(0, 300));
   };
 }
 
@@ -159,7 +159,8 @@ async function localAttempt(
   const profile = join(dir, "profile");
   const downloadsDir = join(dir, "downloads");
   const uploadPath = requires.includes("uploads") ? join(dir, uploadName) : undefined;
-  const close = () => rm(dir, { recursive: true, force: true });
+  // Retries cover Chromium helper processes that exit a moment after the browser.
+  const close = () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   try {
     await mkdir(downloadsDir);
     if (uploadPath) await writeFile(uploadPath, uploadContent);
@@ -206,6 +207,24 @@ async function localAttempt(
           } finally {
             await connection.close();
           }
+          // Browser.close returns before Chromium exits. Removing or reusing the
+          // profile while it still writes fails (ENOTEMPTY, profile in use), so wait
+          // for the endpoint to go and for Chromium to drop its SingletonLock.
+          const version = `http://${new URL(cdpUrl).host}/json/version`;
+          const lock = join(profile, "SingletonLock");
+          for (let i = 0; i < 100; i++) {
+            const up = await fetch(version, { signal: AbortSignal.timeout(1_000) }).then(
+              () => true,
+              () => false,
+            );
+            const locked = await lstat(lock).then(
+              () => true,
+              () => false,
+            );
+            if (!up && !locked) return;
+            await delay(100);
+          }
+          throw new Error("Stagehand local browser did not exit after Browser.close");
         },
         async () => {},
       );
@@ -379,7 +398,7 @@ async function remoteAttempt(
             }
           },
           detachOwner: async () => {
-            if (owner) await owner.disconnect();
+            if (owner && !detached) await owner.disconnect();
             detached = true;
           },
           release,
