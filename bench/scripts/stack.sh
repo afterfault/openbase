@@ -85,7 +85,7 @@ up() {
   {
     printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_ADMIN_KEY=%s\n' "$secret" "$key" "$admin"
     printf 'OPENBASE_BROWSER_IMAGE=%s\nOPENBASE_SERVER_IMAGE=%s\n' "$browser_image" "$server_image"
-    printf 'OPENBASE_DEFAULT_CONCURRENCY=%s\nBENCH_EGRESS_ALLOW=\n' "${BENCH_CONCURRENCY:-40}"
+    printf 'OPENBASE_DEFAULT_CONCURRENCY=%s\nBENCH_EGRESS_ALLOW=\nBENCH_WARM_POOL_SIZE=%s\n' "${BENCH_CONCURRENCY:-40}" "${BENCH_WARM_POOL_SIZE:-}"
     printf 'FIX_GRADER_TOKEN=%s\n' "$grader"
   } > "$state/.env"
   if [[ "${BENCH_SKIP_BUILD:-0}" != 1 ]]; then

@@ -8,6 +8,8 @@ services:
       OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY}
       OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}
       OPENBASE_DEFAULT_CONCURRENCY: ${OPENBASE_DEFAULT_CONCURRENCY}
+      # Empty (no pool) unless the stack starts with BENCH_WARM_POOL_SIZE.
+      OPENBASE_WARM_POOL_SIZE: ${BENCH_WARM_POOL_SIZE:-}
       # Sessions may reach the fixture server and nothing else private.
       OPENBASE_EGRESS_ALLOW: ${BENCH_EGRESS_ALLOW}
   fixture:

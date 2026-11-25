@@ -241,10 +241,26 @@ Work to make OpenBase faster for agents (branch `feat/speed`). All numbers come 
 | speed (readiness only), run 2 | 1034 / 1278 | 1063 / 1303 | 6.4 / 13.9 |
 | speed (all changes) | 925 / 1384 | 938 / 1395 | 5.0 / 9.7 |
 | headless-shell image (experimental) | 551 / 664 | 562 / 671 | 5.5 / 9.1 |
+| after rebasing on main 1c9de72 (warm pools, new CDP filter): main | 1098 / 1307 | 1113 / 1315 | 5.7 / 8.6 |
+| after rebasing on main 1c9de72: speed | 1029 / 1247 | 1040 / 1265 | 5.4 / 9.0 |
 
 - A cold create is 150-300 ms faster at p50 (about 15-25%). The changes: the control plane long-polls the agent's health endpoint (`?wait=1`), which answers the moment Chromium is ready, instead of polling every 150 ms; the agent starts Xvfb before preparing the profile, extensions and certificates instead of after; and the agent's own readiness probes back off from 5 ms instead of ticking every 75 ms.
 - Most of what is left is Chromium's own start in a fresh container (about 500-700 ms on this host). Launch-flag experiments (`--disable-features` sets for the spare renderer, occlusion and background networking) moved it by 10-20 ms, inside the noise, so none were kept.
-- Warm connect (an existing session, connect to first command) was already about 5 ms and did not change. The warm-pool target (claim to CDP ready under 100 ms p95) waits for the warm-pool work to merge.
+- Warm connect (an existing session, connect to first command) was already about 5 ms and did not change.
+- On the rebased code the cold gap is smaller (about 70 ms at p50, 60 ms at p95) in a single pair of runs on a busier host; treat the earlier interleaved runs as the better estimate.
+
+### Warm-pool claim to CDP ready
+
+With a warm pool (`OPENBASE_WARM_POOL_SIZE=2`; the bench stack takes `BENCH_WARM_POOL_SIZE`), `bench perf --only pool` creates a session every 3 s so the pool refills between samples, then times the create call and a first `Browser.getVersion` through the connect URL. Every sample was a claim (`startPath` `warm`, 50 of 50 in both runs):
+
+| Build | create API | create to first CDP reply |
+| --- | --- | --- |
+| main 1c9de72 | 39.6 / 55.5 | 47.7 / 64.8 |
+| speed (rebased) | 36.4 / 54.9 | 43.7 / 64.6 |
+
+- Claim to CDP ready is about 65 ms at p95, under the 100 ms target, on main already; this branch changes it within the noise, so no warm-pool code was changed. A claim skips Chromium's start entirely, which is where the readiness work saves time, so the gain from this branch is on the cold path.
+- Sessions that ask for `blockResources` start cold (`cold:block_resources`): the blocker is an extension loaded at launch, which a pooled browser does not have.
+- The CI gate has no threshold for it, since the CI stack runs without a pool and the gate fails a missing metric.
 
 ### Gateway per-command overhead
 
@@ -256,7 +272,16 @@ The same commands timed through the session's connect URL (gateway, then the age
 | `DOM.getDocument` (depth 1) | 1.0 / 3.1 | 1.3 / 4.7 | 0.28 ms |
 | `Input.dispatchMouseEvent` (move) | 14.2 / 16.6 | 13.5 / 15.7 | none measurable (the command waits for a frame) |
 
-- The two hops (gateway and agent) add about 0.3 ms per command at p50, under the 1 ms target.
+After main's CDP filter rewrite (1c9de72: every client message is decoded and checked, no raw-byte fast path), n = 1000 each, added at p50:
+
+| Command | main 1c9de72 | speed (rebased) |
+| --- | --- | --- |
+| `Runtime.evaluate` (echo) | 0.56 ms | 0.36 ms |
+| `DOM.getDocument` (depth 1) | 0.41 ms | 0.25 ms |
+| `Input.dispatchMouseEvent` (move) | none measurable | none measurable |
+
+- The two hops (gateway and agent) add about 0.3 ms per command at p50 on this branch, under the 1 ms target; main's new filter adds about 0.4-0.6 ms.
+- The speedup is on the browser-to-client side (replies and events), which the filter does not inspect; every client message still goes through the filter's decoded-value checks unchanged.
 - The relay now sends a CDP message up to 32 KiB as one WebSocket frame with one flush, instead of streaming it as several frames. In-process (`go test -bench . ./internal/gateway/wsrelay`) that cut a small message's cost per hop by about 30% (one hop about 135 to 100 µs, two hops with the CDP filter's tap about 200 to 140 µs) and a 64 KiB message's by about 30%. The filter's checks on decoded values are unchanged.
 
 ### Time to first useful page, with resource blocking
@@ -308,7 +333,7 @@ The compact view keeps every interactive element with its ref and the page's tex
 
 ### Window size 0 at parse time
 
-CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It is not caused by readiness: at readiness the window always has its size (30 of 30 sessions). The fixture's inline script reads `outerWidth`/`outerHeight` while the page is parsed, and a page that commits to a fresh renderer process can run that script before Chromium has sent the new renderer its window rectangle (a separate, later IPC). Plain Chromium with no OpenBase in front shows the same thing on 4-15 of 40 cross-site navigations, with or without the flags tried. On main the old check failed 13 of 30 repeats. The case now records a parse-time zero as a note and fails only if the window still has no size after the page has loaded: 30 of 30 repeats passed, and 10 of them noted a parse-time zero (each would have failed the old check).
+CI run 45612396302 failed `stealth.fingerprint` with "outer window size 0". It is not caused by readiness: at readiness the window always has its size (30 of 30 sessions). The fixture's inline script reads `outerWidth`/`outerHeight` while the page is parsed, and a page that commits to a fresh renderer process can run that script before Chromium has sent the new renderer its window rectangle (a separate, later IPC). Plain Chromium with no OpenBase in front shows the same thing on 4-15 of 40 cross-site navigations, with or without the flags tried. On main the old check failed 13 of 30 repeats. The case now records a parse-time zero as a note and fails only if the window still has no size after the page has loaded: 30 of 30 repeats passed, and 10 of them noted a parse-time zero (each would have failed the old check). After rebasing on main 1c9de72 the 30 repeats passed again (30 of 30), 11 with a parse-time zero.
 
 ## Before and after
 

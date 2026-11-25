@@ -265,6 +265,49 @@ async function warmConnect(p: Provider, emit: Emit, n: number) {
   });
 }
 
+async function warmClaim(p: Provider, emit: Emit, n: number, gapMs: number) {
+  // Run against a stack started with a warm pool (BENCH_WARM_POOL_SIZE); the
+  // gap between samples lets the pool refill, so each sample is a claim from
+  // a full pool with nothing else running.
+  const api: number[] = [];
+  const total: number[] = [];
+  const paths = new Map<string, number>();
+  let errors = 0;
+  for (let i = 0; i < n; i++) {
+    await sleep(gapMs);
+    let s: Session | undefined;
+    try {
+      const t0 = performance.now();
+      s = await p.open();
+      const t1 = performance.now();
+      const cdp = await Cdp.connect(s.connectUrl);
+      await cdp.send("Browser.getVersion");
+      const t2 = performance.now();
+      cdp.close();
+      const path = String((await s.api?.ok("GET", "/v1/x/sessions/" + s.id))?.startPath ?? "");
+      paths.set(path, (paths.get(path) ?? 0) + 1);
+      if (path === "warm") {
+        api.push(t1 - t0);
+        total.push(t2 - t0);
+      }
+    } catch {
+      errors++;
+    } finally {
+      await s?.release().catch(() => {});
+    }
+  }
+  const note = "start paths: " + [...paths].map(([k, v]) => (k || "?") + "=" + v).join(", ");
+  emit({ metric: "create.pool.api", unit: "ms", summary: summarize(api), samples: api, errors, note });
+  emit({
+    metric: "create.pool.total",
+    unit: "ms",
+    summary: summarize(total),
+    samples: total,
+    errors,
+    note: "warm claim: create call to first CDP reply; " + note,
+  });
+}
+
 async function cdpRtt(p: Provider, fx: Fixture, emit: Emit, n: number) {
   const s = await p.open({ trustFixture: true });
   try {
@@ -1265,6 +1308,8 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     // and nearest-rank p95 of fewer than 20 samples is just the maximum.
     ["create", () => createToFirstCommand(p, fx, emit, q ? 20 : 50), true],
     ["warm", () => warmConnect(p, emit, q ? 20 : 50), true],
+    // Only with a warm pool: BENCH_WARM_POOL_SIZE when the stack starts.
+    ["pool", () => warmClaim(p, emit, q ? 20 : 50, 3000), p.name === "openbase" && !!process.env.BENCH_WARM_POOL_SIZE],
     ["cdp-rtt", () => cdpRtt(p, fx, emit, q ? 100 : 500), true],
     ["gateway", () => gatewayOverhead(p, fx, emit, q ? 200 : 1000), p.name === "openbase"],
     ["pageload", () => pageLoad(p, fx, emit, q ? 20 : 40), true],
