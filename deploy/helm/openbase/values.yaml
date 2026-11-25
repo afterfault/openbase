@@ -1,0 +1,187 @@
+# OpenBase Helm chart values. Every key is documented in docs/kubernetes.md.
+
+# -- Overrides the resource name prefix (defaults to the release name, plus
+# "-openbase" when the release name does not contain it).
+fullnameOverride: ""
+
+# Control-plane image (API, CDP gateway, session lifecycle).
+image:
+  repository: ghcr.io/afterfault/openbase
+  # -- Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Browser image run by every session Pod.
+browser:
+  image:
+    repository: ghcr.io/afterfault/openbase-browser
+    tag: ""
+    # -- Pull policy of session Pods (OPENBASE_K8S_IMAGE_PULL_POLICY).
+    pullPolicy: IfNotPresent
+  # -- Pull the browser image on every node ahead of time, so a session's
+  # 30 s start deadline is not spent downloading ~1.4 GB.
+  prepull: true
+
+sessions:
+  # -- Namespace for session Pods. Defaults to "<release namespace>-sessions".
+  namespace: ""
+  # -- Create the sessions namespace (with Pod Security "restricted"). When
+  # false the namespace must exist and enforce Pod Security "restricted";
+  # default, kube-* and the release namespace are refused.
+  createNamespace: true
+  # -- ValidatingAdmissionPolicy (Kubernetes >= 1.30; skipped on older
+  # clusters) that lets the control plane's ServiceAccount create only browser
+  # session Pods in the sessions namespace.
+  admissionPolicy:
+    enabled: true
+  # -- Memory limit and request per session (OPENBASE_SESSION_MEMORY).
+  memory: 2g
+  # -- CPU limit per session (OPENBASE_SESSION_CPUS).
+  cpus: "2"
+  # -- CPU request per session, capped at the limit (OPENBASE_K8S_CPU_REQUEST).
+  cpuRequest: 500m
+  # -- Size of the memory-backed /dev/shm (OPENBASE_SESSION_SHM).
+  shm: 1g
+  startTimeout: 30s
+  disconnectGrace: 5s
+  # -- RuntimeClass for session Pods. Set "gvisor" (with gvisor.runtimeClass.create
+  # or a cluster-provided class) to run every browser under gVisor.
+  runtimeClassName: ""
+  seccomp:
+    # -- localhost/<path under the kubelet seccomp root> or runtime/default.
+    # Chromium's own sandbox needs the bundled profile (user namespaces);
+    # runtime/default only works with runtimeClassName gvisor.
+    profile: localhost/openbase/seccomp-chromium.json
+    # -- Copy files/seccomp-chromium.json to every node's kubelet seccomp root.
+    install: true
+  # -- Let the control plane create and repair the session NetworkPolicy
+  # (OPENBASE_K8S_NETWORK_POLICY). Needs a CNI that enforces NetworkPolicy.
+  networkPolicy: true
+  # -- CIDR ranges sessions may reach despite the private-range deny
+  # (OPENBASE_EGRESS_ALLOW); applied to the agent proxy and the NetworkPolicy.
+  egressAllow: []
+  # -- Extra CIDRs or addresses sessions may never reach
+  # (OPENBASE_K8S_EGRESS_DENY), on top of private and link-local ranges
+  # (IPv4 and IPv6), the API server endpoints and every node's addresses,
+  # which the control plane adds itself. Use it for public addresses of
+  # other infrastructure, such as a cloud metadata or management endpoint.
+  egressDeny: []
+  # -- Agent egress proxy (OPENBASE_EGRESS_PROXY): on or off.
+  egressProxy: "on"
+  # -- Managed proxy pool for proxies: true (OPENBASE_PROXY_POOL).
+  proxyPool: []
+
+  # Reserved for the warm-pool and autoscaling work (Phase 2b). The control
+  # plane does not read these yet; the chart renders them as annotations on
+  # the Deployment so the next driver can pick them up without a values change.
+  warmPool:
+    # -- Idle browsers kept started per installation (not implemented yet).
+    size: 0
+  autoscaling:
+    # -- Scale session capacity with demand (not implemented yet).
+    enabled: false
+    minSessions: 0
+    maxSessions: 0
+
+gvisor:
+  runtimeClass:
+    # -- Create a cluster-wide RuntimeClass for gVisor. Nodes must already
+    # have runsc configured in containerd under the handler below.
+    create: false
+    name: gvisor
+    handler: runsc
+    # -- Optional RuntimeClass scheduling.nodeSelector for gVisor-capable nodes.
+    nodeSelector: {}
+
+controlPlane:
+  # -- Public base URL clients use (OPENBASE_PUBLIC_URL).
+  publicURL: http://127.0.0.1:8080
+  # -- WebSocket base URL for connectUrl; defaults to publicURL with ws(s).
+  connectURL: ""
+  region: us-west-2
+  defaultConcurrency: 25
+  logLevel: info
+  contextMaxBytes: 512m
+  uploadMaxBytes: 100m
+  downloadMaxBytes: 500m
+  observeMaxBytes: 256m
+  retentionDays: 30
+  # -- Cluster DNS domain used for the internal Service URL.
+  clusterDomain: cluster.local
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+  # -- Fixed nodePort when type is NodePort.
+  nodePort: null
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # -- WebSocket (CDP) connections can stay open for hours; raise your
+  # controller's read/send timeouts (e.g. nginx proxy-read-timeout 3600).
+  annotations: {}
+  hosts:
+    - host: openbase.example.com
+      paths: ["/"]
+  tls: []
+
+# Blob storage (extensions, contexts, uploads, downloads, recordings).
+persistence:
+  enabled: true
+  size: 10Gi
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+
+secrets:
+  # -- Existing Secret with keys secret-key (>= 32 bytes) and optionally
+  # admin-key and bootstrap-api-key. When empty the chart generates
+  # secret-key and admin-key once and keeps them across upgrades.
+  existingSecret: ""
+  # -- Generate an admin key for /v1/x/admin and the dashboard.
+  adminKey: true
+  # -- Explicit secret-key (>= 32 bytes) instead of a generated one. Needed,
+  # like adminKeyValue and postgres.password, when the chart is rendered
+  # without cluster access (helm template, Argo CD) and existingSecret is
+  # empty; otherwise rendering fails rather than rotating the keys.
+  secretKey: ""
+  adminKeyValue: ""
+
+postgres:
+  # -- Run a single-instance Postgres in the release namespace.
+  bundled: true
+  # -- Explicit password for the bundled Postgres (see secrets.secretKey).
+  password: ""
+  image: postgres:17
+  storage: 8Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  external:
+    # -- Existing Secret holding the database URL for an external Postgres.
+    existingSecret: ""
+    key: database-url
+
+# Per-node DaemonSet that installs the seccomp profile and pre-pulls the
+# browser image (see browser.prepull and sessions.seccomp.install).
+nodeSetup:
+  kubeletRoot: /var/lib/kubelet
+  image: busybox:1.37
+  pauseImage: registry.k8s.io/pause:3.10
+  tolerations: []
+  nodeSelector: {}
+
+# -- NetworkPolicies for the control plane and bundled Postgres.
+networkPolicy:
+  enabled: true

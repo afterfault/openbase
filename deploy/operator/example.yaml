@@ -1,0 +1,23 @@
+# A minimal installation. The Postgres URL Secret must exist first:
+#   kubectl -n openbase create secret generic openbase-db --from-literal=url=postgres://...
+apiVersion: openbase.afterfault.dev/v1alpha1
+kind: OpenBase
+metadata:
+  name: main
+  namespace: openbase
+spec:
+  publicURL: https://browsers.example.com
+  database:
+    secretRef: {name: openbase-db, key: url}
+  storage:
+    size: 10Gi
+  sessions:
+    # Sessions run in "openbase-sessions" (created if missing).
+    runtimeClassName: gvisor   # remove to use the cluster's default runtime
+    memory: 2g
+    cpus: "2"
+  # Reserved for the next phase; setting them reports NotImplemented.
+  warmPool:
+    size: 0
+  autoscaling:
+    enabled: false

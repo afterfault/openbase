@@ -21,3 +21,9 @@ func TestDockerExitClassification(t *testing.T) {
 		}
 	}
 }
+func TestLostSandboxEndsSessionLost(t *testing.T) {
+	got := exit(runtime.Instance{ExitCode: 137, OOMKilled: true, Lost: "evicted: The node was low on resource: memory."})
+	if got.reason != contract.FailureLost || got.detail != "evicted: The node was low on resource: memory." {
+		t.Fatalf("got %+v", got)
+	}
+}

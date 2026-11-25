@@ -22,6 +22,8 @@ type ending struct {
 func lost() ending { return ending{store.Failed, contract.FailureLost, "session container is missing"} }
 func exit(i runtime.Instance) ending {
 	switch {
+	case i.Lost != "":
+		return ending{store.Failed, contract.FailureLost, i.Lost}
 	case i.OOMKilled:
 		return ending{store.Failed, contract.FailureOOM, "session exceeded its memory limit"}
 	case i.ExitCode == contract.AgentExitBrowserStart:
@@ -34,7 +36,7 @@ func exit(i runtime.Instance) ending {
 }
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport,
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(),
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}

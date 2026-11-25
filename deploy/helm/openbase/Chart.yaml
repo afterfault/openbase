@@ -1,0 +1,12 @@
+apiVersion: v2
+name: openbase
+description: Self-hosted, Browserbase-compatible browser platform for AI agents, with one isolated Chromium Pod per session.
+type: application
+version: 0.1.0
+# Image tag used when image.tag and browser.image.tag are empty. Releases
+# publish ghcr.io/afterfault/openbase{,-browser}:vX.Y.Z and :latest; pin a
+# version tag in production.
+appVersion: "latest"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/afterfault/openbase
+keywords: [browser, chromium, cdp, agents, browserbase]

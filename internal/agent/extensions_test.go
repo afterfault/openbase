@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
@@ -113,7 +114,8 @@ func TestConfigAndChildEnvironment(t *testing.T) {
 	t.Setenv(contract.EnvControlURL, "http://control.test:8080")
 	for _, tc := range []string{"null", "{", "{}", `{"viewport":{"width":1,"height":-1}}`,
 		`{"viewport":{"width":100,"height":100},"timezone":"missing/timezone"}`,
-		`{"viewport":{"width":100,"height":100},"userAgent":"line\r\nheader"}`} {
+		`{"viewport":{"width":100,"height":100},"userAgent":"line\r\nheader"}`,
+		`{"viewport":{"width":100,"height":100},"startTimeoutMs":-1}`} {
 		t.Setenv(contract.EnvSessionConfig, tc)
 		if _, err := config.ReadAgent(nil); err == nil {
 			t.Fatalf("accepted invalid config %q", tc)
@@ -123,6 +125,12 @@ func TestConfigAndChildEnvironment(t *testing.T) {
 	cfg, err := config.ReadAgent(nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := startupTimeout(cfg.Browser); got != 20*time.Second {
+		t.Fatalf("default startup timeout = %v", got)
+	}
+	if got := startupTimeout(contract.SessionConfig{StartTimeoutMS: 45000}); got != 45*time.Second {
+		t.Fatalf("startup timeout from the control plane = %v", got)
 	}
 	if strings.Contains(strings.Join(childEnv(cfg, "/tmp/profile"), " "), token) {
 		t.Fatal("token passed to browser")

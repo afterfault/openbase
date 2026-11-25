@@ -1,0 +1,11 @@
+# Values for the kind reference cluster (scripts/k8s-reference-cluster.sh).
+image: {repository: openbase/openbase, tag: k8s, pullPolicy: IfNotPresent}
+browser:
+  image: {repository: openbase/browser, tag: k8s, pullPolicy: IfNotPresent}
+service: {type: NodePort, nodePort: 30080}
+controlPlane:
+  publicURL: http://127.0.0.1:18200
+gvisor:
+  runtimeClass: {create: true}
+persistence: {size: 2Gi}
+postgres: {storage: 2Gi}

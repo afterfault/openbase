@@ -1,0 +1,12 @@
+OpenBase is starting in namespace {{ .Release.Namespace }}; sessions run in {{ include "openbase.sessionsNamespace" . }}{{ if .Values.sessions.runtimeClassName }} under RuntimeClass {{ .Values.sessions.runtimeClassName }}{{ end }}.
+
+Public API: {{ .Values.controlPlane.publicURL }}
+{{- if not .Values.secrets.existingSecret }}{{ if .Values.secrets.adminKey }}
+
+Dashboard sign-in key (admin key):
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "openbase.fullname" . }} -o jsonpath='{.data.admin-key}' | base64 -d
+{{- end }}{{ end }}
+
+Create a project and API key:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "openbase.fullname" . }} -- openbase projects create --name default
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "openbase.fullname" . }} -- openbase keys create --project <id> --name default

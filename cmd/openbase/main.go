@@ -24,7 +24,9 @@ import (
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/mcp"
+	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
+	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/tunnel"
@@ -148,24 +150,11 @@ func serve(ctx context.Context) error {
 			return errors.New("could not install bootstrap credential")
 		}
 	}
-	rt, err := docker.New(cfg)
+	rt, closeRuntime, err := openRuntime(ctx, start, &cfg, logger)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rt.Close() }()
-	pull, stopPull := context.WithTimeout(ctx, 20*time.Minute)
-	logger.Info("checking the browser image", "image", cfg.BrowserImage)
-	if err := rt.EnsureImage(pull); err != nil {
-		logger.Error("browser image is unavailable; sessions will fail to start until it is pulled or built", "image", cfg.BrowserImage, "error", err.Error())
-	}
-	stopPull()
-	ip, err := rt.EnsureNetwork(start)
-	if err != nil {
-		return fmt.Errorf("session network: %w", err)
-	}
-	if err = cfg.SetNetworkDefaults(ip); err != nil {
-		return err
-	}
+	defer closeRuntime()
 	blobs, err := fs.New(cfg.BlobDir)
 	if err != nil {
 		return err
@@ -175,7 +164,7 @@ func serve(ctx context.Context) error {
 	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger})
 	if err = svc.Start(start, g); err != nil {
 		svc.Close()
-		return errors.New("could not reconcile Docker containers with Postgres")
+		return errors.New("could not reconcile session sandboxes with Postgres")
 	}
 	defer svc.Close()
 	a := api.New(cfg, db, svc, rt, blobs, g)
@@ -266,6 +255,41 @@ func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) 
 		return nil
 	}
 	return err
+}
+
+// openRuntime connects the configured session driver and prepares its
+// network: the Docker session bridge, or the Kubernetes NetworkPolicy.
+func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	if cfg.Runtime == config.RuntimeKubernetes {
+		rt, err := kubernetes.New(*cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err = rt.Prepare(start); err != nil {
+			return nil, nil, fmt.Errorf("session network policy: %w", err)
+		}
+		logger.Info("using the kubernetes runtime", "namespace", cfg.Kubernetes.Namespace, "runtime_class", cfg.Kubernetes.RuntimeClass)
+		return rt, func() {}, nil
+	}
+	rt, err := docker.New(*cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	pull, stopPull := context.WithTimeout(ctx, 20*time.Minute)
+	logger.Info("checking the browser image", "image", cfg.BrowserImage)
+	if err := rt.EnsureImage(pull); err != nil {
+		logger.Error("browser image is unavailable; sessions will fail to start until it is pulled or built", "image", cfg.BrowserImage, "error", err.Error())
+	}
+	stopPull()
+	ip, err := rt.EnsureNetwork(start)
+	if err == nil {
+		err = cfg.SetNetworkDefaults(ip)
+	}
+	if err != nil {
+		_ = rt.Close()
+		return nil, nil, fmt.Errorf("session network: %w", err)
+	}
+	return rt, func() { _ = rt.Close() }, nil
 }
 
 func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandler http.Handler, mail *inbox.Service, smtp net.Listener, logger *slog.Logger) error {

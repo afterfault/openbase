@@ -43,6 +43,10 @@ type Config struct {
 	InboxSMTPAddr, InboxDomain string
 	// InboxMaxBytes caps one received message.
 	InboxMaxBytes int64
+	// Runtime selects the session driver (docker or kubernetes); Kubernetes
+	// holds that driver's settings.
+	Runtime    string
+	Kubernetes Kubernetes
 }
 
 // Client holds the settings of CLI commands that talk to a running control
@@ -161,6 +165,9 @@ func Load() (Config, error) {
 		if c.InternalURL, err = baseURL("INTERNAL_URL", s, "http", "https"); err != nil {
 			return c, err
 		}
+	}
+	if err = runtimeSettings(&c); err != nil {
+		return c, err
 	}
 	if c.DefaultConcurrency, err = Concurrency(); err != nil {
 		return c, err

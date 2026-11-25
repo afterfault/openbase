@@ -35,6 +35,23 @@ jobs:
           version: v2.15.0
       - run: go test -race -count=1 ./...
 
+  kubernetes:
+    name: Helm chart and operator manifests
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: CRD and deepcopy code match the Go types
+        run: make generate-check
+      - name: helm lint and helm template
+        run: make helm-check
+
   dashboard:
     name: Dashboard typecheck and build
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}

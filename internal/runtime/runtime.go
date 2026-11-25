@@ -18,6 +18,10 @@ type Instance struct {
 	ID, SessionID, AgentURL string
 	Running, OOMKilled      bool
 	ExitCode                int
+	// Lost, when set, says why the sandbox is gone without having exited by
+	// itself (evicted, or its node failed); the session ends session_lost
+	// with this detail.
+	Lost string
 }
 
 // Event asks the lifecycle owner to inspect a session. An OOM can kill a
@@ -25,6 +29,13 @@ type Instance struct {
 type Event struct {
 	SessionID string
 	OOM       bool
+}
+
+// Maintainer is a Runtime with periodic upkeep, run by the lifecycle's
+// maintenance sweep: repairing isolation the runtime owns and reporting
+// sessions whose sandbox should be inspected now through notify.
+type Maintainer interface {
+	Maintain(ctx context.Context, notify func(Event)) error
 }
 
 // Runtime manages only session containers on this installation's network.

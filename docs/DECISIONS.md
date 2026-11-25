@@ -173,6 +173,16 @@ Apache License 2.0 for the whole repository.
 - It needs no new dependency: the kitty, iTerm2 and sixel encoders, the half-block renderer, the input parser and the raw-mode code are in `internal/term`, using the standard library (`syscall` for raw mode) and the already approved coder/websocket. Windows uses console virtual-terminal mode, so PowerShell and Windows Terminal work without a PTY layer.
 - Inside tmux, the terminal's replies to graphics queries do not come back and tmux claims sixel itself, so the client trusts only an inherited `KITTY_WINDOW_ID` for kitty (drawn with Unicode placeholders, which tmux moves like text) and otherwise uses half blocks.
 
+## 2026-11-25: Kubernetes runtime, operator and chart (Phase 2a)
+
+- **Dependencies.** `k8s.io/client-go`, `k8s.io/api` and `k8s.io/apimachinery` (v0.37) for the runtime driver, `sigs.k8s.io/controller-runtime` (v0.25) for the operator, and `controller-gen` (run with `go run`, not vendored) for the CRD and deepcopy code. They are the reference clients; writing REST calls and watches by hand would re-implement their retry, watch and fake-clientset logic. `k8s.io/apiextensions-apiserver` comes in indirectly.
+- **One Pod per session**, created directly by the control plane, not through a Deployment or Job: the session lifecycle already owns retries and endings, and a controller in between would restart crashed browsers the user should see as `browser_crashed`. The runtime ID is `<pod name>/<uid>` so a recreated Pod with the same name is not mistaken for the old one.
+- **API group** `openbase.afterfault.dev`, version `v1alpha1`, kind `OpenBase` (short name `ob`).
+- **The operator ships in the server image** (`/usr/local/bin/openbase-operator`), so operator and control plane always come from the same build and there is one image to release. It does not run Postgres; the database is a Secret reference.
+- **The control plane's Role is limited to the sessions namespace** (Pods, per-session Secrets and NetworkPolicies), plus read access to nodes and the `default/kubernetes` EndpointSlice so it can deny sessions every node and API server address. On 1.30+ a ValidatingAdmissionPolicy limits the Pods it can create to ordinary session Pods, so a compromised control plane cannot start privileged or host-mounting Pods.
+- **The operator only uses sessions namespaces it created or that an admin labelled for that OpenBase** (`openbase.afterfault.dev/sessions-for=<name>.<namespace>`; label values cannot hold `/`), never `default`, `kube-*` or its own, and requires Pod Security `restricted`. It holds no Pod-create permission itself; it grants the control plane fixed ClusterRoles through the `bind` verb. Images default to the operator's release tag, never `:latest`. The node-setup DaemonSet that installs the seccomp profile and pre-pulls the browser image belongs to the chart or operator, not the control plane.
+- **gVisor is optional, not the default**, because Chromium takes 11-21 s to start under it on the reference cluster against 1.5-3.5 s under runc. Warm pools (Phase 2b) are expected to make it the default.
+
 ## Observability (Phase 1)
 
 - The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.
@@ -182,4 +192,3 @@ Apache License 2.0 for the whole repository.
 - The live view relays to the agent's page socket from the control plane, with a method allowlist, instead of reusing the gateway. Viewers must not keep sessions alive or see cookies, storage or script results.
 - Replays come from the agent's own screencast (5 fps cap, JPEG) rather than re-rendering rrweb, so they show exactly what Chromium painted, including canvas and video. Frames are encoded once, after the session, by a single worker that claims sessions with `FOR UPDATE SKIP LOCKED`; the frames are deleted once segments exist. MP4 downloads are a `-c copy` remux of those segments, so a request costs seconds, not a re-encode.
 - Segment and MP4 URLs carry an HMAC token per session (`replay:` prefix) because HLS players cannot attach the API key header.
-

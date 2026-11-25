@@ -1,0 +1,131 @@
+{{- $fullname := include "openbase.fullname" . }}
+{{- $s := .Values.sessions }}
+{{- $cp := .Values.controlPlane }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+  annotations:
+    # Reserved for Phase 2b (warm pools, autoscaling); not read yet.
+    openbase.io/warm-pool-size: {{ $s.warmPool.size | quote }}
+    openbase.io/autoscaling: {{ printf "enabled=%t,min=%v,max=%v" $s.autoscaling.enabled $s.autoscaling.minSessions $s.autoscaling.maxSessions | quote }}
+spec:
+  # One control plane per installation: it owns the in-memory state of every
+  # live session and the ReadWriteOnce blob volume. Recreate avoids two
+  # owners during upgrades; running sessions are re-attached on start.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "openbase.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openbase.labels" . | nindent 8 }}
+        app.kubernetes.io/component: control-plane
+      annotations:
+        checksum/config: {{ toJson .Values | sha256sum | trunc 16 }}
+        {{- with $cp.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      serviceAccountName: {{ $fullname }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: openbase
+          image: {{ include "openbase.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: internal, containerPort: 8081}
+          env:
+            - {name: OPENBASE_RUNTIME, value: kubernetes}
+            - {name: OPENBASE_LISTEN_ADDR, value: "0.0.0.0:8080"}
+            - {name: OPENBASE_INTERNAL_LISTEN_ADDR, value: "0.0.0.0:8081"}
+            - {name: OPENBASE_INTERNAL_URL, value: {{ printf "http://%s-internal.%s.svc.%s:8081" $fullname .Release.Namespace $cp.clusterDomain | quote }}}
+            - {name: OPENBASE_PUBLIC_URL, value: {{ $cp.publicURL | quote }}}
+            {{- if $cp.connectURL }}
+            - {name: OPENBASE_CONNECT_URL, value: {{ $cp.connectURL | quote }}}
+            {{- end }}
+            - name: OPENBASE_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: {{ include "openbase.databaseSecret" . }}, key: {{ include "openbase.databaseKey" . }}}}
+            - name: OPENBASE_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: {{ include "openbase.secretName" . }}, key: secret-key}}
+            - name: OPENBASE_ADMIN_KEY
+              valueFrom: {secretKeyRef: {name: {{ include "openbase.secretName" . }}, key: admin-key, optional: true}}
+            - name: OPENBASE_BOOTSTRAP_API_KEY
+              valueFrom: {secretKeyRef: {name: {{ include "openbase.secretName" . }}, key: bootstrap-api-key, optional: true}}
+            - {name: OPENBASE_BROWSER_IMAGE, value: {{ include "openbase.browserImage" . | quote }}}
+            - {name: OPENBASE_BLOB_DIR, value: /var/lib/openbase/blobs}
+            - {name: OPENBASE_REGION, value: {{ $cp.region | quote }}}
+            - {name: OPENBASE_DEFAULT_CONCURRENCY, value: {{ $cp.defaultConcurrency | quote }}}
+            - {name: OPENBASE_LOG_LEVEL, value: {{ $cp.logLevel | quote }}}
+            - {name: OPENBASE_CONTEXT_MAX_BYTES, value: {{ $cp.contextMaxBytes | quote }}}
+            - {name: OPENBASE_UPLOAD_MAX_BYTES, value: {{ $cp.uploadMaxBytes | quote }}}
+            - {name: OPENBASE_DOWNLOAD_MAX_BYTES, value: {{ $cp.downloadMaxBytes | quote }}}
+            - {name: OPENBASE_OBSERVE_MAX_BYTES, value: {{ $cp.observeMaxBytes | quote }}}
+            - {name: OPENBASE_RETENTION_DAYS, value: {{ $cp.retentionDays | quote }}}
+            - {name: OPENBASE_SESSION_MEMORY, value: {{ $s.memory | quote }}}
+            - {name: OPENBASE_SESSION_CPUS, value: {{ $s.cpus | quote }}}
+            - {name: OPENBASE_SESSION_SHM, value: {{ $s.shm | quote }}}
+            - {name: OPENBASE_SESSION_START_TIMEOUT, value: {{ $s.startTimeout | quote }}}
+            - {name: OPENBASE_DISCONNECT_GRACE, value: {{ $s.disconnectGrace | quote }}}
+            - {name: OPENBASE_EGRESS_PROXY, value: {{ $s.egressProxy | quote }}}
+            - {name: OPENBASE_EGRESS_ALLOW, value: {{ join "," $s.egressAllow | quote }}}
+            - {name: OPENBASE_K8S_EGRESS_DENY, value: {{ join "," $s.egressDeny | quote }}}
+            - {name: OPENBASE_PROXY_POOL, value: {{ join "," $s.proxyPool | quote }}}
+            - {name: OPENBASE_K8S_NAMESPACE, value: {{ include "openbase.sessionsNamespace" . | quote }}}
+            - {name: OPENBASE_K8S_INSTALLATION, value: {{ $fullname | quote }}}
+            - {name: OPENBASE_K8S_RUNTIME_CLASS, value: {{ $s.runtimeClassName | quote }}}
+            - {name: OPENBASE_K8S_SECCOMP, value: {{ $s.seccomp.profile | quote }}}
+            - {name: OPENBASE_K8S_CPU_REQUEST, value: {{ $s.cpuRequest | quote }}}
+            - {name: OPENBASE_K8S_IMAGE_PULL_POLICY, value: {{ .Values.browser.image.pullPolicy | quote }}}
+            - {name: OPENBASE_K8S_NETWORK_POLICY, value: {{ ternary "on" "off" $s.networkPolicy | quote }}}
+            - name: OPENBASE_K8S_CONTROL_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - {name: OPENBASE_K8S_CONTROL_SELECTOR, value: {{ printf "app.kubernetes.io/name=openbase,app.kubernetes.io/instance=%s,app.kubernetes.io/component=control-plane" .Release.Name | quote }}}
+            {{- with $cp.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml $cp.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/openbase}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim: {claimName: {{ $fullname }}-data}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with $cp.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

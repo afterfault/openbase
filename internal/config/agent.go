@@ -73,6 +73,9 @@ func parseAgent(get func(string) string) (Agent, error) {
 	if len(c.Browser.CACertificates) > 20 || (c.Browser.Context != nil && c.Browser.Context.ArchiveURL == "") {
 		return Agent{}, errors.New("invalid context or certificate settings")
 	}
+	if c.Browser.StartTimeoutMS < 0 {
+		return Agent{}, errors.New("invalid start timeout")
+	}
 	if _, err := time.LoadLocation(c.Browser.Timezone); err != nil {
 		return Agent{}, errors.New("unknown timezone")
 	}

@@ -35,8 +35,10 @@ document in the same pull request.
 ```
 
 The control plane is stateless apart from Postgres and blob storage. A single
-node runs everything with `docker compose up`; the Kubernetes deployment
-(Phase 2) runs the same binary with a different runtime driver.
+node runs everything with `docker compose up`; on Kubernetes the same binary
+runs with `OPENBASE_RUNTIME=kubernetes`, and each session sandbox is a Pod in
+a dedicated namespace. The Helm chart and the operator (`cmd/openbase-operator`)
+install it; see [kubernetes.md](kubernetes.md).
 
 ### Control plane (`cmd/openbase`)
 
@@ -141,13 +143,14 @@ connections never reach the gateway and do not count as clients.
 | Boundary | How it holds (Phase 0) | What would break it | Hardening planned |
 | --- | --- | --- | --- |
 | Client to session | `signingKey` or API key checked on every upgrade; project scoping on every REST call | A key accepted for the wrong project or session | Conformance tests for cross-project access on every endpoint |
-| Session to session | One container per session; Chromium CDP bound to loopback; agent requires a per-session token; no shared profile directories | A token valid for another session; a shared volume | gVisor runtime class (Phase 2), Firecracker for the hosted cloud |
-| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch | A capability or mount that reaches the host | gVisor by default (Phase 2) |
-| Session to internal services | Postgres and object storage live on a network the session network cannot reach | A session container attached to the backend network | Egress proxy in the agent denying private ranges (Phase 1), network policy in Kubernetes (Phase 2) |
+| Session to session | One container or Pod per session; Chromium CDP bound to loopback; agent requires a per-session token; no shared profile directories; on Kubernetes a NetworkPolicy admits only the control plane to a session | A token valid for another session; a shared volume; a CNI that ignores NetworkPolicy | gVisor RuntimeClass (available, see kubernetes.md), Firecracker for the hosted cloud |
+| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch; optionally gVisor (`runsc`) on Docker or Kubernetes | A capability or mount that reaches the host | gVisor by default once warm pools hide its start-up cost (Phase 2b) |
+| Session to internal services | Postgres and object storage live on a network the session network cannot reach | A session container attached to the backend network | Egress proxy in the agent denying private ranges; on Kubernetes a NetworkPolicy also blocks private ranges, the API server and other Pods |
 | Secrets | Read from the environment only; API keys hashed; agent tokens never returned to clients | A token or key in a log line or API response | Log redaction tests |
 
 The single-node Docker runtime needs access to the Docker socket, which is
-equivalent to root on that host. Run OpenBase on a host dedicated to it.
+equivalent to root on that host. Run OpenBase on a host dedicated to it. The
+Kubernetes driver needs only a Role in the sessions namespace.
 
 ## Failure handling
 

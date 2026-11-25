@@ -14,6 +14,7 @@
 | `OPENBASE_REGION` | `us-west-2` | Default reported region. Also accepts `us-east-1`, `eu-central-1` and `ap-southeast-1`. |
 | `OPENBASE_BROWSER_IMAGE` | `openbase/browser:dev` (compose: `ghcr.io/afterfault/openbase-browser:latest`) | Local Docker image containing Chromium and the agent, e.g. `openbase/browser:release`. Build or pull it before admitting sessions. |
 | `OPENBASE_SESSION_NETWORK` | `openbase-sessions` | Dedicated Docker bridge, e.g. `browsers-west`. The driver creates it if missing. Each single-node installation owns one bridge. |
+| `OPENBASE_RUNTIME` | `docker` | Session runtime driver: `docker` or `kubernetes`. The `OPENBASE_K8S_*` settings for `kubernetes` are in [kubernetes.md](kubernetes.md). |
 | `OPENBASE_DOCKER_RUNTIME` | `runc` | Installed OCI runtime, e.g. `runsc`. |
 | `OPENBASE_SECCOMP_PROFILE` | `images/browser/seccomp-chromium.json` in a checkout, `/etc/openbase/seccomp-chromium.json` in the server image | Path to the Docker seccomp JSON for every session, e.g. `/etc/openbase/chromium.json`. |
 | `OPENBASE_SESSION_MEMORY` | `2g` | Hard memory limit per sandbox. Swap is bounded to the same combined limit. Example `768m`. |

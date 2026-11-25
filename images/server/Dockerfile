@@ -12,14 +12,17 @@ RUN go mod download
 COPY internal ./internal
 COPY --from=web /src/internal/web/dist ./internal/web/dist
 COPY cmd/openbase ./cmd/openbase
+COPY cmd/openbase-operator ./cmd/openbase-operator
 ARG VERSION=dev
-RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase
+RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates su-exec ffmpeg && \
     addgroup -g 65532 openbase && adduser -D -H -u 65532 -G openbase openbase && \
     mkdir -p /var/lib/openbase/blobs && chown -R openbase:openbase /var/lib/openbase
 COPY --from=build /out/openbase /usr/local/bin/openbase
+COPY --from=build /out/openbase-operator /usr/local/bin/openbase-operator
 COPY images/browser/seccomp-chromium.json /etc/openbase/seccomp-chromium.json
 COPY --chmod=0555 deploy/compose/entrypoint.sh /usr/local/bin/openbase-compose
 ENV OPENBASE_SECCOMP_PROFILE=/etc/openbase/seccomp-chromium.json \

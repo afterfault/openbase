@@ -32,8 +32,9 @@ const browser = await browserbase.launch({
 - **Your infrastructure.** One node with `docker compose`, or a Kubernetes
   fleet with warm pools and autoscaling. Sessions, contexts and recordings stay
   in your Postgres and your object storage.
-- **Isolated by default.** One sandbox per session, hardened containers today and
-  gVisor or Firecracker runtimes on the roadmap.
+- **Isolated by default.** One sandbox per session: hardened containers or Pods,
+  optionally under gVisor, with Firecracker on the roadmap. Kubernetes installs
+  use the Helm chart or the operator; see [docs/kubernetes.md](docs/kubernetes.md).
 
 ## Roadmap
 
