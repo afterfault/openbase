@@ -45,6 +45,36 @@ type Kubernetes struct {
 	// InternalPort is the control plane's internal listener port, which the
 	// NetworkPolicy lets sessions reach.
 	InternalPort string
+	// EgressDeny (OPENBASE_K8S_EGRESS_DENY) are extra CIDRs, or bare
+	// addresses, that session Pods may never reach, on top of the private
+	// ranges: public Pod, Service or node ranges of the cluster. The driver
+	// adds the API server endpoints and every node address it finds.
+	EgressDeny []string
+}
+
+// ParseCIDRs reads a comma-separated list of CIDRs or bare IP addresses
+// (a host route: /32 or /128) into canonical CIDR strings.
+func ParseCIDRs(s string) ([]string, error) {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		if ip := net.ParseIP(part); ip != nil {
+			if ip.To4() != nil {
+				out = append(out, ip.To4().String()+"/32")
+			} else {
+				out = append(out, ip.String()+"/128")
+			}
+			continue
+		}
+		_, n, err := net.ParseCIDR(part)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not a CIDR or IP address", part)
+		}
+		out = append(out, n.String())
+	}
+	return out, nil
 }
 
 // DefaultControlSelector matches the control-plane Pods of the Helm chart and operator.
@@ -96,6 +126,9 @@ func runtimeSettings(c *Config) error {
 	case "off":
 	default:
 		return errors.New("OPENBASE_K8S_NETWORK_POLICY must be on or off")
+	}
+	if k.EgressDeny, err = ParseCIDRs(setting("K8S_EGRESS_DENY", "")); err != nil {
+		return fmt.Errorf("OPENBASE_K8S_EGRESS_DENY: %w", err)
 	}
 	if k.NetworkPolicy && k.ControlNamespace == "" {
 		return errors.New("OPENBASE_K8S_CONTROL_NAMESPACE is required for the session NetworkPolicy")

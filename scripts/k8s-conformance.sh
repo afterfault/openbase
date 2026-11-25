@@ -84,9 +84,9 @@ if [[ "$install" == helm ]]; then
 else
   # The operator in openbase-system, a throwaway Postgres, then one OpenBase.
   kubectl apply -f deploy/operator/crd/ >/dev/null
-  kubectl apply -f deploy/operator/operator.yaml >/dev/null
-  # The manifest pins a :latest image with pull policy Always; kind has the
-  # locally built image, so point at it and never pull.
+  kubectl apply -f deploy/operator/operator.yaml -f deploy/operator/admission-policy.yaml >/dev/null
+  # The manifest pins a release image; kind has the locally built one, so
+  # point at it and never pull.
   kubectl -n openbase-system patch deploy/openbase-operator --type=json -p "[
     {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/image\",\"value\":\"openbase/openbase:$tag\"},
     {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]" >/dev/null

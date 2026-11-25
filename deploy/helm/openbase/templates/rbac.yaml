@@ -5,9 +5,10 @@ metadata:
   name: {{ $fullname }}
   labels: {{- include "openbase.labels" . | nindent 4 }}
 ---
-# Least privilege: the control plane manages session Pods and the session
-# NetworkPolicy in the sessions namespace only. It cannot exec into Pods,
-# read Secrets or touch any other namespace.
+# Least privilege: the control plane manages session Pods, their per-session
+# Secrets (agent token, session configuration) and the session NetworkPolicy
+# in the sessions namespace only. It cannot exec into Pods or touch Secrets
+# in any other namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -18,6 +19,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete, patch]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, create, update]
@@ -32,6 +36,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $fullname }}-sessions
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}
+    namespace: {{ .Release.Namespace }}
+---
+# Read-only discovery for the session egress deny list: node addresses and
+# the API server endpoints, so sessions can never reach the kubelet or the
+# API server even when those have public addresses.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-{{ .Release.Namespace }}-discovery
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}-{{ .Release.Namespace }}-discovery
+  labels: {{- include "openbase.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}-{{ .Release.Namespace }}-discovery
 subjects:
   - kind: ServiceAccount
     name: {{ $fullname }}

@@ -83,6 +83,7 @@ spec:
             - {name: OPENBASE_DISCONNECT_GRACE, value: {{ $s.disconnectGrace | quote }}}
             - {name: OPENBASE_EGRESS_PROXY, value: {{ $s.egressProxy | quote }}}
             - {name: OPENBASE_EGRESS_ALLOW, value: {{ join "," $s.egressAllow | quote }}}
+            - {name: OPENBASE_K8S_EGRESS_DENY, value: {{ join "," $s.egressDeny | quote }}}
             - {name: OPENBASE_PROXY_POOL, value: {{ join "," $s.proxyPool | quote }}}
             - {name: OPENBASE_K8S_NAMESPACE, value: {{ include "openbase.sessionsNamespace" . | quote }}}
             - {name: OPENBASE_K8S_INSTALLATION, value: {{ $fullname | quote }}}

@@ -1,6 +1,9 @@
 # OpenBase operator: install the CRD first (deploy/operator/crd), then this.
 #   kubectl apply -f deploy/operator/crd/ -f deploy/operator/operator.yaml
-# The operator binary ships in the control-plane image.
+# The operator binary ships in the control-plane image. The image is pinned
+# to a release tag (the release workflow publishes this file with its own
+# tag); the operator defaults installations to the same tag.
+# Optional on Kubernetes >= 1.30: deploy/operator/admission-policy.yaml.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -14,9 +17,43 @@ metadata:
   name: openbase-operator
   namespace: openbase-system
 ---
-# The operator creates each installation's objects and grants its control
-# plane pod and NetworkPolicy rights in the sessions namespace, so it holds
-# those rights itself (Kubernetes forbids granting what you do not have).
+# What one control plane may do in its sessions namespace. The operator
+# binds it there with a RoleBinding; it holds "bind" on this role, not its
+# rights, so it never needs pod create itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openbase-session-manager
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, update]
+---
+# Read-only discovery for each control plane's session egress deny list
+# (node addresses, API server endpoints); bound per installation with a
+# ClusterRoleBinding.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openbase-control-plane-discovery
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [get]
+---
+# The operator's own rights: the objects of each installation in its
+# namespace, the sessions namespace, deleting (never creating) session Pods
+# on cleanup, and binding the two fixed roles above.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -33,10 +70,10 @@ rules:
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [namespaces]
-    verbs: [get, create, delete]
+    verbs: [get, create, patch, delete]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete, deletecollection]
+    verbs: [get, list, delete]
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
@@ -47,8 +84,12 @@ rules:
     resources: [networkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [roles, rolebindings]
+    resources: [rolebindings, clusterrolebindings]
     verbs: [get, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [openbase-session-manager, openbase-control-plane-discovery]
+    verbs: [bind]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -87,10 +128,13 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: operator
-          image: ghcr.io/afterfault/openbase:latest
+          image: ghcr.io/afterfault/openbase:v0.1.0
+          imagePullPolicy: IfNotPresent
           command: [openbase-operator]
           env:
             - {name: OPENBASE_OPERATOR_LEADER_ELECT, value: "on"}
+            - name: OPENBASE_OPERATOR_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
           ports:
             - {name: metrics, containerPort: 8090}
             - {name: probes, containerPort: 8091}

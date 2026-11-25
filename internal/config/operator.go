@@ -15,6 +15,9 @@ type Operator struct {
 	// WatchNamespace limits the operator to OpenBase resources in one
 	// namespace. Empty watches all namespaces.
 	WatchNamespace string
+	// Namespace is where the operator runs (OPENBASE_OPERATOR_NAMESPACE,
+	// from the downward API); no installation may put sessions there.
+	Namespace string
 	// SeccompProfile is the Chromium seccomp profile installed on nodes;
 	// OPENBASE_SECCOMP_PROFILE, which the server image sets.
 	SeccompProfile []byte
@@ -26,6 +29,7 @@ func LoadOperator() (Operator, error) {
 		MetricsAddr:    setting("OPERATOR_METRICS_ADDR", ":8090"),
 		ProbeAddr:      setting("OPERATOR_PROBE_ADDR", ":8091"),
 		WatchNamespace: setting("OPERATOR_WATCH_NAMESPACE", ""),
+		Namespace:      setting("OPERATOR_NAMESPACE", "openbase-system"),
 	}
 	switch setting("OPERATOR_LEADER_ELECT", "on") {
 	case "on":

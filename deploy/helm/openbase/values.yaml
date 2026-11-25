@@ -26,8 +26,15 @@ browser:
 sessions:
   # -- Namespace for session Pods. Defaults to "<release namespace>-sessions".
   namespace: ""
-  # -- Create the sessions namespace (with Pod Security "restricted").
+  # -- Create the sessions namespace (with Pod Security "restricted"). When
+  # false the namespace must exist and enforce Pod Security "restricted";
+  # default, kube-* and the release namespace are refused.
   createNamespace: true
+  # -- ValidatingAdmissionPolicy (Kubernetes >= 1.30; skipped on older
+  # clusters) that lets the control plane's ServiceAccount create only browser
+  # session Pods in the sessions namespace.
+  admissionPolicy:
+    enabled: true
   # -- Memory limit and request per session (OPENBASE_SESSION_MEMORY).
   memory: 2g
   # -- CPU limit per session (OPENBASE_SESSION_CPUS).
@@ -54,6 +61,12 @@ sessions:
   # -- CIDR ranges sessions may reach despite the private-range deny
   # (OPENBASE_EGRESS_ALLOW); applied to the agent proxy and the NetworkPolicy.
   egressAllow: []
+  # -- Extra CIDRs or addresses sessions may never reach
+  # (OPENBASE_K8S_EGRESS_DENY), on top of private and link-local ranges
+  # (IPv4 and IPv6), the API server endpoints and every node's addresses,
+  # which the control plane adds itself. Use it for public addresses of
+  # other infrastructure, such as a cloud metadata or management endpoint.
+  egressDeny: []
   # -- Agent egress proxy (OPENBASE_EGRESS_PROXY): on or off.
   egressProxy: "on"
   # -- Managed proxy pool for proxies: true (OPENBASE_PROXY_POOL).
@@ -137,10 +150,18 @@ secrets:
   existingSecret: ""
   # -- Generate an admin key for /v1/x/admin and the dashboard.
   adminKey: true
+  # -- Explicit secret-key (>= 32 bytes) instead of a generated one. Needed,
+  # like adminKeyValue and postgres.password, when the chart is rendered
+  # without cluster access (helm template, Argo CD) and existingSecret is
+  # empty; otherwise rendering fails rather than rotating the keys.
+  secretKey: ""
+  adminKeyValue: ""
 
 postgres:
   # -- Run a single-instance Postgres in the release namespace.
   bundled: true
+  # -- Explicit password for the bundled Postgres (see secrets.secretKey).
+  password: ""
   image: postgres:17
   storage: 8Gi
   storageClass: ""

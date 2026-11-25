@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -47,27 +50,35 @@ func run() error {
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return err
 	}
+	// The cache holds only objects the operator labelled
+	// (app.kubernetes.io/managed-by=openbase-operator): never every Secret
+	// or ConfigMap in the cluster.
+	managed := cache.ByObject{Label: labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": operator.ManagedBy})}
 	opts := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: cfg.MetricsAddr},
 		HealthProbeBindAddress: cfg.ProbeAddr,
 		LeaderElection:         cfg.LeaderElect,
 		LeaderElectionID:       "openbase-operator.openbase.afterfault.dev",
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.Secret{}: managed, &corev1.ConfigMap{}: managed, &corev1.ServiceAccount{}: managed,
+			&corev1.Service{}: managed, &corev1.PersistentVolumeClaim{}: managed, &appsv1.Deployment{}: managed,
+			&appsv1.DaemonSet{}: managed, &networkingv1.NetworkPolicy{}: managed,
+		}},
 		Client: client.Options{Cache: &client.CacheOptions{
-			// Objects in other namespaces (sessions RBAC, the sessions
-			// namespace, session Pods) are read directly rather than cached
-			// cluster-wide.
-			DisableFor: []client.Object{&corev1.Namespace{}, &corev1.Pod{}, &rbacv1.Role{}, &rbacv1.RoleBinding{}},
+			// Objects in other namespaces or cluster-scoped (sessions RBAC,
+			// the sessions namespace, session Pods) are read directly.
+			DisableFor: []client.Object{&corev1.Namespace{}, &corev1.Pod{}, &rbacv1.RoleBinding{}, &rbacv1.ClusterRoleBinding{}},
 		}},
 	}
 	if cfg.WatchNamespace != "" {
-		opts.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{cfg.WatchNamespace: {}}}
+		opts.Cache.DefaultNamespaces = map[string]cache.Config{cfg.WatchNamespace: {}}
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), opts)
 	if err != nil {
 		return fmt.Errorf("start manager: %w", err)
 	}
-	r := &operator.Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), SeccompProfile: cfg.SeccompProfile}
+	r := &operator.Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), SeccompProfile: cfg.SeccompProfile, OperatorNamespace: cfg.Namespace}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}

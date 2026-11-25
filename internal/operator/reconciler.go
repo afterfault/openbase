@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -22,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/afterfault/openbase/internal/operator/api/v1alpha1"
+	"github.com/afterfault/openbase/internal/version"
 )
 
 // Condition types reported in status.conditions.
@@ -30,6 +33,9 @@ const (
 	ConditionReconciled  = "Reconciled"
 	ConditionWarmPool    = "WarmPool"
 	ConditionAutoscaling = "Autoscaling"
+	// ConditionSessionsNamespace reports whether the sessions namespace was
+	// accepted (see sessionsNamespace).
+	ConditionSessionsNamespace = "SessionsNamespace"
 	// ReasonNotImplemented marks spec fields reserved for later phases.
 	ReasonNotImplemented = "NotImplemented"
 )
@@ -38,12 +44,32 @@ const (
 // references (the sessions namespace's Role and RoleBinding).
 const resync = 5 * time.Minute
 
+// refusedRetry re-checks a refused spec, so an admin's fix (a label on the
+// namespace) is picked up without an edit to the OpenBase resource.
+const refusedRetry = 30 * time.Second
+
+// cleanupPoll re-checks deletion progress while the finalizer waits.
+const cleanupPoll = 2 * time.Second
+
+// refusal is a spec the operator will not act on until an admin changes it.
+// It is reported as condition SessionsNamespace=False with its reason, not
+// retried as an error.
+type refusal struct{ reason, msg string }
+
+func (e *refusal) Error() string { return e.msg }
+
+func refuse(reason, format string, args ...any) error {
+	return &refusal{reason: reason, msg: fmt.Sprintf(format, args...)}
+}
+
 // Reconciler turns OpenBase resources into installations.
 type Reconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
 	// SeccompProfile is the Chromium profile node setup installs.
 	SeccompProfile []byte
+	// OperatorNamespace is never accepted as a sessions namespace.
+	OperatorNamespace string
 }
 
 // SetupWithManager registers the controller.
@@ -68,7 +94,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !ob.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, ob)
+		return r.finalize(ctx, ob)
 	}
 	if controllerutil.AddFinalizer(ob, Finalizer) {
 		if err := r.Client.Update(ctx, ob); err != nil {
@@ -77,7 +103,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	s := Defaults(ob)
 	ready, err := r.apply(ctx, ob, s)
-	if statusErr := r.updateStatus(ctx, ob, s, ready, err); statusErr != nil && err == nil {
+	statusErr := r.updateStatus(ctx, ob, s, ready, err)
+	var refused *refusal
+	if errors.As(err, &refused) {
+		log.FromContext(ctx).Info("spec refused", "reason", refused.reason, "message", refused.msg)
+		return ctrl.Result{RequeueAfter: refusedRetry}, statusErr
+	}
+	if err == nil {
 		err = statusErr
 	}
 	if err != nil {
@@ -90,10 +122,21 @@ func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha
 	if s.Database.SecretRef.Name == "" {
 		return 0, errors.New("spec.database.secretRef.name is required")
 	}
-	if s.Sessions.Namespace == ob.Namespace {
-		return 0, errors.New("spec.sessions.namespace must differ from the OpenBase namespace")
+	if s.Image == "" || s.Browser.Image == "" {
+		return 0, fmt.Errorf("spec.image and spec.browser.image are required: operator %s is not a release build, so it has no default image tag", version.Version)
+	}
+	if err := r.forbidden(ob, s.Sessions.Namespace); err != nil {
+		return 0, err
+	}
+	if cur := ob.Status.SessionsNamespace; cur != "" && cur != s.Sessions.Namespace {
+		return 0, refuse("NamespaceChanged", "spec.sessions.namespace changed from %q to %q; it is immutable, recreate the OpenBase to move sessions", cur, s.Sessions.Namespace)
 	}
 	n := nameSet(ob)
+	// The namespace check comes first: a refused installation creates nothing.
+	if err := r.sessionsNamespace(ctx, ob, s, n); err != nil {
+		return 0, err
+	}
+	ob.Status.SessionsNamespace = s.Sessions.Namespace
 
 	sa := &corev1.ServiceAccount{ObjectMeta: meta(ob, n.base, "control-plane")}
 	if err := r.owned(ctx, ob, sa, func() { sa.Labels = labels(ob, "control-plane") }); err != nil {
@@ -104,18 +147,16 @@ func (r *Reconciler) apply(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha
 			return 0, err
 		}
 	}
-	if err := r.sessionsNamespace(ctx, ob, s); err != nil {
-		return 0, err
-	}
-	role, binding := SessionsRBAC(ob, s, n)
-	if err := r.unowned(ctx, role, func(cur client.Object) {
-		cur.(*rbacv1.Role).Rules = role.Rules
+	binding, discovery := SessionsRBAC(ob, s, n)
+	if err := r.unowned(ctx, binding, func(cur client.Object) {
+		b := cur.(*rbacv1.RoleBinding)
+		b.RoleRef, b.Subjects = binding.RoleRef, binding.Subjects
 	}); err != nil {
 		return 0, err
 	}
-	if err := r.unowned(ctx, binding, func(cur client.Object) {
-		b := cur.(*rbacv1.RoleBinding)
-		b.Subjects = binding.Subjects
+	if err := r.unowned(ctx, discovery, func(cur client.Object) {
+		b := cur.(*rbacv1.ClusterRoleBinding)
+		b.RoleRef, b.Subjects = discovery.RoleRef, discovery.Subjects
 	}); err != nil {
 		return 0, err
 	}
@@ -278,19 +319,65 @@ func randomKey() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// sessionsNamespace creates the namespace when missing and leaves an
-// existing one (and its labels) alone.
-func (r *Reconciler) sessionsNamespace(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec) error {
+// forbidden refuses namespaces no installation may run sessions in: system
+// namespaces, its own and the operator's.
+func (r *Reconciler) forbidden(ob *v1alpha1.OpenBase, ns string) error {
+	switch {
+	case ns == ob.Namespace:
+		return refuse("ForbiddenNamespace", "spec.sessions.namespace must differ from the OpenBase namespace")
+	case ns == "default" || strings.HasPrefix(ns, "kube-"):
+		return refuse("ForbiddenNamespace", "spec.sessions.namespace %q is a system namespace", ns)
+	case ns == r.OperatorNamespace:
+		return refuse("ForbiddenNamespace", "spec.sessions.namespace %q is the operator's namespace", ns)
+	}
+	return nil
+}
+
+// sessionsNamespace creates the namespace when missing. An existing one is
+// used only when the operator created it for this resource (owner
+// annotation) or an admin labelled it LabelSessionsFor=<installation>, and
+// only when it enforces Pod Security "restricted": the operator restores
+// that label on a namespace it owns and refuses one it does not.
+func (r *Reconciler) sessionsNamespace(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) error {
+	want := SessionsNamespace(ob, s, n)
 	ns := &corev1.Namespace{}
-	err := r.Client.Get(ctx, client.ObjectKey{Name: s.Sessions.Namespace}, ns)
-	if err == nil {
+	err := r.Client.Get(ctx, client.ObjectKey{Name: want.Name}, ns)
+	if apierrors.IsNotFound(err) {
+		if err := r.Client.Create(ctx, want); err != nil {
+			return fmt.Errorf("create sessions namespace: %w", err)
+		}
 		return nil
 	}
-	if !apierrors.IsNotFound(err) {
+	if err != nil {
 		return fmt.Errorf("sessions namespace: %w", err)
 	}
-	if err := r.Client.Create(ctx, SessionsNamespace(ob, s)); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create sessions namespace: %w", err)
+	if !ns.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("sessions namespace %s is terminating", ns.Name)
+	}
+	owned := ns.Annotations[OwnerAnnotation] == ownerRef(ob)
+	if !owned && ns.Labels[LabelSessionsFor] != n.installation {
+		return refuse("NamespaceNotOwned", "namespace %s exists and was not created for this OpenBase; an admin can hand it over with label %s=%s",
+			ns.Name, LabelSessionsFor, n.installation)
+	}
+	if !owned && ns.Labels[LabelPodSecurity] != "restricted" {
+		return refuse("PodSecurityNotRestricted", "namespace %s must enforce Pod Security restricted (label %s=restricted)", ns.Name, LabelPodSecurity)
+	}
+	before := ns.DeepCopy()
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
+	if ns.Annotations == nil {
+		ns.Annotations = map[string]string{}
+	}
+	if owned {
+		maps.Copy(ns.Labels, want.Labels)
+	}
+	maps.Copy(ns.Annotations, sessionsAnnotations(s))
+	if maps.Equal(before.Labels, ns.Labels) && maps.Equal(before.Annotations, ns.Annotations) {
+		return nil
+	}
+	if err := r.Client.Patch(ctx, ns, client.MergeFrom(before)); err != nil {
+		return fmt.Errorf("sessions namespace %s: %w", ns.Name, err)
 	}
 	return nil
 }
@@ -307,46 +394,101 @@ func (r *Reconciler) removeNodeSetup(ctx context.Context, ob *v1alpha1.OpenBase,
 	return nil
 }
 
-// finalize removes what owner references cannot: this installation's
-// session Pods and sessions-namespace RBAC, and the sessions namespace when
-// the operator created it for this resource and nothing else runs there.
-func (r *Reconciler) finalize(ctx context.Context, ob *v1alpha1.OpenBase) error {
+// finalize removes what owner references cannot, in an order that leaves
+// nothing behind: first the control plane (so it starts no new sessions),
+// then this installation's session Pods (their Secrets are owned by the
+// Pods), then the sessions-namespace RoleBinding and NetworkPolicy, the
+// ClusterRoleBinding, and the sessions namespace when the operator created
+// it for this resource and nothing else runs there. It keeps the finalizer
+// and polls while Pods are still terminating.
+func (r *Reconciler) finalize(ctx context.Context, ob *v1alpha1.OpenBase) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(ob, Finalizer) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 	s := Defaults(ob)
 	n := nameSet(ob)
-	log.FromContext(ctx).Info("cleaning up installation", "sessionsNamespace", s.Sessions.Namespace)
-	if err := r.Client.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(s.Sessions.Namespace),
-		client.MatchingLabels{"openbase.io/managed": "true", "openbase.io/installation": n.installation}); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("delete session pods: %w", err)
+	lg := log.FromContext(ctx).WithValues("sessionsNamespace", s.Sessions.Namespace)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: n.base, Namespace: ob.Namespace}}
+	if err := r.Client.Delete(ctx, dep, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, fmt.Errorf("delete control plane: %w", err)
 	}
-	for _, obj := range []client.Object{
-		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: n.sessionsRole, Namespace: s.Sessions.Namespace}},
-		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: n.sessionsRole, Namespace: s.Sessions.Namespace}},
-		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "openbase-sessions-" + n.installation, Namespace: s.Sessions.Namespace}},
-	} {
-		if err := r.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("delete %s: %w", obj.GetName(), err)
-		}
+	if left, err := r.deletePods(ctx, ob.Namespace, selector(ob, "control-plane"), false); err != nil || left > 0 {
+		lg.Info("waiting for the control plane to stop", "pods", left)
+		return ctrl.Result{RequeueAfter: cleanupPoll}, err
 	}
-	ns := &corev1.Namespace{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: s.Sessions.Namespace}, ns); err == nil &&
-		ns.Annotations[OwnerAnnotation] == ownerRef(ob) {
-		pods := &corev1.PodList{}
-		if err := r.Client.List(ctx, pods, client.InNamespace(ns.Name), client.Limit(1)); err != nil {
-			return err
+	if r.forbidden(ob, s.Sessions.Namespace) == nil {
+		sel := map[string]string{"openbase.io/managed": "true", "openbase.io/installation": n.installation}
+		if left, err := r.deletePods(ctx, s.Sessions.Namespace, sel, true); err != nil || left > 0 {
+			lg.Info("waiting for session pods to stop", "pods", left)
+			return ctrl.Result{RequeueAfter: cleanupPoll}, err
 		}
-		if len(pods.Items) == 0 {
-			if err := r.Client.Delete(ctx, ns); client.IgnoreNotFound(err) != nil {
-				return fmt.Errorf("delete sessions namespace: %w", err)
+		for _, obj := range []client.Object{
+			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: n.sessionsRole, Namespace: s.Sessions.Namespace}},
+			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "openbase-sessions-" + n.installation, Namespace: s.Sessions.Namespace}},
+		} {
+			if err := r.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, fmt.Errorf("delete %s: %w", obj.GetName(), err)
 			}
 		}
+		if err := r.removeSessionsNamespace(ctx, ob, s.Sessions.Namespace); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	crb := &rbacv1.ClusterRoleBinding{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: n.sessionsRole}, crb); err == nil && crb.Annotations[OwnerAnnotation] == ownerRef(ob) {
+		if err := r.Client.Delete(ctx, crb); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, fmt.Errorf("delete %s: %w", crb.Name, err)
+		}
 	} else if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	lg.Info("installation cleaned up")
+	controllerutil.RemoveFinalizer(ob, Finalizer)
+	return ctrl.Result{}, r.Client.Update(ctx, ob)
+}
+
+// deletePods returns how many matching Pods still exist, Terminating ones
+// included. With sessions set it deletes them first (each keeps its own
+// short grace period); control-plane Pods go with their Deployment.
+func (r *Reconciler) deletePods(ctx context.Context, ns string, sel map[string]string, sessions bool) (int, error) {
+	pods := &corev1.PodList{}
+	if err := r.Client.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(sel)); err != nil {
+		return 0, fmt.Errorf("list pods in %s: %w", ns, err)
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if !p.DeletionTimestamp.IsZero() || !sessions {
+			continue
+		}
+		if err := r.Client.Delete(ctx, p, client.Preconditions{UID: &p.UID}); client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+			return 0, fmt.Errorf("delete session pod %s: %w", p.Name, err)
+		}
+	}
+	return len(pods.Items), nil
+}
+
+// removeSessionsNamespace deletes the namespace if the operator created it
+// for this resource and no other Pods run there.
+func (r *Reconciler) removeSessionsNamespace(ctx context.Context, ob *v1alpha1.OpenBase, name string) error {
+	ns := &corev1.Namespace{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if ns.Annotations[OwnerAnnotation] != ownerRef(ob) {
+		return nil
+	}
+	pods := &corev1.PodList{}
+	if err := r.Client.List(ctx, pods, client.InNamespace(name), client.Limit(1)); err != nil {
 		return err
 	}
-	controllerutil.RemoveFinalizer(ob, Finalizer)
-	return r.Client.Update(ctx, ob)
+	if len(pods.Items) > 0 {
+		log.FromContext(ctx).Info("keeping sessions namespace: other pods run there", "namespace", name)
+		return nil
+	}
+	if err := r.Client.Delete(ctx, ns); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete sessions namespace: %w", err)
+	}
+	return nil
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, ready int32, applyErr error) error {
@@ -357,6 +499,13 @@ func (r *Reconciler) updateStatus(ctx context.Context, ob *v1alpha1.OpenBase, s 
 			st = metav1.ConditionTrue
 		}
 		apimeta.SetStatusCondition(&ob.Status.Conditions, metav1.Condition{Type: t, Status: st, Reason: reason, Message: msg, ObservedGeneration: gen})
+	}
+	var refused *refusal
+	switch {
+	case errors.As(applyErr, &refused):
+		set(ConditionSessionsNamespace, false, refused.reason, refused.msg)
+	case ob.Status.SessionsNamespace == s.Sessions.Namespace:
+		set(ConditionSessionsNamespace, true, "Accepted", "sessions run in namespace "+s.Sessions.Namespace)
 	}
 	if applyErr != nil {
 		set(ConditionReconciled, false, "ApplyFailed", applyErr.Error())
@@ -379,7 +528,6 @@ func (r *Reconciler) updateStatus(ctx context.Context, ob *v1alpha1.OpenBase, s 
 		apimeta.RemoveStatusCondition(&ob.Status.Conditions, ConditionAutoscaling)
 	}
 	ob.Status.ObservedGeneration = gen
-	ob.Status.SessionsNamespace = s.Sessions.Namespace
 	ob.Status.ReadyReplicas = ready
 	return r.Client.Status().Update(ctx, ob)
 }

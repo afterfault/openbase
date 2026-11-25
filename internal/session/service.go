@@ -280,17 +280,20 @@ func (s *Service) ClientDisconnected(id, conn string, _ contract.DisconnectReaso
 	}
 }
 
+// runtimeEvent makes a live session inspect its sandbox now.
+func (s *Service) runtimeEvent(e runtime.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.live[e.SessionID]; l != nil {
+		l.inspect = true
+		l.oom = l.oom || e.OOM
+		signal(l)
+	}
+}
+
 func (s *Service) watchEvents() {
 	for s.ctx.Err() == nil {
-		err := s.rt.Watch(s.ctx, func(e runtime.Event) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if l := s.live[e.SessionID]; l != nil {
-				l.inspect = true
-				l.oom = l.oom || e.OOM
-				signal(l)
-			}
-		})
+		err := s.rt.Watch(s.ctx, s.runtimeEvent)
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -314,6 +317,11 @@ func (s *Service) maintenance() {
 		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		if err := s.clean(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Warn("sandbox or extension cleanup will retry")
+		}
+		if m, ok := s.rt.(runtime.Maintainer); ok {
+			if err := m.Maintain(ctx, s.runtimeEvent); err != nil && ctx.Err() == nil {
+				s.logger.Warn("runtime maintenance will retry", "error", err.Error())
+			}
 		}
 		cancel()
 	}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks the session NetworkPolicy on a running Helm install: from inside a
-# live session Pod, only the control plane's internal port, DNS and the public
-# internet are reachable; nothing else in the cluster can reach the Pod's agent.
+# Checks the session NetworkPolicy on a running install: from inside a live
+# session Pod, only the control plane's internal port, DNS and the public
+# internet are reachable (not the API server or any node address, even
+# public ones); nothing else in the cluster can reach the Pod's agent.
 # Usage: scripts/k8s-netpol-probe.sh  (after OPENBASE_K8S_KEEP=1 scripts/k8s-conformance.sh)
 set +x
 set -euo pipefail
@@ -45,10 +46,23 @@ svc() { kubectl -n "$ns" get svc "$1" -o jsonpath='{.spec.clusterIP}'; }
 cp_ip="$(kubectl -n "$ns" get pods -l app.kubernetes.io/component=control-plane -o jsonpath='{.items[0].status.podIP}')"
 expect open   "control plane internal service :8081"   "$(svc "$fullname-internal")" 8081
 expect closed "control plane public port :8080 (pod)"   "$cp_ip" 8080
-expect closed "postgres :5432"                          "$(svc "$fullname-postgres")" 5432
+pg="$fullname-postgres"; kubectl -n "$ns" get svc "$pg" >/dev/null 2>&1 || pg=postgres # operator CI Postgres
+expect closed "postgres :5432"                          "$(svc "$pg")" 5432
 expect closed "kube API (kubernetes.default) :443"      "$(kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')" 443
 expect closed "other session agent :9223"               "$ipb" 9223
-expect closed "node (host network) kubelet :10250"      "$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')" 10250
+# Every node address (InternalIP and ExternalIP) and every API server
+# endpoint, which the control plane adds to the deny list itself.
+nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{range .status.addresses[*]}{.type}={.address}{"\n"}{end}{end}' | sed -n 's/^\(InternalIP\|ExternalIP\)=//p')"
+[[ -n "$nodes" ]] || fail "no node addresses found"
+for addr in $nodes; do
+  [[ "$addr" == *:* ]] && { echo "skip  node $addr (IPv6: bash /dev/tcp probe is IPv4 only here)"; continue; }
+  expect closed "node $addr kubelet :10250" "$addr" 10250
+done
+api_port="$(kubectl -n default get endpointslice kubernetes -o jsonpath='{.ports[0].port}')"
+for addr in $(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .endpoints[*]}{.addresses[0]}{" "}{end}'); do
+  [[ "$addr" == *:* ]] && continue
+  expect closed "API server endpoint $addr:$api_port" "$addr" "$api_port"
+done
 expect open   "internet 1.1.1.1:443"                    1.1.1.1 443
 expect closed "cloud metadata 169.254.169.254:80"       169.254.169.254 80
 dns="$(kubectl -n "$sns" exec "$pa" -c browser -- bash -c 'getent hosts example.com >/dev/null && echo open || echo closed' 2>/dev/null || echo closed)"

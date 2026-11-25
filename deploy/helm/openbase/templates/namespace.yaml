@@ -1,11 +1,26 @@
+{{- $sns := include "openbase.sessionsNamespace" . }}
+{{- if or (eq $sns "default") (hasPrefix "kube-" $sns) (eq $sns .Release.Namespace) }}
+{{- fail (printf "sessions.namespace %q is not allowed: use a dedicated namespace, not default, kube-* or the release namespace" $sns) }}
+{{- end }}
 {{- if .Values.sessions.createNamespace }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ include "openbase.sessionsNamespace" . }}
+  name: {{ $sns }}
   labels:
     {{- include "openbase.labels" . | nindent 4 }}
     # Session Pods satisfy the restricted Pod Security Standard.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
+{{- else if include "openbase.cluster" . }}
+{{- /* An existing namespace must enforce Pod Security "restricted": it is the
+backstop if the control plane's identity is ever misused. */}}
+{{- $ns := lookup "v1" "Namespace" "" $sns }}
+{{- if not $ns }}
+{{- fail (printf "sessions namespace %q does not exist: create it with label pod-security.kubernetes.io/enforce=restricted, or set sessions.createNamespace=true" $sns) }}
+{{- end }}
+{{- $level := index ($ns.metadata.labels | default dict) "pod-security.kubernetes.io/enforce" | default "" }}
+{{- if ne $level "restricted" }}
+{{- fail (printf "sessions namespace %q must enforce Pod Security restricted (label pod-security.kubernetes.io/enforce=restricted; it is %q)" $sns $level) }}
+{{- end }}
 {{- end }}

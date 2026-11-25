@@ -22,6 +22,8 @@ type ending struct {
 func lost() ending { return ending{store.Failed, contract.FailureLost, "session container is missing"} }
 func exit(i runtime.Instance) ending {
 	switch {
+	case i.Lost != "":
+		return ending{store.Failed, contract.FailureLost, i.Lost}
 	case i.OOMKilled:
 		return ending{store.Failed, contract.FailureOOM, "session exceeded its memory limit"}
 	case i.ExitCode == contract.AgentExitBrowserStart:

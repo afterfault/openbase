@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,22 +20,56 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/afterfault/openbase/internal/operator/api/v1alpha1"
+	"github.com/afterfault/openbase/internal/version"
 )
 
-// Defaults applied to empty spec fields.
+// Defaults applied to empty spec fields. The images take the operator's own
+// release tag, never a moving one; see ImageTag.
 const (
-	DefaultImage          = "ghcr.io/afterfault/openbase:latest"
-	DefaultBrowserImage   = "ghcr.io/afterfault/openbase-browser:latest"
-	DefaultSeccompProfile = "localhost/openbase/seccomp-chromium.json"
-	nodeSetupImage        = "busybox:1.37"
-	pauseImage            = "registry.k8s.io/pause:3.10"
-	managedBy             = "openbase-operator"
+	DefaultImageRepository        = "ghcr.io/afterfault/openbase"
+	DefaultBrowserImageRepository = "ghcr.io/afterfault/openbase-browser"
+	DefaultSeccompProfile         = "localhost/openbase/seccomp-chromium.json"
+	nodeSetupImage                = "busybox:1.37"
+	pauseImage                    = "registry.k8s.io/pause:3.10"
+	// ManagedBy is the app.kubernetes.io/managed-by value on every object
+	// the operator creates; its cache sees only those.
+	ManagedBy = "openbase-operator"
 	// OwnerAnnotation marks cluster-scoped and cross-namespace objects with
 	// the OpenBase resource that owns them ("<namespace>/<name>").
 	OwnerAnnotation = "openbase.afterfault.dev/owner"
 	// Finalizer removes cross-namespace objects and session Pods on delete.
 	Finalizer = "openbase.afterfault.dev/cleanup"
+	// LabelSessionsFor on a namespace lets one installation
+	// ("<name>.<namespace>") use it for sessions. The operator sets it on
+	// namespaces it creates; an admin sets it to hand over an existing one.
+	LabelSessionsFor = "openbase.afterfault.dev/sessions-for"
+	// AnnotationBrowserImage and AnnotationRuntimeClass on the sessions
+	// namespace feed the session admission policy
+	// (deploy/operator/admission-policy.yaml).
+	AnnotationBrowserImage = "openbase.afterfault.dev/browser-image"
+	AnnotationRuntimeClass = "openbase.afterfault.dev/runtime-class"
+	// SessionsClusterRole and DiscoveryClusterRole are fixed ClusterRoles in
+	// deploy/operator/operator.yaml. The operator binds them (it holds
+	// "bind" on exactly these two) instead of holding their rights itself.
+	SessionsClusterRole  = "openbase-session-manager"
+	DiscoveryClusterRole = "openbase-control-plane-discovery"
+	// LabelPodSecurity is the Pod Security admission level label.
+	LabelPodSecurity = "pod-security.kubernetes.io/enforce"
 )
+
+// ImageTag is the tag of the default images: the operator's release
+// version, or empty for a development build, which then requires
+// spec.image and spec.browser.image.
+var ImageTag = releaseTag(version.Version)
+
+var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(-rc\.\d+)?$`)
+
+func releaseTag(v string) string {
+	if releaseVersion.MatchString(v) {
+		return v
+	}
+	return ""
+}
 
 // Defaults returns spec with every documented default filled in.
 func Defaults(ob *v1alpha1.OpenBase) v1alpha1.OpenBaseSpec {
@@ -44,9 +79,11 @@ func Defaults(ob *v1alpha1.OpenBase) v1alpha1.OpenBaseSpec {
 			*p = v
 		}
 	}
-	def(&s.Image, DefaultImage)
+	if ImageTag != "" {
+		def(&s.Image, DefaultImageRepository+":"+ImageTag)
+		def(&s.Browser.Image, DefaultBrowserImageRepository+":"+ImageTag)
+	}
 	def((*string)(&s.ImagePullPolicy), string(corev1.PullIfNotPresent))
-	def(&s.Browser.Image, DefaultBrowserImage)
 	def((*string)(&s.Browser.ImagePullPolicy), string(corev1.PullIfNotPresent))
 	def(&s.Sessions.Namespace, ob.Namespace+"-sessions")
 	def(&s.Sessions.Memory, "2g")
@@ -93,7 +130,7 @@ func labels(ob *v1alpha1.OpenBase, component string) map[string]string {
 		"app.kubernetes.io/name":       "openbase",
 		"app.kubernetes.io/instance":   ob.Name,
 		"app.kubernetes.io/component":  component,
-		"app.kubernetes.io/managed-by": managedBy,
+		"app.kubernetes.io/managed-by": ManagedBy,
 	}
 }
 
@@ -143,6 +180,7 @@ func controlEnv(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) []corev
 		{Name: "OPENBASE_SESSION_CPUS", Value: s.Sessions.CPUs},
 		{Name: "OPENBASE_SESSION_SHM", Value: s.Sessions.Shm},
 		{Name: "OPENBASE_EGRESS_ALLOW", Value: strings.Join(s.Sessions.EgressAllow, ",")},
+		{Name: "OPENBASE_K8S_EGRESS_DENY", Value: strings.Join(s.Sessions.EgressDeny, ",")},
 		{Name: "OPENBASE_K8S_NAMESPACE", Value: s.Sessions.Namespace},
 		{Name: "OPENBASE_K8S_INSTALLATION", Value: n.installation},
 		{Name: "OPENBASE_K8S_RUNTIME_CLASS", Value: s.Sessions.RuntimeClassName},
@@ -279,33 +317,46 @@ func Services(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) (*corev1.
 	return public, internal
 }
 
-// SessionsNamespace is created only when missing.
-func SessionsNamespace(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec) *corev1.Namespace {
+// SessionsNamespace is the namespace the operator creates when missing:
+// Pod Security "restricted", owned by and labelled for this installation.
+func SessionsNamespace(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *corev1.Namespace {
 	l := labels(ob, "sessions")
-	l["pod-security.kubernetes.io/enforce"] = "restricted"
+	l[LabelPodSecurity] = "restricted"
 	l["pod-security.kubernetes.io/warn"] = "restricted"
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: s.Sessions.Namespace, Labels: l, Annotations: map[string]string{OwnerAnnotation: ownerRef(ob)},
-	}}
+	l[LabelSessionsFor] = n.installation
+	a := sessionsAnnotations(s)
+	a[OwnerAnnotation] = ownerRef(ob)
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s.Sessions.Namespace, Labels: l, Annotations: a}}
 }
 
-// SessionsRBAC is the control plane's only permission: session Pods and the
-// session NetworkPolicy, in the sessions namespace.
-func SessionsRBAC(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) (*rbacv1.Role, *rbacv1.RoleBinding) {
+// sessionsAnnotations are what the session admission policy checks.
+func sessionsAnnotations(s v1alpha1.OpenBaseSpec) map[string]string {
+	return map[string]string{AnnotationBrowserImage: s.Browser.Image, AnnotationRuntimeClass: s.Sessions.RuntimeClassName}
+}
+
+// SessionsRBAC grants the control plane its only rights: session Pods,
+// their Secrets and NetworkPolicy in the sessions namespace (a RoleBinding to
+// SessionsClusterRole), and reading node and API server addresses for the
+// egress deny list (a ClusterRoleBinding to DiscoveryClusterRole).
+func SessionsRBAC(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) (*rbacv1.RoleBinding, *rbacv1.ClusterRoleBinding) {
 	om := metav1.ObjectMeta{
 		Name: n.sessionsRole, Namespace: s.Sessions.Namespace, Labels: labels(ob, "control-plane"),
 		Annotations: map[string]string{OwnerAnnotation: ownerRef(ob)},
 	}
-	role := &rbacv1.Role{ObjectMeta: om, Rules: []rbacv1.PolicyRule{
-		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "create", "delete"}},
-		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: []string{"get", "create", "update"}},
-	}}
+	subjects := []rbacv1.Subject{{Kind: "ServiceAccount", Name: n.base, Namespace: ob.Namespace}}
 	binding := &rbacv1.RoleBinding{
-		ObjectMeta: *om.DeepCopy(),
-		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: n.sessionsRole},
-		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: n.base, Namespace: ob.Namespace}},
+		ObjectMeta: om,
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: SessionsClusterRole},
+		Subjects:   subjects,
 	}
-	return role, binding
+	cluster := om.DeepCopy()
+	cluster.Namespace = ""
+	discovery := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: *cluster,
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: DiscoveryClusterRole},
+		Subjects:   subjects,
+	}
+	return binding, discovery
 }
 
 // ControlPlanePolicy admits the public API from anywhere and the internal

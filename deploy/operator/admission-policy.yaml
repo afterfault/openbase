@@ -1,0 +1,56 @@
+# Optional, Kubernetes >= 1.30: defense in depth behind RBAC and Pod
+# Security. In every namespace the operator runs sessions in (label
+# openbase.afterfault.dev/sessions-for), a ServiceAccount (the control plane)
+# can create only browser session Pods: the browser image and RuntimeClass
+# the operator recorded on the namespace, no host namespaces, only emptyDir
+# volumes, no extra containers, no privilege escalation, no token.
+#   kubectl apply -f deploy/operator/admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbase-sessions
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  matchConditions:
+    - name: service-accounts
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:')"
+  variables:
+    - name: image
+      expression: "has(namespaceObject.metadata.annotations) && 'openbase.afterfault.dev/browser-image' in namespaceObject.metadata.annotations ? namespaceObject.metadata.annotations['openbase.afterfault.dev/browser-image'] : ''"
+    - name: runtimeClass
+      expression: "has(namespaceObject.metadata.annotations) && 'openbase.afterfault.dev/runtime-class' in namespaceObject.metadata.annotations ? namespaceObject.metadata.annotations['openbase.afterfault.dev/runtime-class'] : ''"
+  validations:
+    - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)"
+      message: session Pods may not share host namespaces
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir))"
+      message: session Pods may only mount emptyDir volumes
+    - expression: "(!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0)"
+      message: session Pods run only the browser container
+    - expression: "object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && !(has(c.securityContext.privileged) && c.securityContext.privileged))"
+      message: session containers must not be privileged or allow privilege escalation
+    - expression: "has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken"
+      message: session Pods must not mount a ServiceAccount token
+    - expression: "has(object.metadata.labels) && 'openbase.io/managed' in object.metadata.labels && object.metadata.labels['openbase.io/managed'] == 'true'"
+      message: only OpenBase session Pods may run here
+    - expression: "variables.image != '' && object.spec.containers.all(c, c.image == variables.image)"
+      message: session Pods must run the installation's browser image
+    - expression: "variables.runtimeClass == '' || (has(object.spec.runtimeClassName) && object.spec.runtimeClassName == variables.runtimeClass)"
+      message: session Pods must use the installation's RuntimeClass
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbase-sessions
+spec:
+  policyName: openbase-sessions
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: openbase.afterfault.dev/sessions-for, operator: Exists}

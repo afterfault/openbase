@@ -6,6 +6,9 @@ SERVER_IMAGE ?= openbase/openbase:dev
 
 CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 HELM_CHART := deploy/helm/openbase
+# Fixed, non-secret values so helm lint/template render without a cluster.
+HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-0000 \
+  --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 
 .PHONY: web build test test-integration lint fmt image image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance
 
@@ -53,14 +56,21 @@ generate-check: generate
 # check the chart's seccomp profile is the image's.
 helm-check:
 	cmp images/browser/seccomp-chromium.json $(HELM_CHART)/files/seccomp-chromium.json
-	helm lint --strict $(HELM_CHART)
-	helm lint --strict $(HELM_CHART) -f $(HELM_CHART)/ci/kind-values.yaml
-	helm template ob $(HELM_CHART) -n openbase > /dev/null
-	helm template ob $(HELM_CHART) -n openbase -f $(HELM_CHART)/ci/kind-values.yaml --set sessions.runtimeClassName=gvisor > /dev/null
+	helm lint --strict $(HELM_CHART) $(HELM_KEYS)
+	helm lint --strict $(HELM_CHART) -f $(HELM_CHART)/ci/kind-values.yaml $(HELM_KEYS)
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) > /dev/null
+	helm template ob $(HELM_CHART) -n openbase -f $(HELM_CHART)/ci/kind-values.yaml --set sessions.runtimeClassName=gvisor $(HELM_KEYS) > /dev/null
 	helm template ob $(HELM_CHART) -n openbase --set postgres.bundled=false --set postgres.external.existingSecret=db \
 	  --set secrets.existingSecret=keys --set ingress.enabled=true --set persistence.enabled=false \
 	  --set sessions.seccomp.profile=runtime/default --set browser.prepull=false --set networkPolicy.enabled=false > /dev/null
 	! helm template ob $(HELM_CHART) -n openbase --set postgres.bundled=false > /dev/null 2>&1
+	# Without cluster access and without explicit keys the chart refuses to
+	# render rather than rotating the keys on every render (GitOps).
+	helm template ob $(HELM_CHART) -n openbase 2>&1 | grep -q "cannot generate secret-key"
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --set sessions.namespace=kube-system 2>&1 | grep -q "is not allowed"
+	helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.37.0 --set sessions.runtimeClassName=gvisor \
+	  | grep -q "object.spec.runtimeClassName == 'gvisor'"
+	! helm template ob $(HELM_CHART) -n openbase $(HELM_KEYS) --kube-version 1.29.0 | grep -q ValidatingAdmissionPolicy
 
 # Reference cluster (kind + gVisor) and conformance on it; see docs/kubernetes.md.
 k8s-up:

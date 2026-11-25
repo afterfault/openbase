@@ -141,8 +141,8 @@ Not Browserbase operations; how OpenBase itself runs. Details in [kubernetes.md]
 | Target | Phase | Status | Notes |
 | --- | --- | --- | --- |
 | Single node, `docker compose up` | 1 | done | Docker runtime driver. |
-| Kubernetes runtime driver (`OPENBASE_RUNTIME=kubernetes`) | 2 | done | One Pod per session with limits, seccomp, read-only root and a per-installation NetworkPolicy. Full conformance suite passes on the kind reference cluster. |
-| Helm chart (`deploy/helm/openbase`) | 2 | done | Bundled or external Postgres, optional Ingress and gVisor RuntimeClass. `helm lint` and `helm template` on every PR. |
-| Operator (`OpenBase`, `openbase.afterfault.dev/v1alpha1`) | 2 | partial | Reconciles the control plane, database secret, sessions namespace, RBAC and node setup. `warmPool` and `autoscaling` are accepted and reported `NotImplemented`. |
+| Kubernetes runtime driver (`OPENBASE_RUNTIME=kubernetes`) | 2 | done | One Pod per session with limits, seccomp, read-only root, credentials in a per-session Secret, and a per-installation NetworkPolicy that is re-asserted before each start and blocks the API server and every node address. Evictions and failed nodes end sessions as `session_lost`. Full conformance suite passes on the kind reference cluster. |
+| Helm chart (`deploy/helm/openbase`) | 2 | done | Bundled or external Postgres, optional Ingress and gVisor RuntimeClass, a ValidatingAdmissionPolicy on 1.30+, GitOps-safe secrets (fails instead of regenerating without `lookup`). `helm lint` and `helm template` on every PR. |
+| Operator (`OpenBase`, `openbase.afterfault.dev/v1alpha1`) | 2 | partial | Reconciles the control plane, database secret, sessions namespace (owned or admin-handed-over only, Pod Security `restricted`, immutable), RBAC through `bind` on fixed ClusterRoles, and node setup; deletion removes live sessions and the namespace it created. `warmPool` and `autoscaling` are accepted and reported `NotImplemented`. |
 | gVisor RuntimeClass | 2 | done | Full conformance suite passes on kind; Chromium needs no extra flags. Session start is 2-6 times slower than runc (6-21 s on the shared reference host), so raise the start timeout; warm pools (2b) address it. |
 | Warm pools, autoscaling | 2 | planned | Phase 2b. |

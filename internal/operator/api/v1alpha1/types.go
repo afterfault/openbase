@@ -32,8 +32,10 @@ type OpenBaseList struct {
 
 // OpenBaseSpec is the desired installation. Empty fields take the defaults
 // documented on each field (applied by the operator, see Defaults).
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.sessions) && has(oldSelf.sessions.namespace) ? (has(self.sessions) && has(self.sessions.namespace)) : !(has(self.sessions) && has(self.sessions.namespace))",message="spec.sessions.namespace cannot be added or removed after creation"
 type OpenBaseSpec struct {
-	// Image of the control plane. Default ghcr.io/afterfault/openbase:latest.
+	// Image of the control plane. Default ghcr.io/afterfault/openbase:<operator
+	// version>; required when the operator is a development build.
 	// +optional
 	Image string `json:"image,omitempty"`
 	// +optional
@@ -91,7 +93,7 @@ type SecretsSpec struct {
 
 // BrowserSpec is the browser image every session Pod runs.
 type BrowserSpec struct {
-	// Image default ghcr.io/afterfault/openbase-browser:latest.
+	// Image default ghcr.io/afterfault/openbase-browser:<operator version>.
 	// +optional
 	Image string `json:"image,omitempty"`
 	// +optional
@@ -104,7 +106,14 @@ type BrowserSpec struct {
 // SessionsSpec is the browser runtime configuration of session Pods.
 type SessionsSpec struct {
 	// Namespace of session Pods. Default "<namespace>-sessions"; created
-	// with Pod Security "restricted" when missing.
+	// with Pod Security "restricted" when missing. An existing namespace is
+	// used only when the operator created it for this resource or an admin
+	// labelled it openbase.afterfault.dev/sessions-for=<name>.<namespace>,
+	// and it enforces Pod Security "restricted". Immutable.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.sessions.namespace is immutable"
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('kube-') && self != 'default'",message="spec.sessions.namespace cannot be default or a kube-* namespace"
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 	// Memory limit and request per session. Default 2g.
@@ -136,6 +145,10 @@ type SessionsSpec struct {
 	// EgressAllow are CIDRs sessions may reach despite the private-range deny.
 	// +optional
 	EgressAllow []string `json:"egressAllow,omitempty"`
+	// EgressDeny are extra CIDRs or addresses sessions may never reach, on
+	// top of private ranges, the API server and node addresses.
+	// +optional
+	EgressDeny []string `json:"egressDeny,omitempty"`
 	// KubeletRoot is where node setup writes the seccomp profile. Default /var/lib/kubelet.
 	// +optional
 	KubeletRoot string `json:"kubeletRoot,omitempty"`
@@ -194,7 +207,7 @@ type AutoscalingSpec struct {
 type OpenBaseStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions: Ready, Reconciled, WarmPool, Autoscaling.
+	// Conditions: Ready, Reconciled, SessionsNamespace, WarmPool, Autoscaling.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -24,6 +25,14 @@ import (
 )
 
 const profile = `{"defaultAction":"SCMP_ACT_ERRNO"}`
+
+// Tests run as a release build so the default images resolve.
+func init() { ImageTag = "v9.9.9" }
+
+const (
+	testImage        = DefaultImageRepository + ":v9.9.9"
+	testBrowserImage = DefaultBrowserImageRepository + ":v9.9.9"
+)
 
 func scheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -115,7 +124,7 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 		t.Fatalf("deployment must run one Recreate replica: %+v", dep.Spec.Strategy)
 	}
 	c := dep.Spec.Template.Spec.Containers[0]
-	if c.Image != DefaultImage || !*c.SecurityContext.ReadOnlyRootFilesystem || *c.SecurityContext.AllowPrivilegeEscalation {
+	if c.Image != testImage || !*c.SecurityContext.ReadOnlyRootFilesystem || *c.SecurityContext.AllowPrivilegeEscalation {
 		t.Fatalf("container = %+v", c)
 	}
 	env := envOf(dep)
@@ -128,7 +137,7 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 		"OPENBASE_K8S_CONTROL_NAMESPACE": "ob",
 		"OPENBASE_K8S_SECCOMP":           DefaultSeccompProfile,
 		"OPENBASE_K8S_NETWORK_POLICY":    "on",
-		"OPENBASE_BROWSER_IMAGE":         DefaultBrowserImage,
+		"OPENBASE_BROWSER_IMAGE":         testBrowserImage,
 		"OPENBASE_SESSION_MEMORY":        "2g",
 		"OPENBASE_K8S_CONTROL_SELECTOR":  "app.kubernetes.io/name=openbase,app.kubernetes.io/instance=main,app.kubernetes.io/component=control-plane",
 	} {
@@ -158,20 +167,25 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 
 	ns := &corev1.Namespace{}
 	h.get("ob-sessions", "", ns)
-	if ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" || ns.Annotations[OwnerAnnotation] != "ob/main" {
+	if ns.Labels[LabelPodSecurity] != "restricted" || ns.Annotations[OwnerAnnotation] != "ob/main" || ns.Labels[LabelSessionsFor] != "main.ob" ||
+		ns.Annotations[AnnotationBrowserImage] != testBrowserImage {
 		t.Fatalf("sessions namespace = %+v", ns.ObjectMeta)
 	}
-	role := &rbacv1.Role{}
-	h.get("openbase-ob-main", "ob-sessions", role)
-	if len(role.Rules) != 2 || strings.Join(role.Rules[0].Resources, ",") != "pods" ||
-		strings.Join(role.Rules[0].Verbs, ",") != "get,list,watch,create,delete" ||
-		strings.Join(role.Rules[1].Verbs, ",") != "get,create,update" {
-		t.Fatalf("role rules = %+v", role.Rules)
-	}
+	// The control plane gets the fixed ClusterRoles through bindings; the
+	// operator never writes Role rules (and so never needs pod create).
 	binding := &rbacv1.RoleBinding{}
 	h.get("openbase-ob-main", "ob-sessions", binding)
-	if binding.Subjects[0].Name != "main" || binding.Subjects[0].Namespace != "ob" {
-		t.Fatalf("binding subjects = %+v", binding.Subjects)
+	if binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != SessionsClusterRole ||
+		binding.Subjects[0].Name != "main" || binding.Subjects[0].Namespace != "ob" {
+		t.Fatalf("binding = %+v %+v", binding.RoleRef, binding.Subjects)
+	}
+	crb := &rbacv1.ClusterRoleBinding{}
+	h.get("openbase-ob-main", "", crb)
+	if crb.RoleRef.Name != DiscoveryClusterRole || crb.Subjects[0].Name != "main" || crb.Annotations[OwnerAnnotation] != "ob/main" {
+		t.Fatalf("discovery binding = %+v", crb)
+	}
+	if err := h.c.Get(context.Background(), types.NamespacedName{Name: "openbase-ob-main", Namespace: "ob-sessions"}, &rbacv1.Role{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("operator must not create Roles: %v", err)
 	}
 	sa := &corev1.ServiceAccount{}
 	h.get("main", "ob", sa)
@@ -184,7 +198,7 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 	ds := &appsv1.DaemonSet{}
 	h.get("main-node-setup", "ob", ds)
 	inits := ds.Spec.Template.Spec.InitContainers
-	if len(inits) != 2 || inits[0].Command[len(inits[0].Command)-1] != "/host/openbase/seccomp-chromium.json" || inits[1].Image != DefaultBrowserImage {
+	if len(inits) != 2 || inits[0].Command[len(inits[0].Command)-1] != "/host/openbase/seccomp-chromium.json" || inits[1].Image != testBrowserImage {
 		t.Fatalf("node setup init containers = %+v", inits)
 	}
 	if hp := ds.Spec.Template.Spec.Volumes[0].HostPath; hp == nil || hp.Path != "/var/lib/kubelet/seccomp" {
@@ -219,6 +233,9 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 	if ob.Status.SessionsNamespace != "ob-sessions" || ob.Status.ObservedGeneration != 1 {
 		t.Fatalf("status = %+v", ob.Status)
 	}
+	if c := condition(ob, ConditionSessionsNamespace); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("SessionsNamespace = %+v", c)
+	}
 	if condition(ob, ConditionWarmPool) != nil || condition(ob, ConditionAutoscaling) != nil {
 		t.Fatal("reserved conditions must be absent while unused")
 	}
@@ -244,10 +261,16 @@ func TestReconcileRepairsDriftAndKeepsKeys(t *testing.T) {
 	if err := h.c.Status().Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	role := &rbacv1.Role{}
-	h.get("openbase-ob-main", "ob-sessions", role)
-	role.Rules = append(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}})
-	if err := h.c.Update(ctx, role); err != nil {
+	binding := &rbacv1.RoleBinding{}
+	h.get("openbase-ob-main", "ob-sessions", binding)
+	binding.Subjects = append(binding.Subjects, rbacv1.Subject{Kind: "ServiceAccount", Name: "intruder", Namespace: "ob"})
+	if err := h.c.Update(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	ns := &corev1.Namespace{}
+	h.get("ob-sessions", "", ns)
+	ns.Labels[LabelPodSecurity] = "privileged"
+	if err := h.c.Update(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
 
@@ -255,12 +278,16 @@ func TestReconcileRepairsDriftAndKeepsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.get("main", "ob", dep)
-	if dep.Spec.Template.Spec.Containers[0].Image != DefaultImage {
+	if dep.Spec.Template.Spec.Containers[0].Image != testImage {
 		t.Fatalf("image drift not repaired: %s", dep.Spec.Template.Spec.Containers[0].Image)
 	}
-	h.get("openbase-ob-main", "ob-sessions", role)
-	if len(role.Rules) != 2 {
-		t.Fatalf("role drift not repaired: %+v", role.Rules)
+	h.get("openbase-ob-main", "ob-sessions", binding)
+	if len(binding.Subjects) != 1 {
+		t.Fatalf("binding drift not repaired: %+v", binding.Subjects)
+	}
+	h.get("ob-sessions", "", ns)
+	if ns.Labels[LabelPodSecurity] != "restricted" {
+		t.Fatal("Pod Security label on the owned namespace not restored")
 	}
 	h.get("main-keys", "ob", keys)
 	if string(keys.Data["secret-key"]) != first {
@@ -280,7 +307,7 @@ func TestReconcileAppliesSpec(t *testing.T) {
 	ob.Spec.Service = v1alpha1.ServiceSpec{Type: corev1.ServiceTypeNodePort, NodePort: 30080}
 	ob.Spec.Sessions = v1alpha1.SessionsSpec{
 		Namespace: "browsers", RuntimeClassName: "gvisor", SeccompProfile: "runtime/default",
-		NetworkPolicy: new(bool), EgressAllow: []string{"10.20.0.0/16"},
+		NetworkPolicy: new(bool), EgressAllow: []string{"10.20.0.0/16"}, EgressDeny: []string{"203.0.113.0/24", "2001:db8::1"},
 	}
 	ob.Spec.Browser.Prepull = new(bool)
 	ob.Spec.Env = []corev1.EnvVar{{Name: "OPENBASE_SESSION_MEMORY", Value: "4g"}, {Name: "OPENBASE_LOG_LEVEL", Value: "debug"}}
@@ -299,6 +326,7 @@ func TestReconcileAppliesSpec(t *testing.T) {
 		"OPENBASE_K8S_NETWORK_POLICY": "off",
 		"OPENBASE_K8S_NAMESPACE":      "browsers",
 		"OPENBASE_EGRESS_ALLOW":       "10.20.0.0/16",
+		"OPENBASE_K8S_EGRESS_DENY":    "203.0.113.0/24,2001:db8::1",
 		"OPENBASE_SESSION_MEMORY":     "4g",
 		"OPENBASE_LOG_LEVEL":          "debug",
 	} {
@@ -368,11 +396,10 @@ func TestReconcileRejectsInvalidSpecs(t *testing.T) {
 		objs   []client.Object
 		want   string
 	}{
-		"no database":    {mutate: func(ob *v1alpha1.OpenBase) { ob.Spec.Database.SecretRef.Name = "" }, want: "database.secretRef.name"},
-		"same namespace": {mutate: func(ob *v1alpha1.OpenBase) { ob.Spec.Sessions.Namespace = "ob" }, want: "must differ"},
-		"foreign role": {
+		"no database": {mutate: func(ob *v1alpha1.OpenBase) { ob.Spec.Database.SecretRef.Name = "" }, want: "database.secretRef.name"},
+		"foreign binding": {
 			mutate: func(*v1alpha1.OpenBase) {},
-			objs: []client.Object{&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
+			objs: []client.Object{&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 				Name: "openbase-ob-main", Namespace: "ob-sessions", Annotations: map[string]string{OwnerAnnotation: "other/x"},
 			}}},
 			want: "belongs to",
@@ -394,17 +421,115 @@ func TestReconcileRejectsInvalidSpecs(t *testing.T) {
 	}
 }
 
-func TestReconcileLeavesExistingSessionsNamespace(t *testing.T) {
-	existing := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions", Labels: map[string]string{"team": "a"}}}
+func TestDevelopmentBuildNeedsExplicitImages(t *testing.T) {
+	ImageTag = ""
+	defer func() { ImageTag = "v9.9.9" }()
+	h := newHarness(t, sample())
+	if err := h.reconcile(); err == nil || !strings.Contains(err.Error(), "spec.image and spec.browser.image are required") {
+		t.Fatalf("error = %v", err)
+	}
+	ob := sample()
+	ob.Spec.Image, ob.Spec.Browser.Image = "registry.local/openbase:dev", "registry.local/browser:dev"
+	if err := newHarness(t, ob).reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if releaseTag("v1.2.3") != "v1.2.3" || releaseTag("v1.2.3-rc.1") != "v1.2.3-rc.1" ||
+		releaseTag("v1.2.3-4-gdeadbee") != "" || releaseTag("dev") != "" || releaseTag("latest") != "" {
+		t.Fatal("releaseTag accepts a non-release version")
+	}
+}
+
+// Sessions namespaces the operator must not use are refused with a
+// condition (and retried), never touched.
+func TestSessionsNamespaceRefusals(t *testing.T) {
+	psa := map[string]string{LabelPodSecurity: "restricted"}
+	optIn := func(extra map[string]string) map[string]string {
+		l := map[string]string{LabelSessionsFor: "main.ob", "team": "a"}
+		for k, v := range extra {
+			l[k] = v
+		}
+		return l
+	}
+	for name, tc := range map[string]struct {
+		namespace string
+		existing  *corev1.Namespace
+		status    string
+		reason    string
+	}{
+		"own namespace":       {namespace: "ob", reason: "ForbiddenNamespace"},
+		"kube-system":         {namespace: "kube-system", reason: "ForbiddenNamespace"},
+		"kube-node-lease":     {namespace: "kube-node-lease", reason: "ForbiddenNamespace"},
+		"default":             {namespace: "default", reason: "ForbiddenNamespace"},
+		"operator namespace":  {namespace: "openbase-system", reason: "ForbiddenNamespace"},
+		"unlabelled existing": {existing: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions", Labels: psa}}, reason: "NamespaceNotOwned"},
+		"other installation's": {existing: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions", Labels: map[string]string{LabelSessionsFor: "other.ob", LabelPodSecurity: "restricted"},
+			Annotations: map[string]string{OwnerAnnotation: "ob/other"}}}, reason: "NamespaceNotOwned"},
+		"opt-in without PSA": {existing: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions", Labels: optIn(nil)}}, reason: "PodSecurityNotRestricted"},
+		"opt-in baseline": {existing: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions",
+			Labels: optIn(map[string]string{LabelPodSecurity: "baseline"})}}, reason: "PodSecurityNotRestricted"},
+		"namespace changed": {status: "old-sessions", reason: "NamespaceChanged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ob := sample()
+			ob.Spec.Sessions.Namespace = tc.namespace
+			ob.Status.SessionsNamespace = tc.status
+			var objs []client.Object
+			if tc.existing != nil {
+				objs = append(objs, tc.existing)
+			}
+			h := newHarness(t, ob, objs...)
+			h.r.OperatorNamespace = "openbase-system"
+			res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
+			if err != nil || res.RequeueAfter != refusedRetry {
+				t.Fatalf("refusal must requeue without an error: %+v, %v", res, err)
+			}
+			got := h.object()
+			if c := condition(got, ConditionSessionsNamespace); c == nil || c.Status != metav1.ConditionFalse || c.Reason != tc.reason {
+				t.Fatalf("SessionsNamespace = %+v", c)
+			}
+			if c := condition(got, ConditionReconciled); c == nil || c.Status != metav1.ConditionFalse {
+				t.Fatalf("Reconciled = %+v", c)
+			}
+			for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.ServiceAccount{}} {
+				if err := h.c.Get(context.Background(), types.NamespacedName{Name: "main", Namespace: "ob"}, obj); !apierrors.IsNotFound(err) {
+					t.Fatalf("%T created for a refused namespace: %v", obj, err)
+				}
+			}
+			if tc.existing != nil {
+				ns := &corev1.Namespace{}
+				h.get(tc.existing.Name, "", ns)
+				if !maps.Equal(ns.Labels, tc.existing.Labels) || !maps.Equal(ns.Annotations, tc.existing.Annotations) {
+					t.Fatalf("refused namespace was modified: %+v", ns.ObjectMeta)
+				}
+			}
+		})
+	}
+}
+
+func TestReconcileUsesHandedOverNamespace(t *testing.T) {
+	existing := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ob-sessions", Labels: map[string]string{
+		"team": "a", LabelSessionsFor: "main.ob", LabelPodSecurity: "restricted",
+	}}}
 	h := newHarness(t, sample(), existing)
 	if err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	ns := &corev1.Namespace{}
 	h.get("ob-sessions", "", ns)
-	if ns.Labels["team"] != "a" || ns.Labels["pod-security.kubernetes.io/enforce"] != "" || ns.Annotations[OwnerAnnotation] != "" {
-		t.Fatalf("existing namespace was modified: %+v", ns.ObjectMeta)
+	if !maps.Equal(ns.Labels, existing.Labels) || ns.Annotations[OwnerAnnotation] != "" || ns.Annotations[AnnotationBrowserImage] != testBrowserImage {
+		t.Fatalf("handed-over namespace: %+v", ns.ObjectMeta)
 	}
+	if c := condition(h.object(), ConditionSessionsNamespace); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("SessionsNamespace = %+v", c)
+	}
+	// Deleting the OpenBase leaves a namespace it did not create.
+	if err := h.c.Delete(context.Background(), h.object()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	h.get("ob-sessions", "", ns)
 }
 
 func sessionPod(name, installation string) *corev1.Pod {
@@ -439,8 +564,12 @@ func TestDeleteCleansUpSessionsNamespace(t *testing.T) {
 			if err := h.c.Delete(ctx, h.object()); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.reconcile(); err != nil {
-				t.Fatal(err)
+			// The first pass deletes the session pods and waits; the next
+			// finds them gone and finishes.
+			for range 2 {
+				if err := h.reconcile(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := h.c.Get(ctx, h.key, &v1alpha1.OpenBase{}); !apierrors.IsNotFound(err) {
 				t.Fatalf("finalizer not removed: %v", err)
@@ -448,8 +577,12 @@ func TestDeleteCleansUpSessionsNamespace(t *testing.T) {
 			if err := h.c.Get(ctx, types.NamespacedName{Name: "mine", Namespace: "ob-sessions"}, &corev1.Pod{}); !apierrors.IsNotFound(err) {
 				t.Fatalf("own session pod survived: %v", err)
 			}
-			for _, obj := range []client.Object{&rbacv1.Role{}, &rbacv1.RoleBinding{}} {
-				if err := h.c.Get(ctx, types.NamespacedName{Name: "openbase-ob-main", Namespace: "ob-sessions"}, obj); !apierrors.IsNotFound(err) {
+			for key, obj := range map[types.NamespacedName]client.Object{
+				{Name: "openbase-ob-main", Namespace: "ob-sessions"}: &rbacv1.RoleBinding{},
+				{Name: "openbase-ob-main"}:                           &rbacv1.ClusterRoleBinding{},
+				{Name: "main", Namespace: "ob"}:                      &appsv1.Deployment{},
+			} {
+				if err := h.c.Get(ctx, key, obj); !apierrors.IsNotFound(err) {
 					t.Fatalf("%T survived: %v", obj, err)
 				}
 			}
@@ -478,5 +611,49 @@ func TestInstallationLabelFitsLongNames(t *testing.T) {
 	other.Name, other.Namespace = ob.Name, strings.Repeat("b", 39)+"c"
 	if nameSet(other).installation == n.installation {
 		t.Fatal("distinct installations share a label")
+	}
+}
+
+// A session Pod that takes time to stop keeps the finalizer (and the
+// namespace) until it is gone.
+func TestDeleteWaitsForTerminatingSessions(t *testing.T) {
+	h := newHarness(t, sample())
+	if err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	slow := sessionPod("slow", "main.ob")
+	slow.Finalizers = []string{"test/slow-shutdown"}
+	if err := h.c.Create(ctx, slow); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Delete(ctx, h.object()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.r.Reconcile(ctx, ctrl.Request{NamespacedName: h.key})
+	if err != nil || res.RequeueAfter != cleanupPoll {
+		t.Fatalf("finalize with a terminating pod: %+v, %v", res, err)
+	}
+	p := &corev1.Pod{}
+	h.get("slow", "ob-sessions", p)
+	if p.DeletionTimestamp.IsZero() {
+		t.Fatal("session pod not deleted")
+	}
+	if len(h.object().Finalizers) != 1 {
+		t.Fatal("finalizer removed while a session pod is still running")
+	}
+	h.get("ob-sessions", "", &corev1.Namespace{})
+	p.Finalizers = nil
+	if err := h.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Get(ctx, h.key, &v1alpha1.OpenBase{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("finalizer not removed after the pods stopped: %v", err)
+	}
+	if err := h.c.Get(ctx, types.NamespacedName{Name: "ob-sessions"}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("sessions namespace kept: %v", err)
 	}
 }

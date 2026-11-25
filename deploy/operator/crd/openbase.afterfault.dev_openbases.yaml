@@ -83,7 +83,8 @@ spec:
                 description: BrowserSpec is the browser image every session Pod runs.
                 properties:
                   image:
-                    description: Image default ghcr.io/afterfault/openbase-browser:latest.
+                    description: Image default ghcr.io/afterfault/openbase-browser:<operator
+                      version>.
                     type: string
                   imagePullPolicy:
                     description: PullPolicy describes a policy for if/when to pull
@@ -291,7 +292,9 @@ spec:
                   type: object
                 type: array
               image:
-                description: Image of the control plane. Default ghcr.io/afterfault/openbase:latest.
+                description: |-
+                  Image of the control plane. Default ghcr.io/afterfault/openbase:<operator
+                  version>; required when the operator is a development build.
                 type: string
               imagePullPolicy:
                 description: PullPolicy describes a policy for if/when to pull a container
@@ -422,6 +425,13 @@ spec:
                     items:
                       type: string
                     type: array
+                  egressDeny:
+                    description: |-
+                      EgressDeny are extra CIDRs or addresses sessions may never reach, on
+                      top of private ranges, the API server and node addresses.
+                    items:
+                      type: string
+                    type: array
                   installSeccompProfile:
                     description: |-
                       InstallSeccompProfile installs the bundled Chromium profile on every
@@ -437,8 +447,19 @@ spec:
                   namespace:
                     description: |-
                       Namespace of session Pods. Default "<namespace>-sessions"; created
-                      with Pod Security "restricted" when missing.
+                      with Pod Security "restricted" when missing. An existing namespace is
+                      used only when the operator created it for this resource or an admin
+                      labelled it openbase.afterfault.dev/sessions-for=<name>.<namespace>,
+                      and it enforces Pod Security "restricted". Immutable.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
+                    x-kubernetes-validations:
+                    - message: spec.sessions.namespace is immutable
+                      rule: self == oldSelf
+                    - message: spec.sessions.namespace cannot be default or a kube-*
+                        namespace
+                      rule: '!self.startsWith(''kube-'') && self != ''default'''
                   networkPolicy:
                     description: NetworkPolicy isolates session Pods. Default true.
                     type: boolean
@@ -489,11 +510,16 @@ spec:
             - database
             - publicURL
             type: object
+            x-kubernetes-validations:
+            - message: spec.sessions.namespace cannot be added or removed after creation
+              rule: 'has(oldSelf.sessions) && has(oldSelf.sessions.namespace) ? (has(self.sessions)
+                && has(self.sessions.namespace)) : !(has(self.sessions) && has(self.sessions.namespace))'
           status:
             description: OpenBaseStatus is the observed state.
             properties:
               conditions:
-                description: 'Conditions: Ready, Reconciled, WarmPool, Autoscaling.'
+                description: 'Conditions: Ready, Reconciled, SessionsNamespace, WarmPool,
+                  Autoscaling.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

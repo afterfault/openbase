@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,14 +42,27 @@ func testConfig() config.Config {
 	}
 }
 
+// cluster is what discovery finds: the API server endpoint (public, as on a
+// managed cluster with a public endpoint) and one node with both addresses.
+func cluster() []pkgruntime.Object {
+	return []pkgruntime.Object{
+		&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "kubernetes", Namespace: "default"}, AddressType: discoveryv1.AddressTypeIPv4,
+			Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"203.0.113.10"}}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Status: corev1.NodeStatus{
+			Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "172.18.0.3"}, {Type: corev1.NodeExternalIP, Address: "198.51.100.20"},
+				{Type: corev1.NodeInternalIP, Address: "2600:1f14::3"}, {Type: corev1.NodeHostName, Address: "node-a"}},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		}},
+	}
+}
+
 // newDriver returns a driver on a fake API server that assigns UIDs like a real one.
 func newDriver(t *testing.T, cfg config.Config) (*Driver, *fake.Clientset) {
 	t.Helper()
-	c := fake.NewClientset()
-	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, pkgruntime.Object, error) {
-		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
-		if p.UID == "" {
-			p.UID = uuid.NewUUID()
+	c := fake.NewClientset(cluster()...)
+	c.PrependReactor("create", "*", func(a k8stesting.Action) (bool, pkgruntime.Object, error) {
+		if o, ok := a.(k8stesting.CreateAction).GetObject().(metav1.Object); ok && o.GetUID() == "" {
+			o.SetUID(uuid.NewUUID())
 		}
 		return false, nil, nil
 	})
@@ -104,6 +120,7 @@ func TestNewRejectsInvalidSettings(t *testing.T) {
 		"pull policy":   func(c *config.Config) { c.Kubernetes.ImagePullPolicy = "Sometimes" },
 		"selector":      func(c *config.Config) { c.Kubernetes.ControlSelector = map[string]string{"bad key!": "x"} },
 		"internal port": func(c *config.Config) { c.Kubernetes.InternalPort = "http" },
+		"egress deny":   func(c *config.Config) { c.Kubernetes.EgressDeny = []string{"0.0.0.0/0"} },
 	} {
 		cfg := testConfig()
 		mutate(&cfg)
@@ -162,13 +179,70 @@ func TestStartCreatesHardenedPod(t *testing.T) {
 	if !mounts["/tmp"] || !mounts["/dev/shm"] || !mounts["/home/openbase"] {
 		t.Fatal("scratch mounts missing")
 	}
-	env := map[string]string{}
+	env := map[string]corev1.EnvVar{}
 	for _, e := range ctr.Env {
-		env[e.Name] = e.Value
+		env[e.Name] = e
+	}
+	// The token and configuration (proxy credentials) are Secret references,
+	// never plain values that Pod readers can see.
+	for name, key := range map[string]string{contract.EnvAgentToken: secretToken, contract.EnvSessionConfig: secretConfig} {
+		e := env[name]
+		if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != p.Name || e.ValueFrom.SecretKeyRef.Key != key {
+			t.Fatalf("%s is not a reference to the session Secret: %+v", name, e)
+		}
+	}
+	if env[contract.EnvControlURL].Value == "" || env[contract.EnvSessionID].Value != "s1" {
+		t.Fatal("session contract not delivered")
+	}
+	sec, err := c.CoreV1().Secrets(ns).Get(t.Context(), p.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	var sc contract.SessionConfig
-	if env[contract.EnvAgentToken] != "agent-token-s1" || env[contract.EnvControlURL] == "" || json.Unmarshal([]byte(env[contract.EnvSessionConfig]), &sc) != nil || sc.Viewport.Width != 1280 {
-		t.Fatal("session contract not delivered")
+	if string(sec.Data[secretToken]) != "agent-token-s1" || json.Unmarshal(sec.Data[secretConfig], &sc) != nil || sc.Viewport.Width != 1280 {
+		t.Fatal("session Secret does not hold the contract")
+	}
+	if sec.Immutable == nil || !*sec.Immutable || sec.Labels[LabelInstallation] != "inst-a" ||
+		len(sec.OwnerReferences) != 1 || sec.OwnerReferences[0].UID != p.UID || sec.OwnerReferences[0].Kind != "Pod" {
+		t.Fatalf("session Secret is not owned by its Pod: %+v", sec.ObjectMeta)
+	}
+	tol := map[string]int64{}
+	for _, x := range s.Tolerations {
+		if x.Effect == corev1.TaintEffectNoExecute && x.TolerationSeconds != nil {
+			tol[x.Key] = *x.TolerationSeconds
+		}
+	}
+	if tol[corev1.TaintNodeNotReady] != 30 || tol[corev1.TaintNodeUnreachable] != 30 {
+		t.Fatalf("failed-node tolerations %v", tol)
+	}
+}
+
+func TestStartRestoresDeletedNetworkPolicy(t *testing.T) {
+	d, c := newDriver(t, testConfig())
+	api := c.NetworkingV1().NetworkPolicies(ns)
+	if err := d.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Delete(t.Context(), d.PolicyName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	go kubelet(t, c, PodPrefix+"s1", runningStatus)
+	if _, err := d.Start(t.Context(), launch("s1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Get(t.Context(), d.PolicyName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("policy not restored before the session started: %v", err)
+	}
+	// A policy that cannot be restored blocks the start: no Pod, no Secret.
+	_ = api.Delete(t.Context(), d.PolicyName(), metav1.DeleteOptions{})
+	c.PrependReactor("create", "networkpolicies", func(k8stesting.Action) (bool, pkgruntime.Object, error) {
+		return true, nil, apierrors.NewForbidden(networkingv1.Resource("networkpolicies"), "", errors.New("rbac"))
+	})
+	if _, err := d.Start(t.Context(), launch("s2")); !apierrors.IsForbidden(err) {
+		t.Fatalf("start without a policy: %v", err)
+	}
+	if _, err := c.CoreV1().Pods(ns).Get(t.Context(), PodPrefix+"s2", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("pod created without a network policy")
 	}
 }
 
@@ -238,6 +312,23 @@ func TestStartReportsFailures(t *testing.T) {
 		if i, err := d.Start(t.Context(), launch("s6")); !apierrors.IsForbidden(err) || i.ID != "" {
 			t.Fatalf("got %+v, %v", i, err)
 		}
+		if _, err := c.CoreV1().Secrets(ns).Get(t.Context(), PodPrefix+"s6", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("session secret left behind: %v", err)
+		}
+	})
+	t.Run("a leftover secret from an earlier attempt is replaced", func(t *testing.T) {
+		d, c := newDriver(t, testConfig())
+		old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: PodPrefix + "s7", Namespace: ns}, Data: map[string][]byte{secretToken: []byte("stale")}}
+		if _, err := c.CoreV1().Secrets(ns).Create(t.Context(), old, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		go kubelet(t, c, PodPrefix+"s7", runningStatus)
+		if _, err := d.Start(t.Context(), launch("s7")); err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := c.CoreV1().Secrets(ns).Get(t.Context(), PodPrefix+"s7", metav1.GetOptions{}); string(s.Data[secretToken]) != "agent-token-s7" {
+			t.Fatal("stale secret kept")
+		}
 	})
 }
 
@@ -259,7 +350,16 @@ func TestInspectMapsPodState(t *testing.T) {
 	ctx := t.Context()
 	oom := addPod(t, c, PodPrefix+"oom", "inst-a", terminated(137, "OOMKilled"))
 	pending := addPod(t, c, PodPrefix+"pending", "inst-a", func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending })
-	evicted := addPod(t, c, PodPrefix+"evicted", "inst-a", func(p *corev1.Pod) { p.Status.Phase, p.Status.Reason = corev1.PodFailed, "Evicted" })
+	evicted := addPod(t, c, PodPrefix+"evicted", "inst-a", func(p *corev1.Pod) {
+		p.Status.Phase, p.Status.Reason, p.Status.Message = corev1.PodFailed, "Evicted", "The node was low on resource: memory."
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: ContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}}}}
+	})
+	apiEvicted := addPod(t, c, PodPrefix+"api-evicted", "inst-a", func(p *corev1.Pod) {
+		runningStatus(p)
+		p.DeletionTimestamp, p.Finalizers = &metav1.Time{Time: time.Now()}, []string{"test/keep"}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "EvictionByEvictionAPI", Message: "Eviction API: evicting"}}
+	})
+	onLostNode := addPod(t, c, PodPrefix+"lost-node", "inst-a", func(p *corev1.Pod) { runningStatus(p); p.Spec.NodeName = "node-a" })
 	foreign := addPod(t, c, PodPrefix+"foreign", "inst-b", runningStatus)
 	deleting := addPod(t, c, PodPrefix+"deleting", "inst-a", func(p *corev1.Pod) {
 		runningStatus(p)
@@ -271,8 +371,31 @@ func TestInspectMapsPodState(t *testing.T) {
 	if i, err := d.Inspect(ctx, pending); err != nil || !i.Running || i.AgentURL != "" {
 		t.Fatalf("pending: %+v, %v", i, err)
 	}
-	if i, err := d.Inspect(ctx, evicted); err != nil || i.Running || i.ExitCode != -1 {
+	if i, err := d.Inspect(ctx, evicted); err != nil || i.Running || i.Lost != "session pod was evicted: The node was low on resource: memory." {
 		t.Fatalf("evicted: %+v, %v", i, err)
+	}
+	if i, err := d.Inspect(ctx, apiEvicted); err != nil || i.Running || !strings.Contains(i.Lost, "EvictionByEvictionAPI") {
+		t.Fatalf("evicted through the API: %+v, %v", i, err)
+	}
+	if i, err := d.Inspect(ctx, onLostNode); err != nil || !i.Running || i.Lost != "" {
+		t.Fatalf("healthy node: %+v, %v", i, err)
+	}
+	// The node stops reporting: after the grace period its sessions are lost.
+	node, _ := c.CoreV1().Nodes().Get(ctx, "node-a", metav1.GetOptions{})
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown, Reason: "NodeStatusUnknown",
+		LastTransitionTime: metav1.Time{Time: time.Now().Add(-time.Minute)}}}
+	if _, err := c.CoreV1().Nodes().UpdateStatus(ctx, node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var notified []string
+	if err := d.Maintain(ctx, func(e runtime.Event) { notified = append(notified, e.SessionID) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(notified) != 1 || notified[0] != "lost-node" {
+		t.Fatalf("sessions on the failed node not woken: %v", notified)
+	}
+	if i, err := d.Inspect(ctx, onLostNode); err != nil || i.Running || i.Lost != "node node-a is not ready: NodeStatusUnknown" {
+		t.Fatalf("failed node: %+v, %v", i, err)
 	}
 	name, _, _ := strings.Cut(oom, "/")
 	for _, id := range []string{foreign, deleting, name + "/" + string(uuid.NewUUID()), "not-ours/uid", "malformed", PodPrefix + "gone/uid"} {
@@ -288,7 +411,7 @@ func TestInspectMapsPodState(t *testing.T) {
 	for _, i := range list {
 		ids[i.ID] = true
 	}
-	if len(list) != 3 || !ids[oom] || !ids[pending] || !ids[evicted] {
+	if len(list) != 4 || !ids[oom] || !ids[pending] || !ids[evicted] || !ids[onLostNode] {
 		t.Fatalf("list returned %+v", list)
 	}
 }
@@ -332,6 +455,30 @@ func TestRemoveHonoursIdentity(t *testing.T) {
 	if len(deletes) != 1 || deletes[0].Preconditions == nil || deletes[0].Preconditions.UID == nil || *deletes[0].GracePeriodSeconds != 2 {
 		t.Fatalf("delete calls %+v", deletes)
 	}
+	t.Run("the session secret goes with the pod", func(t *testing.T) {
+		d, c := newDriver(t, testConfig())
+		go kubelet(t, c, PodPrefix+"s1", runningStatus)
+		i, err := d.Start(t.Context(), launch("s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: PodPrefix + "s9", Namespace: ns}}
+		if _, err := c.CoreV1().Secrets(ns).Create(t.Context(), foreign, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Remove(t.Context(), i.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.CoreV1().Secrets(ns).Get(t.Context(), PodPrefix+"s1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("session secret kept: %v", err)
+		}
+		if err := d.Remove(t.Context(), PodPrefix+"s9/"+string(uuid.NewUUID())); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.CoreV1().Secrets(ns).Get(t.Context(), PodPrefix+"s9", metav1.GetOptions{}); err != nil {
+			t.Fatal("Remove deleted a secret this installation does not own")
+		}
+	})
 }
 
 func TestWatchNotifiesPodChanges(t *testing.T) {
@@ -431,6 +578,16 @@ func TestNetworkPolicyIsolatesSessions(t *testing.T) {
 	if p, _ = api.Get(ctx, p.Name, metav1.GetOptions{}); len(p.Spec.Ingress) != 1 {
 		t.Fatal("policy drift was not repaired")
 	}
+	// The periodic sweep restores a deleted policy.
+	if err = api.Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Maintain(ctx, func(runtime.Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = api.Get(ctx, p.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("sweep did not restore the policy: %v", err)
+	}
 	cfg := testConfig()
 	cfg.Kubernetes.NetworkPolicy = false
 	d2, c2 := newDriver(t, cfg)
@@ -452,5 +609,107 @@ func TestPingUsesScopedList(t *testing.T) {
 	})
 	if err := d.Ping(t.Context()); !apierrors.IsForbidden(err) {
 		t.Fatalf("got %v", err)
+	}
+}
+func TestEgressDenyCoversTheCluster(t *testing.T) {
+	cfg := testConfig()
+	cfg.Kubernetes.EgressDeny = []string{"203.0.113.128/25", "2600:1f14:abcd::/48"}
+	d, c := newDriver(t, cfg)
+	d.apiHost = "10.96.0.1"
+	if err := d.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.NetworkingV1().NetworkPolicies(ns).Get(t.Context(), d.PolicyName(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	except := map[string][]string{}
+	for _, r := range p.Spec.Egress {
+		for _, to := range r.To {
+			if to.IPBlock != nil {
+				except[to.IPBlock.CIDR] = to.IPBlock.Except
+			}
+		}
+	}
+	has := func(cidr, want string) bool { return slices.Contains(except[cidr], want) }
+	for _, want := range []string{"10.0.0.0/8", "169.254.0.0/16", "203.0.113.10/32", "198.51.100.20/32", "172.18.0.3/32", "10.96.0.1/32", "203.0.113.128/25"} {
+		if !has("0.0.0.0/0", want) {
+			t.Errorf("IPv4 egress does not deny %s: %v", want, except["0.0.0.0/0"])
+		}
+	}
+	for _, want := range []string{"fc00::/7", "fe80::/10", "2600:1f14::3/128", "2600:1f14:abcd::/48"} {
+		if !has("::/0", want) {
+			t.Errorf("IPv6 egress does not deny %s: %v", want, except["::/0"])
+		}
+	}
+	// The API server rejects IPv4-mapped IPv6 blocks and excepts that are
+	// not strict subsets of the rule's CIDR (the fake clientset does not).
+	for cidr, list := range except {
+		outer := netip.MustParsePrefix(cidr)
+		for _, e := range list {
+			p, err := netip.ParsePrefix(e)
+			if err != nil || p.Addr().Is4In6() || p.Bits() <= outer.Bits() || !outer.Contains(p.Addr()) {
+				t.Errorf("except %s of %s would be rejected by the API server", e, cidr)
+			}
+		}
+	}
+	if !slices.IsSorted(except["0.0.0.0/0"]) || len(slices.Compact(slices.Clone(except["0.0.0.0/0"]))) != len(except["0.0.0.0/0"]) {
+		t.Error("except list is not canonical, so drift checks would flap")
+	}
+	// A node that joins later is denied after the next sweep.
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeExternalIP, Address: "198.51.100.21"}}}}
+	if _, err := c.CoreV1().Nodes().Create(t.Context(), n, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Maintain(t.Context(), func(runtime.Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = c.NetworkingV1().NetworkPolicies(ns).Get(t.Context(), d.PolicyName(), metav1.GetOptions{})
+	if !slices.Contains(p.Spec.Egress[2].To[0].IPBlock.Except, "198.51.100.21/32") {
+		t.Fatal("new node address not denied after the sweep")
+	}
+}
+
+func TestDiscoveryFailsClosed(t *testing.T) {
+	d, c := newDriver(t, testConfig())
+	c.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, pkgruntime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("nodes"), "", errors.New("rbac"))
+	})
+	if err := d.Prepare(t.Context()); !apierrors.IsForbidden(err) {
+		t.Fatalf("Prepare without node access: %v", err)
+	}
+	if _, err := c.NetworkingV1().NetworkPolicies(ns).Get(t.Context(), d.PolicyName(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("policy installed without the cluster addresses")
+	}
+	// On the sweep a failed refresh keeps the last good view.
+	d2, c2 := newDriver(t, testConfig())
+	if err := d2.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c2.PrependReactor("get", "endpointslices", func(k8stesting.Action) (bool, pkgruntime.Object, error) {
+		return true, nil, errors.New("api down")
+	})
+	if err := d2.Maintain(t.Context(), func(runtime.Event) {}); err == nil {
+		t.Fatal("refresh error not reported")
+	}
+	if v4, _ := d2.DenyList(); !slices.Contains(v4, "198.51.100.20/32") {
+		t.Fatal("previous node addresses dropped after a failed refresh")
+	}
+}
+
+func TestNodeDownGrace(t *testing.T) {
+	now := time.Now()
+	n := func(s corev1.ConditionStatus, ago time.Duration) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+			{Type: corev1.NodeReady, Status: s, Reason: "KubeletNotReady", LastTransitionTime: metav1.Time{Time: now.Add(-ago)}}}}}
+	}
+	if nodeDown(n(corev1.ConditionTrue, time.Hour), now) != "" || nodeDown(n(corev1.ConditionFalse, 2*time.Second), now) != "" {
+		t.Fatal("ready node or a short flap treated as failed")
+	}
+	if got := nodeDown(n(corev1.ConditionFalse, time.Minute), now); got != "node n is not ready: KubeletNotReady" {
+		t.Fatalf("got %q", got)
+	}
+	if nodeDown(&corev1.Node{}, now) != "" {
+		t.Fatal("node without conditions treated as failed")
 	}
 }

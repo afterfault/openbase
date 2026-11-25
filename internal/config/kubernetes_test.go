@@ -48,6 +48,7 @@ func TestKubernetesSettings(t *testing.T) {
 		"empty selector":  {"OPENBASE_K8S_CONTROL_SELECTOR", " , "},
 		"policy switch":   {"OPENBASE_K8S_NETWORK_POLICY", "maybe"},
 		"internal listen": {"OPENBASE_INTERNAL_LISTEN_ADDR", "8081"},
+		"egress deny":     {"OPENBASE_K8S_EGRESS_DENY", "203.0.113.0/24,not-a-cidr"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(env[0], env[1])
@@ -66,4 +67,22 @@ func TestKubernetesSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+func TestParseCIDRs(t *testing.T) {
+	got, err := ParseCIDRs(" 203.0.113.7, 198.51.100.9/24 ,2001:db8::1, 2600:1f00::/40,")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "203.0.113.7/32 198.51.100.0/24 2001:db8::1/128 2600:1f00::/40"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("got %v, want %s", got, want)
+	}
+	if got, err := ParseCIDRs(""); err != nil || len(got) != 0 {
+		t.Fatalf("empty list: %v %v", got, err)
+	}
+	for _, bad := range []string{"10.0.0.0/33", "host.example", "::1/129"} {
+		if _, err := ParseCIDRs(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
 }
