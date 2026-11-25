@@ -67,12 +67,18 @@
 
 ## Command-line clients
 
-`openbase mcp` (the stdio bridge, see [mcp.md](mcp.md)) and `openbase tunnel PORT` talk to a running server and read only these:
+`openbase mcp` (the stdio bridge, see [mcp.md](mcp.md)), `openbase tunnel PORT`, `openbase login` and `openbase contexts` talk to a running server and read only these:
 
 | Variable | Default | Meaning and example |
 | --- | --- | --- |
-| `OPENBASE_URL` | `http://127.0.0.1:8080` | The server's public base URL, e.g. `https://browser.example.org`. |
-| `OPENBASE_API_KEY` | Required | A project API key; tunnels and MCP sessions belong to its project. |
+| `OPENBASE_URL` | The URL `openbase up` saved, else `http://127.0.0.1:8080` | The server's public base URL, e.g. `https://browser.example.org`. |
+| `OPENBASE_API_KEY` | The key `openbase up` saved | A project API key; tunnels, MCP sessions and contexts belong to its project. |
+| `OPENBASE_HOME` | `~/.openbase` | Where `openbase up` keeps `credentials.json` (mode 0600) and each local stack's compose files under `stacks/NAME/`. |
+
+`openbase up` saves the URL and key of the stack it started. The variables
+above win over the saved values, and a saved key is used only for the URL it
+was saved with, so pointing `OPENBASE_URL` at another server never sends it the
+local key.
 
 ## Session container environment
 

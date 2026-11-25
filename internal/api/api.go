@@ -208,6 +208,9 @@ func (a *API) Public() http.Handler {
 	for pattern, fn := range a.stateRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
+	for pattern, fn := range a.onboardRoutes() {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
 	m.HandleFunc("PUT /v1/x/contexts/{id}/upload", a.contextUploadGone)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { write(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {

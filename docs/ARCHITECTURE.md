@@ -249,6 +249,12 @@ stdio), which adds tools for snapshots with element refs, visual baselines,
 recorded flows, a test inbox, developer tunnels, human handoff and eval runs.
 See [mcp.md](mcp.md).
 
+The same `openbase` binary is also the local client. `openbase up` writes the
+embedded compose file (`deploy/compose`) under `~/.openbase/stacks/NAME/` and
+runs Docker Compose; `openbase login` uses only public endpoints (contexts,
+sessions with a persisted context, `/v1/x/sessions/{id}/handoffs`) and the
+session's CDP connection. See [quickstart.md](quickstart.md).
+
 ## Testing
 
 | Layer | Where | Runs |
@@ -257,6 +263,8 @@ See [mcp.md](mcp.md).
 | Integration | `//go:build integration`, real Postgres and Docker | Every PR |
 | Conformance | `conformance/`, Browserbase SDK and Playwright against a live server | Every PR against OpenBase; nightly against Browserbase when a key is configured |
 | Real-world tasks | `tasks/`, Stagehand and browser-use agents on public sites | Nightly and at every phase gate |
+| Examples | `examples/smoke.sh`, every framework example against `openbase up` with scripted models | Every PR |
+| Installer | `scripts/install-test.sh`, `install.sh` in ubuntu, debian and alpine against a locally served release | Every PR |
 
 Nothing counts as done because a mock passed. Tests that need a browser use a
 real browser.

@@ -11,6 +11,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY internal ./internal
 COPY --from=web /src/internal/web/dist ./internal/web/dist
+COPY deploy/compose/embed.go deploy/compose/docker-compose.yml ./deploy/compose/
 COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
 ARG VERSION=dev

@@ -70,6 +70,37 @@ func (s *Store) DeleteContext(ctx context.Context, project, id string) (string, 
 	return blob, err
 }
 
+// ContextSummary is a context as openbase contexts list shows it.
+type ContextSummary struct {
+	Context
+	// Saved is true once a session has stored a profile in the context.
+	Saved bool `json:"saved"`
+	// InUse is true while a live session holds the context for persisting.
+	InUse bool `json:"inUse"`
+}
+
+// Contexts lists a project's contexts, most recently updated first, optionally
+// only those with the given name.
+func (s *Store) Contexts(ctx context.Context, project string, name *string, limit int) ([]ContextSummary, error) {
+	rows, err := s.db.Query(ctx, "SELECT "+contextCols+`,blob_id IS NOT NULL,
+		EXISTS (SELECT FROM sessions s WHERE s.id=contexts.locked_by AND s.status IN ('PENDING','RUNNING'))
+		FROM contexts WHERE project_id=$1 AND NOT deleted AND ($2::text IS NULL OR name=$2)
+		ORDER BY updated_at DESC,id LIMIT $3`, project, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []ContextSummary{}
+	for rows.Next() {
+		var c ContextSummary
+		if err := rows.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID, &c.Saved, &c.InUse); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
 // ContextBlob returns the saved profile of a context that is not deleted.
 func (s *Store) ContextBlob(ctx context.Context, id string) (string, error) {
 	var blob string

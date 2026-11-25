@@ -1,19 +1,25 @@
 name: Release
 
 # Pushing a tag like v0.1.0 publishes both images to GHCR and creates a
-# GitHub release with the compose bundle.
+# GitHub release with the compose bundle, the Helm chart, the operator
+# manifests, the CLI for macOS, Linux and Windows (amd64 and arm64), the
+# rendered Homebrew formula and scripts/install.sh. One SHA256SUMS covers every
+# asset, and each asset gets a build provenance attestation.
 on:
   push:
     tags: ["v*.*.*"]
 
+# Each job asks for what it needs.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   images:
     name: Publish images
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -24,8 +30,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Image names
         id: names
+        env:
+          OWNER: ${{ github.repository_owner }}
         run: |
-          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
           echo "server=ghcr.io/$owner/openbase" >> "$GITHUB_OUTPUT"
           echo "browser=ghcr.io/$owner/openbase-browser" >> "$GITHUB_OUTPUT"
       - name: Browser image
@@ -48,10 +56,73 @@ jobs:
             ${{ steps.names.outputs.server }}:${{ github.ref_name }}
             ${{ steps.names.outputs.server }}:latest
 
+  cli:
+    name: CLI binaries
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    # Runs bun install and the builds, so it gets a read-only token.
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Dashboard
+        run: make web
+      - name: Cross-compile
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -eu
+          mkdir -p dist/cli
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*} arch=${target#*/}
+            dir="dist/build/${os}_${arch}"
+            exe=openbase
+            [ "$os" = windows ] && exe=openbase.exe
+            mkdir -p "$dir"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X github.com/afterfault/openbase/internal/version.Version=$RELEASE_TAG" \
+              -o "$dir/$exe" ./cmd/openbase
+            cp LICENSE "$dir/"
+            if [ "$os" = windows ]; then
+              (cd "$dir" && zip -q "../../cli/openbase_${os}_${arch}.zip" "$exe" LICENSE)
+            else
+              tar -C "$dir" -czf "dist/cli/openbase_${os}_${arch}.tar.gz" "$exe" LICENSE
+            fi
+          done
+      - name: Homebrew formula
+        run: |
+          set -eu
+          sum() { sha256sum "dist/cli/$1" | cut -d' ' -f1; }
+          sed -e "s/@VERSION@/${RELEASE_TAG#v}/g" \
+            -e "s/@SHA256_DARWIN_ARM64@/$(sum openbase_darwin_arm64.tar.gz)/" \
+            -e "s/@SHA256_DARWIN_AMD64@/$(sum openbase_darwin_amd64.tar.gz)/" \
+            -e "s/@SHA256_LINUX_ARM64@/$(sum openbase_linux_arm64.tar.gz)/" \
+            -e "s/@SHA256_LINUX_AMD64@/$(sum openbase_linux_amd64.tar.gz)/" \
+            packaging/homebrew/openbase.rb > dist/cli/openbase.rb
+          ! grep -n "@[A-Z0-9_]*@" dist/cli/openbase.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli
+          path: dist/cli/
+
   release:
     name: GitHub release
-    needs: images
+    needs: [images, cli]
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -59,13 +130,13 @@ jobs:
           version: v4.3.2
       - name: Pin the release version
         # Chart version X.Y.Z, appVersion and the operator image vX.Y.Z.
-        run: scripts/release-version.sh set "${{ github.ref_name }}"
+        run: scripts/release-version.sh set "$RELEASE_TAG"
       - name: Compose bundle
         run: |
           mkdir -p dist/openbase
           cp deploy/compose/docker-compose.yml dist/openbase/
           cp deploy/compose/.env.example dist/openbase/.env.example
-          sed -i "s|:latest}|:${{ github.ref_name }}}|g" dist/openbase/docker-compose.yml
+          sed -i "s|:latest}|:$RELEASE_TAG}|g" dist/openbase/docker-compose.yml
           sed -i "/^    build:/,/^      dockerfile:/d" dist/openbase/docker-compose.yml
           if grep -n ':latest' dist/openbase/docker-compose.yml; then echo "compose bundle references :latest" >&2; exit 1; fi
           tar -C dist -czf dist/openbase-compose.tar.gz openbase
@@ -81,13 +152,31 @@ jobs:
         run: |
           # The operator manifest pins the image to this release's tag.
           cp deploy/operator/operator.yaml dist/openbase-operator.yaml
-          grep -q "openbase:${{ github.ref_name }}$" dist/openbase-operator.yaml
+          grep -q "openbase:$RELEASE_TAG$" dist/openbase-operator.yaml
           scripts/check-pinned-images.sh dist/openbase-operator.yaml
           cat deploy/operator/crd/*.yaml > dist/openbase-operator-crd.yaml
           cp deploy/operator/admission-policy.yaml dist/openbase-operator-admission-policy.yaml
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli
+          path: dist/cli
+      - name: Collect assets and SHA256SUMS
+        run: |
+          set -eu
+          mkdir -p dist/release
+          cp dist/openbase-compose.tar.gz dist/openbase-operator.yaml dist/openbase-operator-crd.yaml \
+            dist/openbase-operator-admission-policy.yaml dist/openbase-*.tgz dist/cli/openbase_* dist/cli/openbase.rb \
+            scripts/install.sh dist/release/
+          (cd dist/release && sha256sum -- * > SHA256SUMS)
+          cat dist/release/SHA256SUMS
+      - name: Build provenance
+        # Artifact attestations need a public repository (or GitHub Enterprise
+        # Cloud), so a release cut while the repository is private has none.
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/release/*
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${{ github.ref_name }}" dist/openbase-compose.tar.gz \
-            dist/openbase-operator.yaml dist/openbase-operator-crd.yaml dist/openbase-operator-admission-policy.yaml dist/openbase-*.tgz --generate-notes --verify-tag
+        run: gh release create "$RELEASE_TAG" dist/release/* --generate-notes --verify-tag

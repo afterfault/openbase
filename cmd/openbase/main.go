@@ -45,7 +45,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | version"
+	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -58,6 +58,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	case "term":
 		return termCommand(ctx, args[1:], out)
+	case "up":
+		return upCommand(ctx, args[1:], out)
+	case "down":
+		return downCommand(ctx, args[1:], out)
+	case "login":
+		return loginCommand(ctx, args[1:], out, os.Stdin)
+	case "contexts":
+		return contextsCommand(ctx, args[1:], out)
 	case "serve":
 		if len(args) != 1 {
 			return errors.New(usage)

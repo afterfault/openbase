@@ -162,6 +162,34 @@ func identifiers(e *contract.CDPLogEntry, b []byte) {
 	}
 }
 
+// cookieMethods carry cookie values in their parameters or results. The CDP
+// log keeps the method and timing of these commands but never the values.
+var cookieMethods = map[string]bool{
+	"Network.setCookie": true, "Network.setCookies": true, "Storage.setCookies": true,
+	"Network.getCookies": true, "Network.getAllCookies": true, "Storage.getCookies": true,
+}
+
+var redactedCookies = []byte(`{"redacted":"cookie values are not logged"}`)
+
+// redact replaces one member of a raw CDP frame with the redaction marker and
+// returns the new frame. It charges or refunds the size change to the queue's
+// budget, which was charged for the original frame.
+func (j *journal) redact(raw []byte, member string) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return redactedCookies
+	}
+	if _, ok := m[member]; ok {
+		m[member] = redactedCookies
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		out = redactedCookies
+	}
+	j.queue.bytes.Add(int64(len(out) - len(raw)))
+	return out
+}
+
 func (j *journal) run() {
 	defer close(j.done)
 	pending := make(map[commandID]contract.CDPLogEntry)
@@ -213,11 +241,19 @@ func (j *journal) run() {
 			e = contract.CDPLogEntry{SessionID: j.session, Method: msg.Method, PageID: page,
 				RequestAt: m.at, RequestParams: msg.Params, RequestRaw: m.data}
 			identifiers(&e, msg.Params)
+			if cookieMethods[msg.Method] {
+				e.RequestRaw = j.redact(m.data, "params")
+				e.RequestParams = redactedCookies
+			}
 			pending[id] = e
 		} else if !m.client && found {
 			delete(pending, id)
 			e.ResponseAt, e.ResponseRaw, e.ResponseResult = m.at, m.data, msg.Result
 			identifiers(&e, msg.Result)
+			if cookieMethods[e.Method] {
+				e.ResponseRaw = j.redact(m.data, "result")
+				e.ResponseResult = redactedCookies
+			}
 			j.queue.push(e)
 		} else {
 			m.Abort()

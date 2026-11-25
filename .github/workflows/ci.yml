@@ -118,6 +118,67 @@ jobs:
           path: conformance/.results/
           if-no-files-found: ignore
 
+  examples:
+    name: Examples (openbase up, every framework, no LLM key)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    env:
+      TAG: ci-examples-${{ github.run_id }}
+      # A stack, ports and saved key of its own, apart from other jobs on the host.
+      STACK: ci-examples-${{ github.run_id }}
+      OPENBASE_HOME: ${{ runner.temp }}/openbase-home-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: Build images and the CLI
+        run: |
+          make image image-server BROWSER_IMAGE=openbase/browser:$TAG SERVER_IMAGE=openbase/openbase:$TAG
+          go build -o "$RUNNER_TEMP/openbase-$TAG" ./cmd/openbase
+      - name: openbase up
+        run: |
+          "$RUNNER_TEMP/openbase-$TAG" up --name "$STACK" --port 18196 --smtp-port 18197 \
+            --image openbase/openbase:$TAG --browser-image openbase/browser:$TAG > "$RUNNER_TEMP/up-$TAG.txt"
+          key=$(sed -n 's/^  export OPENBASE_API_KEY=//p' "$RUNNER_TEMP/up-$TAG.txt")
+          echo "::add-mask::$key"
+          grep '^  export' "$RUNNER_TEMP/up-$TAG.txt" | sed 's/^  export //; s/ /\n/g' >> "$GITHUB_ENV"
+      - name: Run every example
+        env:
+          OPENBASE_BIN: ${{ runner.temp }}/openbase-${{ env.TAG }}
+        run: examples/smoke.sh
+      - name: openbase down
+        if: always()
+        run: |
+          "$RUNNER_TEMP/openbase-$TAG" down --name "$STACK" --volumes || true
+          rm -rf "$OPENBASE_HOME" "$RUNNER_TEMP/openbase-$TAG" "$RUNNER_TEMP/up-$TAG.txt"
+          docker image rm -f openbase/browser:$TAG openbase/openbase:$TAG openbase/functions:$TAG || true
+
+  installer:
+    name: Installer (ubuntu, debian, alpine; checksum mismatch refused)
+    needs: go
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install script against a locally served release
+        env:
+          INSTALL_TEST_TAG: ci-${{ github.run_id }}
+        run: scripts/install-test.sh 18198
+
   bench:
     name: Bench (deterministic subset, quick perf, regression gate)
     needs: go
