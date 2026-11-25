@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenBase handoff</title>
+<style>
+  :root { --bg:#111214; --panel:#1a1b1e; --raise:#24262a; --text:#e6e6e3; --muted:#8b8d93; --accent:#3d6df2; --accent-on:#5580f5; }
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font:14px/1.45 Geist,"Geist Sans",system-ui,-apple-system,"Segoe UI",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; align-items:flex-start; gap:16px; padding:14px 18px; background:var(--panel); }
+  #intro { flex:1; min-width:0; }
+  #intro h1 { font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.02em; }
+  #message { margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #meta { margin-top:6px; color:var(--muted); font-size:12px; }
+  form { display:flex; gap:8px; align-items:flex-start; }
+  textarea { all:unset; box-sizing:border-box; width:260px; min-height:38px; max-height:120px; padding:9px 10px; border-radius:6px; background:var(--raise); color:var(--text); font:inherit; white-space:pre-wrap; overflow:auto; }
+  textarea::placeholder { color:var(--muted); }
+  textarea:focus { background:#2c2f34; }
+  button { all:unset; cursor:pointer; padding:9px 16px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; }
+  button:hover, button:focus-visible { background:var(--accent-on); }
+  button[disabled] { cursor:default; background:var(--raise); color:var(--muted); }
+  iframe { flex:1; width:100%; border:0; background:var(--bg); }
+  #gone { flex:1; display:flex; align-items:center; justify-content:center; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div id="intro"><h1>An agent handed this browser to you</h1><p id="message">Loading</p><p id="meta"></p></div>
+  <form id="done"><textarea id="note" maxlength="2000" placeholder="Optional note for the agent"></textarea><button id="finish" type="submit">Done</button></form>
+</header>
+<iframe id="view" title="Live browser" hidden></iframe>
+<p id="gone" hidden></p>
+<script>
+(() => {
+  const id = location.pathname.split("/")[2];
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const q = "?token=" + encodeURIComponent(token);
+  const el = (x) => document.getElementById(x);
+  const finished = () => {
+    el("finish").disabled = true; el("note").disabled = true; el("finish").textContent = "Done";
+    el("view").hidden = true; el("view").removeAttribute("src");
+    el("gone").hidden = false; el("gone").textContent = "Handed back to the agent. You can close this tab.";
+  };
+  const gone = (text) => { el("message").textContent = text; el("done").hidden = true; el("gone").hidden = false; el("gone").textContent = text; };
+  fetch("/handoff/" + id + "/state" + q).then(async (res) => {
+    const v = await res.json().catch(() => ({}));
+    if (!res.ok) { gone(v.message || "This handoff link is not valid."); return; }
+    el("message").textContent = v.message || "Finish the step the agent could not do, then press Done.";
+    el("meta").textContent = (v.allowInput ? "You can control the browser." : "Watch only.") + " Link expires " + new Date(v.expiresAt).toLocaleTimeString() + ".";
+    if (v.done) { finished(); return; }
+    el("view").src = v.liveUrl; el("view").hidden = false;
+  }).catch(() => gone("Could not reach OpenBase."));
+  el("done").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    el("finish").disabled = true;
+    const res = await fetch("/handoff/" + id + "/done" + q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note: el("note").value }) }).catch(() => null);
+    if (res && res.ok) { finished(); return; }
+    el("finish").disabled = false;
+    el("meta").textContent = "Could not hand back: " + (res ? (await res.json().catch(() => ({}))).message || res.status : "network error");
+  });
+})();
+</script>
+</body>
+</html>

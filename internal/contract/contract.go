@@ -114,7 +114,19 @@ const (
 	// AgentPathFlushDownloads (POST) pushes finished downloads to the control
 	// plane before it returns.
 	AgentPathFlushDownloads = "/v1/downloads/flush"
+	// AgentPathTunnels + port (PUT, TunnelTarget JSON) makes the agent listen on
+	// that port on loopback inside the session and carry each connection to the
+	// developer tunnel through the control plane's internal listener; a PUT for a
+	// port already served retargets it. DELETE (optional ?tunnelId=, then only
+	// while it still serves that tunnel) stops it. Ports below 1024, 9222, 9223
+	// and ports in use inside the session answer 409.
+	AgentPathTunnels = "/v1/tunnels/"
 )
+
+// TunnelTarget is the body of PUT AgentPathTunnels + port.
+type TunnelTarget struct {
+	TunnelID string `json:"tunnelId"`
+}
 
 // AgentInfo is the agent's self-description.
 type AgentInfo struct {

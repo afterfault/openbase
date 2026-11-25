@@ -35,7 +35,9 @@
   const img = document.getElementById("screen"), stage = document.getElementById("stage");
   const status = document.getElementById("status"), empty = document.getElementById("empty"), tabs = document.getElementById("tabs");
   let ws = null, seq = 0, meta = null, ended = false;
-  const auth = "signingKey=" + encodeURIComponent(key);
+  const auth = q.has("handoff")
+    ? "handoff=" + encodeURIComponent(q.get("handoff")) + "&token=" + encodeURIComponent(q.get("token") || "")
+    : "signingKey=" + encodeURIComponent(key);
   const send = (method, params) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ id: ++seq, method, params: params || {} }));
   const say = (t) => { status.textContent = t; };
 

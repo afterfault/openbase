@@ -1,0 +1,615 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Dialer resolves a running session to its agent's browser CDP endpoint
+// (ws://...) and the bearer token for it.
+type Dialer func(ctx context.Context, sessionID string) (endpoint, token string, err error)
+
+// Driver keeps one browser connection per session, shared by every MCP client
+// working on that session.
+type Driver struct {
+	dial   Dialer
+	logger *slog.Logger
+	mu     sync.Mutex
+	open   map[string]*Browser
+}
+
+// NewDriver returns a driver that connects through dial.
+func NewDriver(dial Dialer, logger *slog.Logger) *Driver {
+	return &Driver{dial: dial, logger: logger, open: map[string]*Browser{}}
+}
+
+// Get returns the session's browser, connecting on first use or after the
+// previous connection ended.
+func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
+	d.mu.Lock()
+	b := d.open[sessionID]
+	d.mu.Unlock()
+	if b != nil && b.c.alive() {
+		return b, nil
+	}
+	endpoint, token, err := d.dial(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	b, err = connect(ctx, sessionID, endpoint, token, d.logger)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if old := d.open[sessionID]; old != nil && old.c.alive() {
+		b.Close()
+		return old, nil
+	}
+	d.open[sessionID] = b
+	// The connection ends when the session does, by any path (release,
+	// timeout, the reaper): free it and its buffered logs then.
+	go func() {
+		<-b.c.done
+		d.mu.Lock()
+		if d.open[sessionID] == b {
+			delete(d.open, sessionID)
+		}
+		d.mu.Unlock()
+		b.Close()
+	}()
+	return b, nil
+}
+
+// cached reports how many sessions have a cached connection.
+func (d *Driver) cached() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.open)
+}
+
+// Forget closes a session's connection, for example after release.
+func (d *Driver) Forget(sessionID string) {
+	d.mu.Lock()
+	b := d.open[sessionID]
+	delete(d.open, sessionID)
+	d.mu.Unlock()
+	if b != nil {
+		b.Close()
+	}
+}
+
+// Close ends every connection.
+func (d *Driver) Close() {
+	d.mu.Lock()
+	open := d.open
+	d.open = map[string]*Browser{}
+	d.mu.Unlock()
+	for _, b := range open {
+		b.Close()
+	}
+}
+
+// Tab is one page target.
+type Tab struct {
+	ID        string // short, stable for the connection: t1, t2...
+	TargetID  string
+	session   string
+	URL       string
+	Title     string
+	navs      int // main-frame navigations started
+	dialog    *Dialog
+	inflight  map[string]bool
+	idleSince time.Time
+	frames    *frameSink
+}
+
+// Dialog is an open JavaScript dialog.
+type Dialog struct {
+	Type, Message, DefaultPrompt string
+}
+
+// LogEntry is one console message, uncaught exception or browser log entry.
+type LogEntry struct {
+	Seq    int64     `json:"seq"`
+	Tab    string    `json:"tab"`
+	Level  string    `json:"level"` // debug, log, info, warning, error, exception
+	Text   string    `json:"text"`
+	URL    string    `json:"url,omitempty"`
+	Line   int       `json:"line,omitempty"`
+	Source string    `json:"source,omitempty"`
+	Time   time.Time `json:"time"`
+}
+
+const (
+	maxLogs     = 1000
+	maxRequests = 3000
+)
+
+// Browser is a live CDP connection to one session's Chromium.
+type Browser struct {
+	SessionID string
+	c         *conn
+	logger    *slog.Logger
+	work      sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	mu       sync.Mutex
+	tabs     []*Tab
+	active   *Tab
+	tabSeq   int
+	seq      int64
+	logs     []LogEntry
+	requests []*Request
+	pending  map[string]*Request // session + requestId
+	attached map[string]bool     // targets attached or being attached
+}
+
+func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger) (*Browser, error) {
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}}
+	b.ctx, b.cancel = context.WithCancel(context.Background())
+	c, err := dial(ctx, endpoint, token, b.handle)
+	if err != nil {
+		return nil, err
+	}
+	b.c = c
+	var targets struct {
+		TargetInfos []targetInfo `json:"targetInfos"`
+	}
+	if err := c.call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
+		c.close()
+		return nil, err
+	}
+	for _, t := range targets.TargetInfos {
+		if t.Type == "page" {
+			if err := b.attach(ctx, t); err != nil {
+				b.logger.Debug("attach page", "err", err)
+			}
+		}
+	}
+	if err := c.call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
+		c.close()
+		return nil, err
+	}
+	b.mu.Lock()
+	n := len(b.tabs)
+	b.mu.Unlock()
+	if n == 0 {
+		if _, err := b.NewTab(ctx, "about:blank"); err != nil {
+			c.close()
+			return nil, err
+		}
+	}
+	go func() {
+		<-c.done
+		b.cancel()
+	}()
+	return b, nil
+}
+
+// Close ends the connection and waits for its goroutines.
+func (b *Browser) Close() {
+	b.c.close()
+	b.cancel()
+	b.work.Wait()
+}
+
+// Alive reports whether the connection is still open.
+func (b *Browser) Alive() bool { return b.c.alive() }
+
+type targetInfo struct {
+	TargetID string `json:"targetId"`
+	Type     string `json:"type"`
+	URL      string `json:"url"`
+	Title    string `json:"title"`
+	Opener   string `json:"openerId"`
+}
+
+func (b *Browser) attach(ctx context.Context, t targetInfo) error {
+	b.mu.Lock()
+	if b.attached[t.TargetID] {
+		b.mu.Unlock()
+		return nil
+	}
+	b.attached[t.TargetID] = true
+	b.mu.Unlock()
+	var a struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := b.c.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": t.TargetID, "flatten": true}, &a); err != nil {
+		b.mu.Lock()
+		delete(b.attached, t.TargetID)
+		b.mu.Unlock()
+		return err
+	}
+	b.mu.Lock()
+	b.tabSeq++
+	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now()}
+	b.tabs = append(b.tabs, tab)
+	if b.active == nil || t.Opener != "" {
+		b.active = tab
+	}
+	b.mu.Unlock()
+	for _, m := range []struct {
+		method string
+		params any
+	}{
+		{"Page.enable", nil},
+		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
+		{"Runtime.enable", nil},
+		{"Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}},
+		{"Log.enable", nil},
+	} {
+		if err := b.c.call(ctx, a.SessionID, m.method, m.params, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Browser) tabBySession(session string) *Tab {
+	for _, t := range b.tabs {
+		if t.session == session {
+			return t
+		}
+	}
+	return nil
+}
+
+func (b *Browser) removeTab(target string) {
+	for i, t := range b.tabs {
+		if t.TargetID == target {
+			b.tabs = append(b.tabs[:i], b.tabs[i+1:]...)
+			delete(b.attached, target)
+			if b.active == t {
+				b.active = nil
+				if len(b.tabs) > 0 {
+					b.active = b.tabs[len(b.tabs)-1]
+				}
+			}
+			return
+		}
+	}
+}
+
+func (b *Browser) addLog(e LogEntry) {
+	b.seq++
+	e.Seq = b.seq
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
+	if len(e.Text) > 2000 {
+		e.Text = e.Text[:2000] + "…"
+	}
+	b.logs = append(b.logs, e)
+	if len(b.logs) > maxLogs {
+		b.logs = b.logs[len(b.logs)-maxLogs:]
+	}
+}
+
+// handle runs on the connection's reader goroutine.
+func (b *Browser) handle(e event) {
+	switch e.method {
+	case "Target.targetCreated":
+		var p struct{ TargetInfo targetInfo }
+		if json.Unmarshal(e.params, &p) == nil && p.TargetInfo.Type == "page" {
+			b.mu.Lock()
+			known := b.attached[p.TargetInfo.TargetID]
+			b.mu.Unlock()
+			if !known {
+				b.work.Go(func() {
+					ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+					defer cancel()
+					_ = b.attach(ctx, p.TargetInfo)
+				})
+			}
+		}
+		return
+	case "Target.targetDestroyed":
+		var p struct{ TargetID string }
+		if json.Unmarshal(e.params, &p) == nil {
+			b.mu.Lock()
+			b.removeTab(p.TargetID)
+			b.mu.Unlock()
+		}
+		return
+	case "Target.detachedFromTarget":
+		var p struct{ TargetID string }
+		if json.Unmarshal(e.params, &p) == nil {
+			b.mu.Lock()
+			b.removeTab(p.TargetID)
+			b.mu.Unlock()
+		}
+		return
+	case "Target.targetInfoChanged":
+		var p struct{ TargetInfo targetInfo }
+		if json.Unmarshal(e.params, &p) == nil {
+			b.mu.Lock()
+			for _, t := range b.tabs {
+				if t.TargetID == p.TargetInfo.TargetID {
+					t.URL, t.Title = p.TargetInfo.URL, p.TargetInfo.Title
+				}
+			}
+			b.mu.Unlock()
+		}
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tab := b.tabBySession(e.session)
+	if tab == nil {
+		return
+	}
+	switch {
+	case strings.HasPrefix(e.method, "Network."):
+		b.network(tab, e.method, e.params)
+	case e.method == "Page.screencastFrame":
+		var p struct {
+			Data      []byte `json:"data"`
+			SessionID int    `json:"sessionId"`
+			Metadata  struct {
+				Timestamp float64 `json:"timestamp"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			b.c.send(tab.session, "Page.screencastFrameAck", map[string]any{"sessionId": p.SessionID})
+			if tab.frames != nil {
+				tab.frames.add(p.Data, p.Metadata.Timestamp)
+			}
+		}
+	case e.method == "Page.frameStartedLoading" || e.method == "Page.frameRequestedNavigation":
+		var p struct {
+			FrameID string `json:"frameId"`
+		}
+		if json.Unmarshal(e.params, &p) == nil && p.FrameID == tab.TargetID {
+			tab.navs++
+		}
+	case e.method == "Page.frameNavigated":
+		var p struct {
+			Frame struct {
+				ID, ParentID, URL string
+			}
+		}
+		if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
+			tab.URL = p.Frame.URL
+		}
+	case e.method == "Page.javascriptDialogOpening":
+		var p struct {
+			Type, Message, DefaultPrompt string
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			tab.dialog = &Dialog{p.Type, p.Message, p.DefaultPrompt}
+			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
+		}
+	case e.method == "Page.javascriptDialogClosed":
+		tab.dialog = nil
+	case e.method == "Runtime.consoleAPICalled":
+		var p struct {
+			Type       string
+			Args       []remoteObject
+			StackTrace *struct {
+				CallFrames []struct {
+					URL        string
+					LineNumber int
+				}
+			}
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			parts := make([]string, 0, len(p.Args))
+			for _, a := range p.Args {
+				parts = append(parts, a.text())
+			}
+			entry := LogEntry{Tab: tab.ID, Level: consoleLevel(p.Type), Text: strings.Join(parts, " "), Source: "console"}
+			if p.StackTrace != nil && len(p.StackTrace.CallFrames) > 0 {
+				entry.URL, entry.Line = p.StackTrace.CallFrames[0].URL, p.StackTrace.CallFrames[0].LineNumber+1
+			}
+			b.addLog(entry)
+		}
+	case e.method == "Runtime.exceptionThrown":
+		var p struct {
+			ExceptionDetails struct {
+				Text       string
+				URL        string
+				LineNumber int
+				Exception  *remoteObject
+			}
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			d := p.ExceptionDetails
+			text := d.Text
+			if d.Exception != nil && d.Exception.Description != "" {
+				text = d.Exception.Description
+			}
+			b.addLog(LogEntry{Tab: tab.ID, Level: "exception", Text: text, URL: d.URL, Line: d.LineNumber + 1, Source: "exception"})
+		}
+	case e.method == "Log.entryAdded":
+		var p struct {
+			Entry struct {
+				Source, Level, Text, URL string
+				LineNumber               int
+			}
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			// Chromium also reports failed requests here; the network log
+			// already has them, but keeping the line matches DevTools.
+			b.addLog(LogEntry{Tab: tab.ID, Level: logLevel(p.Entry.Level), Text: p.Entry.Text, URL: p.Entry.URL, Line: p.Entry.LineNumber, Source: p.Entry.Source})
+		}
+	}
+}
+
+func consoleLevel(t string) string {
+	switch t {
+	case "error", "assert":
+		return "error"
+	case "warning":
+		return "warning"
+	case "debug":
+		return "debug"
+	case "info":
+		return "info"
+	default:
+		return "log"
+	}
+}
+
+func logLevel(l string) string {
+	switch l {
+	case "error":
+		return "error"
+	case "warning":
+		return "warning"
+	case "verbose":
+		return "debug"
+	default:
+		return "info"
+	}
+}
+
+type remoteObject struct {
+	Type        string          `json:"type"`
+	Subtype     string          `json:"subtype"`
+	Value       json.RawMessage `json:"value"`
+	Description string          `json:"description"`
+	ObjectID    string          `json:"objectId"`
+}
+
+func (o remoteObject) text() string {
+	if len(o.Value) > 0 {
+		var s string
+		if json.Unmarshal(o.Value, &s) == nil {
+			return s
+		}
+		return string(o.Value)
+	}
+	if o.Description != "" {
+		return o.Description
+	}
+	return o.Type
+}
+
+// Tabs lists the open tabs, the active one marked.
+func (b *Browser) Tabs() (list []Tab, active string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, t := range b.tabs {
+		list = append(list, Tab{ID: t.ID, TargetID: t.TargetID, URL: t.URL, Title: t.Title})
+	}
+	if b.active != nil {
+		active = b.active.ID
+	}
+	return list, active
+}
+
+// ErrNoTab means the tab ID is unknown.
+var ErrNoTab = errors.New("no such tab")
+
+// tab returns the tab with id, or the active tab when id is empty.
+func (b *Browser) tab(id string) (*Tab, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if id == "" {
+		if b.active == nil {
+			return nil, errors.New("the browser has no open tab; open one with tabs action=open")
+		}
+		return b.active, nil
+	}
+	for _, t := range b.tabs {
+		if t.ID == id || t.TargetID == id {
+			return t, nil
+		}
+	}
+	return nil, fmt.Errorf("%w %q; list tabs with the tabs tool", ErrNoTab, id)
+}
+
+// NewTab opens a tab, makes it active and returns its ID.
+func (b *Browser) NewTab(ctx context.Context, url string) (string, error) {
+	if url == "" {
+		url = "about:blank"
+	}
+	var r struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := b.c.call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &r); err != nil {
+		return "", err
+	}
+	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: url}); err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, t := range b.tabs {
+		if t.TargetID == r.TargetID {
+			b.active = t
+			return t.ID, nil
+		}
+	}
+	return "", errors.New("the new tab closed before it could be used")
+}
+
+// SwitchTab makes a tab active and brings it to the front.
+func (b *Browser) SwitchTab(ctx context.Context, id string) error {
+	t, err := b.tab(id)
+	if err != nil {
+		return err
+	}
+	if err := b.c.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": t.TargetID}, nil); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.active = t
+	b.mu.Unlock()
+	return nil
+}
+
+// CloseTab closes a tab.
+func (b *Browser) CloseTab(ctx context.Context, id string) error {
+	t, err := b.tab(id)
+	if err != nil {
+		return err
+	}
+	if err := b.c.call(ctx, "", "Target.closeTarget", map[string]any{"targetId": t.TargetID}, nil); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.removeTab(t.TargetID)
+	b.mu.Unlock()
+	return nil
+}
+
+// Logs returns entries after seq, optionally only those at or above a level,
+// and the cursor to pass as after next time. The cursor is read with the
+// list, so nothing logged in between is skipped.
+func (b *Browser) Logs(after int64, levels map[string]bool, limit int) ([]LogEntry, int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []LogEntry
+	for _, e := range b.logs {
+		if e.Seq > after && (levels == nil || levels[e.Level]) {
+			out = append(out, e)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, b.seq
+}
+
+// Mark returns the latest log and request sequence numbers, so a caller can
+// ask for what happened after it.
+func (b *Browser) Mark() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seq
+}
+
+// call runs a command in a tab's session.
+func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
+	return b.c.call(ctx, t.session, method, params, out)
+}

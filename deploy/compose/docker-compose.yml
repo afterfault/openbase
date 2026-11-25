@@ -60,8 +60,11 @@ services:
       OPENBASE_PROXY_POOL: ${OPENBASE_PROXY_POOL:-}
       OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY:-}
       OPENBASE_LOG_LEVEL: ${OPENBASE_LOG_LEVEL:-info}
+      OPENBASE_INBOX_SMTP_ADDR: ${OPENBASE_INBOX_SMTP_ADDR:-0.0.0.0:2525}
+      OPENBASE_INBOX_DOMAIN: ${OPENBASE_INBOX_DOMAIN:-inbox.openbase.test}
     ports:
       - "127.0.0.1:${OPENBASE_PORT:-8080}:8080"
+      - "127.0.0.1:${OPENBASE_SMTP_PORT:-2525}:2525"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - pgsocket:/var/run/postgresql:ro

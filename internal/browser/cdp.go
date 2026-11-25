@@ -1,0 +1,200 @@
+// Package browser drives a session's Chromium over CDP on behalf of the MCP
+// server: tabs, accessibility snapshots with element refs, input, screenshots,
+// console and network capture, page checks and performance traces.
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+)
+
+// ErrClosed means the browser connection ended, usually because the session did.
+var ErrClosed = errors.New("browser connection closed (the session may have ended)")
+
+// event is one CDP event.
+type event struct {
+	session, method string
+	params          json.RawMessage
+}
+
+// Error is a CDP protocol error.
+type Error struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    string `json:"data"`
+}
+
+func (e *Error) Error() string {
+	if e.Data != "" {
+		return e.Message + ": " + e.Data
+	}
+	return e.Message
+}
+
+type reply struct {
+	result json.RawMessage
+	err    error
+}
+
+// conn is one browser-level CDP WebSocket with flattened target sessions.
+type conn struct {
+	ws      *websocket.Conn
+	next    atomic.Int64
+	mu      sync.Mutex
+	pending map[int64]chan reply
+	closed  bool
+	err     error
+	done    chan struct{}
+	events  func(event)
+}
+
+func dial(ctx context.Context, endpoint, token string, events func(event)) (*conn, error) {
+	ws, err := wsrelay.Dial(ctx, endpoint, token, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the session browser: %w", err)
+	}
+	c := &conn{ws: ws, pending: map[int64]chan reply{}, done: make(chan struct{}), events: events}
+	go c.read() //nolint:gosec // the read loop outlives the dial; it ends when the socket closes
+	return c, nil
+}
+
+// read is the only reader; it owns delivering replies and events. Event
+// handlers run on this goroutine and must not wait for replies.
+func (c *conn) read() {
+	defer close(c.done)
+	for {
+		_, data, err := c.ws.Read(context.Background())
+		if err != nil {
+			c.fail(ErrClosed)
+			return
+		}
+		var m struct {
+			ID        int64           `json:"id"`
+			SessionID string          `json:"sessionId"`
+			Method    string          `json:"method"`
+			Params    json.RawMessage `json:"params"`
+			Result    json.RawMessage `json:"result"`
+			Error     *Error          `json:"error"`
+		}
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		if m.ID != 0 {
+			c.mu.Lock()
+			ch := c.pending[m.ID]
+			delete(c.pending, m.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				r := reply{result: m.Result}
+				if m.Error != nil {
+					r.err = m.Error
+				}
+				ch <- r
+			}
+			continue
+		}
+		if m.Method != "" && c.events != nil {
+			c.events(event{m.SessionID, m.Method, m.Params})
+		}
+	}
+}
+
+func (c *conn) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed, c.err = true, err
+	for id, ch := range c.pending {
+		ch <- reply{err: err}
+		delete(c.pending, id)
+	}
+}
+
+func (c *conn) write(ctx context.Context, id int64, session, method string, params any) error {
+	if params == nil {
+		params = struct{}{}
+	}
+	msg := map[string]any{"id": id, "method": method, "params": params}
+	if session != "" {
+		msg["sessionId"] = session
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return c.ws.Write(ctx, websocket.MessageText, data)
+}
+
+// call sends one command and waits for its reply.
+func (c *conn) call(ctx context.Context, session, method string, params, out any) error {
+	id := c.next.Add(1)
+	ch := make(chan reply, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return c.err
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+	forget := func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}
+	if err := c.write(ctx, id, session, method, params); err != nil {
+		forget()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c.fail(ErrClosed)
+		return ErrClosed
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return fmt.Errorf("%s: %w", method, r.err)
+		}
+		if out != nil && len(r.result) > 0 {
+			return json.Unmarshal(r.result, out)
+		}
+		return nil
+	case <-ctx.Done():
+		forget()
+		return ctx.Err()
+	}
+}
+
+// send fires a command without waiting; its reply is discarded. Safe from
+// event handlers.
+func (c *conn) send(session, method string, params any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = c.write(ctx, c.next.Add(1), session, method, params)
+}
+
+func (c *conn) close() {
+	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	c.fail(ErrClosed)
+}
+
+func (c *conn) alive() bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return !c.closed
+	}
+}

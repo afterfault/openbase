@@ -134,10 +134,14 @@ func (s *Service) Close() {
 	s.http.CloseIdleConnections()
 }
 
+// ReattachWindow is how long a client of a non-keepAlive session that was
+// running before a restart has to reconnect, on top of DisconnectGrace.
+const ReattachWindow = time.Minute
+
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
 	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{})}
 	if !fresh && !r.KeepAlive {
-		l.disconnectAt = time.Now().Add(time.Minute + s.cfg.DisconnectGrace)
+		l.disconnectAt = time.Now().Add(ReattachWindow + s.cfg.DisconnectGrace)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

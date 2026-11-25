@@ -1,6 +1,7 @@
 import type Hls from "hls.js";
 import { useEffect, useRef, useState } from "react";
 import { api, type ConsoleEntry, type FileDownload, type NetworkEntry, type ReplayPage, blob } from "./api";
+import { RunsPanel } from "./runs";
 import { bytes, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
 
 const live = (s?: string) => s === "RUNNING" || s === "PENDING";
@@ -16,6 +17,7 @@ export function SessionView({ project, id }: { project: string; id: string }) {
   const { data: s, error, reload } = useData(() => api.session(project, id), [project, id], 4000);
   const [tab, setTab] = useState("console");
   const [failed, setFailed] = useState<string>();
+  const [seek, setSeek] = useState<Seek>();
   const release = async () => {
     try {
       await api.release(project, id);
@@ -69,7 +71,17 @@ export function SessionView({ project, id }: { project: string; id: string }) {
             </div>
           </dl>
           {s.userMetadata && Object.keys(s.userMetadata).length > 0 && <pre className="meta">{JSON.stringify(s.userMetadata, null, 2)}</pre>}
-          {s.status === "RUNNING" ? <LiveView project={project} id={id} /> : !live(s.status) && <Replay project={project} id={id} />}
+          <div className="split">
+            <div className="split-main">
+              {s.status === "RUNNING" ? <LiveView project={project} id={id} /> : !live(s.status) && <Replay project={project} id={id} seek={seek} />}
+            </div>
+            <RunsPanel
+              project={project}
+              session={id}
+              sessionLive={live(s.status)}
+              onSeek={live(s.status) ? undefined : (at) => setSeek({ at, n: (seek?.n ?? 0) + 1 })}
+            />
+          </div>
           <nav className="tabs">
             {[
               ["console", "Console"],
@@ -102,9 +114,32 @@ function LiveView({ project, id }: { project: string; id: string }) {
   );
 }
 
-function Replay({ project, id }: { project: string; id: string }) {
+// Seek asks the replay to show a moment, in epoch milliseconds; n makes
+// repeated requests for the same moment distinct.
+type Seek = { at: number; n: number };
+
+// pageAt picks the replay page showing a moment and the offset into it, in seconds.
+function pageAt(pages: ReplayPage[], at: number): [ReplayPage, number] | undefined {
+  let found: ReplayPage | undefined;
+  for (const p of pages) if (p.startTimeMs <= at && (!found || p.startTimeMs >= found.startTimeMs)) found = p;
+  found ??= pages[0];
+  if (!found) return undefined;
+  const offset = Math.min(Math.max(0, at - found.startTimeMs), Math.max(0, found.endTimeMs - found.startTimeMs));
+  return [found, offset / 1000];
+}
+
+function Replay({ project, id, seek }: { project: string; id: string; seek?: Seek }) {
   const { data, error } = useData(() => api.replays(project, id), [project, id], 10_000);
   const [page, setPage] = useState<ReplayPage>();
+  const [jump, setJump] = useState<{ t: number; n: number }>();
+  const pages = data?.pages;
+  useEffect(() => {
+    if (!seek || !pages) return;
+    const hit = pageAt(pages, seek.at);
+    if (!hit) return;
+    setPage(hit[0]);
+    setJump({ t: hit[1], n: seek.n });
+  }, [seek, pages]);
   const current = page ?? data?.pages[0];
   return (
     <div className="panel">
@@ -113,7 +148,11 @@ function Replay({ project, id }: { project: string; id: string }) {
         {data && data.pageCount > 1 && (
           <nav className="pills">
             {data.pages.map((p) => (
-              <button type="button" key={p.pageId} aria-current={current?.pageId === p.pageId ? "page" : undefined} onClick={() => setPage(p)}>
+              <button type="button" key={p.pageId} aria-current={current?.pageId === p.pageId ? "page" : undefined} onClick={() => {
+                    setPage(p);
+                    setJump(undefined);
+                  }}
+                >
                 Page {Number(p.pageId) + 1}
               </button>
             ))}
@@ -125,7 +164,7 @@ function Replay({ project, id }: { project: string; id: string }) {
       {current && (
         <>
           <p className="muted url">{current.url}</p>
-          <Player project={project} id={id} page={current.pageId} />
+          <Player key={current.pageId} project={project} id={id} page={current.pageId} jump={jump} />
           <Mp4 project={project} id={id} page={current.pageId} />
         </>
       )}
@@ -133,9 +172,23 @@ function Replay({ project, id }: { project: string; id: string }) {
   );
 }
 
-function Player({ project, id, page }: { project: string; id: string; page: string }) {
+function Player({ project, id, page, jump }: { project: string; id: string; page: string; jump?: { t: number; n: number } }) {
   const video = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState<string>();
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !jump) return;
+    const go = () => {
+      v.currentTime = jump.t;
+      v.scrollIntoView({ block: "nearest" });
+    };
+    if (v.readyState >= 1) {
+      go();
+      return;
+    }
+    v.addEventListener("loadedmetadata", go, { once: true });
+    return () => v.removeEventListener("loadedmetadata", go);
+  }, [jump]);
   useEffect(() => {
     let hls: Hls | undefined;
     let url: string | undefined;

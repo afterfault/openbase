@@ -124,6 +124,8 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	defer cancel()
 	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work)}
 	api.state.log = logger
+	api.state.tunnels = newTunnels(session, cfg, logger)
+	defer api.state.tunnels.close()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":"+strconv.Itoa(contract.AgentPort)) //nolint:gosec // private container listener, per-request bearer authentication
 	if err != nil {
 		logger.Error("agent listener unavailable")
@@ -154,6 +156,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 			logger.Error("invalid egress settings")
 			return contract.AgentExitConfigInvalid
 		}
+		proxy.loopback = api.state.tunnels.active
 		more, err := startEgress(session, cfg.Browser, proxy, logger)
 		if err != nil {
 			logger.Error("egress proxy unavailable")

@@ -1,0 +1,246 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+type sessionIn struct {
+	SessionID string `json:"sessionId,omitempty" jsonschema:"session id; default the current session"`
+}
+
+type createIn struct {
+	ContextID      string         `json:"contextId,omitempty" jsonschema:"browser context (cookies and storage) to load"`
+	PersistContext bool           `json:"persistContext,omitempty" jsonschema:"save the context back when the session ends"`
+	Viewport       string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)"`
+	TimeoutSeconds int            `json:"timeoutSeconds,omitempty" jsonschema:"session lifetime in seconds (default: the project's)"`
+	KeepAlive      *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
+	RecordSession  *bool          `json:"recordSession,omitempty" jsonschema:"record a replay of the session (default true)"`
+	Proxies        any            `json:"proxies,omitempty" jsonschema:"proxies, as in POST /v1/sessions: true or a list of proxy objects"`
+	Options        map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
+}
+
+type listIn struct {
+	Status string `json:"status,omitempty" jsonschema:"RUNNING, PENDING, COMPLETED, ERROR or TIMED_OUT (default all)"`
+}
+
+type useIn struct {
+	SessionID string `json:"sessionId" jsonschema:"session to make current"`
+}
+
+func (s *Server) sessionTools() {
+	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current. Returns its id and live-view URL, plus the CDP connect URL when the project enables evaluate."},
+		func(ctx context.Context, k *call, in createIn) (result, error) {
+			body := map[string]any{}
+			for key, v := range in.Options {
+				body[key] = v
+			}
+			bs, _ := body["browserSettings"].(map[string]any)
+			if bs == nil {
+				bs = map[string]any{}
+			}
+			if in.ContextID != "" {
+				bs["context"] = map[string]any{"id": in.ContextID, "persist": in.PersistContext}
+			}
+			if in.Viewport != "" {
+				v, err := browser.ParseViewport(in.Viewport)
+				if err != nil {
+					return result{}, err
+				}
+				bs["viewport"] = map[string]any{"width": v.Width, "height": v.Height}
+			}
+			if in.RecordSession != nil {
+				bs["recordSession"] = *in.RecordSession
+			}
+			if len(bs) > 0 {
+				body["browserSettings"] = bs
+			}
+			if in.TimeoutSeconds > 0 {
+				body["timeout"] = in.TimeoutSeconds
+			}
+			body["keepAlive"] = in.KeepAlive == nil || *in.KeepAlive
+			if in.Proxies != nil {
+				body["proxies"] = in.Proxies
+			}
+			raw, _ := json.Marshal(body)
+			r, err := s.d.API.CreateSession(ctx, k.c.project, raw)
+			if err != nil {
+				return result{}, err
+			}
+			k.use(r.ID)
+			connect, live := s.d.API.Links(r)
+			text := fmt.Sprintf("session %s %s (now current), expires %s\nlive view: %s", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), live)
+			// A CDP connection can run any script, so it is offered over MCP
+			// only where evaluate is on. Key holders can still get it from
+			// the REST API.
+			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if on {
+				text += "\nCDP connect URL (Playwright connectOverCDP, Puppeteer connect): " + connect
+			}
+			return result{text: text}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "sessions_list", Description: "List this project's sessions, newest first (at most 20).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in listIn) (result, error) {
+			list, err := s.d.DB.List(ctx, k.c.project.ID, strings.ToUpper(in.Status))
+			if err != nil {
+				return result{}, err
+			}
+			k.c.mu.Lock()
+			current := k.c.session
+			k.c.mu.Unlock()
+			var b strings.Builder
+			for i, r := range list {
+				if i == 20 {
+					fmt.Fprintf(&b, "… %d more\n", len(list)-20)
+					break
+				}
+				mark := ""
+				if r.ID == current {
+					mark = " (current)"
+				}
+				fmt.Fprintf(&b, "%s %s created %s%s\n", r.ID, r.Status, r.CreatedAt.UTC().Format(time.RFC3339), mark)
+			}
+			if b.Len() == 0 {
+				return textf("no sessions; start one with session_create"), nil
+			}
+			return result{text: strings.TrimRight(b.String(), "\n")}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "session_use", Description: "Make an existing running session the current one."},
+		func(ctx context.Context, k *call, in useIn) (result, error) {
+			r, err := k.sessionID(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			return textf("session %s is now current", r.ID), nil
+		})
+
+	add(s, &sdk.Tool{Name: "session_info", Description: "Show a session's status, expiry and open tabs.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+			id := in.SessionID
+			if id == "" {
+				k.c.mu.Lock()
+				id = k.c.session
+				k.c.mu.Unlock()
+			}
+			if id == "" {
+				return result{}, fmt.Errorf("no current session: call session_create first, or pass sessionId")
+			}
+			r, err := s.d.DB.Get(ctx, k.c.project.ID, id)
+			if err != nil {
+				return result{}, err
+			}
+			k.session = r.ID
+			text := fmt.Sprintf("session %s %s, created %s, expires %s", r.ID, r.Status, r.CreatedAt.UTC().Format(time.RFC3339), r.ExpiresAt.UTC().Format(time.RFC3339))
+			if r.Status == store.Running {
+				if b, err := s.driver.Get(ctx, r.ID); err == nil {
+					text += "\n" + tabList(b)
+				}
+			}
+			return result{text: text}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "session_release", Description: "End a session now (default the current one). Its replay renders afterwards.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
+		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+			id := in.SessionID
+			k.c.mu.Lock()
+			if id == "" {
+				id = k.c.session
+			}
+			k.c.mu.Unlock()
+			if id == "" {
+				return result{}, fmt.Errorf("no current session to release; pass sessionId")
+			}
+			r, err := s.d.Sessions.Release(ctx, k.c.project.ID, id)
+			if err != nil {
+				return result{}, err
+			}
+			s.driver.Forget(r.ID)
+			k.session = r.ID
+			k.c.mu.Lock()
+			if k.c.session == r.ID {
+				k.c.session = ""
+			}
+			k.c.mu.Unlock()
+			return textf("session %s released (%s); its replay: replay sessionId=%s", r.ID, r.Status, r.ID), nil
+		})
+
+	add(s, &sdk.Tool{Name: "live_view", Description: "Get a link to watch and control the session live in a browser (for you to give a person). For a time-limited link use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+			r, err := k.sessionID(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			_, live := s.d.API.Links(r)
+			return textf("live view (valid while the session runs): %s\ndashboard: %s", live, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
+		})
+
+	add(s, &sdk.Tool{Name: "replay", Description: "Get a session's recorded replay: pages, timing and the dashboard link. Replays render after the session ends.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+			id := in.SessionID
+			if id == "" {
+				k.c.mu.Lock()
+				id = k.c.session
+				k.c.mu.Unlock()
+			}
+			if id == "" {
+				return result{}, fmt.Errorf("pass sessionId")
+			}
+			r, err := s.d.DB.Get(ctx, k.c.project.ID, id)
+			if err != nil {
+				return result{}, err
+			}
+			k.session = r.ID
+			dash := s.d.API.DashboardURL(r.ProjectID, r.ID)
+			if !r.RecordSession {
+				return textf("session %s was not recorded (recordSession was false)", r.ID), nil
+			}
+			if r.Live() {
+				return textf("session %s is still %s; its replay renders after it ends (session_release ends it now)\ndashboard: %s", r.ID, r.Status, dash), nil
+			}
+			pages, err := s.d.DB.ReplayPages(ctx, r.ID)
+			if err != nil {
+				return result{}, err
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "replay of %s: %d page(s)\ndashboard (video and timeline): %s\n", r.ID, len(pages), dash)
+			for _, p := range pages {
+				fmt.Fprintf(&b, "page %d %s %.1fs-%.1fs\n", p.Index, p.URL, float64(p.StartMs)/1000, float64(p.EndMs)/1000)
+			}
+			if len(pages) == 0 {
+				b.WriteString("no pages rendered yet; try again shortly\n")
+			}
+			b.WriteString("HLS and MP4: GET /v1/sessions/" + r.ID + "/replays and /recording/downloads with your API key")
+			return result{text: b.String()}, nil
+		})
+}
+
+func tabList(b *browser.Browser) string {
+	tabs, active := b.Tabs()
+	var sb strings.Builder
+	for _, t := range tabs {
+		mark := "  "
+		if t.ID == active {
+			mark = "* "
+		}
+		fmt.Fprintf(&sb, "%s%s %q %s\n", mark, t.ID, clip(t.Title, 80), t.URL)
+	}
+	if sb.Len() == 0 {
+		return "no open tabs"
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func ptr[T any](v T) *T { return &v }

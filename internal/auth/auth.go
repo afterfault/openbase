@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
@@ -78,3 +80,24 @@ func (s Signer) VerifyAgent(id, token string) bool {
 
 // ReplayToken signs a session's replay segment and MP4 download URLs.
 func (s Signer) ReplayToken(id string) string { return hex.EncodeToString(s.mac("replay:", id)) }
+
+// GraderToken lets an external grader post verdicts for one run without an
+// API key.
+func (s Signer) GraderToken(runID string) string { return hex.EncodeToString(s.mac("grader:", runID)) }
+
+// VerifyGrader checks a grader token for a run in constant time.
+func (s Signer) VerifyGrader(runID, token string) bool {
+	return runID != "" && hmac.Equal([]byte(s.GraderToken(runID)), []byte(token))
+}
+
+// ArtifactToken signs a download link for one stored MCP artifact that is
+// valid until expires (Unix seconds).
+func (s Signer) ArtifactToken(id string, expires int64) string {
+	return hex.EncodeToString(s.mac("artifact:", id+"|"+strconv.FormatInt(expires, 10)))
+}
+
+// VerifyArtifact checks an artifact download token in constant time and
+// refuses it once now is past its expiry.
+func (s Signer) VerifyArtifact(id, token string, expires int64, now time.Time) bool {
+	return id != "" && now.Unix() <= expires && hmac.Equal([]byte(s.ArtifactToken(id, expires)), []byte(token))
+}

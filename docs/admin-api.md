@@ -17,3 +17,7 @@ Lowering a project's concurrency does not end running sessions; it applies to th
 curl -s -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" -H 'Content-Type: application/json' \
   -d '{"name":"ci"}' http://127.0.0.1:8080/v1/x/admin/projects/$PROJECT/keys
 ```
+
+## MCP settings
+
+`GET /v1/x/admin/projects/{id}/mcp` returns `{"projectId": "...", "evaluate": false}`. `PUT` with `{"evaluate": true}` lets the project's MCP clients run the `evaluate` tool (arbitrary JavaScript in their pages); it is off by default. See [mcp.md](mcp.md).

@@ -1,0 +1,633 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/browser"
+)
+
+type navigateIn struct {
+	URL       string `json:"url" jsonschema:"URL to open, or back, forward or reload"`
+	SessionID string `json:"sessionId,omitempty" jsonschema:"default the current session"`
+	Tab       string `json:"tab,omitempty" jsonschema:"tab id like t2; default the active tab"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"load timeout (default 30000)"`
+}
+
+type snapshotIn struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	Tab         string `json:"tab,omitempty"`
+	Ref         string `json:"ref,omitempty" jsonschema:"only this element's subtree"`
+	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
+	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"cut the snapshot at this length (default 12000)"`
+}
+
+type clickIn struct {
+	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Button    string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
+	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
+	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type targetIn struct {
+	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type typeIn struct {
+	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
+	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type field struct {
+	Ref      string `json:"ref,omitempty"`
+	Selector string `json:"selector,omitempty"`
+	Value    string `json:"value"`
+}
+
+type fillIn struct {
+	Ref       string  `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
+	Selector  string  `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
+	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
+	SessionID string  `json:"sessionId,omitempty"`
+	Tab       string  `json:"tab,omitempty"`
+}
+
+type selectIn struct {
+	Ref       string   `json:"ref,omitempty"`
+	Selector  string   `json:"selector,omitempty"`
+	Values    []string `json:"values" jsonschema:"option values or labels to select"`
+	SessionID string   `json:"sessionId,omitempty"`
+	Tab       string   `json:"tab,omitempty"`
+}
+
+type pressIn struct {
+	Key       string `json:"key" jsonschema:"key or chord: Enter, Escape, Tab, ArrowDown, Control+a, Meta+Shift+K"`
+	Ref       string `json:"ref,omitempty" jsonschema:"focus this element first"`
+	Selector  string `json:"selector,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type scrollIn struct {
+	Ref       string  `json:"ref,omitempty" jsonschema:"scroll this element into view, or scroll inside it with dx/dy"`
+	Selector  string  `json:"selector,omitempty"`
+	DX        float64 `json:"dx,omitempty" jsonschema:"horizontal pixels"`
+	DY        float64 `json:"dy,omitempty" jsonschema:"vertical pixels (default one screen down when no target)"`
+	SessionID string  `json:"sessionId,omitempty"`
+	Tab       string  `json:"tab,omitempty"`
+}
+
+type screenshotIn struct {
+	Ref       string `json:"ref,omitempty" jsonschema:"capture only this element"`
+	Selector  string `json:"selector,omitempty"`
+	FullPage  bool   `json:"fullPage,omitempty"`
+	Format    string `json:"format,omitempty" jsonschema:"jpeg (default) or png"`
+	Quality   int    `json:"quality,omitempty" jsonschema:"JPEG quality 1-100 (default 70)"`
+	Save      bool   `json:"save,omitempty" jsonschema:"also store it and return a download link"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type extractIn struct {
+	Ref       string `json:"ref,omitempty" jsonschema:"only this element"`
+	Selector  string `json:"selector,omitempty"`
+	Format    string `json:"format,omitempty" jsonschema:"markdown (default) or text"`
+	MaxChars  int    `json:"maxChars,omitempty" jsonschema:"default 20000"`
+	SessionID string `json:"sessionId,omitempty"`
+	Tab       string `json:"tab,omitempty"`
+}
+
+type evaluateIn struct {
+	Expression string `json:"expression" jsonschema:"JavaScript expression; promises are awaited; the result is returned as JSON"`
+	SessionID  string `json:"sessionId,omitempty"`
+	Tab        string `json:"tab,omitempty"`
+}
+
+type tabsIn struct {
+	Action    string `json:"action,omitempty" jsonschema:"list (default), open, switch or close"`
+	Tab       string `json:"tab,omitempty" jsonschema:"tab id for switch and close"`
+	URL       string `json:"url,omitempty" jsonschema:"URL for open"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+type waitIn struct {
+	Selector     string `json:"selector,omitempty" jsonschema:"until an element matching it is visible"`
+	SelectorGone string `json:"selectorGone,omitempty" jsonschema:"until no visible element matches"`
+	Text         string `json:"text,omitempty" jsonschema:"until the page text contains it"`
+	TextGone     string `json:"textGone,omitempty" jsonschema:"until the page text no longer contains it"`
+	URL          string `json:"url,omitempty" jsonschema:"until the URL contains it (after a navigation)"`
+	NetworkIdle  bool   `json:"networkIdle,omitempty" jsonschema:"until no requests for 500 ms"`
+	TimeMs       int    `json:"timeMs,omitempty" jsonschema:"just wait this long"`
+	TimeoutMs    int    `json:"timeoutMs,omitempty" jsonschema:"default 10000, at most 120000"`
+	SessionID    string `json:"sessionId,omitempty"`
+	Tab          string `json:"tab,omitempty"`
+}
+
+type dialogIn struct {
+	Accept     bool   `json:"accept" jsonschema:"true accepts (OK), false dismisses (Cancel)"`
+	PromptText string `json:"promptText,omitempty" jsonschema:"answer for a prompt() dialog"`
+	SessionID  string `json:"sessionId,omitempty"`
+	Tab        string `json:"tab,omitempty"`
+}
+
+type uploadFile struct {
+	Name          string `json:"name" jsonschema:"file name, like avatar.png"`
+	ContentBase64 string `json:"contentBase64,omitempty" jsonschema:"file bytes, base64"`
+	Text          string `json:"text,omitempty" jsonschema:"file content as text, instead of contentBase64"`
+}
+
+type uploadIn struct {
+	Ref       string       `json:"ref,omitempty" jsonschema:"the file input (or a button that opens one)"`
+	Selector  string       `json:"selector,omitempty"`
+	Files     []uploadFile `json:"files" jsonschema:"files to set on the input (at most 16 MB in total)"`
+	SessionID string       `json:"sessionId,omitempty"`
+	Tab       string       `json:"tab,omitempty"`
+}
+
+type logsIn struct {
+	Levels    []string `json:"levels,omitempty" jsonschema:"only these: debug, log, info, warning, error, exception (default all)"`
+	After     int64    `json:"after,omitempty" jsonschema:"only entries after this seq (from a previous call's next)"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"default 50, newest kept"`
+	SessionID string   `json:"sessionId,omitempty"`
+}
+
+type networkIn struct {
+	FailedOnly  bool   `json:"failedOnly,omitempty" jsonschema:"only failed requests and HTTP errors (status 400+)"`
+	URLContains string `json:"urlContains,omitempty"`
+	After       int64  `json:"after,omitempty" jsonschema:"only requests after this seq"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"default 50, newest kept"`
+	Tab         string `json:"tab,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+}
+
+func target(ref, selector string) (browser.Target, error) {
+	if ref == "" && selector == "" {
+		return browser.Target{}, errors.New("pass ref (from snapshot) or selector")
+	}
+	return browser.Target{Ref: ref, Selector: selector}, nil
+}
+
+// pageLine summarises a tab after an action, with any open dialog.
+func pageLine(ctx context.Context, b *browser.Browser, tab string) string {
+	id, title, url, dialog := b.Page(ctx, tab)
+	line := fmt.Sprintf("tab %s: %q %s", id, clip(title, 100), url)
+	if dialog != nil {
+		line += fmt.Sprintf("\na %s dialog is open: %q; answer it with handle_dialog", dialog.Type, clip(dialog.Message, 300))
+	}
+	return line
+}
+
+func withNote(line, note string) string {
+	if note == "" {
+		return line
+	}
+	return line + "\n" + note
+}
+
+// act runs an action that may navigate, waits for the page to settle and
+// reports where the tab ended up.
+func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn func(b *browser.Browser) (string, error)) (result, error) {
+	b, err := k.browser(ctx, sessionID)
+	if err != nil {
+		return result{}, err
+	}
+	navs := b.Navs(tab)
+	note, err := fn(b)
+	if err != nil {
+		return result{}, err
+	}
+	settle := b.Settle(ctx, tab, navs, 10*time.Second)
+	text := pageLine(ctx, b, tab)
+	if note != "" {
+		text = note + "\n" + text
+	}
+	return result{text: withNote(text, settle), step: true}, nil
+}
+
+func (s *Server) pageTools() {
+	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, run 'openbase tunnel <port>' on your machine and tunnel_attach first."},
+		func(ctx context.Context, k *call, in navigateIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			timeout := 30 * time.Second
+			if in.TimeoutMs > 0 {
+				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond
+			}
+			if err := s.openable(ctx, k, in.URL); err != nil {
+				return result{}, err
+			}
+			note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
+			if err != nil {
+				return result{}, err
+			}
+			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in snapshotIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			maxChars := in.MaxChars
+			if maxChars <= 0 {
+				maxChars = 12000
+			}
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Interactive: in.Interactive, MaxChars: maxChars})
+			if err != nil {
+				return result{}, err
+			}
+			if len(issues) > 0 {
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "\naccessibility issues (%d):", len(issues))
+				for i, is := range issues {
+					if i == 10 {
+						fmt.Fprintf(&sb, "\n… %d more", len(issues)-10)
+						break
+					}
+					fmt.Fprintf(&sb, "\n- %s %s: %s", is.Ref, is.Role, is.Problem)
+				}
+				text += sb.String()
+			}
+			return result{text: text}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "click", Description: "Click an element by ref (from snapshot) or CSS selector, then wait for any navigation it starts."},
+		func(ctx context.Context, k *call, in clickIn) (result, error) {
+			t, err := target(in.Ref, in.Selector)
+			if err != nil {
+				return result{}, err
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "hover", Description: "Move the mouse over an element."},
+		func(ctx context.Context, k *call, in targetIn) (result, error) {
+			t, err := target(in.Ref, in.Selector)
+			if err != nil {
+				return result{}, err
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				return "", b.Hover(ctx, in.Tab, t)
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "type", Description: "Type text into an element key by key, as a person would (fires key events). Use fill to replace a field's value."},
+		func(ctx context.Context, k *call, in typeIn) (result, error) {
+			t, err := target(in.Ref, in.Selector)
+			if err != nil {
+				return result{}, err
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				k.typed(ctx, b, in.Tab, t, in.Text)
+				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "fill", Description: "Replace the value of a text field, or of several fields at once (fields)."},
+		func(ctx context.Context, k *call, in fillIn) (result, error) {
+			fields := in.Fields
+			if len(fields) == 0 {
+				fields = []field{{Ref: in.Ref, Selector: in.Selector, Value: in.Value}}
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				for i, f := range fields {
+					t, err := target(f.Ref, f.Selector)
+					if err != nil {
+						return "", fmt.Errorf("field %d: %w", i+1, err)
+					}
+					k.typed(ctx, b, in.Tab, t, f.Value)
+					if err := b.Fill(ctx, in.Tab, t, f.Value); err != nil {
+						return "", fmt.Errorf("field %d (%s): %w", i+1, t, err)
+					}
+				}
+				return fmt.Sprintf("filled %d field(s)", len(fields)), nil
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "select_option", Description: "Select options in a <select> by value or label."},
+		func(ctx context.Context, k *call, in selectIn) (result, error) {
+			t, err := target(in.Ref, in.Selector)
+			if err != nil {
+				return result{}, err
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				got, err := b.Select(ctx, in.Tab, t, in.Values)
+				if err != nil {
+					return "", err
+				}
+				return "selected " + jsonText(got), nil
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "press", Description: "Press a key or chord, optionally on an element."},
+		func(ctx context.Context, k *call, in pressIn) (result, error) {
+			var t browser.Target
+			if in.Ref != "" || in.Selector != "" {
+				t = browser.Target{Ref: in.Ref, Selector: in.Selector}
+			}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				return "", b.Press(ctx, in.Tab, t, in.Key)
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "scroll", Description: "Scroll the page or an element: bring a target into view, or scroll by dx/dy pixels."},
+		func(ctx context.Context, k *call, in scrollIn) (result, error) {
+			t := browser.Target{Ref: in.Ref, Selector: in.Selector}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				return b.Scroll(ctx, in.Tab, t, in.DX, in.DY)
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "screenshot", Description: "Capture the viewport, the full page or one element as an image.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in screenshotIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			format := strings.ToLower(in.Format)
+			if format == "" || format == "jpg" {
+				format = "jpeg"
+			}
+			if format != "jpeg" && format != "png" {
+				return result{}, errors.New("format must be jpeg or png")
+			}
+			img, err := b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Target: browser.Target{Ref: in.Ref, Selector: in.Selector}, FullPage: in.FullPage, Format: format, Quality: in.Quality})
+			if err != nil {
+				return result{}, err
+			}
+			mime := "image/" + format
+			if format == "jpeg" {
+				k.shot = img
+			}
+			res := result{images: []image{{img, mime}}}
+			if in.Save {
+				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
+				if err != nil {
+					return result{}, err
+				}
+				res.text = "saved: " + s.d.API.ArtifactURL(a.ID)
+			}
+			return res, nil
+		})
+
+	add(s, &sdk.Tool{Name: "extract", Description: "Get the page's (or an element's) visible content as Markdown or plain text.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in extractIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			maxChars := in.MaxChars
+			if maxChars <= 0 {
+				maxChars = 20000
+			}
+			format := strings.ToLower(in.Format)
+			if format != "" && format != "markdown" && format != "text" {
+				return result{}, errors.New("format must be markdown or text")
+			}
+			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", maxChars)
+			if err != nil {
+				return result{}, err
+			}
+			if cut {
+				text += fmt.Sprintf("\n[cut at %d characters; pass maxChars or a ref to read more]", maxChars)
+			}
+			return result{text: text}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "evaluate", Description: "Run JavaScript in the page and return the result as JSON. Off unless the operator enabled it for this project."},
+		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
+			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if !on {
+				return result{}, fmt.Errorf("evaluate is off for this project; use snapshot, extract and the element tools, or ask the operator to enable it (PUT /v1/x/admin/projects/%s/mcp {\"evaluate\":true})", k.c.project.ID)
+			}
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			v, err := b.Evaluate(ctx, in.Tab, in.Expression)
+			if err != nil {
+				return result{}, err
+			}
+			return result{text: clip(string(v), 20000), step: true}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "tabs", Description: "List, open, switch to or close tabs. The active tab is the default for every page tool."},
+		func(ctx context.Context, k *call, in tabsIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			switch in.Action {
+			case "", "list":
+				return result{text: tabList(b)}, nil
+			case "open":
+				if err := s.openable(ctx, k, in.URL); err != nil {
+					return result{}, err
+				}
+				id, err := b.NewTab(ctx, in.URL)
+				if err != nil {
+					return result{}, err
+				}
+				if in.URL != "" {
+					if _, err := b.Navigate(ctx, id, "reload", 30*time.Second); err != nil {
+						return result{}, err
+					}
+				}
+				return result{text: "opened " + id + "\n" + tabList(b), step: true}, nil
+			case "switch":
+				if err := b.SwitchTab(ctx, in.Tab); err != nil {
+					return result{}, err
+				}
+				return result{text: tabList(b), step: true}, nil
+			case "close":
+				if in.Tab == "" {
+					return result{}, errors.New("pass the tab to close")
+				}
+				if err := b.CloseTab(ctx, in.Tab); err != nil {
+					return result{}, err
+				}
+				return result{text: tabList(b)}, nil
+			}
+			return result{}, errors.New("action must be list, open, switch or close")
+		})
+
+	add(s, &sdk.Tool{Name: "wait_for", Description: "Wait until an element appears or disappears, text appears or disappears, the URL changes, the network is idle, or a fixed time passes."},
+		func(ctx context.Context, k *call, in waitIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			timeout := 10 * time.Second
+			if in.TimeoutMs > 0 {
+				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond
+			}
+			o := browser.WaitOptions{Selector: in.Selector, SelectorGone: in.SelectorGone, Text: in.Text, TextGone: in.TextGone, URL: in.URL,
+				NetworkIdle: in.NetworkIdle, Delay: time.Duration(min(in.TimeMs, 120000)) * time.Millisecond, Timeout: timeout}
+			note, err := b.Wait(ctx, in.Tab, o)
+			if err != nil {
+				return result{}, err
+			}
+			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "handle_dialog", Description: "Accept or dismiss the open alert, confirm or prompt dialog."},
+		func(ctx context.Context, k *call, in dialogIn) (result, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+				return "", b.HandleDialog(ctx, in.Tab, in.Accept, in.PromptText)
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "upload_file", Description: "Set files on a file input. Pass the file bytes as base64 (or text)."},
+		func(ctx context.Context, k *call, in uploadIn) (result, error) {
+			t, err := target(in.Ref, in.Selector)
+			if err != nil {
+				return result{}, err
+			}
+			if len(in.Files) == 0 {
+				return result{}, errors.New("pass at least one file")
+			}
+			r, err := k.sessionID(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			var paths []string
+			total := 0
+			for _, f := range in.Files {
+				name := path.Base(strings.ReplaceAll(f.Name, "\\", "/"))
+				if name == "" || name == "." || name == "/" || name == ".." || strings.HasPrefix(name, ".") {
+					return result{}, fmt.Errorf("invalid file name %q", f.Name)
+				}
+				data := []byte(f.Text)
+				if f.ContentBase64 != "" {
+					if data, err = base64.StdEncoding.DecodeString(f.ContentBase64); err != nil {
+						return result{}, fmt.Errorf("%s: contentBase64 is not valid base64", name)
+					}
+				}
+				if total += len(data); total > 16<<20 {
+					return result{}, errors.New("files are larger than 16 MB in total")
+				}
+				if err := s.d.Sessions.Upload(ctx, r, name, bytes.NewReader(data)); err != nil {
+					return result{}, fmt.Errorf("upload %s: %w", name, err)
+				}
+				paths = append(paths, "/tmp/.uploads/"+name)
+			}
+			b, err := s.driver.Get(ctx, r.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if err := b.SetFiles(ctx, in.Tab, t, paths); err != nil {
+				return result{}, err
+			}
+			return result{text: fmt.Sprintf("set %d file(s) on %s\n%s", len(paths), t, pageLine(ctx, b, in.Tab)), step: true}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "downloads", Description: "List files the session downloaded (it collects finished downloads first).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+			r, err := k.sessionID(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			if err := s.d.Sessions.FlushDownloads(ctx, r); err != nil {
+				return result{}, err
+			}
+			list, err := s.d.DB.SessionDownloads(ctx, k.c.project.ID, r.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if len(list) == 0 {
+				return textf("no downloads yet; a download finishes before it is listed"), nil
+			}
+			var sb strings.Builder
+			for _, d := range list {
+				fmt.Fprintf(&sb, "%s %q %s %d bytes sha256:%s\n", d.ID, d.Filename, d.MimeType, d.Size, d.Checksum)
+			}
+			sb.WriteString("fetch one with GET " + s.d.Config.PublicURL + "/v1/downloads/{id} and your API key")
+			return result{text: sb.String()}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "console_logs", Description: "Read console messages and uncaught exceptions from the session's pages.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in logsIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			var levels map[string]bool
+			if len(in.Levels) > 0 {
+				levels = map[string]bool{}
+				for _, l := range in.Levels {
+					levels[strings.ToLower(l)] = true
+				}
+			}
+			limit := in.Limit
+			if limit <= 0 {
+				limit = 50
+			}
+			list, next := b.Logs(in.After, levels, limit)
+			var sb strings.Builder
+			for _, e := range list {
+				where := ""
+				if e.URL != "" {
+					where = fmt.Sprintf(" (%s:%d)", e.URL, e.Line)
+				}
+				fmt.Fprintf(&sb, "%d %s %s %s%s\n", e.Seq, e.Tab, e.Level, clip(e.Text, 1000), where)
+			}
+			if sb.Len() == 0 {
+				sb.WriteString("no console entries\n")
+			}
+			fmt.Fprintf(&sb, "next: after=%d", next)
+			return result{text: sb.String()}, nil
+		})
+
+	add(s, &sdk.Tool{Name: "network_requests", Description: "Read the session's network requests: method, status, type, size and timing.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in networkIn) (result, error) {
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			limit := in.Limit
+			if limit <= 0 {
+				limit = 50
+			}
+			list, next := b.Requests(browser.NetworkFilter{After: in.After, Tab: in.Tab, FailedOnly: in.FailedOnly, URLContains: in.URLContains, Limit: limit})
+			var sb strings.Builder
+			for _, r := range list {
+				status := fmt.Sprint(r.Status)
+				if r.Failure != "" {
+					status = r.Failure
+				}
+				fmt.Fprintf(&sb, "%d %s %s %s %s %dB %.0fms\n", r.Seq, r.Method, status, r.Type, clip(r.URL, 300), r.Bytes, r.DurationMs)
+			}
+			if sb.Len() == 0 {
+				sb.WriteString("no matching requests\n")
+			}
+			fmt.Fprintf(&sb, "next: after=%d", next)
+			return result{text: sb.String()}, nil
+		})
+}
