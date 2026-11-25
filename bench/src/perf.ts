@@ -315,6 +315,124 @@ async function warmClaim(p: Provider, emit: Emit, n: number, gapMs: number) {
   });
 }
 
+/**
+ * New tab after a warm claim: would a blank target made while the sandbox
+ * waits in the pool make the first navigation in a new tab faster? Each sample
+ * claims a fresh sandbox from a full pool (the gap lets it refill) and the arms
+ * rotate per claim. "now" creates the target after the claim, as a client does
+ * today. "pre" creates it, then idles idleMs before the clock starts, standing
+ * in for a target pre-created during pool time. "now" idles the same idleMs
+ * before its clock, so both browsers have rested alike. "initial" navigates the
+ * page Chromium starts with (it already exists in every pooled browser), for
+ * reference. Every arm then attaches, enables Page and navigates to load.
+ */
+async function newTab(
+  p: Provider,
+  fx: Fixture,
+  emit: Emit,
+  n: number,
+  gapMs: number,
+  idleMs: number,
+) {
+  const arms = ["now", "pre", "initial"] as const;
+  const create: number[] = [];
+  const total = new Map<string, number[]>(arms.map((a) => [a, []]));
+  const paths = new Map<string, number>();
+  let errors = 0;
+  let first = "";
+  for (let i = 0; i < n; i++) {
+    await sleep(gapMs);
+    const arm = arms[i % arms.length] ?? "now";
+    let s: Session | undefined;
+    let cdp: Cdp | undefined;
+    try {
+      s = await p.open();
+      cdp = await Cdp.connect(s.connectUrl);
+      const url = fx.httpA + "/load/rich?i=" + i;
+      let targetId: string;
+      let t0: number;
+      let tc = 0;
+      if (arm === "initial") {
+        const { targetInfos } = await cdp.send<{
+          targetInfos: { targetId: string; type: string }[];
+        }>("Target.getTargets");
+        const found = targetInfos.find((t) => t.type === "page")?.targetId;
+        if (!found) throw new Error("no initial page target");
+        targetId = found;
+        await sleep(idleMs);
+        t0 = performance.now();
+      } else if (arm === "pre") {
+        targetId = (
+          await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" })
+        ).targetId;
+        await sleep(idleMs);
+        t0 = performance.now();
+      } else {
+        await sleep(idleMs);
+        t0 = performance.now();
+        targetId = (
+          await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" })
+        ).targetId;
+        tc = performance.now() - t0;
+      }
+      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+        targetId,
+        flatten: true,
+      });
+      await cdp.send("Page.enable", {}, sessionId);
+      await navigateTimed({ cdp, sid: sessionId, targetId }, url);
+      const ms = performance.now() - t0;
+      const path = String(
+        (await s.api?.ok<{ startPath?: string }>("GET", "/v1/x/sessions/" + s.id))?.startPath ?? "",
+      );
+      paths.set(path, (paths.get(path) ?? 0) + 1);
+      if (path === "warm") {
+        total.get(arm)?.push(ms);
+        if (arm === "now") create.push(tc);
+      }
+    } catch (error) {
+      errors++;
+      first ||= String(error).slice(0, 160);
+    } finally {
+      cdp?.close();
+      await s?.release().catch(() => {});
+    }
+  }
+  const note =
+    "start paths: " +
+    [...paths].map(([k, v]) => (k || "?") + "=" + v).join(", ") +
+    (first ? "; first error: " + first : "");
+  for (const arm of arms) {
+    const samples = total.get(arm) ?? [];
+    emit({
+      metric: "newtab." + arm + ".total",
+      unit: "ms",
+      summary: samples.length ? summarize(samples) : undefined,
+      value: samples.length ? undefined : null,
+      samples,
+      errors,
+      params: { url: "/load/rich", idleMs, gapMs },
+      note:
+        (arm === "now"
+          ? "after the claim: createTarget, attach, Page.enable, navigate to load"
+          : arm === "pre"
+            ? "target made idleMs before the clock: attach, Page.enable, navigate to load"
+            : "Chromium's initial page: attach, Page.enable, navigate to load") +
+        "; " +
+        note,
+    });
+  }
+  emit({
+    metric: "newtab.now.createTarget",
+    unit: "ms",
+    summary: create.length ? summarize(create) : undefined,
+    value: create.length ? undefined : null,
+    samples: create,
+    errors,
+    note: "Target.createTarget about:blank on a just-claimed sandbox; " + note,
+  });
+}
+
 async function cdpRtt(p: Provider, fx: Fixture, emit: Emit, n: number) {
   const s = await p.open({ trustFixture: true });
   try {
@@ -1368,6 +1486,12 @@ export async function runPerf(p: Provider, fx: Fixture, opts: Opts) {
     [
       "pool",
       () => warmClaim(p, emit, q ? 20 : 50, 3000),
+      p.name === "openbase" && !!process.env.BENCH_WARM_POOL_SIZE,
+    ],
+    // Only with a warm pool, like "pool".
+    [
+      "newtab",
+      () => newTab(p, fx, emit, q ? 30 : 90, 3000, 2000),
       p.name === "openbase" && !!process.env.BENCH_WARM_POOL_SIZE,
     ],
     ["cdp-rtt", () => cdpRtt(p, fx, emit, q ? 100 : 500), true],
