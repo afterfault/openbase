@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,10 +19,28 @@ import (
 // MCP clients get from the handoff tool.
 func (a *API) onboardRoutes() map[string]endpoint {
 	return map[string]endpoint{
-		"GET /v1/x/contexts":                a.listContexts,
-		"POST /v1/x/sessions/{id}/handoffs": a.createHandoff,
-		"GET /v1/x/handoffs/{id}":           a.getHandoff,
+		"GET /v1/x/contexts":                       a.listContexts,
+		"POST /v1/x/sessions/{id}/handoffs":        a.createHandoff,
+		"GET /v1/x/handoffs/{id}":                  a.getHandoff,
+		"POST /v1/x/sessions/{id}/context/confirm": a.confirmContextSave,
 	}
+}
+
+// confirmContextSave lets a session created with
+// browserSettings.context.confirmSave save its context when it ends.
+func (a *API) confirmContextSave(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	id := r.PathValue("id")
+	if uuid.Validate(id) != nil {
+		return contract.ErrNotFound
+	}
+	if err := a.db.ConfirmContextSave(r.Context(), p.ID, id); err != nil {
+		if errors.Is(err, contract.ErrNotRunning) {
+			return problem{http.StatusConflict, "the session is not running or did not ask to confirm its context save"}
+		}
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (a *API) listContexts(w http.ResponseWriter, r *http.Request, p store.Project) error {

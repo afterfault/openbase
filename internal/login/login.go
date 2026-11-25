@@ -222,6 +222,14 @@ func Run(ctx context.Context, c *Client, o Options) (res Result, err error) {
 		cx = list[0]
 	default:
 		id, cerr := c.CreateContext(ctx, ref)
+		var e *Error
+		if errors.As(cerr, &e) && e.Status == http.StatusConflict {
+			// Another login created it first: names are unique per project.
+			if cx, err = c.Resolve(ctx, ref); err != nil {
+				return res, err
+			}
+			break
+		}
 		if cerr != nil {
 			return res, cerr
 		}
@@ -243,8 +251,11 @@ func Run(ctx context.Context, c *Client, o Options) (res Result, err error) {
 	var s session
 	err = c.do(ctx, http.MethodPost, "/v1/sessions", map[string]any{
 		"keepAlive": true, "timeout": min(max(timeout, 60), 21600),
-		// The log and recording would hold what the person types.
-		"browserSettings": map[string]any{"context": map[string]any{"id": cx.ID, "persist": true}, "recordSession": false, "logSession": false},
+		// confirmSave: the server saves the context only after Done is
+		// confirmed, so an abandoned, expired or failed login (or a killed
+		// CLI) leaves an existing context's profile as it was. The log and
+		// recording would hold what the person types.
+		"browserSettings": map[string]any{"context": map[string]any{"id": cx.ID, "persist": true, "confirmSave": true}, "recordSession": false, "logSession": false},
 	}, &s)
 	if err != nil {
 		return res, fmt.Errorf("could not start a session: %w", err)
@@ -254,8 +265,9 @@ func Run(ctx context.Context, c *Client, o Options) (res Result, err error) {
 		if done {
 			return
 		}
-		// Interrupted or failed: end the session without saving, and drop a
-		// context this run created.
+		// Interrupted or failed: end the session. The save was never
+		// confirmed, so the server keeps the context as it was; drop a context
+		// this run created.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_ = c.release(cleanup, s.ID)
@@ -280,6 +292,9 @@ func Run(ctx context.Context, c *Client, o Options) (res Result, err error) {
 		if err = c.handOff(ctx, s.ID, u, o); err != nil {
 			return res, err
 		}
+	}
+	if err = c.do(ctx, http.MethodPost, "/v1/x/sessions/"+url.PathEscape(s.ID)+"/context/confirm", map[string]any{}, nil); err != nil {
+		return res, fmt.Errorf("could not confirm the context save (the server may be older than this CLI): %w", err)
 	}
 	if err = c.release(ctx, s.ID); err != nil {
 		return res, err

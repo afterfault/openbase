@@ -7,7 +7,8 @@ against Browserbase.
 [![An SDK script drives a session while the dashboard shows it live](media/demos/hero.png)](media/demos/hero.mp4)
 
 **Measured: 10.0 s from install to the first running session** on a warm
-machine (Linux, Docker Engine, both images already pulled): install 0.6 s,
+machine: Linux, Docker Engine, both images already pulled, and the release
+served from localhost, so no download is in that time. Install 0.6 s,
 `openbase up` 8.2 s, first `POST /v1/sessions` 1.1 s. Running `openbase up`
 again on a running stack took 1.8 s. The first start on a new machine also
 pulls the server and browser images, which takes a minute or two depending on
@@ -18,14 +19,17 @@ the network. How it was measured: [below](#how-the-time-was-measured).
 macOS and Linux (amd64, arm64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/afterfault/openbase/main/scripts/install.sh | sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
-The script downloads `openbase_<os>_<arch>.tar.gz` from the latest GitHub
-release, checks it against the release's `checksums.txt` (it refuses to
-install on a mismatch), and installs to `/usr/local/bin` as root or
-`~/.local/bin` otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a
-release and `OPENBASE_INSTALL_DIR` picks the directory. Windows binaries
+The script is a release asset, so it comes from the same release as the
+binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
+later), checks it against the release's `SHA256SUMS` (it refuses to install
+on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
+otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
+must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
+repository is public, releases also carry a build provenance attestation:
+`gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
 (`openbase_windows_<arch>.zip`) are on the release page; Homebrew:
 [packaging/homebrew](../packaging/homebrew/README.md).
 
@@ -61,6 +65,11 @@ saves the URL and key in `~/.openbase/credentials.json` (mode 0600), so other
 `openbase` commands need no flags. `up` is idempotent: run again, it reuses the
 running stack and the same key.
 
+`up` records the CLI version in the stack's `stack.json`. After you upgrade
+the CLI, the next `up` moves the stack to the new release's compose file and
+images (images you chose with `--image` or `--browser-image` are kept); a CLI
+older than the stack refuses and says how to upgrade.
+
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
 `openbase down --volumes` deletes it too. `--port`, `--image`,
 `--browser-image` and `--name` (a second, separate stack) are optional. If
@@ -86,7 +95,10 @@ const session = await bb.sessions.create({
 ```
 
 `--context NAME` names the profile (default: the site's host); running `login`
-again with the same name reuses it. `openbase contexts list` and
+again with the same name reuses it. The context is saved only after you press
+**Done**: if `login` is interrupted (Ctrl+C, the link expires, an error), the
+session ends without saving and a context you saved before keeps its old
+profile. Context names are unique within a project. `openbase contexts list` and
 `openbase contexts delete <id|name>` manage them.
 
 **Experimental:** `--import-from chrome --domain example.com` copies that
@@ -94,6 +106,11 @@ domain's cookies (and its subdomains', nothing else) from your local Chrome
 profile instead of signing in by hand. It decrypts them with the OS key store
 (Keychain, DPAPI or libsecret), shows which cookies it found (names, never
 values), asks before writing them into the context, and never logs values.
+Partitioned cookies (set for one embedding site) are left out. The server
+stores the context encrypted with a key derived from its `OPENBASE_SECRET_KEY`
+(`openbase up` keeps it in the stack's data volume), so whoever holds that
+secret and the data can read the cookies. The import needs an `https://`
+OpenBase URL, or a server on the same machine, because the values travel to it.
 Chrome 127 and later on Windows encrypt cookies with an app-bound key that other
 programs cannot read; the import then stops and says to sign in in the live view
 instead.
@@ -102,9 +119,10 @@ instead.
 
 Runnable examples for LangGraph, CrewAI, the OpenAI Agents SDK, Anthropic tool
 use, browser-use, Stagehand, Playwright, Puppeteer and MCP (Claude Code,
-Cursor) are in [examples/](../examples/README.md). Each one changes only the
-base URL, and CI runs all of them against `openbase up` with a scripted model,
-so none needs an LLM key.
+Cursor) are in [examples/](../examples/README.md); run them from a clone of this
+repository (`git clone https://github.com/afterfault/openbase`). Each one
+changes only the base URL, and CI runs all of them against `openbase up` with a
+scripted model and a locally served page, so none needs an LLM key.
 
 ### Plain SDK code
 
@@ -234,7 +252,8 @@ On 2026-11-25, on a Linux host (Docker Engine, Compose v2) with both images
 already present, one script timed each step with `date +%s.%N`:
 
 1. `scripts/install.sh` from a release served on localhost (archive and
-   `checksums.txt` as the release workflow builds them): 0.6 s.
+   checksum file as the release workflow builds them): 0.6 s. A real install
+   adds the download of a few megabytes from GitHub.
 2. `openbase up` until it printed the key: 8.2 s.
 3. `POST /v1/sessions` with that key until the session was `RUNNING`: 1.1 s.
 

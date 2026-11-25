@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -169,6 +171,9 @@ func loginCommand(ctx context.Context, args []string, out io.Writer, in io.Reade
 		return err
 	}
 	if importFrom != "" {
+		if err = secureForCookies(c.Base); err != nil {
+			return err
+		}
 		if o.Cookies, err = importCookies(ctx, importFrom, domain, profile, yes, out, in); err != nil || o.Cookies == nil {
 			return err
 		}
@@ -185,6 +190,23 @@ func loginCommand(ctx context.Context, args []string, out io.Writer, in io.Reade
 	}
 	_, err = fmt.Fprintf(out, "\n%s context %s (%s).\n\n%s", what, r.Name, r.ContextID, login.Snippet(r.ContextID))
 	return err
+}
+
+// secureForCookies refuses to send imported cookie values to a server over
+// plain HTTP, unless the server is on this machine.
+func secureForCookies(base string) error {
+	u, err := url.Parse(base)
+	if err != nil {
+		return fmt.Errorf("invalid OPENBASE_URL: %w", err)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); u.Scheme == "http" && (strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("--import-from sends cookie values to the server, so it needs an https:// OPENBASE_URL or a server on this machine (got %s://%s)", u.Scheme, u.Host)
 }
 
 // importCookies reads and shows the cookies, and returns nil when the user
@@ -233,7 +255,7 @@ func importCookies(ctx context.Context, browser, domain, profile string, yes boo
 		return nil, err
 	}
 	if !yes {
-		_, _ = fmt.Fprintf(out, "Import these %d cookies into an OpenBase context? Values are not shown and are stored encrypted. [y/N] ", len(list))
+		_, _ = fmt.Fprintf(out, "Import these %d cookies into an OpenBase context? Values are not shown. The server stores them encrypted with a key derived from its OPENBASE_SECRET_KEY, so whoever holds that secret and the server's data can read them. [y/N] ", len(list))
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			_, err = fmt.Fprintln(out, "Nothing imported.")

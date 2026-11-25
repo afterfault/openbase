@@ -6,12 +6,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
 
 // ErrContextInUse means another live session holds the context for persisting.
 var ErrContextInUse = errors.New("context is in use by a persisting session")
+
+// ErrContextNameExists means the project already has a context with that name.
+var ErrContextNameExists = errors.New("a context with this name already exists")
 
 // Context is a saved browser profile. BlobID is empty until a session saves it.
 type Context struct {
@@ -32,8 +36,36 @@ func scanContext(row pgx.Row) (Context, error) {
 }
 
 // CreateContext creates an empty context.
+// Names are unique per project among contexts that are not deleted.
 func (s *Store) CreateContext(ctx context.Context, project string, name *string) (Context, error) {
-	return scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name) VALUES($1,$2) RETURNING "+contextCols, project, name))
+	c, err := scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name) VALUES($1,$2) RETURNING "+contextCols, project, name))
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		return c, ErrContextNameExists
+	}
+	return c, err
+}
+
+// ConfirmContextSave lets a live session that asked to confirm its context
+// save (browserSettings.context.confirmSave) save it when it ends cleanly.
+func (s *Store) ConfirmContextSave(ctx context.Context, project, id string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE sessions SET context_confirmed=true WHERE project_id=$1 AND id=$2
+		AND status IN ('PENDING','RUNNING') AND context_persist AND context_confirm`, project, id)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	if _, err := s.Get(ctx, project, id); err != nil {
+		return err
+	}
+	return contract.ErrNotRunning
+}
+
+// ContextSaveAllowed reports whether a persisting session may save its
+// context: always, unless it asked to confirm the save and has not.
+func (s *Store) ContextSaveAllowed(ctx context.Context, id string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, "SELECT NOT context_confirm OR context_confirmed FROM sessions WHERE id=$1", id).Scan(&ok)
+	return ok, missing(err)
 }
 
 // Context returns a project-scoped context.

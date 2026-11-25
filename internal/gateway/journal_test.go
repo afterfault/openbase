@@ -23,7 +23,7 @@ func TestCommandJournal(t *testing.T) {
 	sink := make(collect, 8)
 	q := &logQueue{sink: sink}
 	secret := rand.Text()
-	j := newJournal("openbase-session", "/cdp", q, []string{secret})
+	j := newJournal("openbase-session", "/cdp", q, []string{secret}, nil)
 	frame(j, true, `{"id":1,"method":"Browser.getVersion","params":{}}`)
 	frame(j, true, `{"id":1,"sessionId":"a","method":"Page.navigate","params":{"url":"about:blank"}}`)
 	frame(j, true, `{"id":1,"sessionId":"b","method":"Runtime.enable"}`)
@@ -56,7 +56,7 @@ func TestCommandJournal(t *testing.T) {
 func TestCookieValuesAreNotLogged(t *testing.T) {
 	sink := make(collect, 8)
 	q := &logQueue{sink: sink}
-	j := newJournal("openbase-session", "/cdp", q, nil)
+	j := newJournal("openbase-session", "/cdp", q, nil, nil)
 	value := "cookie-value-" + rand.Text()
 	frame(j, true, `{"id":1,"method":"Storage.setCookies","params":{"cookies":[{"name":"sid","value":"`+value+`","domain":".example.com"}]}}`)
 	frame(j, false, `{"id":1,"result":{}}`)

@@ -34,6 +34,12 @@ type Settings struct {
 	Image        string `json:"image"`
 	BrowserImage string `json:"browserImage"`
 	APIKey       string `json:"apiKey"`
+	// Version is the CLI release that last wrote the stack's compose file.
+	Version string `json:"version,omitempty"`
+	// CustomImage and CustomBrowserImage mark images the user chose with
+	// --image or --browser-image; an upgrade keeps them.
+	CustomImage        bool `json:"customImage,omitempty"`
+	CustomBrowserImage bool `json:"customBrowserImage,omitempty"`
 }
 
 // Options select a stack and override its saved settings. Zero values keep
@@ -69,11 +75,21 @@ func names(name string) (stack, project, network string, err error) {
 	if !validName.MatchString(name) {
 		return "", "", "", errors.New("a stack name is 1 to 31 lowercase letters, digits and dashes")
 	}
+	project = "openbase-" + name
 	if name == "openbase" {
-		return name, "openbase", "openbase-sessions", nil
+		project = "openbase"
 	}
-	return name, "openbase-" + name, "openbase-sessions-" + name, nil
+	// The session network always carries the stack name, so the default
+	// stack's network (and down, which removes what is on it) never meets
+	// the openbase-sessions network of a compose stack started by hand.
+	return name, project, "openbase-sessions-" + name, nil
 }
+
+const (
+	imageRepo        = "ghcr.io/afterfault/openbase:"
+	browserImageRepo = "ghcr.io/afterfault/openbase-browser:"
+	upgradeHint      = "curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh"
+)
 
 // Defaults are the images a binary starts: its own release, or latest for a
 // development build.
@@ -82,7 +98,30 @@ func Defaults() Settings {
 	if v := version.Version; strings.HasPrefix(v, "v") {
 		tag = v
 	}
-	return Settings{Port: 8080, SMTPPort: 2525, Image: "ghcr.io/afterfault/openbase:" + tag, BrowserImage: "ghcr.io/afterfault/openbase-browser:" + tag}
+	return Settings{Port: 8080, SMTPPort: 2525, Image: imageRepo + tag, BrowserImage: browserImageRepo + tag, Version: version.Version}
+}
+
+var semverRe = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+
+// newer reports whether release a is later than release b; false when either
+// is not a release tag (a development build).
+func newer(a, b string) bool {
+	ma, mb := semverRe.FindStringSubmatch(a), semverRe.FindStringSubmatch(b)
+	if ma == nil || mb == nil {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		x, _ := strconv.Atoi(ma[i])
+		y, _ := strconv.Atoi(mb[i])
+		if x != y {
+			return x > y
+		}
+	}
+	// A pre-release comes before its release.
+	if (ma[4] == "") != (mb[4] == "") {
+		return ma[4] == ""
+	}
+	return ma[4] > mb[4]
 }
 
 // ComposeFile is the embedded compose file without its build block, which
@@ -242,10 +281,49 @@ func validImage(s string) error {
 
 func validPort(p int) bool { return p > 0 && p < 65536 }
 
+// upgrade moves a stack saved by another CLI release to this one: the
+// compose file is this release's, so the images the user never chose follow
+// it. A stack saved by a newer CLI is refused rather than run with an older
+// compose file.
+func upgrade(s Settings, out io.Writer) (Settings, error) {
+	if s.Version == version.Version {
+		return s, nil
+	}
+	if newer(s.Version, version.Version) {
+		return s, fmt.Errorf("this stack was set up by openbase %s, which is newer than this CLI (%s). Upgrade the CLI: %s", s.Version, version.Version, upgradeHint)
+	}
+	from := s.Version
+	if from == "" {
+		from = "an earlier release"
+	}
+	def := Defaults()
+	// Stacks saved before images were marked custom count an image as the
+	// default when it comes from the release repository.
+	legacy := s.Version == "" && !s.CustomImage && !s.CustomBrowserImage
+	if !s.CustomImage && (!legacy || strings.HasPrefix(s.Image, imageRepo)) {
+		s.Image = def.Image
+	} else {
+		s.CustomImage = true
+	}
+	if !s.CustomBrowserImage && (!legacy || strings.HasPrefix(s.BrowserImage, browserImageRepo)) {
+		s.BrowserImage = def.BrowserImage
+	} else {
+		s.CustomBrowserImage = true
+	}
+	_, _ = fmt.Fprintf(out, "This stack was set up by openbase %s; moving it to %s (images %s, %s).\n", from, version.Version, s.Image, s.BrowserImage)
+	s.Version = version.Version
+	return s, nil
+}
+
 func (o Options) settings(saved Settings, ok bool) (Settings, error) {
 	s := saved
 	if !ok {
 		s = Defaults()
+	} else {
+		var err error
+		if s, err = upgrade(s, o.Out); err != nil {
+			return s, err
+		}
 	}
 	if o.Port != 0 {
 		s.Port = o.Port
@@ -254,10 +332,10 @@ func (o Options) settings(saved Settings, ok bool) (Settings, error) {
 		s.SMTPPort = o.SMTPPort
 	}
 	if o.Image != "" {
-		s.Image = o.Image
+		s.Image, s.CustomImage = o.Image, true
 	}
 	if o.BrowserImage != "" {
-		s.BrowserImage = o.BrowserImage
+		s.BrowserImage, s.CustomBrowserImage = o.BrowserImage, true
 	}
 	if !validPort(s.Port) || !validPort(s.SMTPPort) || s.Port == s.SMTPPort {
 		return s, errors.New("ports must be two different numbers between 1 and 65535")

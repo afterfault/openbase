@@ -4,6 +4,7 @@ package stack
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/version"
 )
 
 // fakeDocker answers like docker; FAKE_MODE picks a failure and every call
@@ -87,7 +89,7 @@ func TestComposeFile(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	for in, want := range map[string][2]string{"": {"openbase", "openbase-sessions"}, "openbase": {"openbase", "openbase-sessions"}, "dev": {"openbase-dev", "openbase-sessions-dev"}} {
+	for in, want := range map[string][2]string{"": {"openbase", "openbase-sessions-openbase"}, "openbase": {"openbase", "openbase-sessions-openbase"}, "dev": {"openbase-dev", "openbase-sessions-dev"}} {
 		if _, p, n, err := names(in); err != nil || p != want[0] || n != want[1] {
 			t.Errorf("names(%q) = %s %s %v", in, p, n, err)
 		}
@@ -183,6 +185,41 @@ func TestUpIsIdempotentAndDownKeepsData(t *testing.T) {
 	}
 	if err = Down(context.Background(), Options{Name: "never-started", Docker: docker}); err == nil {
 		t.Fatal("down of an unknown stack succeeded")
+	}
+}
+
+func TestUpgradeFollowsTheCLI(t *testing.T) {
+	old := version.Version
+	t.Cleanup(func() { version.Version = old })
+	version.Version = "v0.3.0"
+	saved := Settings{Port: 1, SMTPPort: 2, APIKey: "k", Version: "v0.2.0",
+		Image: imageRepo + "v0.2.0", BrowserImage: "registry.example/browser:mine", CustomBrowserImage: true}
+	var out strings.Builder
+	got, err := upgrade(saved, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != "v0.3.0" || got.Image != imageRepo+"v0.3.0" || got.BrowserImage != "registry.example/browser:mine" || !strings.Contains(out.String(), "v0.2.0") {
+		t.Fatalf("upgrade = %+v, said %q", got, out.String())
+	}
+	// A stack written before versions were recorded keeps images from
+	// elsewhere and bumps the release ones.
+	legacy := Settings{Image: imageRepo + "latest", BrowserImage: "openbase/browser:onboard"}
+	if got, err = upgrade(legacy, io.Discard); err != nil || got.Image != imageRepo+"v0.3.0" || got.BrowserImage != "openbase/browser:onboard" || !got.CustomBrowserImage {
+		t.Fatalf("legacy upgrade = %+v, %v", got, err)
+	}
+	// A newer stack is refused with the way to upgrade.
+	if _, err = upgrade(Settings{Version: "v0.10.0", Image: "x", BrowserImage: "y"}, io.Discard); err == nil || !strings.Contains(err.Error(), "install.sh") {
+		t.Fatalf("newer stack: %v", err)
+	}
+	same := Settings{Version: "v0.3.0", Image: "pinned", BrowserImage: "pinned"}
+	if got, err = upgrade(same, io.Discard); err != nil || got != same {
+		t.Fatalf("same release changed the stack: %+v %v", got, err)
+	}
+	for _, c := range [][3]string{{"v1.0.0", "v0.9.9", "y"}, {"v0.10.0", "v0.9.0", "y"}, {"v1.0.0", "v1.0.0-rc.1", "y"}, {"v1.0.0-rc.1", "v1.0.0", "n"}, {"dev", "v1.0.0", "n"}, {"v1.0.0", "dev", "n"}} {
+		if newer(c[0], c[1]) != (c[2] == "y") {
+			t.Errorf("newer(%s, %s) = %v", c[0], c[1], c[2] != "y")
+		}
 	}
 }
 

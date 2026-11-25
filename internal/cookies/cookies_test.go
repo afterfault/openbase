@@ -17,12 +17,13 @@ import (
 )
 
 func TestDomain(t *testing.T) {
-	for in, want := range map[string]string{"example.com": "example.com", ".Example.COM.": "example.com", "app.example.co.uk": "app.example.co.uk"} {
+	for in, want := range map[string]string{"example.com": "example.com", ".Example.COM.": "example.com", "app.example.co.uk": "app.example.co.uk",
+		"bücher.example": "xn--bcher-kva.example", "BÜCHER.example": "xn--bcher-kva.example", "ｅｘａｍｐｌｅ.com": "example.com"} {
 		if got, err := Domain(in); err != nil || got != want {
 			t.Errorf("Domain(%q) = %q, %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"", "com", "co.uk", "github.io", "127.0.0.1", "::1", "*.example.com", "example.com/x", "user@example.com", "a..com", "example.com:443"} {
+	for _, bad := range []string{"", "com", "co.uk", "github.io", "127.0.0.1", "::1", "*.example.com", "example.com/x", "user@example.com", "a..com", "example.com:443", "exa_mple.com\u0000", "ex ample.com", "xn--a.com", "例え"} {
 		if _, err := Domain(bad); err == nil {
 			t.Errorf("Domain accepted %q", bad)
 		}
@@ -50,6 +51,7 @@ type row struct {
 	secure, httpOnly        bool
 	sameSite                int
 	plain                   bool
+	partition               string
 }
 
 const unixTo1601 = 11644473600
@@ -97,8 +99,8 @@ func profile(t *testing.T, meta int, rows []row, tamper bool) string {
 				t.Fatal(err)
 			}
 		}
-		if _, err := db.ExecContext(t.Context(), "INSERT INTO cookies(creation_utc,host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite) VALUES(1,?,?,?,?,?,?,?,?,?)",
-			r.host, r.name, plain, enc, r.path, exp, r.secure, r.httpOnly, r.sameSite); err != nil {
+		if _, err := db.ExecContext(t.Context(), "INSERT INTO cookies(creation_utc,host_key,top_frame_site_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite) VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+			r.host, r.partition, r.name, plain, enc, r.path, exp, r.secure, r.httpOnly, r.sameSite); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -121,6 +123,7 @@ func TestReadScopesToTheDomain(t *testing.T) {
 		{host: ".com", name: "x", value: "leak-3", path: "/", expires: future},
 		{host: "other.org", name: "x", value: "leak-4", path: "/", expires: future},
 		{host: ".example.com", name: "old", value: "leak-expired", path: "/", expires: time.Now().Add(-time.Hour)},
+		{host: "example.com", name: "chips", value: "leak-partitioned", path: "/", expires: future, secure: true, partition: "https://embedder.net"},
 	}
 	for _, meta := range []int{18, 24} {
 		got, err := ReadFile(t.Context(), profile(t, meta, rows, false), "Example.com", linux())

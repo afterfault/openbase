@@ -72,15 +72,21 @@ type journal struct {
 	in              chan *capture
 	done            chan struct{}
 	secrets         [][]byte
+	cookies         *cookieValues
 }
 
 // One worker owns correlation for a connection. The sink drains independently.
-func newJournal(session, path string, queue *logQueue, secrets []string) *journal {
+// cookies holds the cookie values seen on the session's connections; nil keeps
+// them for this connection only.
+func newJournal(session, path string, queue *logQueue, secrets []string, cookies *cookieValues) *journal {
 	target, _ := strings.CutPrefix(path, contract.AgentPathPageCDP)
 	if path == contract.AgentPathBrowserCDP {
 		target = ""
 	}
-	j := &journal{session: session, target: target, queue: queue, in: make(chan *capture, 64), done: make(chan struct{})}
+	if cookies == nil {
+		cookies = &cookieValues{}
+	}
+	j := &journal{session: session, target: target, queue: queue, in: make(chan *capture, 64), done: make(chan struct{}), cookies: cookies}
 	for _, s := range secrets {
 		if s != "" {
 			j.secrets = append(j.secrets, []byte(s))
@@ -169,22 +175,175 @@ var cookieMethods = map[string]bool{
 	"Network.getCookies": true, "Network.getAllCookies": true, "Storage.getCookies": true,
 }
 
-var redactedCookies = []byte(`{"redacted":"cookie values are not logged"}`)
+// headerMethods carry HTTP headers, among them Cookie and Set-Cookie, in their
+// parameters; those header values are not logged.
+var headerMethods = map[string]bool{
+	"Network.setExtraHTTPHeaders": true, "Fetch.continueRequest": true,
+	"Fetch.fulfillRequest": true, "Fetch.continueResponse": true,
+}
 
-// redact replaces one member of a raw CDP frame with the redaction marker and
+// wrappedMethods carry another CDP command, of any method, as a string; their
+// parameters are never logged.
+var wrappedMethods = map[string]bool{"Target.sendMessageToTarget": true}
+
+var (
+	redactedCookies = []byte(`{"redacted":"cookie values are not logged"}`)
+	redactedValue   = []byte(`"[redacted]"`)
+)
+
+// cookieValues are the cookie values a session's clients wrote with, or read
+// from, the cookie methods. A later command or reply that contains one has its
+// parameters or result left out of the log. Values shorter than
+// minCookieValue are not tracked: they would match unrelated text.
+type cookieValues struct {
+	mu   sync.Mutex
+	vals [][]byte
+}
+
+const (
+	minCookieValue  = 6
+	maxCookieValues = 2048
+)
+
+func (v *cookieValues) add(s string) {
+	if len(s) < minCookieValue {
+		return
+	}
+	forms := [][]byte{[]byte(s)}
+	if q, err := json.Marshal(s); err == nil && string(q[1:len(q)-1]) != s {
+		// The value as it appears inside a JSON string.
+		forms = append(forms, q[1:len(q)-1])
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, f := range forms {
+		known := false
+		for _, have := range v.vals {
+			if bytes.Equal(have, f) {
+				known = true
+				break
+			}
+		}
+		if known {
+			continue
+		}
+		if len(v.vals) >= maxCookieValues {
+			v.vals = v.vals[1:]
+		}
+		v.vals = append(v.vals, f)
+	}
+}
+
+func (v *cookieValues) in(b []byte) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, have := range v.vals {
+		if bytes.Contains(b, have) {
+			return true
+		}
+	}
+	return false
+}
+
+// learn records the cookie values in a cookie method's parameters or result:
+// {"value": ...} (Network.setCookie) or {"cookies": [{"value": ...}]}.
+func (v *cookieValues) learn(b []byte) {
+	var one struct {
+		Value   *string `json:"value"`
+		Cookies []struct {
+			Value string `json:"value"`
+		} `json:"cookies"`
+	}
+	if json.Unmarshal(b, &one) != nil {
+		return
+	}
+	if one.Value != nil {
+		v.add(*one.Value)
+	}
+	for _, c := range one.Cookies {
+		v.add(c.Value)
+	}
+}
+
+func cookieHeader(name string) bool {
+	return strings.EqualFold(name, "cookie") || strings.EqualFold(name, "set-cookie")
+}
+
+// redactHeaders replaces the values of Cookie and Set-Cookie headers in
+// headers (an object) and responseHeaders (a list of name/value pairs), and
+// binaryResponseHeaders, which cannot be inspected. It reports whether
+// anything changed.
+func redactHeaders(params []byte) ([]byte, bool) {
+	var p map[string]json.RawMessage
+	if json.Unmarshal(params, &p) != nil {
+		return nil, false
+	}
+	changed := false
+	for _, k := range []string{"headers", "responseHeaders"} {
+		raw, ok := p[k]
+		if !ok {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		var list []map[string]json.RawMessage
+		switch {
+		case json.Unmarshal(raw, &obj) == nil:
+			for name := range obj {
+				if cookieHeader(name) {
+					obj[name] = redactedValue
+					changed = true
+				}
+			}
+			p[k], _ = json.Marshal(obj)
+		case json.Unmarshal(raw, &list) == nil:
+			for _, h := range list {
+				var name string
+				if json.Unmarshal(h["name"], &name) != nil || cookieHeader(name) {
+					h["value"] = redactedValue
+					changed = true
+				}
+			}
+			p[k], _ = json.Marshal(list)
+		default:
+			p[k] = redactedValue
+			changed = true
+		}
+	}
+	if _, ok := p["binaryResponseHeaders"]; ok {
+		p["binaryResponseHeaders"] = redactedValue
+		changed = true
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(p)
+	if err != nil {
+		return redactedCookies, true
+	}
+	return out, true
+}
+
+// redact replaces members of a raw CDP frame with the redaction marker and
+// returns the new frame.
+func (j *journal) redact(raw []byte, members ...string) []byte {
+	return j.rewrite(raw, redactedCookies, members...)
+}
+
+// rewrite sets members of a raw CDP frame that are present to value and
 // returns the new frame. It charges or refunds the size change to the queue's
 // budget, which was charged for the original frame.
-func (j *journal) redact(raw []byte, member string) []byte {
+func (j *journal) rewrite(raw, value []byte, members ...string) []byte {
 	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
-		return redactedCookies
-	}
-	if _, ok := m[member]; ok {
-		m[member] = redactedCookies
-	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		out = redactedCookies
+	out := redactedCookies
+	if json.Unmarshal(raw, &m) == nil {
+		for _, member := range members {
+			if _, ok := m[member]; ok {
+				m[member] = value
+			}
+		}
+		if b, err := json.Marshal(m); err == nil {
+			out = b
+		}
 	}
 	j.queue.bytes.Add(int64(len(out) - len(raw)))
 	return out
@@ -241,9 +400,19 @@ func (j *journal) run() {
 			e = contract.CDPLogEntry{SessionID: j.session, Method: msg.Method, PageID: page,
 				RequestAt: m.at, RequestParams: msg.Params, RequestRaw: m.data}
 			identifiers(&e, msg.Params)
-			if cookieMethods[msg.Method] {
-				e.RequestRaw = j.redact(m.data, "params")
-				e.RequestParams = redactedCookies
+			switch {
+			case cookieMethods[msg.Method]:
+				j.cookies.learn(msg.Params)
+				e.RequestRaw, e.RequestParams = j.redact(m.data, "params"), redactedCookies
+			case wrappedMethods[msg.Method]:
+				e.RequestRaw, e.RequestParams = j.redact(m.data, "params"), redactedCookies
+			case headerMethods[msg.Method]:
+				if p, ok := redactHeaders(msg.Params); ok {
+					e.RequestRaw, e.RequestParams = j.rewrite(m.data, p, "params"), p
+				}
+			}
+			if j.cookies.in(e.RequestRaw) {
+				e.RequestRaw, e.RequestParams = j.redact(e.RequestRaw, "params"), redactedCookies
 			}
 			pending[id] = e
 		} else if !m.client && found {
@@ -251,7 +420,10 @@ func (j *journal) run() {
 			e.ResponseAt, e.ResponseRaw, e.ResponseResult = m.at, m.data, msg.Result
 			identifiers(&e, msg.Result)
 			if cookieMethods[e.Method] {
-				e.ResponseRaw = j.redact(m.data, "result")
+				j.cookies.learn(msg.Result)
+			}
+			if cookieMethods[e.Method] || j.cookies.in(m.data) {
+				e.ResponseRaw = j.redact(m.data, "result", "error")
 				e.ResponseResult = redactedCookies
 			}
 			j.queue.push(e)

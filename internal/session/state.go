@@ -176,6 +176,10 @@ func (s *Service) saveState(id string, end ending) {
 		s.logger.Info("context not saved because the session did not end cleanly", "session_id", id, "context_id", r.ContextID)
 		return
 	}
+	if ok, err := s.db.ContextSaveAllowed(ctx, id); err != nil || !ok {
+		s.logger.Info("context not saved because the client did not confirm the save", "session_id", id, "context_id", r.ContextID)
+		return
+	}
 	if err := s.saveContext(ctx, r); err != nil {
 		s.logger.Warn("context save failed; the previous version is kept", "session_id", id, "context_id", r.ContextID, "error", err.Error())
 	}

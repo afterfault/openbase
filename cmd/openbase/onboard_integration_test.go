@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,23 +25,44 @@ import (
 	"github.com/afterfault/openbase/internal/cookies"
 )
 
-// siteServer is the site a person signs in to: every page view sets a
-// session cookie, and /whoami echoes the cookies the browser sent.
-func siteServer(t *testing.T, host string) string {
+// siteServer is the site a person signs in to: every page view sets the
+// sid cookie to signed-in-by-human, or with ?as=V a cookie "as" with value V;
+// served reports whether a page with that value was served.
+func siteServer(t *testing.T, host string) (string, func(as string) bool) {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "signed-in-by-human", Path: "/", HttpOnly: true, Expires: time.Now().Add(24 * time.Hour)})
+	var mu sync.Mutex
+	served := map[string]bool{}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		v := r.URL.Query().Get("as")
+		if v == "" {
+			v = "signed-in-by-human"
+		}
+		mu.Lock()
+		served[v] = true
+		mu.Unlock()
+		c := &http.Cookie{Name: "sid", Value: v, Path: "/", HttpOnly: true, Expires: time.Now().Add(24 * time.Hour)}
+		if r.URL.Query().Has("as") {
+			// A cookie of its own (a session cookie, which the agent saves
+			// from the live browser over CDP), so a restored tab loading "/"
+			// cannot hide whether the abandoned login was saved.
+			c = &http.Cookie{Name: "as", Value: v, Path: "/", HttpOnly: true}
+		}
+		http.SetCookie(w, c)
 		_, _ = w.Write([]byte("<title>Sign in</title><p>Welcome</p>"))
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	return "http://" + ln.Addr().String()
+	return "http://" + ln.Addr().String(), func(as string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return served[as]
+	}
 }
 
 // browserCookies opens a session on the context and returns its cookies.
@@ -100,7 +122,7 @@ func TestOnboard(t *testing.T) {
 	network := "openbase-onboard-it-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=onboard", network)
 	gw := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
-	site := siteServer(t, gw)
+	site, served := siteServer(t, gw)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
 	f := newStackOn(t, network)
 	t.Setenv("OPENBASE_URL", f.base)
@@ -152,6 +174,14 @@ func TestOnboard(t *testing.T) {
 		if l := f.contexts(t, f.key, "?name=nothing"); len(l) != 0 {
 			t.Fatal("name filter")
 		}
+		// Names are unique per project.
+		f.json(t.Context(), "POST", "/v1/contexts", f.key, `{"name":"listed"}`).expect(t, 409, nil)
+		// confirmSave needs persist, and only such a session can confirm.
+		f.json(t.Context(), "POST", "/v1/sessions", f.key, `{"browserSettings":{"context":{"id":"x","confirmSave":true}}}`).expect(t, 400, nil)
+		plain := f.create(t, f.key, `{}`)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/context/confirm", f.key, `{}`).expect(t, 409, nil)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/context/confirm", f.otherKey, `{}`).expect(t, 404, nil)
+		f.release(t, f.key, plain.ID)
 		f.json(t.Context(), "GET", "/v1/x/contexts?limit=0", f.key, "").expect(t, 400, nil)
 		f.json(t.Context(), "GET", "/v1/x/contexts?name=", f.key, "").expect(t, 400, nil)
 	})
@@ -210,6 +240,42 @@ func TestOnboard(t *testing.T) {
 		}
 		if l := f.contexts(t, f.key, "?name=abandoned"); len(l) != 0 {
 			t.Fatalf("an interrupted login left its new context: %+v", l)
+		}
+	})
+
+	t.Run("interrupted login keeps an existing context's profile", func(t *testing.T) {
+		// "site" was saved signed in above. A login that loads a page setting
+		// another cookie and is then cancelled (or expires, or fails) must
+		// leave the saved profile exactly as it was.
+		l := f.contexts(t, f.key, "?name=site")
+		if len(l) != 1 || !l[0].Saved {
+			t.Fatalf("site context: %+v", l)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		_, out, done := runLogin(ctx, t, site+"/?as=abandoned-login", "--context", "site", "--no-open")
+		deadline := time.Now().Add(60 * time.Second)
+		for !served("abandoned-login") && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if !served("abandoned-login") {
+			t.Fatalf("the login session never loaded the page:\n%s", out.String())
+		}
+		time.Sleep(time.Second) // let the browser store the cookie
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted login: %v\n%s", err, out.String())
+		}
+		for range 60 {
+			if l = f.contexts(t, f.key, "?name=site"); len(l) == 1 && !l[0].InUse {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if len(l) != 1 || !l[0].Saved || l[0].InUse {
+			t.Fatalf("site context after the interrupted login: %+v", l)
+		}
+		if got := browserCookies(t, f, l[0].ID); got[siteHost+"/sid"] != "signed-in-by-human" || got[siteHost+"/as"] != "" {
+			t.Fatalf("an interrupted login changed the saved profile: sid=%q as=%q", got[siteHost+"/sid"], got[siteHost+"/as"])
 		}
 	})
 

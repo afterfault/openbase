@@ -29,11 +29,11 @@ const browser = await browserbase.launch({
 
 ## Quickstart
 
-Install to first session took 10 s on a warm machine ([how it was measured](docs/quickstart.md#how-the-time-was-measured)).
+Install to first session took 10 s on a warm machine, with both images already pulled and the release served locally; a first run also downloads the images ([how it was measured](docs/quickstart.md#how-the-time-was-measured)).
 
 ```sh
 # 1. Install the CLI (macOS, Linux; checksum-verified, no sudo)
-curl -fsSL https://raw.githubusercontent.com/afterfault/openbase/main/scripts/install.sh | sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 
 # 2. Start OpenBase with Docker; prints the API URL, API key and dashboard
 openbase up
@@ -43,7 +43,8 @@ eval "$(openbase up | grep '^  export')"
 openbase login https://github.com/login
 
 # 4. Run an agent: any Browserbase code, with the base URL changed
-cd examples/langgraph && uv run main.py
+#    (the examples are in this repository, so clone it first)
+git clone https://github.com/afterfault/openbase && cd openbase/examples/langgraph && uv run main.py
 ```
 
 `openbase down` stops it (data is kept). Examples for LangGraph, CrewAI, the

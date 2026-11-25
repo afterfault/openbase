@@ -1,6 +1,7 @@
 // Checks the MCP configs in ../mcp the way Claude Code and Cursor use them:
 // Streamable HTTP at /mcp with a bearer key, and the stdio bridge (openbase mcp)
-// that reads the key saved by openbase up. Each opens a session, navigates and
+// that reads the URL and key saved by openbase up: it runs with no key or URL
+// in its environment. Each opens a session, navigates and
 // releases it. No model is involved.
 //
 //   eval "$(openbase up | grep '^  export')"
@@ -12,7 +13,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 const url = process.env.EXAMPLE_URL ?? "https://example.com";
 const base = process.env.BROWSERBASE_BASE_URL ?? "http://localhost:8080";
-const key = process.env.OPENBASE_API_KEY ?? process.env.BROWSERBASE_API_KEY ?? "";
 
 // Fill in the variables the way the clients do: ${VAR} (Claude Code), ${env:VAR} (Cursor).
 function config(file: string) {
@@ -45,8 +45,12 @@ await check("http (Cursor config)", new StreamableHTTPClientTransport(new URL(ht
 const claude = config("../mcp/.mcp.json");
 await check("http (Claude Code config)", new StreamableHTTPClientTransport(new URL(claude.url), { requestInit: { headers: claude.headers } }));
 const stdio = config("../mcp/stdio-mcp.json");
-await check("stdio bridge", new StdioClientTransport({
+// The bridge must find the key openbase up saved (in OPENBASE_HOME), so no
+// key or URL is passed to it.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name, value]) =>
+  value !== undefined && !["OPENBASE_API_KEY", "OPENBASE_URL", "BROWSERBASE_API_KEY", "BROWSERBASE_BASE_URL"].includes(name))) as Record<string, string>;
+await check("stdio bridge (saved key)", new StdioClientTransport({
   command: process.env.OPENBASE_BIN ?? stdio.command,
   args: stdio.args,
-  env: { ...process.env, OPENBASE_API_KEY: key, OPENBASE_URL: base } as Record<string, string>,
+  env,
 }));

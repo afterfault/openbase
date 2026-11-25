@@ -1,8 +1,12 @@
 #!/bin/sh
 # Runs every example against a running OpenBase and checks each one read the
 # page title. Needs BROWSERBASE_API_KEY, BROWSERBASE_BASE_URL and
-# OPENBASE_API_KEY (openbase up prints them), uv, bun and node. No LLM key is used:
+# OPENBASE_API_KEY (openbase up prints them), uv, bun and node, and the key
+# saved by openbase up (the MCP stdio bridge uses it). No LLM key is used:
 # every example drives its framework with a scripted stand-in model.
+#
+# EXAMPLE_URL picks the page (default https://example.com) and EXPECT_TITLE
+# its title; CI serves a page of its own so no run depends on the internet.
 #
 #   examples/smoke.sh            # all examples
 #   examples/smoke.sh langgraph  # some of them
@@ -28,7 +32,7 @@ for name in "$@"; do
     *) (cd "$here/$name" && timeout 300 uv run --frozen --quiet main.py) >"$log" 2>&1 ;;
   esac
   code=$?
-  if [ $code -eq 0 ] && { [ "$name" = mcp ] && grep -q "stdio bridge:" "$log" || grep -q "$expect" "$log"; }; then
+  if [ $code -eq 0 ] && { [ "$name" = mcp ] && grep -q "stdio bridge (saved key):" "$log" || grep -q "$expect" "$log"; }; then
     echo "ok   $name ($(( $(date +%s) - start )) s): $(tail -n 1 "$log")"
   else
     echo "FAIL $name (exit $code)"; tail -n 40 "$log" | sed 's/^/     /'

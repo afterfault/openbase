@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 	_ "modernc.org/sqlite" // the database/sql driver for Chrome's cookie store
 )
@@ -71,12 +72,22 @@ type Cookie struct {
 func (c Cookie) HostOnly() bool { return !strings.HasPrefix(c.Domain, ".") }
 
 // Domain validates the domain a user asked to import: a registrable domain or
-// one of its subdomains, never an IP address or a public suffix.
+// one of its subdomains, never an IP address or a public suffix. An
+// internationalised name is returned in its ASCII (punycode) form, the form
+// Chrome stores in host_key.
 func Domain(d string) (string, error) {
-	d = strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "."), ".")
+	d = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(d), "."), ".")
 	if d == "" || strings.ContainsAny(d, "/:*?#@ \\[]") || strings.Contains(d, "..") {
 		return "", errors.New("--domain takes a host name such as example.com")
 	}
+	if net.ParseIP(d) == nil {
+		ascii, err := idna.Lookup.ToASCII(d)
+		if err != nil {
+			return "", errors.New("--domain takes a host name such as example.com")
+		}
+		d = ascii
+	}
+	d = strings.ToLower(d)
 	if net.ParseIP(d) != nil {
 		return "", errors.New("--domain must be a domain name, not an IP address")
 	}
@@ -286,7 +297,14 @@ func ReadFile(ctx context.Context, profile, domain string, d Decrypter) ([]Cooki
 	if err := conn.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='version'").Scan(&mv); err == nil {
 		meta, _ = strconv.Atoi(mv)
 	}
-	rows, err := conn.QueryContext(ctx, "SELECT host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite FROM cookies")
+	// Partitioned (CHIPS) cookies belong to one top-level site; written back
+	// as plain cookies they would be sent everywhere, so they are left out.
+	// Databases from before partitioning have no top_frame_site_key column.
+	const columns = "host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite"
+	rows, err := conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies WHERE top_frame_site_key = ''")
+	if err != nil {
+		rows, err = conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("unexpected Chrome cookie database: %w", err)
 	}

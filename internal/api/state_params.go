@@ -10,14 +10,20 @@ import (
 func stateParams(in *store.CreateParams, ctx json.RawMessage, certs []string) error {
 	if len(ctx) > 0 && string(ctx) != "null" {
 		var c struct {
-			ID      string
-			Persist *bool
+			ID          string
+			Persist     *bool
+			ConfirmSave *bool
 		}
 		if json.Unmarshal(ctx, &c) != nil || c.ID == "" {
 			return bad("browserSettings.context requires an id")
 		}
 		in.ContextID = c.ID
 		in.ContextPersist = c.Persist != nil && *c.Persist
+		// OpenBase extension: save only after POST /v1/x/sessions/{id}/context/confirm.
+		in.ContextConfirm = c.ConfirmSave != nil && *c.ConfirmSave
+		if in.ContextConfirm && !in.ContextPersist {
+			return bad("browserSettings.context.confirmSave requires persist: true")
+		}
 	}
 	if len(certs) > 20 {
 		return bad("proxySettings.caCertificates accepts at most 20 certificates")

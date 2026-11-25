@@ -41,6 +41,9 @@ type CreateParams struct {
 	// certificates to install.
 	ContextID      string
 	ContextPersist bool
+	// ContextConfirm saves the context only after ConfirmContextSave, so a
+	// session that is abandoned, fails or times out leaves it unchanged.
+	ContextConfirm bool
 	CACertificates []string
 	// Egress is the sealed per-session proxy configuration, cleared at the end.
 	Egress []byte
@@ -177,6 +180,9 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
+		}
+		if e == nil && p.ContextPersist && p.ContextConfirm {
+			_, e = tx.Exec(ctx, "UPDATE sessions SET context_confirm=true WHERE id=$1", record.ID)
 		}
 		if e == nil && len(p.Labels) > 0 {
 			e = assignLabels(ctx, tx, p.ProjectID, record.ID, p.Labels)
