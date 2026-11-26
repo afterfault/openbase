@@ -170,8 +170,15 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Run conformance against a local stack
         env:
-          OPENBASE_CI_TAG: ci-${{ github.run_id }}
+          # Unique per run and per re-run attempt: the Compose project, the
+          # images and the session network are all named after it.
+          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: make conformance
+      - name: Remove the run's Docker resources
+        if: always()
+        env:
+          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: ./scripts/conformance-local.sh --cleanup
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
