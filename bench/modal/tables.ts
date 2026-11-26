@@ -44,7 +44,10 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".jsonl"))) {
   const env = rows.find((r) => r.kind === "env");
   if (!env || rows.some((r) => r.run !== env.run)) throw new Error(`${file}: want one run`);
   if (env.dirty) throw new Error(`${file}: measured from uncommitted code`);
-  loaded.set(name, { env, perf: new Map(rows.filter((r) => r.kind === "perf").map((r) => [r.metric!, r])) });
+  loaded.set(name, {
+    env,
+    perf: new Map(rows.filter((r) => r.kind === "perf").map((r) => [r.metric!, r])),
+  });
 }
 
 const f2 = (x: number | undefined) => (x === undefined ? "" : x.toFixed(2));
@@ -85,7 +88,9 @@ for (const [name, label] of Object.entries(runs)) {
 }
 
 console.log("\n### Checkpoint, restore and fork\n");
-console.log("| run | checkpoint | restore create p50 / p95 | restore first CDP p50 / p95 | fork | response | all answering CDP | first CDP p50 |");
+console.log(
+  "| run | checkpoint | restore create p50 / p95 | restore first CDP p50 / p95 | fork | response | all answering CDP | first CDP p50 |",
+);
 console.log("|---|---|---|---|---|---|---|---|");
 for (const [name, label] of Object.entries(runs)) {
   const ck = get(name, "fork.checkpoint");
