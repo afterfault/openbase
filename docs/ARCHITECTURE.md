@@ -220,7 +220,7 @@ blocked before it was sent are not knowable.
 | Client to session | `signingKey` or API key checked on every upgrade; project scoping on every REST call | A key accepted for the wrong project or session | Conformance tests for cross-project access on every endpoint |
 | Session to session | One container or Pod per session; Chromium CDP bound to loopback; agent requires a per-session token; no shared profile directories; on Kubernetes a NetworkPolicy admits only the control plane to a session | A token valid for another session; a shared volume; a CNI that ignores NetworkPolicy | gVisor RuntimeClass (available, see kubernetes.md), Firecracker for the hosted cloud |
 | Session to session (Modal) | One Modal Sandbox per session; the agent's tunnel accepts only `OPENBASE_MODAL_INBOUND_CIDRS` and still requires the session token; sandboxes are listed and swept only by the installation's tags; a Modal egress allowlist under the agent's proxy blocks private and metadata ranges | An inbound CIDR list that includes untrusted sources; a token valid for another session | Per-session tunnel credentials when Modal offers them |
-| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch; optionally gVisor (`runsc`) on Docker or Kubernetes | A capability or mount that reaches the host | Warm pools hide gVisor's start-up cost for sessions that match a pool; gVisor by default is still open |
+| Session to host | Non-root user, all capabilities dropped, `no-new-privileges`, seccomp, memory, CPU and PID limits, read-only root filesystem with tmpfs scratch; optionally gVisor (`runsc`) on Docker or Kubernetes. `OPENBASE_SANDBOX_DEBUG` reports refused calls per session under runc ([sandbox-debugging.md](sandbox-debugging.md)) | A capability or mount that reaches the host | Warm pools hide gVisor's start-up cost for sessions that match a pool; gVisor by default is still open |
 | Session to internal services | Postgres and object storage live on a network the session network cannot reach | A session container attached to the backend network | Egress proxy in the agent denying private ranges; on Kubernetes a NetworkPolicy also blocks private ranges, the API server and other Pods |
 | Session to the web (navigation policies) | Per-project policy, narrowed per session; enforced by the agent's egress proxy (hosts, private networks, DNS rebinding), CDP request interception on every target including workers (full URLs), the image's Chromium policy (`file://`; `chrome://` is still open), a CDP filter in the gateway and agent, and download cancellation; see [navigation-policies.md](navigation-policies.md) | A target the agent fails to attach to; a CDP command that turns interception off; a parser differential between the filter and Chromium | Category-based policies (`/v1/navigation-policies`, planned) |
 | Secrets | Read from the environment only; API keys hashed; agent tokens never returned to clients | A token or key in a log line or API response | Log redaction tests |
@@ -273,6 +273,20 @@ shuts down cleanly clears the owner of its sessions, its client rows and its
 replica row, and gives up the leader lease, so the others adopt at once. A
 restarted process with the same replica ID reclaims its own sessions on start.
 
+**A replica killed mid-session.** Its sandboxes keep running, since nothing
+stops them: a session's browser, pages and page state survive. The clients it
+proxied see their WebSocket drop once and reconnect through any other replica
+(behind a load balancer, the same connect URL). The gateway there reads the
+agent address from Postgres and records the client in `session_clients`, so the
+reconnect works even before the session is adopted. A non-keepAlive session
+adopted without a connected client gets one reattach window (1 minute plus
+`OPENBASE_DISCONNECT_GRACE`) for its client to come back. A session is ended
+as `session_lost` only when its sandbox is gone. Agents call back to the
+`OPENBASE_INTERNAL_URL` they were started with, so with several replicas that
+URL must reach any live replica (on Kubernetes, the internal Service).
+`TestReplicaKilledMidSession` SIGKILLs a replica process holding two sessions
+and checks all of this.
+
 **Fencing.** A replica whose heartbeat keeps failing for a whole lease, or that
 finds its row gone (another replica reaped it), fences itself: it stops every
 local lifecycle loop without ending the sessions or their sandboxes, then
@@ -314,6 +328,16 @@ one per map, rows in `resource_maps`). Web Bot Auth keys are rows (`botauth_keys
 public key and the private seed sealed with a per-project key derived from `OPENBASE_SECRET_KEY`. Crash reports are rows (`crash_reports`), trimmed to
 the newest `OPENBASE_CRASH_REPORTS_KEEP` per project. The `fs` driver suits single-node installs and replicas
 sharing one volume; the `s3` driver works with AWS S3, MinIO and other compatible stores.
+
+Deleting a project (`DELETE /v1/x/admin/projects/{id}`, [admin-api.md](admin-api.md))
+runs in three recorded steps, each safe to repeat: a row in `project_deletions`
+closes admission and key creation and revokes the keys (refused while sessions
+are live unless forced, in which case they are released first); one
+transaction deletes every row of the project, child tables first, and stores
+the blob IDs it removed; then the blobs are deleted and the row is marked
+finished. A call after a crash resumes at the step it stopped in. A test reads
+the schema's foreign keys and fails when a new table that references a project's
+rows is missing from the delete.
 
 ## API surface
 
