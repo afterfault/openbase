@@ -222,7 +222,9 @@ func (f *streamCDP) send(v any) {
 
 func (f *streamCDP) answer(id string) (string, map[string]any) {
 	f.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// A 16 MiB body arrives in base64 JSON chunks; under -race on a shared
+	// runner that takes well over 10 s.
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		f.mu.Lock()
 		for _, c := range f.calls {
@@ -309,7 +311,7 @@ func TestRecordStreamsBodies(t *testing.T) {
 			}
 			// The body is stored after the page has it; under -race encoding
 			// 5 MiB can take a while.
-			for deadline := time.Now().Add(10 * time.Second); pin.recorded.Load()+pin.skipped.Load() == 0 && time.Now().Before(deadline); {
+			for deadline := time.Now().Add(60 * time.Second); pin.recorded.Load()+pin.skipped.Load() == 0 && time.Now().Before(deadline); {
 				time.Sleep(10 * time.Millisecond)
 			}
 			if pin.recorded.Load() != 1 || pin.budget.Load() != 64<<20-int64(size) {
