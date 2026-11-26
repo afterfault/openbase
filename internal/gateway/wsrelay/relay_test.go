@@ -86,6 +86,10 @@ func TestFilterCopy(t *testing.T) {
 	}
 }
 
+// testLimit stands in for FilterLimit: the oversize paths are the same at any
+// limit, and 32 MiB messages took over 30 s under -race on a loaded runner.
+const testLimit = 256 << 10
+
 func TestFilterCopyLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -93,10 +97,10 @@ func TestFilterCopyLimit(t *testing.T) {
 	dst, _ := pair(t)
 	done := make(chan error, 1)
 	go func() {
-		_, err := FilterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil)
+		_, err := filterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit)
 		done <- err
 	}()
-	go func() { _ = user.Write(ctx, websocket.MessageText, make([]byte, FilterLimit+1)) }()
+	go func() { _ = user.Write(ctx, websocket.MessageText, make([]byte, testLimit+1)) }()
 	if err := <-done; !errors.Is(err, ErrFiltered) {
 		t.Fatalf("oversized message: %v", err)
 	}
@@ -107,24 +111,24 @@ func TestFilterCopyOversize(t *testing.T) {
 	defer cancel()
 	user, src := pair(t)
 	dst, browser := pair(t)
-	browser.SetReadLimit(2 * FilterLimit)
+	browser.SetReadLimit(2 * testLimit)
 	done := make(chan error, 1)
 	go func() {
-		_, err := FilterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil },
-			func() func([]byte) bool { return func(p []byte) bool { return !bytes.Contains(p, []byte("X")) } })
+		_, err := filterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil },
+			func() func([]byte) bool { return func(p []byte) bool { return !bytes.Contains(p, []byte("X")) } }, testLimit)
 		done <- err
 	}()
 	// Approved: streamed whole.
-	go func() { _ = user.Write(ctx, websocket.MessageText, bytes.Repeat([]byte("a"), FilterLimit+100)) }()
+	go func() { _ = user.Write(ctx, websocket.MessageText, bytes.Repeat([]byte("a"), testLimit+100)) }()
 	_, b, err := browser.Read(ctx)
-	if err != nil || len(b) != FilterLimit+100 {
+	if err != nil || len(b) != testLimit+100 {
 		t.Fatalf("approved oversize message: %d %v", len(b), err)
 	}
 	// Refused late: the browser never receives it whole.
 	got := make(chan error, 1)
 	go func() { _, _, err := browser.Read(ctx); got <- err }()
 	go func() {
-		_ = user.Write(ctx, websocket.MessageText, append(bytes.Repeat([]byte("a"), FilterLimit+100), 'X'))
+		_ = user.Write(ctx, websocket.MessageText, append(bytes.Repeat([]byte("a"), testLimit+100), 'X'))
 	}()
 	if err := <-done; !errors.Is(err, ErrFiltered) {
 		t.Fatalf("refused oversize message: %v", err)

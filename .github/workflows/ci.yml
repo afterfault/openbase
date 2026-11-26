@@ -206,11 +206,12 @@ jobs:
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
-    # One bench job at a time: they share the self-hosted host's ports and the
-    # cached image tags below. Queued jobs wait rather than cancel.
-    concurrency:
-      group: openbase-bench-${{ github.repository }}
-      cancel-in-progress: false
+    # No job-level concurrency group: GitHub keeps one pending job per group and
+    # cancels the older one when another PR's bench queues, which cancelled
+    # benches that had waited behind the runner for 50 minutes without starting.
+    # The one self-hosted runner already runs a single job at a time, so the
+    # fixed ports and cached image tags below are never used by two benches at
+    # once; GitHub-hosted runners give each job its own machine.
     env:
       BENCH_TAG: ci-${{ github.run_id }}
       # Stable tags, kept between runs, so a rebuild reuses cached layers instead
