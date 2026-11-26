@@ -35,6 +35,7 @@ import (
 //	OPENBASE_BENCH_N      sequential sessions (default 20)
 //	OPENBASE_BENCH_BURST  concurrent sessions in the burst (default 90)
 //	OPENBASE_BENCH_FORKS  forks from one checkpoint (default 20)
+//	OPENBASE_BENCH_RESTORES single forks restored one at a time (default 10)
 //	OPENBASE_BENCH_OUT    JSON lines file the run's rows are appended to (default: test log only)
 //
 // The modal mode needs the variables of TestModalControlPlane.
@@ -71,7 +72,7 @@ func TestBenchmark(t *testing.T) {
 		case "fork":
 			out["fork"] = benchFork(t, f, envInt(t, "OPENBASE_BENCH_FORKS", 20))
 		case "restore":
-			out["restore"] = benchRestore(t, f, envInt(t, "OPENBASE_BENCH_N", 10))
+			out["restore"] = benchRestore(t, f, envInt(t, "OPENBASE_BENCH_RESTORES", 10))
 		default:
 			t.Fatalf("unknown case %q", c)
 		}
