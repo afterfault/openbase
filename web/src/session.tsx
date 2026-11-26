@@ -1,5 +1,5 @@
 import type Hls from "hls.js";
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { api, type ConsoleEntry, type FileDownload, type NavigationViolation, type NetworkEntry, type ReplayPage, blob } from "./api";
 import { RunsPanel } from "./runs";
 import { bytes, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
@@ -88,6 +88,7 @@ export function SessionView({ project, id }: { project: string; id: string }) {
               ["network", "Network"],
               ["files", "Downloads"],
               ["blocked", "Blocked"],
+              ["stats", "Stats"],
             ].map(([key, label]) => (
               <button type="button" key={key} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>
                 {label}
@@ -98,6 +99,7 @@ export function SessionView({ project, id }: { project: string; id: string }) {
           {tab === "network" && <Network project={project} id={id} running={live(s.status)} />}
           {tab === "files" && <Files project={project} id={id} />}
           {tab === "blocked" && <Blocked project={project} id={id} running={live(s.status)} />}
+          {tab === "stats" && <Stats project={project} id={id} running={live(s.status)} />}
         </>
       )}
     </section>
@@ -416,6 +418,93 @@ function Files({ project, id }: { project: string; id: string }) {
             ))}
           </tbody>
         </table>
+      )}
+    </>
+  );
+}
+
+type StatSample = { t: number; wall: number; event?: string; rssBytes?: number; cpuPercent?: number; jsHeapBytes?: number; targets?: number };
+
+// Series of the stats timeline, drawn as small multiples on one time axis.
+const statSeries: { key: "rssBytes" | "jsHeapBytes" | "cpuPercent" | "targets"; label: string; fmt: (v: number) => string }[] = [
+  { key: "rssBytes", label: "Browser memory", fmt: (v) => bytes(v) },
+  { key: "jsHeapBytes", label: "JS heap", fmt: (v) => bytes(v) },
+  { key: "cpuPercent", label: "CPU", fmt: (v) => Math.round(v) + "%" },
+  { key: "targets", label: "Open targets", fmt: (v) => String(v) },
+];
+
+// Stats draws the session stats timeline (browserSettings.statsTimeline).
+function Stats({ project, id, running }: { project: string; id: string; running: boolean }) {
+  const { data, error } = useData(() => api.stats(project, id), [project, id], running ? 5000 : 0);
+  const [at, setAt] = useState<number>();
+  const all: StatSample[] = data?.samples ?? [];
+  const samples = all.filter((s) => !s.event);
+  const events = all.filter((s) => s.event);
+  const end = Math.max(1, ...all.map((s) => s.t));
+  const w = 720;
+  const h = 64;
+  const x = (t: number) => (t / end) * w;
+  const near = at === undefined ? undefined : samples.reduce<StatSample | undefined>((b, s) => (!b || Math.abs(s.t - at) < Math.abs(b.t - at) ? s : b), undefined);
+  const move = (e: MouseEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setAt(((e.clientX - r.left) / r.width) * end);
+  };
+  return (
+    <>
+      <ErrorLine error={error} />
+      {data && !data.enabled && <Empty>The stats timeline is off for this session. Create it with browserSettings.statsTimeline: true.</Empty>}
+      {data?.enabled && samples.length === 0 && <Empty>No samples yet.</Empty>}
+      {!!data?.dropped && <p className="muted">{data.dropped} samples dropped</p>}
+      {samples.length > 0 && (
+        <div className="stats">
+          <p className="muted stats-readout">
+            {near ? (
+              <>
+                <span className="mono">{(near.t / 1000).toFixed(1)} s</span>
+                {statSeries.map((s) => <span key={s.key}>{s.label} {s.fmt(near[s.key] ?? 0)}</span>)}
+              </>
+            ) : (
+              <>
+                {samples.length} samples over {(end / 1000).toFixed(0)} s, one a second. {events.length > 0 && events.length + " agent events marked."}
+              </>
+            )}
+          </p>
+          {statSeries.map((s) => {
+            // A missing value is a zero: older agents left zeros out of samples.
+            if (!samples.some((p) => p[s.key] !== undefined)) return null;
+            const pts = samples;
+            const top = Math.max(1, ...pts.map((p) => p[s.key] ?? 0));
+            const y = (v: number) => h - 4 - (v / top) * (h - 8);
+            return (
+              <figure key={s.key} className="stat">
+                <figcaption>
+                  <span>{s.label}</span>
+                  <span className="muted">peak {s.fmt(top)}</span>
+                </figcaption>
+                <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={s.label + " over time"} onMouseMove={move} onMouseLeave={() => setAt(undefined)}>
+                  {events.map((e, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: events can share a time
+                    <line key={i} className="stat-event" x1={x(e.t)} x2={x(e.t)} y1={0} y2={h}>
+                      <title>{e.event}</title>
+                    </line>
+                  ))}
+                  <polyline className="stat-line" points={pts.map((p) => x(p.t) + "," + y(p[s.key] ?? 0)).join(" ")} vectorEffect="non-scaling-stroke" />
+                  {near && <line className="stat-cursor" x1={x(near.t)} x2={x(near.t)} y1={0} y2={h} vectorEffect="non-scaling-stroke" />}
+                </svg>
+              </figure>
+            );
+          })}
+          {events.length > 0 && (
+            <ul className="stat-events">
+              {events.map((e, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: events can share a time
+                <li key={i}>
+                  <span className="mono">{(e.t / 1000).toFixed(1)} s</span> {e.event}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </>
   );

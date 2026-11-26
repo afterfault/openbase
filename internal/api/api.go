@@ -65,7 +65,7 @@ func Problem(err error) (int, string) {
 		p = problem{404, "resource not found"}
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}
-	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate):
+	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate), errors.Is(err, store.ErrUnknownResourceMap):
 		p = problem{400, err.Error()}
 	case errors.Is(err, store.ErrSecretExists):
 		p = problem{409, err.Error()}
@@ -279,6 +279,8 @@ func (a *API) Internal() http.Handler {
 	})
 	a.stateInternal(m)
 	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/navigation-violations", a.receiveViolations)
+	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/resource-map", a.serveResourceMap)
+	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/crashes", a.receiveCrash)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, contract.ErrNotFound) })
 	return m
 }

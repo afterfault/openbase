@@ -199,15 +199,21 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	if s.downloads != nil {
 		onDownload = s.downloads.clientBehavior
 	}
+	// Wire timing pairs this connection's commands with its replies only.
+	timing := &connTiming{st: s.state}
 	workers.Go(func() {
-		_, _ = wsrelay.Copy(ctx, client, up, nil, nil)
+		var observe func() wsrelay.Tap
+		if s.state != nil {
+			observe = timing.tap
+		}
+		_, _ = wsrelay.Copy(ctx, client, up, nil, observe)
 		cancel()
 	})
 	workers.Go(func() {
 		// Every CDP client reaches Chromium here, through the gateway or as a
 		// self-connect client, so commands that would bypass the navigation
 		// policy are checked here.
-		_, _ = wsrelay.FilterCopy(ctx, up, client, nil, nil, s.state.cdpFilter(onDownload), s.state.cdpOversize)
+		_, _ = wsrelay.FilterCopy(ctx, up, client, nil, nil, s.state.cdpFilter(onDownload, timing), s.state.cdpOversize)
 		cancel()
 	})
 	workers.Wait()

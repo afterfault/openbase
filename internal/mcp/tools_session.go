@@ -18,14 +18,18 @@ type sessionIn struct {
 }
 
 type createIn struct {
-	ContextID      string         `json:"contextId,omitempty" jsonschema:"browser context (cookies and storage) to load"`
-	PersistContext bool           `json:"persistContext,omitempty" jsonschema:"save the context back when the session ends"`
-	Viewport       string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)"`
-	TimeoutSeconds int            `json:"timeoutSeconds,omitempty" jsonschema:"session lifetime in seconds (default: the project's)"`
-	KeepAlive      *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
-	RecordSession  *bool          `json:"recordSession,omitempty" jsonschema:"record a replay of the session (default true)"`
-	Proxies        any            `json:"proxies,omitempty" jsonschema:"proxies, as in POST /v1/sessions: true or a list of proxy objects"`
-	Options        map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
+	ContextID       string         `json:"contextId,omitempty" jsonschema:"browser context (cookies and storage) to load"`
+	PersistContext  bool           `json:"persistContext,omitempty" jsonschema:"save the context back when the session ends"`
+	Viewport        string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)"`
+	TimeoutSeconds  int            `json:"timeoutSeconds,omitempty" jsonschema:"session lifetime in seconds (default: the project's)"`
+	KeepAlive       *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
+	RecordSession   *bool          `json:"recordSession,omitempty" jsonschema:"record a replay of the session (default true)"`
+	Proxies         any            `json:"proxies,omitempty" jsonschema:"proxies, as in POST /v1/sessions: true or a list of proxy objects"`
+	ResourceMapID   string         `json:"resourceMapId,omitempty" jsonschema:"answer the browser's requests from this stored resource map (see resourceMapMode)"`
+	ResourceMapMode string         `json:"resourceMapMode,omitempty" jsonschema:"strict (unmapped requests fail), passthrough (unmapped requests go to the network) or record (capture responses for a new map; no resourceMapId)"`
+	WireTiming      bool           `json:"wireTiming,omitempty" jsonschema:"record per-phase network timing for explain_slow"`
+	StatsTimeline   bool           `json:"statsTimeline,omitempty" jsonschema:"sample browser memory, JS heap, CPU and open tabs every second"`
+	Options         map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
 }
 
 type listIn struct {
@@ -59,6 +63,19 @@ func (s *Server) sessionTools() {
 			}
 			if in.RecordSession != nil {
 				bs["recordSession"] = *in.RecordSession
+			}
+			if in.ResourceMapID != "" || in.ResourceMapMode != "" {
+				mode := in.ResourceMapMode
+				if mode == "" {
+					mode = "strict"
+				}
+				bs["resourceMap"] = map[string]any{"id": in.ResourceMapID, "mode": mode}
+			}
+			if in.WireTiming {
+				bs["wireTiming"] = true
+			}
+			if in.StatsTimeline {
+				bs["statsTimeline"] = true
 			}
 			if len(bs) > 0 {
 				body["browserSettings"] = bs

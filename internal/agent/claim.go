@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
@@ -70,6 +71,8 @@ func (s *api) claim(w http.ResponseWriter, r *http.Request) {
 		ident.UsageURL, ident.ViolationsURL = eg.UsageURL, eg.ViolationsURL
 	}
 	st.setIdentity(ident)
+	// Uptime in crash reports counts from the claim, not the pool's start.
+	st.began.Store(time.Now().UnixNano())
 	if st.tunnels != nil {
 		st.tunnels.retarget(req.SessionID, req.Token)
 	}

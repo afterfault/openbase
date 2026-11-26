@@ -35,13 +35,15 @@ func (a *API) observeRoutes(m *http.ServeMux) {
 	} {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
+	a.observeExtraRoutes(m)
 	m.HandleFunc("GET /live/{id}", a.liveViewer)
 	m.HandleFunc("GET /live/{id}/pages", a.livePages)
 	m.HandleFunc("GET /live/{id}/ws", a.liveSocket)
 }
 
 // observeKinds are the streams an agent may upload.
-var observeKinds = map[string]bool{"recording": true, "console": true, "network": true, "frames": true}
+var observeKinds = map[string]bool{"recording": true, "console": true, "network": true, "frames": true,
+	"mapevents": true, "mapcapture": true, "stats": true, "cdptiming": true}
 
 // storeObserve keeps one uploaded NDJSON chunk of a session's recording,
 // console or network stream, within the per-session byte cap.

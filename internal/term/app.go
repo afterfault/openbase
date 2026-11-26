@@ -31,8 +31,10 @@ type Options struct {
 	// URL is opened in the first tab once the session is ready.
 	URL string
 	// Session attaches to an existing session instead of creating one.
-	Session  string
-	Renderer string
+	Session string
+	// BrowserSettings are extra browserSettings for a created session.
+	BrowserSettings map[string]any
+	Renderer        string
 	// ReadOnly starts in watch mode: nothing is sent to the page until the
 	// user takes control.
 	ReadOnly bool
@@ -457,7 +459,7 @@ func (a *app) start(ctx context.Context) error {
 		a.message = fmt.Sprintf("Starting a %dx%d browser", w, h)
 		a.drawChrome()
 		_ = a.out.Flush()
-		if a.session, err = api.Create(ctx, w, h, a.o.Timeout); err != nil {
+		if a.session, err = api.Create(ctx, w, h, a.o.Timeout, a.o.BrowserSettings); err != nil {
 			return err
 		}
 		a.created = true

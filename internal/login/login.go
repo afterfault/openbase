@@ -35,21 +35,26 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message) }
 
 func (c *Client) do(ctx context.Context, method, path string, body, dst any) error {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		rd = bytes.NewReader(b)
+	if body == nil {
+		return c.Send(ctx, method, path, "", nil, dst)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return c.Send(ctx, method, path, "application/json", bytes.NewReader(b), dst)
+}
+
+// Send calls the API with a raw body (nil for none) of the given content
+// type and decodes a JSON answer into dst.
+func (c *Client) Send(ctx context.Context, method, path, contentType string, body io.Reader, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-BB-API-Key", c.Key)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	h := c.HTTP
 	if h == nil {

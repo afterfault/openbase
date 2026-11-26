@@ -19,21 +19,33 @@ type ending struct {
 	status string
 	reason contract.FailureReason
 	detail string
+	// code is the sandbox's exit code, when the runtime reported one.
+	code *int
 }
 
-func lost() ending { return ending{store.Failed, contract.FailureLost, "session container is missing"} }
+func lost() ending {
+	return ending{store.Failed, contract.FailureLost, "session container is missing", nil}
+}
 func exit(i runtime.Instance) ending {
+	e := exitEnding(i)
+	if i.Lost == "" && i.ExitCode != 0 {
+		code := i.ExitCode
+		e.code = &code
+	}
+	return e
+}
+func exitEnding(i runtime.Instance) ending {
 	switch {
 	case i.Lost != "":
-		return ending{store.Failed, contract.FailureLost, i.Lost}
+		return ending{store.Failed, contract.FailureLost, i.Lost, nil}
 	case i.OOMKilled:
-		return ending{store.Failed, contract.FailureOOM, "session exceeded its memory limit"}
+		return ending{store.Failed, contract.FailureOOM, "session exceeded its memory limit", nil}
 	case i.ExitCode == contract.AgentExitBrowserStart:
-		return ending{store.Failed, contract.FailureBrowserStart, "Chromium failed to start"}
+		return ending{store.Failed, contract.FailureBrowserStart, "Chromium failed to start", nil}
 	case i.ExitCode == contract.AgentExitBrowserCrashed:
-		return ending{store.Failed, contract.FailureBrowserCrashed, "Chromium crashed"}
+		return ending{store.Failed, contract.FailureBrowserCrashed, "Chromium crashed", nil}
 	default:
-		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode)}
+		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode), nil}
 	}
 }
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
@@ -101,7 +113,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			return
 		}
 		if err != nil {
-			end := ending{store.Failed, contract.FailureBrowserStart, "could not start session container"}
+			end := ending{store.Failed, contract.FailureBrowserStart, "could not start session container", nil}
 			if i.ID != "" {
 				state, e := s.inspect(i.ID)
 				if e == nil && !state.Running && (state.OOMKilled || state.ExitCode != 0) {
@@ -157,7 +169,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if r.Status == store.Pending {
 			if !deadline.After(now) {
-				s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out"})
+				s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out", nil})
 				return
 			}
 			// The agent holds ?wait=1 open until Chromium is ready (up to 1 s), so
@@ -224,6 +236,7 @@ func (s *Service) inspect(id string) (runtime.Instance, error) {
 // ownership leaves both to the new owner.
 func (s *Service) finish(l *live, container string, end ending) {
 	id := l.id
+	crash := s.crashReport(id, end)
 	for l.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(l.ctx, 3*time.Second)
 		done, err := s.db.FinishOwned(ctx, id, s.replica, end.status, end.reason, end.detail)
@@ -237,7 +250,11 @@ func (s *Service) finish(l *live, container string, end ending) {
 			if reason == "" {
 				reason = strings.ToLower(end.status)
 			}
-			s.emit(done.ProjectID, "session.ended", map[string]any{"sessionId": id, "status": end.status, "reason": reason, "detail": end.detail, "endedAt": done.EndedAt})
+			payload := map[string]any{"sessionId": id, "status": end.status, "reason": reason, "detail": end.detail, "endedAt": done.EndedAt}
+			if crash != "" {
+				payload["crashReportId"] = crash
+			}
+			s.emit(done.ProjectID, "session.ended", payload)
 		}
 		if err == nil || errors.Is(err, contract.ErrNotFound) {
 			break

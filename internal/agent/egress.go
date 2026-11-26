@@ -53,6 +53,12 @@ type egress struct {
 	loopback func(port int) bool
 	// report records a refused destination. Nil drops it.
 	report func(contract.NavigationViolation)
+	// offline refuses every connection, developer tunnels included: a
+	// strict resource map session answers from its map and never reaches
+	// the network, not even for preconnects, WebSockets or a page opened
+	// before the interceptor attached. onOffline hears each refused address.
+	offline   atomic.Bool
+	onOffline func(addr string)
 
 	// live holds the open connections and the rules each was opened under;
 	// configure closes those opened under older rules.
@@ -244,6 +250,45 @@ func (e *egress) dialChecked(ctx context.Context, addr string) (net.Conn, error)
 	return nil, last
 }
 
+// mapFloor applies the proxy's destination checks to a request a resource
+// map would answer, so a map cannot serve what the proxy would refuse: the
+// session's allowedDomains, and for an IP literal or localhost the denied
+// ranges. Host names are not resolved: answering from the map opens no
+// connection, and a DNS answer the browser never uses decides nothing. It
+// returns the refusal's kind and rule, or ok.
+func (e *egress) mapFloor(raw string) (kind, rule string, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return contract.ViolationDomain, "invalid host or port", false
+	}
+	h := u.Hostname()
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	host, err := navpolicy.Host(h)
+	if err != nil {
+		return contract.ViolationDomain, "invalid host or port", false
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	if e.tunnelPort(host, port) {
+		return "", "", true
+	}
+	if !e.rules.Load().domainAllowed(host) {
+		return contract.ViolationDomain, "allowedDomains", false
+	}
+	ip, err := netip.ParseAddr(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		ip, err = netip.AddrFrom4([4]byte{127, 0, 0, 1}), nil
+	}
+	if err == nil && e.denied(ip) {
+		return contract.ViolationPrivateNetwork, "", false
+	}
+	return "", "", true
+}
+
 // tunnelPort reports whether host:port names the session's own loopback on a
 // port an active developer tunnel listens on. Only those loopback ports are
 // reachable through the proxy; the tunnel listener is always on 127.0.0.1.
@@ -290,6 +335,12 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 	rawHost, rawPort, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
+	}
+	if e.offline.Load() {
+		if e.onOffline != nil {
+			e.onOffline(addr)
+		}
+		return nil, errDenied
 	}
 	host, herr := navpolicy.Host(rawHost)
 	n, perr := strconv.Atoi(rawPort)

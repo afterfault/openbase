@@ -331,6 +331,39 @@ p95 is not compared. During run 1 another tenant's load (load average 17) put sa
 - **The initial page already gives the same saving.** pre minus initial is 0.0 ms (CI -23.1 to 23.6). Chromium starts every pooled browser on `about:blank`, so a client that attaches to the existing page already uses a target made during pool time. That includes Puppeteer's `browser.pages()`, Playwright's `browser.contexts()[0].pages()[0]` and the bench's own `attachPage`.
 - **So no spare target is made.** A second blank target would only help a client that looks for a second existing page. Puppeteer's `newPage()` and Playwright's `newPage()` call `Target.createTarget` themselves (Playwright's `browser.newPage()` makes a new context too), so a spare target would go unused. Handing out a spare in answer to `Target.createTarget` would change CDP behaviour for about 30 ms, so it was not pursued.
 
+## Observability extras
+
+Measured by `TestObserveBench` (`cmd/openbase/observe_bench_integration_test.go`) at commit `b2315d0` on 2026-11-25, on the shared 8-vCPU Xeon Platinum 8280 host that runs CI (other projects' containers running), with `openbase/browser:observe` (Chromium 156) and the test stack's 384 MiB session memory limit. The page is a fixed local mix: one HTML document with 200 paragraphs, 20 stylesheets and 20 scripts, served from the Docker network's gateway. Raw numbers are in the test's JSON output; rerun with:
+
+```sh
+OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev OPENBASE_OBSERVE_BENCH=/tmp/observe-bench.json \
+  go test -count=1 -tags integration -run 'TestObserveBench$' ./cmd/openbase/
+```
+
+### Wire-timing overhead
+
+Eight sessions, alternating `wireTiming` off and on so host drift hits both alike. Each loads the page 15 times (navigation to the load event) and sends 100 `Runtime.evaluate` round trips through the gateway; memory is the session container's use afterwards.
+
+| `wireTiming` | load p50 | load p95 | CDP round trip p50 | CDP p95 | container MiB p50 |
+| --- | --- | --- | --- | --- | --- |
+| off | 171 ms | 276 ms | 0.71 ms | 4.7 ms | 312 |
+| on | 181 ms | 890 ms | 0.87 ms | 6.5 ms | 312 |
+
+- Turning it on costs about 10 ms (5%) on a 41-request page load at p50 and 0.16 ms per CDP command, the timer on the relay plus Chromium's resource timing. Memory does not change measurably.
+- The load p95 with it on comes from a few slow loads among its 60 on the busy host, and was not separated from host noise in this run. Treat that cell as an upper bound, not a typical cost.
+- Off means no timing work: no stream, per-command timer or sampler. Crash reports keep `Inspector.enable` and a 50-name method ring on in every session. `wireTiming` and `statsTimeline` each start the sampler, one `Performance.getMetrics` call per page each second.
+
+### Sessions per GiB
+
+Six sessions open at once on the same page, then each container's memory as `docker stats` reports it (cgroup usage without page cache), with the extras off, then with `wireTiming` and `statsTimeline` on.
+
+| Extras | MiB per session, mean | p50 | max | Sessions per GiB |
+| --- | --- | --- | --- | --- |
+| off | 224.7 | 226.1 | 227.0 | 4.56 |
+| on | 224.6 | 225.5 | 226.6 | 4.56 |
+
+These are whole containers (Chromium, the virtual display and the agent) on a small page, so they read higher than the PSS figures in [Memory and scale](#memory-and-scale), which split shared pages between sessions. Heavier pages need more; the session memory limit (`OPENBASE_SESSION_MEMORY`) caps each one.
+
 ## Before and after
 
 The suite found these, and they were fixed at the root:

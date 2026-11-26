@@ -45,7 +45,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | version"
+	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | explain-slow SESSION_ID | resource-maps create|list|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -77,6 +77,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return runTunnel(ctx, args[1:], out, usage)
 	case "functions":
 		return functionsCommand(ctx, args[1:], out, usage)
+	case "explain-slow":
+		return explainCommand(ctx, args[1:], out)
+	case "resource-maps":
+		return resourceMapsCommand(ctx, args[1:], out)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)

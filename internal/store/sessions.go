@@ -24,6 +24,9 @@ const (
 // ErrCapacity means admission would exceed the project's concurrency.
 var ErrCapacity = errors.New("project concurrency limit reached")
 
+// ErrUnknownResourceMap rejects a session naming a map its project lacks.
+var ErrUnknownResourceMap = errors.New("browserSettings.resourceMap.id names no resource map of this project")
+
 // CreateParams contains validated admission settings.
 type CreateParams struct {
 	// ID, when set, is the new session's ID (a function invocation names its
@@ -36,9 +39,11 @@ type CreateParams struct {
 	SoftwareWebGL                                  bool
 	// BlockResources lists resource types Chromium blocks in this session.
 	BlockResources []string
-	Viewport       contract.Viewport
-	Metadata       json.RawMessage
-	Labels         []string
+	// Observe holds the opt-in observability settings.
+	Observe  ObserveOptions
+	Viewport contract.Viewport
+	Metadata json.RawMessage
+	Labels   []string
 	// State track: a context to restore (and save when ContextPersist) and CA
 	// certificates to install.
 	ContextID      string
@@ -85,12 +90,15 @@ type Session struct {
 	RecordSession           bool                   `json:"-"`
 	// Owner is the control-plane replica running the lifecycle; StartPath
 	// says how the sandbox was obtained (cold, warm or cold:<reason>).
-	Owner            string   `json:"-"`
-	ReleaseRequested bool     `json:"-"`
-	StartPath        string   `json:"-"`
-	FunctionBridge   bool     `json:"-"`
-	SoftwareWebGL    bool     `json:"-"`
-	BlockResources   []string `json:"-"`
+	Owner            string         `json:"-"`
+	ReleaseRequested bool           `json:"-"`
+	StartPath        string         `json:"-"`
+	FunctionBridge   bool           `json:"-"`
+	SoftwareWebGL    bool           `json:"-"`
+	BlockResources   []string       `json:"-"`
+	Observe          ObserveOptions `json:"-"`
+	// CrashReportID is the session's newest crash report, "" without one.
+	CrashReportID string `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -106,11 +114,12 @@ func (s Session) Original() Session {
 
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
-	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources`
+	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources,
+	observe_options,coalesce(crash_report_id,'')`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -158,6 +167,15 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if err := admitState(ctx, tx, p); err != nil {
 			return err
 		}
+		if id := p.Observe.ResourceMapID; id != "" {
+			var found string
+			if err := tx.QueryRow(ctx, "SELECT id FROM resource_maps WHERE id=$1 AND project_id=$2 FOR SHARE", id, p.ProjectID).Scan(&found); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrUnknownResourceMap
+				}
+				return err
+			}
+		}
 		var count int
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE project_id=$1 AND status IN ('PENDING','RUNNING')", p.ProjectID).Scan(&count); err != nil {
 			return err
@@ -179,10 +197,10 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources)
-			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options)
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)

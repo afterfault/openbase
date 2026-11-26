@@ -59,6 +59,19 @@ type state struct {
 	// navLost is signalled when navigation enforcement stops; the session ends.
 	navLost chan struct{}
 	refused map[string]bool // downloads already reported as refused
+	// pinned is the session's resource map, nil without one.
+	pinned atomic.Pointer[pinned]
+	// timer measures client commands when wire timing is on.
+	timer atomic.Pointer[cdpTimer]
+	// methods keeps recent CDP method names for crash reports.
+	methods methodRing
+	// began is when the session's browser began serving it (Unix nanoseconds):
+	// Chromium's start, or the claim for a pooled sandbox. browserVersion is
+	// its product string; oomBase the cgroup's OOM-kill count before the
+	// session began.
+	began          atomic.Int64
+	browserVersion atomic.Pointer[string]
+	oomBase        atomic.Int64
 }
 
 type stamp struct {
