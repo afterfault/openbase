@@ -16,7 +16,7 @@ import (
 // (docs/runtimes/modal.md). The Modal token comes from MODAL_TOKEN_ID and
 // MODAL_TOKEN_SECRET.
 func modalCommand(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase modal image --agent PATH [--dockerfile FILE] [--root DIR] [--force] | openbase modal sweep [--run ID]"
+	const usage = "usage: openbase modal image --agent PATH [--dockerfile FILE] [--root DIR] [--force] | openbase modal sweep (--run ID | --all)"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -57,13 +57,19 @@ func modalCommand(ctx context.Context, args []string, out io.Writer) error {
 		if built {
 			state = "built"
 		}
-		_, err = fmt.Fprintf(out, "%s %s (%s)\nOPENBASE_MODAL_IMAGE=%s\n", ref, id, state, ref)
+		// The image ID pins the exact image: a name can be republished by
+		// anyone with access to the workspace.
+		_, err = fmt.Fprintf(out, "%s %s (%s)\nOPENBASE_MODAL_IMAGE=%s\n", ref, id, state, id)
 		return err
 	case "sweep":
 		fs := flag.NewFlagSet("modal sweep", flag.ContinueOnError)
 		run := fs.String("run", "", "only sandboxes of this run tag")
+		all := fs.Bool("all", false, "every sandbox of the installation, live sessions included")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
+		}
+		if (*run == "") == !*all {
+			return errors.New("modal sweep: pass --run <tag>, or --all to end every sandbox of the installation, live sessions included")
 		}
 		api, err := modal.Connect(ctx, env, app, slog.Default())
 		if err != nil {

@@ -390,7 +390,7 @@ func openModal(start context.Context, cfg *config.Config, logger *slog.Logger) (
 	rt, err := modal.New(api, modal.Config{
 		Image: m.Image, Installation: m.Installation, Run: os.Getenv("OPENBASE_MODAL_RUN"),
 		CPU: float64(cfg.NanoCPUs) / 1e9, MemoryMiB: int(cfg.Memory >> 20),
-		MaxLifetime: m.MaxLifetime, IdleTimeout: m.IdleTimeout, InboundCIDRs: m.InboundCIDRs,
+		MaxLifetime: m.MaxLifetime, IdleTimeout: m.IdleTimeout, InboundCIDRs: m.InboundCIDRs, InboundAllowBroad: m.InboundAllowBroad,
 		EgressCIDRs: m.EgressCIDRs, BlockEgress: m.BlockEgress, ControlURL: cfg.InternalURL,
 		Snapshots: m.Snapshots, Env: modal.ImageEnv,
 	}, logger)

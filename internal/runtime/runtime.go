@@ -4,7 +4,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
@@ -20,6 +19,10 @@ type Launch struct {
 	// FunctionVolume, when set, is a private tmpfs volume mounted at
 	// contract.FunctionMount and shared with the session's function container.
 	FunctionVolume string
+	// KeepAlive is the session's keepAlive setting: it may sit with no
+	// client, and so no traffic, until its timeout. Runtimes that end idle
+	// sandboxes (Modal) must not end this one for being idle.
+	KeepAlive bool
 }
 
 // WarmLaunch describes one pooled sandbox started before any session.
@@ -121,9 +124,10 @@ type Checkpointer interface {
 	// Checkpoint snapshots the sandbox's memory and returns the snapshot ID.
 	// The sandbox ends as part of it.
 	Checkpoint(ctx context.Context, id string) (string, error)
-	// Persist saves the sandbox's filesystem, kept for ttl, and returns its
-	// image ID; the sandbox keeps running.
-	Persist(ctx context.Context, id string, ttl time.Duration) (string, error)
 	// Restore starts a sandbox from a memory snapshot, labelled as session's.
 	Restore(ctx context.Context, snapshot, session string) (Instance, error)
+	// Policy digests the settings a restored sandbox keeps from its snapshot
+	// (image, network allowlists, lifetimes); a fork is refused once it
+	// differs from the checkpoint's.
+	Policy() string
 }

@@ -291,11 +291,93 @@ func TestModalEgressDomainAllowlist(t *testing.T) {
 	if out := fetch("https://www.wikipedia.org/"); strings.Contains(strings.ToLower(out), "wikipedia") {
 		t.Errorf("a domain outside the allowlist loaded: %.200q", out)
 	}
-	if code, _ := exec(ctx, t, api, inst.ID, tcp("1.1.1.1:443")...); code == 0 {
-		// A TCP connect may be accepted by Modal's filter before it sees a
-		// host name; what matters is that no TLS session to another host works.
-		t.Log("raw TCP to 1.1.1.1:443 connected under the domain allowlist (filtering is by TLS/HTTP host)")
+	// Code that bypasses the agent's proxy (exec runs beside it) meets
+	// Modal's filter directly.
+	domainModeFloor(ctx, t, api, inst.ID, "example.com")
+}
+
+// tlsSubject is the certificate subject a TLS handshake to addr with the
+// SNI name gets, or "" when there is none.
+func tlsSubject(ctx context.Context, t *testing.T, api *Client, id, addr, sni string) string {
+	_, out := exec(ctx, t, api, id, "bash", "-c", "echo | timeout 15 openssl s_client -connect "+addr+" -servername "+sni+" 2>&1 | grep -m1 '^subject='")
+	return strings.TrimSpace(out)
+}
+
+// domainModeFloor checks what a domain allowlist leaves reachable. Modal's
+// domain filter answers every TCP connect on 443 and routes the TLS session
+// by its SNI name, never to the dialled address; anything else, private
+// ranges and metadata included, is closed. A CIDR allowlist beside it would
+// widen this: Modal allows what either list allows (measured, see
+// docs/runtimes/modal.md).
+func domainModeFloor(ctx context.Context, t *testing.T, api *Client, id, allowed string) {
+	t.Helper()
+	for _, addr := range []string{"169.254.169.254:80", "169.254.169.254:443", "10.0.0.1:80", "192.168.1.1:80", "1.1.1.1:80", "8.8.8.8:53"} {
+		if code, _ := exec(ctx, t, api, id, tcp(addr)...); code == 0 {
+			t.Errorf("TCP to %s connected under a domain allowlist", addr)
+		}
 	}
+	for _, c := range [][2]string{{"1.1.1.1:443", "one.one.one.one"}, {"www.wikipedia.org:443", "www.wikipedia.org"}, {"169.254.169.254:443", allowed}} {
+		if s := tlsSubject(ctx, t, api, id, c[0], c[1]); s != "" {
+			t.Errorf("TLS to %s as %s outside the allowlist got a certificate: %s", c[0], c[1], s)
+		}
+	}
+	if allowed == "" {
+		return
+	}
+	if s := tlsSubject(ctx, t, api, id, allowed+":443", allowed); !strings.Contains(s, allowed) {
+		t.Errorf("TLS to the allowed %s: %q", allowed, s)
+	}
+	// An allowed name on another host's address still reaches the allowed
+	// host, by name: the dialled address is never used.
+	if s := tlsSubject(ctx, t, api, id, "1.1.1.1:443", allowed); !strings.Contains(s, allowed) {
+		t.Errorf("TLS to 1.1.1.1 as %s: %q", allowed, s)
+	}
+}
+
+// OPENBASE_MODAL_EGRESS=none: a sandbox reaches only the control plane.
+func TestModalEgressNoneReachesOnlyTheControlPlane(t *testing.T) {
+	d, api := realDriver(t, func(c *Config) { c.BlockEgress = true })
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	inst, err := d.Start(ctx, launch("itest-none", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	domainModeFloor(ctx, t, api, inst.ID, "")
+	if s := tlsSubject(ctx, t, api, inst.ID, "example.com:443", "example.com"); s != "" {
+		t.Errorf("egress none reached example.com: %s", s)
+	}
+}
+
+// Modal ends a sandbox with no tunnel or exec traffic after its idle
+// timeout. A keepAlive session waiting for its client has none, and must
+// outlive it; a session that is not keepAlive still gets the timeout.
+func TestModalIdleKeepAliveSessionSurvives(t *testing.T) {
+	d, api := realDriver(t, func(c *Config) { c.IdleTimeout = 20 * time.Second })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	kept := launch("itest-keepalive", nil)
+	kept.KeepAlive = true
+	k, err := d.Start(ctx, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Start(ctx, launch("itest-idle", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitHealthy(t, k.AgentURL, kept.Token, 2*time.Minute)
+	idleFrom := time.Now()
+	time.Sleep(90 * time.Second) // more than four idle timeouts with no traffic
+	code, err := api.Poll(ctx, p.ID)
+	if err != nil || code == nil {
+		t.Errorf("the plain sandbox outlived its 20s idle timeout (exit %v, %v): the control is broken", code, err)
+	}
+	if code, err := api.Poll(ctx, k.ID); err != nil || code != nil {
+		t.Fatalf("keepAlive sandbox ended after %v idle (error %v)", time.Since(idleFrom).Round(time.Second), err)
+	}
+	waitHealthy(t, k.AgentURL, kept.Token, time.Minute)
+	t.Logf("keepAlive sandbox served after %v with no traffic; the plain one ended", time.Since(idleFrom).Round(time.Second))
 }
 
 func TestModalRefusesWhatItCannotEnforce(t *testing.T) {

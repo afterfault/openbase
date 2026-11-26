@@ -85,7 +85,7 @@ func Problem(err error) (int, string) {
 		p = problem{501, err.Error()}
 	case errors.Is(err, session.ErrCheckpointExpired):
 		p = problem{410, err.Error()}
-	case errors.Is(err, session.ErrCheckpointBusy):
+	case errors.Is(err, session.ErrCheckpointBusy), errors.Is(err, session.ErrCheckpointStale):
 		p = problem{409, err.Error()}
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}

@@ -383,4 +383,7 @@ const (
 	FailureOOM            FailureReason = "out_of_memory"
 	FailureRuntime        FailureReason = "runtime_error"
 	FailureLost           FailureReason = "session_lost"
+	// FailureUnsupported is a create the runtime refused because it cannot
+	// enforce one of the session's settings; the detail says which.
+	FailureUnsupported FailureReason = "unsupported_setting"
 )

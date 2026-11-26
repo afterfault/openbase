@@ -15,7 +15,10 @@ cluster, and you can give the control plane a public HTTPS address.
   `OPENBASE_SESSION_CPUS` and `OPENBASE_SESSION_MEMORY` (default 2 CPU, 2 GiB),
   a hard lifetime (`OPENBASE_MODAL_MAX_LIFETIME`) and an idle timeout
   (`OPENBASE_MODAL_IDLE_TIMEOUT`), so Modal itself ends a sandbox the control
-  plane forgot. The agent runs as the image's unprivileged user (uid 10001).
+  plane forgot. Modal counts only tunnel and exec traffic as activity, so a
+  `keepAlive` session, which may wait with no client for hours, gets no idle
+  timeout: the session's own timeout ends it, and the lifetime bounds it.
+  The agent runs as the image's unprivileged user (uid 10001).
 - **The agent is reached through an encrypted Modal tunnel** on its port 9223.
   The tunnel accepts connections only from `OPENBASE_MODAL_INBOUND_CIDRS`, the
   control plane's egress addresses, and the agent still requires the
@@ -28,8 +31,18 @@ cluster, and you can give the control plane a public HTTPS address.
   `openbase-session=<id>` (plus `openbase-run` in tests and benchmarks). The
   control plane lists, watches and sweeps only by these tags inside its own app
   (`OPENBASE_MODAL_APP`, default `openbase-sessions`), so it never touches
-  other sandboxes in the same Modal workspace or environment. Name apps with an
-  `openbase-` prefix.
+  other sandboxes in the same Modal workspace or environment. A tagged sandbox
+  whose session this installation's database does not know is left alone too
+  (another deployment sharing the tags may own it); `openbase modal sweep`
+  removes those by hand. Name apps with an `openbase-` prefix.
+- **The Modal workspace is the trust boundary.** Tags keep OpenBase from
+  touching what it does not own; they do not keep others out. Anyone holding a
+  token for the workspace can list, exec into, snapshot or terminate session
+  sandboxes and read their tunnel URLs (the agent token still guards the
+  agent itself), and can publish an image under the name OpenBase starts. Use
+  a workspace (or at least an environment) dedicated to OpenBase, give the
+  control plane its own token, and pin the image by its `im-...` ID, which
+  `openbase modal image` prints, rather than by name.
 - **Lifecycle.** Modal has no event stream, so the driver polls its sandbox
   list every 5 s and inspects a session whose sandbox left it; the leader's
   sweep (every 20 s) terminates tagged sandboxes no session owns. A sandbox
@@ -47,14 +60,19 @@ cluster, and you can give the control plane a public HTTPS address.
    ```sh
    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/openbase-agent ./cmd/openbase-agent
    openbase modal image --agent /tmp/openbase-agent
-   # prints OPENBASE_MODAL_IMAGE=openbase-browser:v<hash>
+   # prints OPENBASE_MODAL_IMAGE=im-... (the immutable ID; the name
+   # openbase-browser:v<hash> works too, but whoever can publish in the
+   # workspace can repoint it)
    ```
+
+   The build context is `images/browser`: a `COPY` whose source leaves it (an
+   absolute path, `..`, or a symlink to outside) is refused.
 
 3. Configure the control plane:
 
    ```sh
    OPENBASE_RUNTIME=modal
-   OPENBASE_MODAL_IMAGE=openbase-browser:v<hash>
+   OPENBASE_MODAL_IMAGE=im-...
    OPENBASE_MODAL_INBOUND_CIDRS=203.0.113.10/32     # the control plane's egress IPs
    OPENBASE_INTERNAL_URL=https://control.example.com # reachable from Modal, TLS
    ```
@@ -67,20 +85,23 @@ with a direct resolver ([benchmarks](../benchmarks.md#modal)). The gateway
 allows 20 s for the TLS handshake to a remote agent (5 s for a local one) and
 logs a failed dial with the session ID.
 
-`openbase modal sweep [--run ID]` terminates this installation's sandboxes (all
-of them, or one run's) for cleanup after a crash.
+`openbase modal sweep --run ID` terminates one test or benchmark run's
+sandboxes; `openbase modal sweep --all` terminates every sandbox of this
+installation, live sessions included, so run it only with the control plane
+stopped. One of the two flags is required.
 
 ## Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `OPENBASE_MODAL_IMAGE` | required | Published image name or `im-...` ID. |
-| `OPENBASE_MODAL_INBOUND_CIDRS` | required | Sources allowed to open a session tunnel: the control plane's egress addresses. |
+| `OPENBASE_MODAL_INBOUND_CIDRS` | required | Sources allowed to open a session tunnel: the control plane's egress addresses. IPv4 prefixes shorter than /16 and IPv6 shorter than /48 (`0.0.0.0/0`, `::/0`) are refused at start-up. |
+| `OPENBASE_MODAL_INBOUND_ALLOW_BROAD` | `false` | Accept such broad inbound prefixes, leaving the agent token as the only guard. |
 | `OPENBASE_MODAL_ENVIRONMENT` | the token's default | Modal environment. |
 | `OPENBASE_MODAL_APP` | `openbase-sessions` | App holding the sandboxes. |
 | `OPENBASE_MODAL_INSTALLATION` | `openbase` | Tag value that scopes lists and sweeps; give each installation sharing an app its own. |
-| `OPENBASE_MODAL_MAX_LIFETIME` | `6h` | Hard sandbox timeout, 1m-24h. Keep it at or above your longest session timeout. |
-| `OPENBASE_MODAL_IDLE_TIMEOUT` | `15m` | Modal ends a sandbox with no activity for this long, 10s up to the lifetime. |
+| `OPENBASE_MODAL_MAX_LIFETIME` | `6h` | Hard sandbox timeout, 1m-24h, whole seconds. Keep it at or above your longest session timeout. |
+| `OPENBASE_MODAL_IDLE_TIMEOUT` | `15m` | Modal ends a sandbox with no tunnel or exec traffic for this long, 10s up to the lifetime, whole seconds. Not applied to `keepAlive` sessions. |
 | `OPENBASE_MODAL_EGRESS` | `public` | Outbound allowlist at Modal's layer: `public` (every public IPv4 range), `none` (only the control plane) or a list of public CIDRs. |
 | `OPENBASE_MODAL_SNAPSHOTS` | `false` | Turns on memory snapshots and the experimental checkpoint and fork API below. |
 
@@ -97,8 +118,17 @@ at the sandbox's network layer, which never widens what the session allows:
   192.168/16 do not.
 - `browserSettings.allowedDomains` becomes a Modal domain allowlist (each
   domain and its subdomains, plus the control plane and the session's proxies).
-  Modal filters by TLS and HTTP host name, so a raw TCP connect to an
-  arbitrary IP can succeed while no page outside the list loads.
+  Measured on Modal: a TCP connect to any address on port 443 is answered by
+  Modal's filter, which then connects to the TLS session's SNI name if it is
+  on the list and resets the connection otherwise (no SNI, a foreign name).
+  The dialled address is never used: an allowed name sent to 1.1.1.1 reaches
+  the allowed host. Every other port and address, private ranges and
+  169.254.169.254 included, is closed. No CIDR allowlist is added beside the
+  domain list: Modal allows what either list allows, so a "floor" of public
+  ranges would open them all again.
+- `OPENBASE_MODAL_EGRESS=none` leaves the sandbox only the control plane (a
+  domain allowlist of its host); measured: private, metadata and public
+  addresses are all closed.
 - What Modal cannot enforce at least as strictly is refused with `400` and the
   reason, never run with a weaker policy: a proxy on a private or special
   address, an IP-address proxy together with `allowedDomains`,
@@ -120,18 +150,19 @@ With `OPENBASE_MODAL_SNAPSHOTS=true`, two OpenBase-only endpoints copy a running
 browser, memory included:
 
 ```
-POST /v1/x/sessions/{id}/checkpoint      -> 201 {id, sessionId, createdAt, expiresAt, filesystemExpiresAt, sourceEnded: true}
-GET  /v1/x/checkpoints/{id}              -> the checkpoint and its forks
-POST /v1/x/checkpoints/{id}/fork {count} -> 201 {checkpointId, sessions: [...], failed, error}
+POST   /v1/x/sessions/{id}/checkpoint      -> 201 {id, sessionId, createdAt, expiresAt, sourceEnded: true}
+GET    /v1/x/checkpoints/{id}              -> the checkpoint and its forks
+POST   /v1/x/checkpoints/{id}/fork {count} -> 201 {checkpointId, sessions: [...], failed, error}
+DELETE /v1/x/checkpoints/{id}              -> 204
 ```
 
 What happens:
 
 - **A checkpoint ends its source session.** Modal terminates a sandbox when it
   takes its memory snapshot, so the source ends `COMPLETED` with detail
-  `checkpointed` and clients connected to it are disconnected. Before the
-  memory snapshot, the sandbox's filesystem is also saved as an image kept 30
-  days (best effort; `filesystemExpiresAt` is absent when it failed).
+  `checkpointed` and clients connected to it are disconnected. The snapshot
+  runs to the end even if the client gives up on the request (up to five
+  minutes); when it fails, the session goes on if its sandbox survived.
 - **A fork is a new session** (new ID, connect URL and signing key) whose
   sandbox is restored from the memory snapshot. Its browser is the source's
   browser at the moment of the checkpoint: the same tabs, the page's
@@ -140,8 +171,20 @@ What happens:
   returned, so the source's token stops working on it. Forks then diverge
   independently. `count` is 1 to 50 per request and counts against the
   project's concurrency; when only some forks start, `sessions` lists those
-  and `failed`/`error` say why the rest did not.
-- **Memory snapshots expire after 7 days** (`410` after that). Fork requests
+  and `failed`/`error` say why the rest did not; only the started forks
+  are listed on the checkpoint. A fork keeps the source's idle setting
+  (none for `keepAlive`).
+- **Memory snapshots expire after 7 days** (`410` after that), and the
+  checkpoint record is deleted by the leader's cleanup soon after. `DELETE`
+  removes the record at once; Modal's SDK has no call to delete a snapshot, so
+  the snapshot itself lives until Modal's retention ends it, unreachable
+  through OpenBase. Checkpoint records go with their project (a foreign key
+  cascade), the same as its sessions.
+- **A restored sandbox keeps the image, tunnel and egress settings it was
+  snapshotted with.** If the operator changed the image, the inbound or egress
+  allowlists or the timeouts since, forking is refused with `409` rather
+  than starting forks under the old policy.
+- Fork requests
   need nothing in the body but `count`; a fork inherits the source's
   viewport, keepAlive, region and timeout.
 
@@ -158,20 +201,19 @@ What does not survive or is refused:
 - Sessions with a persisted context, function sessions and sessions with
   proxies or a navigation policy cannot be checkpointed yet (`400` with the
   reason).
-- Forking from the 30-day filesystem image alone is not implemented: it keeps
-  the profile on disk, but OpenBase does not yet start a browser from it.
-  After the 7-day memory snapshot expires a checkpoint cannot be forked.
 - Downloads, uploads and logs of the source stay with the source session.
 
 Errors: `501` when checkpoints are off, `409` when the session is already being
-checkpointed or released, `404` for another project's checkpoint, `400` for a
+checkpointed or released or the checkpoint predates a settings change, `404` for another project's checkpoint, `400` for a
 count outside 1-50 or a setting a fork cannot take.
 
 ## Tests
 
 Unit tests use a fake Modal client (`internal/runtime/modal/driver_test.go`):
 create failures, a tunnel that never opens, a sandbox that dies mid-session,
-sweeper races, egress refusals and the never-widen mapping. Real-Modal
+sweeper races, egress refusals, the never-widen mapping, build-context
+escapes and keepAlive idle settings. `internal/session/checkpoint_test.go`
+covers checkpoint, fork, restore and rebind with fake runtime and store. Real-Modal
 integration tests run only with a token and a published image and skip with
 the reason otherwise; CI holds no Modal secret:
 

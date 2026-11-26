@@ -161,9 +161,47 @@ func copyFile(rest, root string, artifacts map[string]string) (File, error) {
 		f.Local = local
 		f.Mode = 0o755
 	} else {
-		f.Local = filepath.Join(root, filepath.FromSlash(paths[0]))
+		local, err := contextFile(root, paths[0])
+		if err != nil {
+			return f, err
+		}
+		f.Local = local
 	}
 	return f, nil
+}
+
+// contextFile resolves a COPY source inside the build context, as docker
+// build does: an absolute path, a path that climbs out of root, or a
+// symlink whose target lies outside it is refused, so a Dockerfile line can
+// never copy a build-host file (a Modal token, an SSH key) into the image.
+func contextFile(root, src string) (string, error) {
+	if filepath.IsAbs(src) || strings.HasPrefix(src, "/") {
+		return "", fmt.Errorf("modal image: COPY source %s must be a path inside the build context", src)
+	}
+	local := filepath.Join(root, filepath.FromSlash(src))
+	if !within(root, local) {
+		return "", fmt.Errorf("modal image: COPY source %s is outside the build context", src)
+	}
+	resolved, err := filepath.EvalSymlinks(local)
+	if errors.Is(err, os.ErrNotExist) {
+		return local, nil // reading it fails later with the path
+	}
+	if err != nil {
+		return "", fmt.Errorf("modal image: COPY source %s: %w", src, err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("modal image: build context: %w", err)
+	}
+	if !within(realRoot, resolved) {
+		return "", fmt.Errorf("modal image: COPY source %s links outside the build context", src)
+	}
+	return resolved, nil
+}
+
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // instructions joins continuation lines and drops comments.

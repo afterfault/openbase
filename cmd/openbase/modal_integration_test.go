@@ -115,10 +115,16 @@ func TestModalControlPlane(t *testing.T) {
 		if len(view.Forks) != 5 {
 			t.Fatalf("checkpoint lists %d forks", len(view.Forks))
 		}
+		f.json(t.Context(), "GET", "/v1/x/checkpoints/"+ck.ID, f.otherKey, "").expect(t, 404, nil)
+		f.json(t.Context(), "DELETE", "/v1/x/checkpoints/"+ck.ID, f.otherKey, "").expect(t, 404, nil)
 		for i, b := range forks.Sessions {
 			_ = conns[i].Close(websocket.StatusNormalClosure, "")
 			f.release(t, f.key, b.ID)
 		}
+		f.json(t.Context(), "DELETE", "/v1/x/checkpoints/"+ck.ID, f.key, "").expect(t, 204, nil)
+		f.json(t.Context(), "GET", "/v1/x/checkpoints/"+ck.ID, f.key, "").expect(t, 404, nil)
+		f.json(t.Context(), "POST", "/v1/x/checkpoints/"+ck.ID+"/fork", f.key, `{"count":1}`).expect(t, 404, nil)
+		f.json(t.Context(), "DELETE", "/v1/x/checkpoints/"+ck.ID, f.key, "").expect(t, 404, nil)
 	})
 }
 

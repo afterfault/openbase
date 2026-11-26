@@ -5,16 +5,20 @@ package modal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
 )
@@ -52,6 +56,9 @@ type Config struct {
 	// InboundCIDRs are the only sources allowed to open the agent tunnel:
 	// the control plane's egress addresses.
 	InboundCIDRs []string
+	// InboundAllowBroad accepts inbound prefixes wider than an IPv4 /16 or
+	// an IPv6 /48 (OPENBASE_MODAL_INBOUND_ALLOW_BROAD).
+	InboundAllowBroad bool
 	// EgressCIDRs is the default outbound allowlist (PublicIPv4 unless the
 	// operator narrows it); BlockEgress allows only the control plane.
 	EgressCIDRs []string
@@ -91,8 +98,14 @@ func New(api API, cfg Config, log *slog.Logger) (*Driver, error) {
 	if len(cfg.InboundCIDRs) == 0 {
 		return nil, errors.New("modal runtime: OPENBASE_MODAL_INBOUND_CIDRS is required (the control plane's egress addresses), so only the control plane can open a session's tunnel")
 	}
+	if wide := config.BroadCIDRs(cfg.InboundCIDRs); len(wide) > 0 && !cfg.InboundAllowBroad {
+		return nil, fmt.Errorf("modal runtime: inbound %s is open to much of the internet; set OPENBASE_MODAL_INBOUND_ALLOW_BROAD=true to accept it", strings.Join(wide, ", "))
+	}
 	if cfg.Installation == "" || cfg.Image == "" {
 		return nil, errors.New("modal runtime: installation and image are required")
+	}
+	if cfg.MaxLifetime%time.Second != 0 || cfg.IdleTimeout%time.Second != 0 {
+		return nil, errors.New("modal runtime: the sandbox lifetime and idle timeout must be whole seconds")
 	}
 	if !cfg.BlockEgress {
 		if len(cfg.EgressCIDRs) == 0 {
@@ -126,9 +139,14 @@ func (d *Driver) tags(session string) map[string]string {
 	return t
 }
 
-// selector matches this installation's sandboxes and nothing else.
+// selector matches this installation's sandboxes (of this run, when set)
+// and nothing else, so one run never sees, or sweeps, another's.
 func (d *Driver) selector() map[string]string {
-	return map[string]string{TagOpenBase: "1", TagInstallation: d.cfg.Installation}
+	t := map[string]string{TagOpenBase: "1", TagInstallation: d.cfg.Installation}
+	if d.cfg.Run != "" {
+		t[TagRun] = d.cfg.Run
+	}
+	return t
 }
 
 // Ping lists this installation's sandboxes: it needs a valid token and the
@@ -164,9 +182,17 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 	env[contract.EnvControlURL] = l.ControlURL
 	env[contract.EnvSessionConfig] = string(cfg)
 	cmd := append([]string{"setpriv", "--reuid=" + browserUID, "--regid=" + browserUID, "--clear-groups", "--"}, d.cfg.Entrypoint...)
+	// Modal's idle timeout counts tunnel and exec traffic only. A keepAlive
+	// session waits, with no client and so no traffic, for one to come back:
+	// it gets no idle timeout. The session's own timeout ends it, and
+	// MaxLifetime bounds a sandbox no control plane is left to end.
+	idle := d.cfg.IdleTimeout
+	if l.KeepAlive {
+		idle = 0
+	}
 	id, err := d.api.Create(ctx, Spec{
 		Image: d.cfg.Image, Command: cmd, Env: env, CPU: d.cfg.CPU, MemoryMiB: d.cfg.MemoryMiB,
-		Timeout: d.cfg.MaxLifetime, IdleTimeout: d.cfg.IdleTimeout, Tags: d.tags(l.SessionID),
+		Timeout: d.cfg.MaxLifetime, IdleTimeout: idle, Tags: d.tags(l.SessionID),
 		Port: contract.AgentPort, InboundCIDRs: d.cfg.InboundCIDRs, Egress: eg, Snapshots: d.cfg.Snapshots,
 	})
 	if err != nil {
@@ -249,26 +275,46 @@ func (d *Driver) List(ctx context.Context) ([]runtime.Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]runtime.Instance, 0, len(boxes))
-	for _, b := range boxes {
-		i := runtime.Instance{ID: b.ID, SessionID: b.Tags[TagSession], Running: true}
-		agent, _ := d.cached(b.ID)
-		if agent == "" {
-			// A sandbox an earlier control plane started: its tunnel URL is
-			// looked up once. A sandbox without one cannot serve its session.
-			if agent, err = d.api.Tunnel(ctx, b.ID, contract.AgentPort, 10*time.Second); err == nil {
-				d.mu.Lock()
-				d.urls[b.ID], d.sess[b.ID] = agent, i.SessionID
-				d.mu.Unlock()
-			} else if errors.Is(err, ErrGone) {
-				continue
-			}
+	all := make([]runtime.Instance, len(boxes))
+	gone := make([]bool, len(boxes))
+	// Sandboxes an earlier control plane started: each tunnel URL is looked
+	// up once, a few at a time. A sandbox without one cannot serve its
+	// session; a lookup that fails is retried on the next list.
+	sem := make(chan struct{}, tunnelLookups)
+	var wg sync.WaitGroup
+	for n, b := range boxes {
+		all[n] = runtime.Instance{ID: b.ID, SessionID: b.Tags[TagSession], Running: true}
+		if agent, _ := d.cached(b.ID); agent != "" {
+			all[n].AgentURL = agent
+			continue
 		}
-		i.AgentURL = agent
-		out = append(out, i)
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			agent, err := d.api.Tunnel(ctx, b.ID, contract.AgentPort, 10*time.Second)
+			switch {
+			case err == nil:
+				d.mu.Lock()
+				d.urls[b.ID], d.sess[b.ID] = agent, all[n].SessionID
+				d.mu.Unlock()
+				all[n].AgentURL = agent
+			case errors.Is(err, ErrGone):
+				gone[n] = true
+			}
+		})
+	}
+	wg.Wait()
+	out := make([]runtime.Instance, 0, len(all))
+	for n, i := range all {
+		if !gone[n] {
+			out = append(out, i)
+		}
 	}
 	return out, nil
 }
+
+// tunnelLookups bounds the concurrent tunnel lookups of one List.
+const tunnelLookups = 8
 
 // Remove terminates the sandbox; an unknown or finished one is not an error.
 func (d *Driver) Remove(ctx context.Context, id string) error {
@@ -331,14 +377,18 @@ func (d *Driver) Checkpoint(ctx context.Context, id string) (string, error) {
 	return snap, err
 }
 
-// Persist saves the sandbox's filesystem as an image kept for ttl; the
-// sandbox keeps running.
-func (d *Driver) Persist(ctx context.Context, id string, ttl time.Duration) (string, error) {
-	im, err := d.api.SnapshotFilesystem(ctx, id, ttl)
-	if errors.Is(err, ErrGone) {
-		return "", contract.ErrNotFound
-	}
-	return im, err
+// Policy is a digest of the settings a restored sandbox keeps from its
+// snapshot and cannot take new values for: the image, the inbound and
+// outbound allowlists and the lifetimes. A checkpoint records it, and a fork
+// is refused once the server's settings differ.
+func (d *Driver) Policy() string {
+	in := slices.Sorted(slices.Values(d.cfg.InboundCIDRs))
+	out := slices.Sorted(slices.Values(d.cfg.EgressCIDRs))
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "image %s\ninbound %s\negress %s block=%v control=%s\nlifetime %d idle %d\n",
+		d.cfg.Image, strings.Join(in, ","), strings.Join(out, ","), d.cfg.BlockEgress, d.controlHost,
+		d.cfg.MaxLifetime/time.Second, d.cfg.IdleTimeout/time.Second)
+	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
 // Restore starts a new sandbox from a memory snapshot and labels it as

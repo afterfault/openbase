@@ -17,10 +17,14 @@ puts each session in a Modal Sandbox while the control plane stays put
   are often shared with other projects, so every sandbox carries
   `openbase=1` and an installation tag, and lists and sweeps select only by
   them inside one app. The control plane never lists or deletes broadly.
+  Tags are not a security boundary: anyone with a token for the workspace can
+  reach the sandboxes, so the workspace is the trust boundary, and a dedicated
+  one is recommended.
 - **Egress never widens.** Modal enforces an allowlist under the agent's proxy:
   public IPv4 only by default (metadata and private ranges blocked), a domain
   allowlist for `allowedDomains`. A setting Modal cannot enforce at least as
-  strictly is refused with `400` instead of run weaker.
+  strictly is refused with `400` instead of run weaker. The domain list gets
+  no CIDR list beside it: measured, Modal allows the union of the two.
 - **Warm pools and Functions are refused on Modal.** A pool would pay for idle
   sandboxes, and Functions need a shared volume Modal sandboxes do not have.
   Revisit pools if cold starts on Modal matter more than idle cost
@@ -30,9 +34,10 @@ puts each session in a Modal Sandbox while the control plane stays put
   session (`COMPLETED`, detail `checkpointed`) and forks are new sessions
   restored from the snapshot, with the restored agent re-identified as the new
   session before it is returned. Recorded, context-saving, function and
-  egress-configured sessions are refused rather than half-copied. The 30-day
-  filesystem image is kept for persistence only: starting a browser from it is
-  not built. The API lives under `/v1/x/` and is off unless
+  egress-configured sessions are refused rather than half-copied. No
+  filesystem image is kept: nothing could start a browser from it. Forks are
+  refused once the image or allowlists change, since a restore keeps the old
+  ones. The API lives under `/v1/x/` and is off unless
   `OPENBASE_MODAL_SNAPSHOTS=true`; revisit the semantics once Modal can
   snapshot a sandbox without ending it.
 

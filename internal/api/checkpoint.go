@@ -13,6 +13,7 @@ func (a *API) checkpointRoutes() map[string]endpoint {
 	return map[string]endpoint{
 		"POST /v1/x/sessions/{id}/checkpoint": a.checkpoint,
 		"GET /v1/x/checkpoints/{id}":          a.getCheckpoint,
+		"DELETE /v1/x/checkpoints/{id}":       a.deleteCheckpoint,
 		"POST /v1/x/checkpoints/{id}/fork":    a.fork,
 	}
 }
@@ -46,6 +47,14 @@ func (a *API) getCheckpoint(w http.ResponseWriter, r *http.Request, p store.Proj
 		return err
 	}
 	write(w, 200, checkpointView{Checkpoint: c, SourceEnded: true, Forks: forks})
+	return nil
+}
+
+func (a *API) deleteCheckpoint(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	if err := a.service.DeleteCheckpoint(r.Context(), p.ID, r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 

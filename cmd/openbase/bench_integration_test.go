@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -31,7 +35,7 @@ import (
 //	OPENBASE_BENCH_N      sequential sessions (default 20)
 //	OPENBASE_BENCH_BURST  concurrent sessions in the burst (default 90)
 //	OPENBASE_BENCH_FORKS  forks from one checkpoint (default 20)
-//	OPENBASE_BENCH_OUT    JSON results file (default: test log only)
+//	OPENBASE_BENCH_OUT    JSON lines file the run's rows are appended to (default: test log only)
 //
 // The modal mode needs the variables of TestModalControlPlane.
 func TestBenchmark(t *testing.T) {
@@ -78,9 +82,96 @@ func TestBenchmark(t *testing.T) {
 	}
 	t.Logf("results:\n%s", b)
 	if p := os.Getenv("OPENBASE_BENCH_OUT"); p != "" {
-		if err := os.WriteFile(p, b, 0o600); err != nil {
+		writeRows(t, p, mode, out)
+	}
+}
+
+// writeRows writes the run as JSON lines in the format of bench/speed/runs:
+// one env row saying what was measured (commit, image, resolver, session
+// size), then one perf row per metric with every sample. The tables in
+// docs/benchmarks.md are made from these rows by bench/modal/tables.ts.
+func writeRows(t *testing.T, path, mode string, out map[string]any) {
+	t.Helper()
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		b, err := exec.Command("git", args...).Output() // #nosec G204 -- fixed git arguments.
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	run := time.Now().UTC().Format("2006-01-02T15-04-05Z")
+	base := map[string]any{"run": run, "provider": "openbase-" + mode, "commit": git("rev-parse", "--short=12", "HEAD")}
+	image := c.BrowserImage
+	if mode == "modal" {
+		image = c.Modal.Image
+	} else if id, err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", image).Output(); err == nil { // #nosec G204 -- the configured image name.
+		image += "@" + strings.TrimSpace(string(id))
+	}
+	var dns []string
+	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) == 2 && f[0] == "nameserver" {
+				dns = append(dns, f[1])
+			}
+		}
+	}
+	host, _ := os.Hostname()
+	env := map[string]any{
+		"kind": "env", "at": time.Now().UTC(),
+		// A run from uncommitted code cannot be reproduced from its commit.
+		"dirty":   git("status", "--porcelain", "--untracked-files=no") != "",
+		"machine": map[string]any{"host": host, "os": goruntime.GOOS + "/" + goruntime.GOARCH, "cores": goruntime.NumCPU(), "go": goruntime.Version()},
+		"image":   image, "nameservers": dns, "modalEnvironment": c.Modal.Environment,
+		"session":     map[string]any{"cpus": float64(c.NanoCPUs) / 1e9, "memoryMiB": c.Memory >> 20},
+		"concurrency": c.DefaultConcurrency,
+	}
+	rows := []map[string]any{env}
+	metric := func(name string, xs []float64, extra map[string]any) {
+		r := map[string]any{"kind": "perf", "metric": name, "unit": "s", "summary": pct(xs), "samples": xs}
+		maps.Copy(r, extra)
+		rows = append(rows, r)
+	}
+	for _, c := range []string{"seq", "burst", "restore"} {
+		s, ok := out[c].(summary)
+		if !ok {
+			continue
+		}
+		var create, cdp []float64
+		for _, x := range s.Samples {
+			if x.Err == "" {
+				create, cdp = append(create, x.Create), append(cdp, x.FirstCDP)
+			}
+		}
+		extra := map[string]any{"n": s.N, "ok": s.OK, "errors": s.Errors}
+		if s.Wall > 0 {
+			extra["wall"] = s.Wall
+		}
+		metric(c+".create", create, extra)
+		metric(c+".firstCdp", cdp, extra)
+	}
+	if f, ok := out["fork"].(forkResult); ok {
+		metric("fork.checkpoint", []float64{f.Checkpoint}, nil)
+		metric("fork.response", []float64{f.Response}, map[string]any{"n": f.Count, "ok": f.OK, "error": f.Error})
+		metric("fork.allFirstCdp", []float64{f.AllFirstCDP}, map[string]any{"n": f.Count, "ok": f.OK})
+		metric("fork.firstCdp", f.FirstCDPs, map[string]any{"n": f.Count, "ok": f.OK})
+	}
+	fh, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- the operator's output path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(fh)
+	for _, r := range rows {
+		maps.Copy(r, base)
+		if err := enc.Encode(r); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -258,6 +349,7 @@ type forkResult struct {
 	// AllFirstCDP adds a CDP command answered by every fork.
 	Response, AllFirstCDP float64
 	FirstCDP              map[string]float64
+	FirstCDPs             []float64
 	Error                 string `json:",omitempty"`
 }
 
@@ -288,7 +380,7 @@ func benchFork(t *testing.T, f *stack, n int) forkResult {
 	}
 	wg.Wait()
 	res.AllFirstCDP = time.Since(t0).Seconds()
-	res.FirstCDP = pct(cdps)
+	res.FirstCDP, res.FirstCDPs = pct(cdps), cdps
 	for _, b := range out.Sessions {
 		f.json(context.WithoutCancel(t.Context()), "POST", "/v1/sessions/"+b.ID, f.key, `{"status":"REQUEST_RELEASE"}`)
 	}

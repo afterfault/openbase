@@ -28,6 +28,9 @@ var (
 	ErrCheckpointsOff = errors.New("checkpoints are not enabled on this server (Modal runtime with OPENBASE_MODAL_SNAPSHOTS=true)")
 	// ErrCheckpointExpired means the memory snapshot is past Modal's retention.
 	ErrCheckpointExpired = errors.New("the checkpoint's memory snapshot has expired")
+	// ErrCheckpointStale means the server's Modal settings changed since the
+	// checkpoint was taken; a restored sandbox would keep the old ones.
+	ErrCheckpointStale = errors.New("the server's Modal settings (image, network allowlists or sandbox lifetimes) changed after this checkpoint was taken, and a fork would run with the old ones; take a new checkpoint")
 	// ErrForkCount is a fork count outside 1 to MaxForks.
 	ErrForkCount = fmt.Errorf("count must be 1 to %d", MaxForks)
 	// ErrCheckpointBusy means the session is being checkpointed, released or
@@ -38,11 +41,19 @@ var (
 const (
 	// CheckpointTTL is how long Modal keeps a memory snapshot.
 	CheckpointTTL = 7 * 24 * time.Hour
-	// PersistTTL is how long the checkpoint's filesystem snapshot is kept.
-	PersistTTL = 30 * 24 * time.Hour
 	// MaxForks bounds one fork request; project concurrency still applies.
 	MaxForks = 50
+	// checkpointTimeout bounds a snapshot, which runs to its end even when
+	// the client that asked for it goes away.
+	checkpointTimeout = 5 * time.Minute
+	// RestoreWindow is how long a sandbox labelled with a checkpointed
+	// session is left alone: it is a fork's sandbox, restored with its
+	// source's labels, until the fork relabels it.
+	RestoreWindow = 10 * time.Minute
 )
+
+// detailCheckpointed is the end detail of a session that was checkpointed.
+const detailCheckpointed = "checkpointed"
 
 // forkSource is what a fork's start needs: the snapshot and the token the
 // restored agent still answers to.
@@ -50,11 +61,29 @@ type forkSource struct {
 	snapshot, source string
 }
 
+// checkpointStore is the part of the store checkpoints use.
+type checkpointStore interface {
+	Get(ctx context.Context, project, id string) (store.Session, error)
+	AddCheckpoint(ctx context.Context, c store.Checkpoint) (store.Checkpoint, error)
+	GetCheckpoint(ctx context.Context, project, id string) (store.Checkpoint, error)
+	DeleteCheckpoint(ctx context.Context, project, id string) error
+	AddFork(ctx context.Context, checkpoint, session string) error
+}
+
 // forkState holds starts in flight; it lives beside the Service's fields so
-// the zero Service works.
+// the zero Service works. db and create replace the store and Create in
+// tests.
 type forkState struct {
-	starts  sync.Map // session ID to forkSource
-	refused sync.Map // session ID to the runtime's refusal of its settings
+	starts sync.Map // session ID to forkSource
+	db     checkpointStore
+	create func(context.Context, store.CreateParams) (store.Session, error)
+}
+
+func (s *Service) checkpoints() checkpointStore {
+	if s.fork.db != nil {
+		return s.fork.db
+	}
+	return s.db
 }
 
 func (s *Service) checkpointer() (runtime.Checkpointer, bool) {
@@ -76,7 +105,8 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	if !ok {
 		return store.Checkpoint{}, ErrCheckpointsOff
 	}
-	r, err := s.db.Get(ctx, project, id)
+	db := s.checkpoints()
+	r, err := db.Get(ctx, project, id)
 	if err != nil {
 		return store.Checkpoint{}, err
 	}
@@ -103,31 +133,25 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	if busy {
 		return store.Checkpoint{}, ErrCheckpointBusy
 	}
-	resume := func() {
+	// The snapshot and its record run to their end even when the client
+	// goes away: Modal may already have ended the sandbox, and a snapshot
+	// with no record could be neither forked nor found.
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkpointTimeout)
+	defer cancel()
+	snap, err := cp.Checkpoint(bg, l.sandbox)
+	if err != nil {
 		s.mu.Lock()
 		l.checkpointing, l.inspect = false, true
 		signal(l)
 		s.mu.Unlock()
-	}
-	c := store.Checkpoint{ID: "ckpt_" + uuid.NewString(), ProjectID: project, SessionID: id}
-	// The filesystem copy first: it keeps the profile on disk for 30 days
-	// and leaves the sandbox running. It is best effort.
-	if im, err := cp.Persist(ctx, l.sandbox, PersistTTL); err == nil {
-		until := time.Now().Add(PersistTTL)
-		c.ImageID, c.ImageExpiresAt = im, &until
-	} else {
-		s.logger.Warn("checkpoint filesystem snapshot failed; memory snapshot only", "session_id", id, "error", err.Error())
-	}
-	snap, err := cp.Checkpoint(ctx, l.sandbox)
-	if err != nil {
-		resume()
 		return store.Checkpoint{}, fmt.Errorf("checkpoint: %w", err)
 	}
-	c.SnapshotID, c.ExpiresAt = snap, time.Now().Add(CheckpointTTL)
-	saved, err := s.db.AddCheckpoint(context.WithoutCancel(ctx), c)
+	c := store.Checkpoint{ID: "ckpt_" + uuid.NewString(), ProjectID: project, SessionID: id,
+		SnapshotID: snap, ExpiresAt: time.Now().Add(CheckpointTTL), Policy: cp.Policy()}
+	saved, err := db.AddCheckpoint(bg, c)
 	// The sandbox is gone either way: the session ends as completed.
 	s.mu.Lock()
-	l.release, l.endDetail = true, "checkpointed"
+	l.release, l.endDetail = true, detailCheckpointed
 	signal(l)
 	s.mu.Unlock()
 	if err != nil {
@@ -137,24 +161,43 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	return saved, nil
 }
 
+// DeleteCheckpoint removes a checkpoint so nothing can fork it. Modal has no
+// call to delete a memory snapshot: it stays in the Modal workspace until
+// Modal's own retention ends it (docs/runtimes/modal.md).
+func (s *Service) DeleteCheckpoint(ctx context.Context, project, id string) error {
+	if _, ok := s.checkpointer(); !ok {
+		return ErrCheckpointsOff
+	}
+	return s.checkpoints().DeleteCheckpoint(ctx, project, id)
+}
+
 // Fork starts n sessions from a checkpoint with the settings in p. It
 // returns the sessions that started and, when some did not, the first error.
 func (s *Service) Fork(ctx context.Context, project, checkpoint string, n int, p store.CreateParams) ([]store.Session, error) {
-	if _, ok := s.checkpointer(); !ok {
+	cp, ok := s.checkpointer()
+	if !ok {
 		return nil, ErrCheckpointsOff
 	}
 	if n < 1 || n > MaxForks {
 		return nil, ErrForkCount
 	}
-	c, err := s.db.GetCheckpoint(ctx, project, checkpoint)
+	db := s.checkpoints()
+	c, err := db.GetCheckpoint(ctx, project, checkpoint)
 	if err != nil {
 		return nil, err
 	}
 	if !time.Now().Before(c.ExpiresAt) {
 		return nil, ErrCheckpointExpired
 	}
+	if c.Policy != cp.Policy() {
+		return nil, ErrCheckpointStale
+	}
 	if len(p.Egress) > 0 || p.ContextID != "" || p.RecordSession || p.FunctionBridge {
 		return nil, refuse("a fork keeps its checkpoint's browser; proxy, navigation, context and recording settings cannot be applied to it")
+	}
+	create := s.Create
+	if s.fork.create != nil {
+		create = s.fork.create
 	}
 	out := make([]store.Session, n)
 	errs := make([]error, n)
@@ -165,9 +208,10 @@ func (s *Service) Fork(ctx context.Context, project, checkpoint string, n int, p
 			q.ID, q.IdempotencyKey = uuid.NewString(), ""
 			s.fork.starts.Store(q.ID, forkSource{snapshot: c.SnapshotID, source: c.SessionID})
 			defer s.fork.starts.Delete(q.ID)
-			out[i], errs[i] = s.Create(ctx, q)
-			if out[i].ID != "" {
-				if err := s.db.AddFork(context.WithoutCancel(ctx), c.ID, out[i].ID); err != nil {
+			out[i], errs[i] = create(ctx, q)
+			// Only a fork that started is listed under its checkpoint.
+			if errs[i] == nil {
+				if err := db.AddFork(context.WithoutCancel(ctx), c.ID, out[i].ID); err != nil {
 					s.logger.Warn("fork not recorded against its checkpoint", "session_id", out[i].ID, "error", err.Error())
 				}
 			}
@@ -254,3 +298,10 @@ type Refusal struct{ Err error }
 
 func (r Refusal) Error() string   { return r.Err.Error() }
 func (r Refusal) Unwrap() []error { return []error{ErrStart, r.Err} }
+
+// refusal is a refused create's reason as its session row keeps it, so
+// every replica, and every replay of the create, gives the same answer.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+func (r refusal) Unwrap() error { return runtime.ErrUnsupported }

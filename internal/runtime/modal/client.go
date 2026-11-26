@@ -54,9 +54,6 @@ type API interface {
 	Logs(ctx context.Context, id string, lines int) (string, error)
 	// Snapshot takes a memory snapshot. Modal terminates the sandbox.
 	Snapshot(ctx context.Context, id string) (string, error)
-	// SnapshotFilesystem saves the sandbox's filesystem as an image that
-	// expires after ttl; the sandbox keeps running.
-	SnapshotFilesystem(ctx context.Context, id string, ttl time.Duration) (string, error)
 	// Restore starts a new sandbox from a memory snapshot.
 	Restore(ctx context.Context, snapshot string) (string, error)
 }
@@ -75,7 +72,19 @@ type Client struct {
 	mu     sync.Mutex
 	boxes  map[string]*sdk.Sandbox
 	images map[string]*sdk.Image
+	// tags caches each listed sandbox's tags for tagTTL: Modal's list has
+	// none, and reading them is one call per sandbox. The TTL bounds how
+	// long a restored sandbox can show its source's tags after SetTags on
+	// another replica.
+	tags map[string]tagEntry
 }
+
+type tagEntry struct {
+	tags map[string]string
+	at   time.Time
+}
+
+const tagTTL = time.Minute
 
 // Connect opens the Modal client for environment and app (created when
 // missing). The token comes from MODAL_TOKEN_ID and MODAL_TOKEN_SECRET or the
@@ -228,21 +237,51 @@ func (c *Client) List(ctx context.Context, tags map[string]string) ([]Box, error
 		return nil, err
 	}
 	var out []Box
+	seen := map[string]bool{}
 	for sb, err := range seq {
 		if err != nil {
 			return nil, err
 		}
-		t, err := sb.GetTags(ctx, nil)
-		if err != nil {
-			if errors.Is(gone(err), ErrGone) {
+		seen[sb.SandboxID] = true
+		t, ok := c.cachedTags(sb.SandboxID)
+		if !ok {
+			if t, err = sb.GetTags(ctx, nil); err != nil {
+				// One sandbox whose tags cannot be read is left out of this
+				// list rather than failing it for every other sandbox.
+				if !errors.Is(gone(err), ErrGone) {
+					c.log.Warn("modal sandbox tags unreadable; left out of this list", "sandbox_id", sb.SandboxID, "error", err.Error())
+				}
 				continue
 			}
-			return nil, err
+			c.setCachedTags(sb.SandboxID, t)
 		}
 		c.keep(sb)
 		out = append(out, Box{ID: sb.SandboxID, Tags: t})
 	}
+	c.mu.Lock()
+	for id := range c.tags {
+		if !seen[id] {
+			delete(c.tags, id)
+		}
+	}
+	c.mu.Unlock()
 	return out, nil
+}
+
+func (c *Client) cachedTags(id string) (map[string]string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.tags[id]
+	return e.tags, ok && time.Since(e.at) < tagTTL
+}
+
+func (c *Client) setCachedTags(id string, t map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tags == nil {
+		c.tags = map[string]tagEntry{}
+	}
+	c.tags[id] = tagEntry{tags: t, at: time.Now()}
 }
 
 // Tags implements API.
@@ -261,7 +300,11 @@ func (c *Client) SetTags(ctx context.Context, id string, tags map[string]string)
 	if err != nil {
 		return err
 	}
-	return gone(sb.SetTags(ctx, tags, nil))
+	if err := gone(sb.SetTags(ctx, tags, nil)); err != nil {
+		return err
+	}
+	c.setCachedTags(id, tags)
+	return nil
 }
 
 // Logs implements API.
@@ -299,19 +342,6 @@ func (c *Client) Snapshot(ctx context.Context, id string) (string, error) {
 	delete(c.boxes, id)
 	c.mu.Unlock()
 	return snap.SnapshotID, nil
-}
-
-// SnapshotFilesystem implements API.
-func (c *Client) SnapshotFilesystem(ctx context.Context, id string, ttl time.Duration) (string, error) {
-	sb, err := c.box(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	im, err := sb.SnapshotFilesystem(ctx, &sdk.SandboxSnapshotFilesystemParams{Timeout: 2 * time.Minute, TTL: ttl})
-	if err != nil {
-		return "", gone(err)
-	}
-	return im.ImageID, nil
 }
 
 // Restore implements API.

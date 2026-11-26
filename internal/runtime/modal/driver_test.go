@@ -26,6 +26,7 @@ type fake struct {
 
 	createErr    error
 	tunnelErr    error
+	tunnelDelay  time.Duration
 	terminateErr map[string]error
 	listErr      error
 	setTagsErr   error
@@ -63,11 +64,12 @@ func (f *fake) Create(_ context.Context, s Spec) (string, error) {
 func (f *fake) Tunnel(ctx context.Context, id string, _ int, timeout time.Duration) (string, error) {
 	f.mu.Lock()
 	b, ok := f.boxes[id]
-	err := f.tunnelErr
+	err, delay := f.tunnelErr, f.tunnelDelay
 	f.mu.Unlock()
 	if !ok {
 		return "", ErrGone
 	}
+	time.Sleep(delay)
 	if err != nil {
 		// A tunnel that never comes up: wait out the timeout like the SDK.
 		select {
@@ -165,15 +167,6 @@ func (f *fake) Snapshot(_ context.Context, id string) (string, error) {
 	snap := "sn-" + id
 	f.snaps[snap] = b.tags
 	return snap, nil
-}
-
-func (f *fake) SnapshotFilesystem(_ context.Context, id string, _ time.Duration) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.boxes[id]; !ok {
-		return "", ErrGone
-	}
-	return "im-" + id, nil
 }
 
 func (f *fake) Restore(_ context.Context, snap string) (string, error) {
@@ -393,11 +386,108 @@ func TestOnlyOwnSandboxesAreSeen(t *testing.T) {
 
 func TestListLooksUpTunnelOfAdoptedSandbox(t *testing.T) {
 	f := newFake()
-	id := f.add(map[string]string{TagOpenBase: "1", TagInstallation: "inst", TagSession: "old"})
+	id := f.add(map[string]string{TagOpenBase: "1", TagInstallation: "inst", TagRun: "run-1", TagSession: "old"})
 	d := newDriver(t, f, nil) // a new control plane: nothing cached
 	list, err := d.List(context.Background())
 	if err != nil || len(list) != 1 || list[0].AgentURL != "https://"+id+".modal.test" || list[0].SessionID != "old" {
 		t.Fatalf("list %+v %v", list, err)
+	}
+}
+
+func TestKeepAliveSandboxHasNoIdleTimeout(t *testing.T) {
+	f := newFake()
+	d := newDriver(t, f, nil)
+	l := launchOf("kept", nil)
+	l.KeepAlive = true
+	if _, err := d.Start(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(context.Background(), launchOf("plain", nil)); err != nil {
+		t.Fatal(err)
+	}
+	// Modal ends a sandbox with no tunnel traffic after the idle timeout; a
+	// keepAlive session has none while it waits for its client to return.
+	if s := f.created[0]; s.IdleTimeout != 0 || s.Timeout != time.Hour {
+		t.Errorf("keepAlive sandbox: idle %v, lifetime %v; want no idle timeout, lifetime 1h", s.IdleTimeout, s.Timeout)
+	}
+	if s := f.created[1]; s.IdleTimeout != 10*time.Minute {
+		t.Errorf("other sandbox: idle %v, want 10m", s.IdleTimeout)
+	}
+}
+
+func TestRunOnlySeesItsOwnSandboxes(t *testing.T) {
+	f := newFake()
+	other := f.add(map[string]string{TagOpenBase: "1", TagInstallation: "inst", TagRun: "run-2", TagSession: "s-other"})
+	mine := f.add(map[string]string{TagOpenBase: "1", TagInstallation: "inst", TagRun: "run-1", TagSession: "s-mine"})
+	d := newDriver(t, f, nil) // Run: run-1
+	list, err := d.List(context.Background())
+	if err != nil || len(list) != 1 || list[0].ID != mine {
+		t.Fatalf("run-1 lists %+v (%v); want only %s, never run-2's %s", list, err, mine, other)
+	}
+}
+
+func TestListLooksUpTunnelsInParallel(t *testing.T) {
+	f := newFake()
+	for i := range 8 {
+		f.add(map[string]string{TagOpenBase: "1", TagInstallation: "inst", TagRun: "run-1", TagSession: fmt.Sprint("s", i)})
+	}
+	f.tunnelDelay = 100 * time.Millisecond
+	d := newDriver(t, f, nil)
+	t0 := time.Now()
+	list, err := d.List(context.Background())
+	if err != nil || len(list) != 8 {
+		t.Fatalf("list %d %v", len(list), err)
+	}
+	if took := time.Since(t0); took > 500*time.Millisecond {
+		t.Errorf("8 tunnel lookups of 100ms took %v: one after another", took)
+	}
+	for _, i := range list {
+		if i.AgentURL == "" {
+			t.Errorf("%s has no agent URL", i.ID)
+		}
+	}
+}
+
+func TestNewRefusesBroadInboundAndFractionalSeconds(t *testing.T) {
+	for _, cidrs := range [][]string{{"0.0.0.0/0"}, {"::/0"}, {"203.0.113.7/32", "10.0.0.0/8"}, {"2001:db8::/32"}} {
+		cfg := testConfig()
+		cfg.InboundCIDRs = cidrs
+		if _, err := New(newFake(), cfg, nil); err == nil {
+			t.Errorf("inbound %v accepted", cidrs)
+		}
+		cfg.InboundAllowBroad = true
+		if _, err := New(newFake(), cfg, nil); err != nil {
+			t.Errorf("inbound %v with the explicit flag: %v", cidrs, err)
+		}
+	}
+	for _, mutate := range []func(*Config){
+		func(c *Config) { c.IdleTimeout = 90500 * time.Millisecond },
+		func(c *Config) { c.MaxLifetime = time.Hour + time.Second/2 },
+	} {
+		cfg := testConfig()
+		mutate(&cfg)
+		if _, err := New(newFake(), cfg, nil); err == nil {
+			t.Errorf("fractional seconds accepted: %v / %v", cfg.MaxLifetime, cfg.IdleTimeout)
+		}
+	}
+}
+
+func TestPolicyFollowsWhatARestoreKeeps(t *testing.T) {
+	base := newDriver(t, newFake(), nil).Policy()
+	if again := newDriver(t, newFake(), func(c *Config) { c.Run, c.CPU = "other", 4 }).Policy(); again != base {
+		t.Error("policy changed with settings a restore does not keep")
+	}
+	for name, mutate := range map[string]func(*Config){
+		"image":    func(c *Config) { c.Image = "im-other" },
+		"inbound":  func(c *Config) { c.InboundCIDRs = []string{"198.51.100.1/32"} },
+		"egress":   func(c *Config) { c.EgressCIDRs = []string{"8.8.8.0/24"} },
+		"block":    func(c *Config) { c.BlockEgress = true },
+		"idle":     func(c *Config) { c.IdleTimeout = time.Minute },
+		"lifetime": func(c *Config) { c.MaxLifetime = 2 * time.Hour },
+	} {
+		if newDriver(t, newFake(), mutate).Policy() == base {
+			t.Errorf("%s change kept the policy digest", name)
+		}
 	}
 }
 
@@ -570,9 +660,6 @@ func TestCheckpointAndRestore(t *testing.T) {
 	if _, err := d.Checkpoint(ctx, "sb-missing"); !errors.Is(err, contract.ErrNotFound) {
 		t.Fatalf("checkpoint of a missing sandbox: %v", err)
 	}
-	if im, err := d.Persist(ctx, fork.ID, 30*24*time.Hour); err != nil || im == "" {
-		t.Fatalf("persist %q %v", im, err)
-	}
 
 	// A restored sandbox that cannot be tagged is ended, not leaked.
 	f.setTagsErr = errors.New("tags failed")
@@ -596,6 +683,41 @@ func TestCheckpointNeedsSnapshotsEnabled(t *testing.T) {
 	}
 	if f.running() != 1 {
 		t.Fatal("refused checkpoint ended the sandbox")
+	}
+}
+
+func TestCopyStaysInBuildContext(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "token.toml")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "policy.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	df := func(src string) string {
+		return "FROM debian:12 AS runtime\nRUN true\nFROM runtime\nCOPY " + src + " /etc/openbase/policy.json\nENTRYPOINT [\"/e\"]\n"
+	}
+	rel, err := filepath.Rel(root, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// docker build refuses each of these: outside of the build context.
+	for _, src := range []string{rel, "../../../root/.modal.toml", "/root/.modal.toml", "sub/../../x", "link.json"} {
+		if rec, err := ParseDockerfile(strings.NewReader(df(src)), root, "runtime", nil); err == nil {
+			t.Errorf("COPY %s accepted: %s would go into the image", src, rec.Files[0].Local)
+		}
+	}
+	rec, err := ParseDockerfile(strings.NewReader(df("./policy.json")), root, "runtime", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, _ := filepath.EvalSymlinks(filepath.Join(root, "policy.json")); rec.Files[0].Local != resolved {
+		t.Errorf("context file resolved to %s", rec.Files[0].Local)
 	}
 }
 

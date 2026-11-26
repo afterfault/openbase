@@ -189,6 +189,7 @@ Kubernetes driver needs only a Role in the sessions namespace.
 | Control plane restart | Reconciliation on start | Running sandboxes are re-attached; orphans stopped; missing ones `ERROR` / `session_lost` |
 | One of several replicas lost | Its heartbeat stops for the replica lease | Another replica adopts its sessions (sandboxes keep running) and, if needed, the leader lease; see [Replicas](#replicas) |
 | Modal sandbox lost, or its tunnel never opens | The sandbox leaves Modal's list (polled every 5 s) and an inspect confirms it; the tunnel wait gives up after one minute | `ERROR` / `session_lost`; a create returns `503` and the sandbox is terminated |
+| Setting the runtime cannot enforce | Checked by the driver before anything starts | `ERROR` / `unsupported_setting` with the reason; create returns `400`, and a replayed create returns the same `400` |
 | Postgres unavailable | Query errors | API returns `503`; running proxied connections continue |
 
 Phase 1 adds browser restart with context restore (target under 5 seconds) on

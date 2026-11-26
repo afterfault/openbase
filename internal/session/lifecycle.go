@@ -58,7 +58,7 @@ func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, 
 	if err := s.stateLaunch(ctx, r, &cfg); err != nil {
 		return runtime.Launch{}, err
 	}
-	l := runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg}
+	l := runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg, KeepAlive: r.KeepAlive}
 	if r.FunctionBridge {
 		l.Config.FunctionSocket = contract.FunctionSocketPath
 		l.FunctionVolume = "openbase-fn-" + r.ID
@@ -114,9 +114,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if err != nil && errors.Is(err, runtime.ErrUnsupported) {
 			// The runtime cannot enforce a setting: the create is refused
-			// with the reason, and nothing was started.
-			s.fork.refused.Store(r.ID, err)
-			s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, err.Error()})
+			// with the reason, and nothing was started. The row keeps the
+			// reason, so a replayed create gets the same refusal.
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, err.Error()})
 			return
 		}
 		if err != nil {
