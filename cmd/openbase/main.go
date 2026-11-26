@@ -27,6 +27,7 @@ import (
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
+	"github.com/afterfault/openbase/internal/runtime/modal"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/telemetry"
@@ -45,11 +46,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | functions deploy [--entrypoint FILE] [--dir DIR] | explain-slow SESSION_ID | resource-maps create|list|delete | version"
+	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | explain-slow SESSION_ID | resource-maps create|list|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "modal":
+		return modalCommand(ctx, args[1:], out)
 	case "version":
 		if len(args) != 1 {
 			return errors.New(usage)
@@ -293,6 +296,9 @@ func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) 
 // openRuntime connects the configured session driver and prepares its
 // network: the Docker session bridge, or the Kubernetes NetworkPolicy.
 func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	if cfg.Runtime == config.RuntimeModal {
+		return openModal(start, cfg, logger)
+	}
 	if cfg.Runtime == config.RuntimeKubernetes {
 		rt, err := kubernetes.New(*cfg)
 		if err != nil {
@@ -367,4 +373,34 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 		return nil
 	}
 	return err
+}
+
+// openModal connects to Modal and checks the token, environment and image.
+func openModal(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	if len(cfg.EgressAllow) > 0 {
+		if err := modal.CheckPublic(cfg.EgressAllow); err != nil {
+			return nil, nil, fmt.Errorf("OPENBASE_EGRESS_ALLOW with the modal runtime: %w", err)
+		}
+	}
+	m := cfg.Modal
+	api, err := modal.Connect(start, m.Environment, m.App, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	rt, err := modal.New(api, modal.Config{
+		Image: m.Image, Installation: m.Installation, Run: os.Getenv("OPENBASE_MODAL_RUN"),
+		CPU: float64(cfg.NanoCPUs) / 1e9, MemoryMiB: int(cfg.Memory >> 20),
+		MaxLifetime: m.MaxLifetime, IdleTimeout: m.IdleTimeout, InboundCIDRs: m.InboundCIDRs, InboundAllowBroad: m.InboundAllowBroad,
+		EgressCIDRs: m.EgressCIDRs, BlockEgress: m.BlockEgress, ControlURL: cfg.InternalURL,
+		Snapshots: m.Snapshots, Env: modal.ImageEnv,
+	}, logger)
+	if err == nil {
+		err = rt.Ping(start)
+	}
+	if err != nil {
+		api.Close()
+		return nil, nil, err
+	}
+	logger.Info("using the modal runtime", "environment", m.Environment, "app", m.App, "image", m.Image)
+	return rt, api.Close, nil
 }

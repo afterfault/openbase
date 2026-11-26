@@ -79,6 +79,14 @@ func Problem(err error) (int, string) {
 		p = problem{400, "the project has reached its webhook endpoint limit (OPENBASE_WEBHOOK_MAX_ENDPOINTS)"}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
+	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):
+		p = problem{400, err.Error()}
+	case errors.Is(err, session.ErrCheckpointsOff):
+		p = problem{501, err.Error()}
+	case errors.Is(err, session.ErrCheckpointExpired):
+		p = problem{410, err.Error()}
+	case errors.Is(err, session.ErrCheckpointBusy), errors.Is(err, session.ErrCheckpointStale):
+		p = problem{409, err.Error()}
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}
 	}
@@ -209,6 +217,9 @@ func (a *API) Public() http.Handler {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	for pattern, fn := range a.onboardRoutes() {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	for pattern, fn := range a.checkpointRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	m.HandleFunc("PUT /v1/x/contexts/{id}/upload", a.contextUploadGone)

@@ -241,6 +241,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-c.done:
 			directoryError(w, contract.ErrNotRunning)
 		default:
+			g.opts.Logger.Warn("session agent did not accept the connection", "session_id", target.SessionID, "error", err.Error())
 			wsrelay.HTTPError(w, 502, "Session agent unavailable")
 		}
 		return

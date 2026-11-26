@@ -67,6 +67,7 @@ type Service struct {
 	lead   func(ctx context.Context)
 	pools  *pools
 	events Events
+	fork   forkState
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -96,6 +97,12 @@ type live struct {
 	disconnectAt          time.Time
 	release, inspect, oom bool
 	wake, ready, done     chan struct{}
+	// sandbox is the runtime's ID once started; checkpointing pauses
+	// inspection while a snapshot ends the sandbox on purpose; endDetail is
+	// the detail of a release's ending.
+	sandbox       string
+	checkpointing bool
+	endDetail     string
 }
 
 // New constructs the directory and observer before the gateway is wired.
@@ -137,7 +144,7 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 			s.logger.Warn("sandbox left for the cleanup sweep: session lookup failed", "session_id", i.SessionID, "error", err.Error())
 			continue
 		}
-		if !r.Live() {
+		if !r.Live() && s.removable(r, err) {
 			if err := s.rt.Remove(ctx, i.ID); err != nil {
 				s.logger.Warn("sandbox of an ended session left for the cleanup sweep", "session_id", i.SessionID, "error", err.Error())
 			}
@@ -239,7 +246,7 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{})}
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID}
 	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,6 +320,9 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		}
 	}
 	if r.RunningAt == nil {
+		if r.FailureReason == contract.FailureUnsupported {
+			return r, Refusal{Err: refusal(r.FailureDetail)}
+		}
 		return r, ErrStart
 	}
 	return r.Original(), nil
@@ -477,6 +487,24 @@ func (s *Service) maintenance() {
 		cancel()
 	}
 }
+
+// removable reports whether the sandbox of a session that is not live may
+// be removed; lookup is the session lookup's error. On Modal, sandboxes live
+// in a workspace other deployments may share, so a sandbox of a session this
+// database does not know is not this control plane's to remove (Modal's
+// idle timeout and OPENBASE_MODAL_MAX_LIFETIME end it). And a sandbox
+// labelled with a session checkpointed in the last RestoreWindow is a fork's
+// sandbox, restored with its source's labels, that its fork relabels.
+func (s *Service) removable(r store.Session, lookup error) bool {
+	if s.cfg.Runtime != config.RuntimeModal {
+		return true
+	}
+	if errors.Is(lookup, contract.ErrNotFound) {
+		return false
+	}
+	return r.FailureDetail != detailCheckpointed || r.EndedAt == nil || time.Since(*r.EndedAt) > RestoreWindow
+}
+
 func (s *Service) clean(ctx context.Context) error {
 	list, err := s.rt.List(ctx)
 	if err != nil {
@@ -500,7 +528,7 @@ func (s *Service) clean(ctx context.Context) error {
 			failed = cmp.Or(failed, err)
 			continue
 		}
-		if !r.Live() {
+		if !r.Live() && s.removable(r, err) {
 			if err := s.rt.Remove(ctx, i.ID); err != nil {
 				failed = cmp.Or(failed, err)
 			}
@@ -508,6 +536,12 @@ func (s *Service) clean(ctx context.Context) error {
 	}
 	if err := s.db.UnlockStale(ctx); err != nil {
 		return err
+	}
+	// A checkpoint past its memory snapshot's retention can never be forked.
+	if n, err := s.db.DeleteExpiredCheckpoints(ctx); err != nil {
+		failed = cmp.Or(failed, err)
+	} else if n > 0 {
+		s.logger.Info("expired checkpoints removed", "count", n)
 	}
 	if err := s.retain(ctx); err != nil {
 		return err

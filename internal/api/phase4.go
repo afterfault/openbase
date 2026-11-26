@@ -153,7 +153,7 @@ func (b fetchBrowsers) Open(ctx context.Context, o fetch.BrowserOptions) (fetch.
 		release()
 		return fetch.Browser{}, errors.New("fetch session has no agent address")
 	}
-	return fetch.Browser{SessionID: s.ID, Endpoint: strings.Replace(s.AgentURL, "http://", "ws://", 1) + contract.AgentPathBrowserCDP,
+	return fetch.Browser{SessionID: s.ID, Endpoint: "ws" + strings.TrimPrefix(s.AgentURL, "http") + contract.AgentPathBrowserCDP,
 		Token: a.signer.AgentToken(s.ID), Close: release}, nil
 }
 
