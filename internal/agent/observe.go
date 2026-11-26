@@ -445,11 +445,17 @@ func (st *state) crashContext(kind string) contract.CrashContext {
 // Inspector.targetCrashed and as Target.targetCrashed.
 const crashDedup = 5 * time.Second
 
+// firstCrash tells whether a crash of target at now is a new one: not
+// within crashDedup of the last crash event for the same target.
+func (r *recorder) firstCrash(target string, now time.Time) bool {
+	prev, seen := r.crashed.Swap(target, now)
+	return !seen || now.Sub(prev.(time.Time)) >= crashDedup
+}
+
 // crash reports a renderer (or other target) crash. A target that crashes,
 // is reloaded and crashes again is reported each time.
 func (r *recorder) crash(target, status string, code int) {
-	now := time.Now()
-	if prev, seen := r.crashed.Swap(target, now); seen && now.Sub(prev.(time.Time)) < crashDedup {
+	if !r.firstCrash(target, time.Now()) {
 		return
 	}
 	c := r.st.crashContext("renderer")

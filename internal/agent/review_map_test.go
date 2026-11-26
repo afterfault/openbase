@@ -159,6 +159,7 @@ type streamCDP struct {
 	calls []cdpCall
 	ready chan struct{}
 	read  int
+	fail  map[string]bool // methods answered with an error
 }
 
 func newStreamCDP(t *testing.T, body []byte) *streamCDP {
@@ -196,8 +197,12 @@ func newStreamCDP(t *testing.T, body []byte) *streamCDP {
 				res["data"], res["base64Encoded"], res["eof"] = base64.StdEncoding.EncodeToString(f.body[f.read:f.read+n]), true, f.read+n == len(f.body)
 				f.read += n
 			}
+			reply := map[string]any{"id": m.ID, "result": res, "sessionId": m.SessionID}
+			if f.fail[m.Method] {
+				reply = map[string]any{"id": m.ID, "error": map[string]any{"message": "failed"}, "sessionId": m.SessionID}
+			}
 			f.mu.Unlock()
-			out, _ := json.Marshal(map[string]any{"id": m.ID, "result": res, "sessionId": m.SessionID})
+			out, _ := json.Marshal(reply)
 			_ = c.Write(context.Background(), websocket.MessageText, out)
 		}
 	}))

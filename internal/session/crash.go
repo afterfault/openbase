@@ -54,11 +54,7 @@ func (s *Service) crashReport(id string, end ending) string {
 	// method names, as agent reports do.
 	c.LastMethods = []string{}
 	if recent, err := s.db.RecentMethods(ctx, id, 50); err == nil {
-		for _, m := range recent {
-			if contract.CDPMethodName.MatchString(m) {
-				c.LastMethods = append(c.LastMethods, m)
-			}
-		}
+		c.LastMethods = methodNames(recent)
 	}
 	if prior.ID != "" {
 		// A renderer crashed earlier in this session: keep what only the
@@ -74,6 +70,18 @@ func (s *Service) crashReport(id string, end ending) string {
 		return ""
 	}
 	return added.ID
+}
+
+// methodNames keeps the journal entries that are CDP method names; anything
+// else a client sent as "method" (URLs, tokens, text) is dropped.
+func methodNames(recent []string) []string {
+	out := []string{}
+	for _, m := range recent {
+		if contract.CDPMethodName.MatchString(m) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func signalName(n int) string {
