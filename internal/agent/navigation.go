@@ -55,6 +55,7 @@ var interceptTypes = map[string]bool{"page": true, "iframe": true, "worker": tru
 type navigator struct {
 	policy    *navpolicy.Policy
 	pin       *pinned
+	sign      *botSigner
 	block     bool
 	max       int64
 	hooks     navHooks
@@ -73,21 +74,23 @@ type navigator struct {
 // the previous one, to apply a new policy. A nil p, or one with nothing for
 // the browser to enforce, connects nothing.
 func applyNavigation(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy) error {
-	return applyInterception(ctx, cdpEndpoint, p, nil)
+	return applyInterception(ctx, cdpEndpoint, p, nil, nil)
 }
 
 // applyInterception is applyNavigation with a resource map: the same Fetch
 // interceptor checks the policy first, then answers mapped requests from pin
 // (or records responses in record mode). One interceptor keeps the order of
-// the two fixed; two CDP clients pausing the same request would not.
-func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy, pin *pinned) error {
+// the two fixed; two CDP clients pausing the same request would not. sign,
+// when set, signs the requests in its scope that continue to the network,
+// last, after the policy and the map.
+func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy, pin *pinned, sign *botSigner) error {
 	policy, err := navpolicy.Compile(p)
 	if err != nil {
 		return err
 	}
-	n := &navigator{policy: policy, pin: pin, block: p.BlockDownloads(), max: p.MaxDownloadBytes(), hooks: hooksFrom(ctx), ctx: ctx,
+	n := &navigator{policy: policy, pin: pin, sign: sign, block: p.BlockDownloads(), max: p.MaxDownloadBytes(), hooks: hooksFrom(ctx), ctx: ctx,
 		downloads: map[string]string{}, canceled: map[string]bool{}}
-	if !policy.URLRules() && !n.block && n.max == 0 && pin == nil {
+	if !policy.URLRules() && !n.block && n.max == 0 && pin == nil && sign == nil {
 		return nil
 	}
 	conn, err := wsrelay.Dial(ctx, cdpEndpoint, "", nil)
@@ -113,7 +116,7 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 				return err
 			}
 		}
-		if policy.URLRules() || pin != nil {
+		if policy.URLRules() || pin != nil || sign != nil {
 			if err := n.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil); err != nil {
 				return err
 			}
@@ -177,6 +180,9 @@ func (n *navigator) patterns() []map[string]string {
 	var patterns []map[string]string
 	if n.policy.URLRules() || n.pin.serving() {
 		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+	} else {
+		// Signing alone pauses only the hosts it may sign for.
+		patterns = append(patterns, n.sign.patterns()...)
 	}
 	if n.pin.recording() {
 		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Response"})
@@ -207,6 +213,7 @@ type pausedRequest struct {
 		URL, Method     string
 		HasPostData     bool
 		PostDataEntries []struct{ Bytes string }
+		Headers         map[string]string
 	}
 	ResourceType        string
 	ResponseStatusCode  int
@@ -234,6 +241,13 @@ func (n *navigator) paused(session string, v pausedRequest) {
 		}
 	}
 	if n.pin.serving() && n.pin.answer(n.ctx, n.mux, session, v, n.hooks.report) {
+		return
+	}
+	// Only a request that leaves for the network is signed. The headers
+	// replace the request's own, so they carry them too; a redirect's next
+	// hop is paused, checked and signed again on its own.
+	if headers := n.sign.headers(raw, v.Request.Headers); headers != nil {
+		_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id, "headers": headers}, nil)
 		return
 	}
 	_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)

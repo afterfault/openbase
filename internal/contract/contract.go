@@ -205,6 +205,8 @@ type SessionConfig struct {
 	Egress *Egress `json:"egress,omitempty"`
 	// Observe runs the agent's recorder (observe track). Nil records nothing.
 	Observe *Observe `json:"observe,omitempty"`
+	// BotAuth signs outgoing requests with Web Bot Auth. Nil signs nothing.
+	BotAuth *BotAuth `json:"botAuth,omitempty"`
 	// StartTimeoutMS bounds how long the agent waits for Chromium to become
 	// ready: the control plane's OPENBASE_SESSION_START_TIMEOUT, so slow
 	// runtimes such as gVisor get the time the control plane allows. Zero

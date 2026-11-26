@@ -1,0 +1,9 @@
+{
+  "name": "openbase-botauth-verify",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "http-message-sig": "0.3.0",
+    "web-bot-auth": "0.2.0"
+  }
+}

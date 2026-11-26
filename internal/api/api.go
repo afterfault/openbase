@@ -70,6 +70,8 @@ func Problem(err error) (int, string) {
 		p = problem{409, "session is not running"}
 	case errors.Is(err, store.ErrUnknownContext), errors.Is(err, store.ErrUnknownCertificate), errors.Is(err, store.ErrUnknownResourceMap):
 		p = problem{400, err.Error()}
+	case errors.Is(err, store.ErrBotAuthKeyLimit):
+		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrSecretExists):
 		p = problem{409, err.Error()}
 	case errors.Is(err, store.ErrBadCursor):
@@ -210,6 +212,7 @@ func (a *API) Public() http.Handler {
 	a.runRoutes(m)
 	a.mcpRoutes(m)
 	a.navigationRoutes(m)
+	a.botAuthRoutes(m)
 	for pattern, fn := range a.phase4Routes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
@@ -294,6 +297,7 @@ func (a *API) Internal() http.Handler {
 	a.stateInternal(m)
 	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/navigation-violations", a.receiveViolations)
 	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/resource-map", a.serveResourceMap)
+	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/botauth-key", a.serveBotAuthKey)
 	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/crashes", a.receiveCrash)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, contract.ErrNotFound) })
 	return m

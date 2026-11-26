@@ -39,6 +39,9 @@ type Config struct {
 	EgressDisabled         bool
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
+	// BotAuthDirectoryProject is the project whose Web Bot Auth key directory
+	// the control plane serves at /.well-known/http-message-signatures-directory.
+	BotAuthDirectoryProject string
 	// LiveOrigins are the extra web origins (normalized by Origin) whose
 	// pages may open the live viewer's WebSocket; the public URL's own
 	// origin is always allowed.
@@ -281,6 +284,7 @@ func Load() (Config, error) {
 		return c, errors.New("OPENBASE_CRASH_REPORTS_KEEP must be 1 to 100000")
 	}
 	c.FFmpeg = setting("FFMPEG", "ffmpeg")
+	c.BotAuthDirectoryProject = setting("BOTAUTH_DIRECTORY_PROJECT", "")
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
 	}
