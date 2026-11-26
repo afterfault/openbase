@@ -1,0 +1,14 @@
+{
+  "context_servers": {
+    "openbase": {
+      "command": "/usr/local/bin/openbase",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "OPENBASE_API_KEY": "ob_test_key",
+        "OPENBASE_URL": "https://ob.example.com"
+      }
+    }
+  }
+}

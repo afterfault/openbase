@@ -15,7 +15,7 @@ HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-000
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 HELM_OUT := $(or $(TMPDIR),/tmp)/openbase-helm-check.yaml
 
-.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check license-check license-fix notices k8s-up k8s-down k8s-conformance demos
+.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check llms clean generate generate-check helm-check license-check license-fix notices k8s-up k8s-down k8s-conformance demos
 
 web:
 	cd web && bun install --frozen-lockfile && bun run build
@@ -65,6 +65,10 @@ image-server:
 
 conformance:
 	./scripts/conformance-local.sh
+
+# /llms-full.txt: regenerate after editing docs/llms/llms.txt or a document it carries.
+llms:
+	OPENBASE_UPDATE_LLMS=1 go test -count=1 -run TestLLMSFullIsCurrent ./docs/llms
 
 # Operator API: deepcopy functions and the CRD manifest.
 generate:

@@ -1,0 +1,132 @@
+# Set up OpenBase (for agents)
+
+Exact steps for an agent (or a person) to go from nothing to a working browser
+session that the agent's own tool can use. Run the `sh` blocks in order; each
+one says what it should print. A test runs this file as written on a clean
+Ubuntu container on every change ([`scripts/agent-setup-test.sh`](../../scripts/agent-setup-test.sh)).
+
+Machine-readable versions: `/llms.txt` and `/llms-full.txt` on any running
+OpenBase server, also in the repository under [`docs/llms/`](../llms/).
+
+## 1. Check the prerequisites
+
+OpenBase runs on Docker. You need Docker with the Compose v2 plugin, and curl.
+
+```sh
+docker info --format '{{.ServerVersion}}'
+docker compose version
+curl --version | head -n 1
+```
+
+Each line prints a version. If `docker info` fails, see the troubleshooting
+table below.
+
+## 2. Install the CLI
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+openbase version
+```
+
+The installer checks the archive's SHA-256 checksum. As root it installs to
+`/usr/local/bin`, otherwise to `~/.local/bin` (the `export` line covers that
+case; add it to your shell profile to keep it). The last line prints a version
+such as `v0.4.0`.
+
+## 3. Start OpenBase
+
+```sh
+openbase up
+```
+
+The first run pulls the images, so it can take a few minutes. It ends with the
+API URL, the dashboard URL and `export` lines for the API key. The CLI saves
+the key on this machine, so the next steps need no environment variables.
+Port 8080 (API) and 2525 (test inbox) must be free; otherwise pass
+`--port N --smtp-port M`.
+
+## 4. Save a login (optional, needs a person)
+
+<!-- agent-setup-test: skip -->
+```sh
+openbase login https://github.com/login
+```
+
+Opens a live view of a browser session; a person signs in and presses Done. The
+cookies are saved as a context that later sessions can start with. Agents
+skip this step unless a person is there.
+
+## 5. Connect your agent tool
+
+Pick the tool the agent runs in:
+
+| CLIENT | Tool |
+|---|---|
+| `claude-code` | Claude Code |
+| `codex` | Codex CLI |
+| `cursor` | Cursor |
+| `gemini-cli` | Gemini CLI |
+| `antigravity` | Antigravity |
+| `windsurf` | Windsurf |
+| `vscode` | VS Code (Copilot agent mode) |
+| `cline` | Cline |
+| `roo` | Roo Code |
+| `zed` | Zed |
+
+```sh
+CLIENT=claude-code
+openbase connect "$CLIENT"
+```
+
+It prints `Connected <tool> (user scope): wrote <path>`. The command adds one
+`openbase` entry to the tool's own config file: it keeps every other server
+and setting, backs the old file up next to it, and writes no API key (the
+entry runs `openbase mcp`, which reads the key `openbase up` saved). Running
+it again prints `already connected`.
+
+Variants:
+
+- `openbase connect "$CLIENT" --dry-run` shows the change as a diff and writes nothing.
+- `openbase connect "$CLIENT" --project` writes the project's file (such as
+  `.mcp.json` or `.cursor/mcp.json`) in the current directory instead.
+- `openbase connect "$CLIENT" --remove` takes the entry out again.
+- `openbase connect --print generic` prints a standard `mcpServers` entry for
+  any other MCP client.
+- `openbase connect --list` shows every client and the file it uses.
+
+## 6. Verify
+
+```sh
+openbase connect --check "$CLIENT"
+curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
+```
+
+`--check` reads the tool's config file, starts the server exactly as the tool
+would, lists its tools, and opens and releases one browser session. It
+ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+`curl` line prints `# OpenBase` (use your `--port` if you changed it).
+
+Then start a new session of your tool (or reload its MCP servers); it now has
+the OpenBase tools, such as `session_create`, `navigate`, `screenshot` and
+`session_release`.
+
+## Troubleshooting
+
+| Error (exact text) | Cause | Fix |
+|---|---|---|
+| `docker is installed but not running` | Docker is stopped | Start Docker Desktop or OrbStack, run `colima start`, or `sudo systemctl start docker` |
+| `docker is installed but this user may not use it (permission denied on the Docker socket)` | the user is not in the `docker` group | `sudo usermod -aG docker "$USER"`, then log in again |
+| `openbase up needs Docker Compose v2 (the docker compose plugin)` | the Compose plugin is missing | install `docker-compose-plugin` (or Docker Desktop) |
+| `port 8080 on 127.0.0.1 is in use; pass --port and --smtp-port to pick free ones` | another program uses the port | `openbase up --port 19080 --smtp-port 19025` |
+| `openbase: command not found` | `~/.local/bin` is not on PATH | `export PATH="$HOME/.local/bin:$PATH"` |
+| `OPENBASE_API_KEY is required (or run openbase up, which saves a key for this machine)` | no saved key and none in the environment | run `openbase up`, or export `OPENBASE_URL` and `OPENBASE_API_KEY` for a remote server |
+| `cannot reach OpenBase at http://127.0.0.1:8080 (start it with openbase up)` | the server is not running | `openbase up` |
+| `OpenBase at ... refused the API key (401)` | the key is wrong or was deleted | `openbase up` again, or export the right `OPENBASE_API_KEY` |
+| `unknown client "..."` | a client name that is not in the table | use a name from step 5, or `openbase connect --print generic` |
+| `... has no project configuration; connect it without --project` | Windsurf and Cline read only a user file | drop `--project` |
+| `the API key comes from OPENBASE_API_KEY, so it would have to be written into the project file` | `--project` with a key only in the environment | run `openbase up` so a key is saved, or connect without `--project` |
+| `<path>: not valid JSON at line N, column M: ...; nothing was changed` | the tool's config file is broken | fix that line (the file is left as it was), then run connect again |
+| `<path> has no "openbase" server under "mcpServers"; run openbase connect <client> first` | `--check` before `connect` | run step 5 |
+| `check failed: could not start the MCP server` | the `openbase` binary in the config moved | run `openbase connect "$CLIENT"` again to rewrite its path |
+| Gemini CLI: `MCP servers are configured but disabled because this folder is untrusted.` | Gemini CLI starts no MCP servers in an untrusted folder | trust the folder in Gemini CLI (`/permissions`), then restart it |

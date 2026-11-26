@@ -360,7 +360,13 @@ The same `openbase` binary is also the local client. `openbase up` writes the
 embedded compose file (`deploy/compose`) under `~/.openbase/stacks/NAME/` and
 runs Docker Compose; `openbase login` uses only public endpoints (contexts,
 sessions with a persisted context, `/v1/x/sessions/{id}/handoffs`) and the
-session's CDP connection. See [quickstart.md](quickstart.md).
+session's CDP connection. See [quickstart.md](quickstart.md). `openbase connect
+CLIENT` (`internal/connect`) writes the MCP entry into a coding tool's own
+config file, pointing at `openbase mcp`, so the tool needs no key of its own;
+see [mcp.md](mcp.md#connect-a-client).
+
+The public listener also serves `/llms.txt` and `/llms-full.txt` without
+authentication: documentation for agents, embedded from `docs/llms/`.
 
 ## License boundaries
 
@@ -382,6 +388,8 @@ prints the agent's. See [licensing.md](licensing.md) and the root `LICENSE`.
 | Real-world tasks | `tasks/`, Stagehand and browser-use agents on public sites | Nightly and at every phase gate |
 | Examples | `examples/smoke.sh`, every framework example against `openbase up` with scripted models | Every PR |
 | Installer | `scripts/install-test.sh`, `install.sh` in ubuntu, debian and alpine against a locally served release | Every PR |
+| Agent setup | `scripts/agent-setup-test.sh`, the commands in `docs/agents/SETUP.md` on a clean Ubuntu container | Every PR (examples job) |
+| Coding-tool configs | `scripts/connect-e2e.sh`, `openbase connect` read back by the real claude, codex and gemini CLIs | By hand (needs the three CLIs) |
 
 Nothing counts as done because a mock passed. Tests that need a browser use a
 real browser.

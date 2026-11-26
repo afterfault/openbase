@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -20,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/afterfault/openbase/docs/llms"
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob/fs"
@@ -59,7 +61,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -74,6 +76,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	case "term":
 		return termCommand(ctx, args[1:], out)
+	case "connect":
+		return connectCommand(ctx, args[1:], out)
 	case "up":
 		return upCommand(ctx, args[1:], out)
 	case "down":
@@ -249,9 +253,26 @@ func serve(ctx context.Context) error {
 	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
+	public.Handle("/llms.txt", llmsHandler(llms.Index))
+	public.Handle("/llms-full.txt", llmsHandler(llms.Full))
 	public.Handle("/", a.Public())
 	internal.Handle("/", a.Internal())
 	return listen(ctx, cfg, telemetry.HTTPHandler("openbase.public", public), telemetry.HTTPHandler("openbase.internal", internal), mail, smtp, logger)
+}
+
+// llmsHandler serves an llms.txt file (https://llmstxt.org) without
+// authentication: it holds only the public documentation.
+func llmsHandler(body []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
+	})
 }
 
 // mcpBridge serves the remote server's MCP tools on stdin and stdout.

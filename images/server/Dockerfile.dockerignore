@@ -19,6 +19,7 @@
 !deploy/
 !deploy/compose/
 !deploy/compose/entrypoint.sh
+!docs/llms/**
 !web/
 !web/**
 web/node_modules

@@ -1,0 +1,24 @@
+# OpenBase
+
+> Browsers for agents that work inside your users' logged-in accounts: one isolated Chromium per session, saved logins, session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
+
+OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion. Pre-release, Apache 2.0. Source: https://github.com/afterfault/openbase
+
+Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
+
+## Setup
+
+- [Agent setup](https://github.com/afterfault/openbase/blob/main/docs/agents/SETUP.md): install, start, connect and verify as exact commands, with a troubleshooting table of real error messages
+- [Quickstart](https://github.com/afterfault/openbase/blob/main/docs/quickstart.md): the same for people, with SDK snippets for Playwright, Puppeteer, Python and Stagehand
+
+## Using it
+
+- [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
+- [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
+- [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
+
+## Optional
+
+- [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
+- [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
+- [Configuration](https://github.com/afterfault/openbase/blob/main/docs/configuration.md): every OPENBASE_ setting

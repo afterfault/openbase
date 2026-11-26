@@ -1,0 +1,3 @@
+[mcp_servers.openbase]
+command = "/usr/local/bin/openbase"
+args = ["mcp"]

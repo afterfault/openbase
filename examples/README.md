@@ -15,6 +15,7 @@ to swap for a real model.
 | [Stagehand](node/stagehand.ts) | `cd node && bun install && bun stagehand.ts` | `model` in `Stagehand.create` |
 | [Playwright](node/playwright.mjs) (connectOverCDP) | `cd node && node playwright.mjs` | no model |
 | [Puppeteer](node/puppeteer.ts) | `cd node && bun puppeteer.ts` | no model |
+| [Raw REST and CDP](node/cdp.ts), no SDK | `cd node && bun cdp.ts` | no model |
 | [MCP: Claude Code, Cursor, stdio](mcp/README.md) | `cd node && bun mcp.ts` checks the configs | your coding agent |
 
 Start OpenBase and export its key and URL first:

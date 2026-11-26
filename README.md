@@ -1,6 +1,11 @@
 # OpenBase
 
-**Secure cloud browser sandboxes for AI agents, compatible with the Browserbase API.**
+**Browsers for agents that work inside your users' logged-in accounts. Runs on your laptop, your Kubernetes cluster or Modal.**
+
+Support, ops, back-office and personal agents sign in to real accounts and act
+for a person. There, one wrong click buys, sends or deletes. OpenBase runs each
+of those sessions in its own isolated Chromium on your infrastructure, keeps
+the logins safe between runs, and records what the agent did.
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](docs/licensing.md)
 [![Examples and Functions SDK: Apache-2.0](https://img.shields.io/badge/examples%20%26%20SDK-Apache--2.0-blue)](docs/licensing.md)
@@ -8,28 +13,62 @@
 
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
 
-<sub>An agent script (left) opens a session with the Browserbase SDK and works
-through a real bookstore; the OpenBase dashboard (right) shows the same browser
-live. [MP4](docs/media/demos/hero.mp4) · [how this was made](scripts/demos/README.md)</sub>
+<sub>An agent script (left) opens a session and works through a real bookstore;
+the OpenBase dashboard (right) shows the same browser live.
+[MP4](docs/media/demos/hero.mp4) · [how this was made](scripts/demos/README.md)</sub>
 
-OpenBase gives every agent session its own isolated Chromium, reachable over the
-Chrome DevTools Protocol, with persistent logins, file transfer, live view and
-replay. It implements Browserbase's v1 API, so code written for Browserbase,
-including Stagehand and browser-use, runs on your own infrastructure by changing
-the base URL.
+- **Saved logins.** `openbase login URL` opens a live view; a person signs in
+  once and the cookies are saved, encrypted, as a context that later sessions
+  start with. At a step the agent must not do, it hands the browser to a person
+  and carries on after Done ([human handoff](docs/mcp.md#human-handoff)).
+- **Session and audit logs.** Console, network and CDP logs, session
+  recordings with MP4 downloads, and for MCP agents every tool call as a step
+  with redacted input, output, timing and a screenshot
+  ([observability](docs/observability.md)).
+- **Safe-action mode** (coming): stop the agent before it buys, sends or
+  deletes, and ask a person first.
+- **Web Bot Auth.** Agents sign their requests, so sites and CDNs such as
+  Cloudflare can verify which agent is visiting
+  ([web-bot-auth](docs/web-bot-auth.md)).
+- **Runs where you choose.** Your laptop or one machine with Docker, your
+  Kubernetes cluster, or your own Modal account; sessions, contexts and
+  recordings stay in your Postgres and storage.
+  One sandbox per session: hardened containers or Pods, optionally under gVisor.
 
-```ts
-import { browserbase, Stagehand } from "@browserbasehq/stagehand";
-
-const browser = await browserbase.launch({
-  apiKey: process.env.OPENBASE_API_KEY,
-  baseUrl: "https://openbase.internal.example.com", // the only change
-});
-```
+OpenBase identifies agents honestly. It does **not** do fingerprint spoofing,
+CAPTCHA solving or bot evasion; it supports your own proxies
+(`proxies` on a session, or a pool for the whole server).
 
 > **Status: pre-release.** OpenBase is under active development and not ready
-> for production use. The section below tracks what works today; everything
-> else is planned. Follow the repository for the first release.
+> for production use. [spec/COVERAGE.md](spec/COVERAGE.md) tracks what works
+> today; everything else is planned.
+
+## Works with everything you already use
+
+Each of these has a passing test; the full list, with the test for each row,
+is [docs/compatibility.md](docs/compatibility.md).
+
+| You use | How it connects |
+|---|---|
+| Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | `openbase connect CLIENT` adds the MCP server to the tool's config |
+| Any other MCP client | MCP over stdio (`openbase mcp`) or Streamable HTTP (`/mcp`) |
+| LangGraph, CrewAI, OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand | [examples/](examples/README.md), run in CI with no model key |
+| Playwright, Puppeteer, raw CDP | the session's CDP WebSocket URL |
+| Browserbase API and SDKs (Node, Python) | change the base URL; checked by a [conformance suite](conformance/README.md) |
+| Docker, Kubernetes, Modal | [choosing a runtime](docs/choosing-a-runtime.md) |
+
+## OpenBase for agents
+
+An agent can set OpenBase up by itself:
+
+- [docs/agents/SETUP.md](docs/agents/SETUP.md): install, start, connect and
+  verify, as exact commands with the output each prints, and a troubleshooting
+  table of real error messages. A test follows it on a clean Ubuntu container
+  on every change.
+- `/llms.txt` and `/llms-full.txt` on every OpenBase server (also in
+  [docs/llms/](docs/llms/)): the docs an agent needs, in one fetch.
+- `openbase connect --check CLIENT` proves the connection: it starts the MCP
+  server exactly as the tool would and opens and releases a session.
 
 ## Quickstart
 
@@ -46,7 +85,10 @@ eval "$(openbase up | grep '^  export')"
 # 3. Sign in to a site once, in a live view; saves a reusable context
 openbase login https://github.com/login
 
-# 4. Run an agent: any Browserbase code, with the base URL changed
+# 4. Give your coding agent the browser (claude-code, codex, cursor, gemini-cli, ...)
+openbase connect claude-code && openbase connect --check claude-code
+
+# 5. Or run an agent: any Browserbase code, with the base URL changed
 #    (the examples are in this repository, so clone it first)
 git clone https://github.com/afterfault/openbase && cd openbase/examples/langgraph && uv run main.py
 ```
@@ -85,47 +127,33 @@ runs a short YAML check in a session and writes screenshots, timings, console
 errors, failed requests and a claims manifest; the GitHub Action posts them on
 the pull request ([docs/verify.md](docs/verify.md)).
 
-## Why OpenBase
-
-- **Drop-in compatible.** The Browserbase Node and Python SDKs, Stagehand,
-  browser-use, Playwright and Puppeteer connect without code changes beyond the
-  endpoint. Compatibility is enforced by a conformance suite that runs the same
-  scripts against both services.
-- **Observability included.** Live view with human takeover, session replay,
-  console, network and CDP logs ship in the open-source build.
-- **Your infrastructure.** One node with `docker compose`, or a Kubernetes
-  fleet with warm pools and autoscaling. Sessions, contexts and recordings stay
-  in your Postgres and your object storage.
-- **Isolated by default.** One sandbox per session: hardened containers or Pods,
-  optionally under gVisor, with Firecracker on the roadmap. Kubernetes installs
-  use the Helm chart or the operator; see [docs/kubernetes.md](docs/kubernetes.md).
-- **Also identifies agents honestly with Web Bot Auth.** Sessions can sign their
-  requests (HTTP Message Signatures) so sites and CDNs such as Cloudflare can verify
-  the agent and choose to let it in. No fingerprint spoofing, no CAPTCHA solving;
-  see [docs/web-bot-auth.md](docs/web-bot-auth.md).
-
 ## See it working
+
+<table>
+<tr>
+<td width="50%"><a href="docs/media/demos/human-handoff.mp4"><img src="docs/media/demos/human-handoff.png" alt="A person signs in through the handoff page, then the agent continues"></a><br>
+<b>Hand the browser to a person.</b> At a sign-in the agent must not do, it sends
+a link; the person signs in, presses Done, and the agent carries on in the same
+session. <a href="docs/media/demos/human-handoff.mp4">Watch</a></td>
+<td width="50%"><img src="docs/media/demos/runs-verdict.png" alt="The dashboard's runs panel with a grader verdict"><br>
+<b>A record of every run.</b> Each agent run lists its steps, outcome and grader
+verdicts next to the live browser.</td>
+</tr>
+</table>
+
+## Also included
 
 <table>
 <tr>
 <td width="50%"><a href="docs/media/demos/mcp-coding-agent.mp4"><img src="docs/media/demos/mcp-coding-agent.png" alt="A coding agent checks a local dev server through OpenBase MCP"></a><br>
 <b>Coding agents test what they build.</b> A local dev server is tunnelled into a
-cloud browser; the agent checks it at three viewports, compares it with a
+browser session; the agent checks it at three viewports, compares it with a
 baseline after an edit and proves sign-up works with a captioned MP4.
 <a href="docs/media/demos/mcp-coding-agent.mp4">Watch</a></td>
-<td width="50%"><a href="docs/media/demos/human-handoff.mp4"><img src="docs/media/demos/human-handoff.png" alt="A person signs in through the handoff page, then the agent continues"></a><br>
-<b>Hand the browser to a person.</b> At a sign-in the agent must not do, it sends
-a link; the person signs in, presses Done, and the agent carries on in the same
-session. <a href="docs/media/demos/human-handoff.mp4">Watch</a></td>
-</tr>
-<tr>
-<td><img src="docs/media/demos/check-page.png" alt="check_page tool output at mobile, tablet and desktop, laid out for this page"><br>
+<td width="50%"><img src="docs/media/demos/check-page.png" alt="check_page tool output at mobile, tablet and desktop, laid out for this page"><br>
 <b>One call finds the bugs.</b> <code>check_page</code> reports failed requests,
 console errors, contrast and overflow at three viewports, with a screenshot of each.
 <i>The check_page tool's output (a real result, laid out for this page).</i></td>
-<td><img src="docs/media/demos/runs-verdict.png" alt="The dashboard's runs panel with a grader verdict"><br>
-<b>Proof for every run.</b> Each agent run lists its steps, outcome and grader
-verdicts next to the live browser.</td>
 </tr>
 <tr>
 <td><a href="docs/media/demos/terminal-wikipedia.mp4"><img src="docs/media/demos/terminal-wikipedia.png" alt="openbase term browsing Wikipedia in kitty"></a><br>
@@ -137,30 +165,12 @@ and ranked web results, with no paid keys. <a href="docs/media/demos/fetch-searc
 </tr>
 </table>
 
-More screenshots and clips, and how each was made: [`docs/demos.md`](docs/demos.md).
+Also: [Functions](docs/functions.md) (your automation code, run on the
+server next to the browser), [webhooks](docs/webhooks.md) and
+[deterministic runs](docs/deterministic-runs.md). More screenshots and clips:
+[`docs/demos.md`](docs/demos.md).
 
-## Roadmap
-
-| Phase | Scope | Gate |
-| --- | --- | --- |
-| 0 | Sessions API, CDP gateway, browser image, extensions, single node | Stagehand quickstart runs with only the base URL changed |
-| 1 | Contexts, uploads and downloads, proxies, live view with takeover, replay, logs, dashboard, `docker compose up` install | 10 real-world agent tasks succeed within 5 points of Browserbase with Stagehand and browser-use |
-| 2 | Kubernetes operator and Helm chart, warm pools, autoscaling, gVisor isolation, navigation policies, OpenTelemetry | Load and chaos tests on a reference cluster |
-| 3 | MCP server, eval hooks for agent runs | Agents drive sessions directly |
-| 4 | Functions, Fetch, Search, webhooks, secrets: see [`docs/functions.md`](docs/functions.md), [`docs/fetch.md`](docs/fetch.md), [`docs/search.md`](docs/search.md), [`docs/webhooks.md`](docs/webhooks.md) | Each runs end to end in the integration suite |
-
-The full endpoint-by-endpoint plan is in [`spec/COVERAGE.md`](spec/COVERAGE.md).
-
-## How it works
-
-A stateless control plane serves the REST API and a CDP WebSocket gateway. Each
-session runs in its own sandbox, where a small agent supervises Chromium and
-proxies authenticated CDP traffic to it. Postgres is the system of record; blob
-storage holds extensions, browser contexts, files and recordings. See
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design, the session
-lifecycle, the isolation boundaries and the failure model.
-
-## Watch and drive sessions from a terminal
+### Watch and drive sessions from a terminal
 
 `openbase term` streams a live session into your terminal and sends your mouse
 and keyboard to the page. It picks the best graphics protocol the terminal
@@ -179,6 +189,27 @@ openbase term --readonly --session ID  # watch an agent-driven session
 
 See [`docs/terminal.md`](docs/terminal.md) for keys, renderers and the
 terminals it was verified in.
+
+## Roadmap
+
+| Phase | Scope | Gate |
+| --- | --- | --- |
+| 0 | Sessions API, CDP gateway, browser image, extensions, single node | Stagehand quickstart runs with only the base URL changed |
+| 1 | Contexts, uploads and downloads, proxies, live view with takeover, session recordings, logs, dashboard, `docker compose up` install | 10 real-world agent tasks succeed within 5 points of Browserbase with Stagehand and browser-use |
+| 2 | Kubernetes operator and Helm chart, warm pools, autoscaling, gVisor isolation, navigation policies, OpenTelemetry | Load and chaos tests on a reference cluster |
+| 3 | MCP server, eval hooks for agent runs | Agents drive sessions directly |
+| 4 | Functions, Fetch, Search, webhooks, secrets: see [`docs/functions.md`](docs/functions.md), [`docs/fetch.md`](docs/fetch.md), [`docs/search.md`](docs/search.md), [`docs/webhooks.md`](docs/webhooks.md) | Each runs end to end in the integration suite |
+
+The full endpoint-by-endpoint plan is in [`spec/COVERAGE.md`](spec/COVERAGE.md).
+
+## How it works
+
+A stateless control plane serves the REST API and a CDP WebSocket gateway. Each
+session runs in its own sandbox, where a small agent supervises Chromium and
+proxies authenticated CDP traffic to it. Postgres is the system of record; blob
+storage holds extensions, browser contexts, files and recordings. See
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design, the session
+lifecycle, the isolation boundaries and the failure model.
 
 ## Development
 

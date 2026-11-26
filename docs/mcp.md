@@ -13,7 +13,58 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 
 ## Connect a client
 
-Create a project key first (`openbase keys create --project ID --name agent`, or the admin API). In the examples, `https://openbase.example.com` is your server and `OB_KEY` the key.
+On the machine where the tool runs, one command adds OpenBase to its config:
+
+```sh
+openbase connect claude-code        # or codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect --check claude-code
+```
+
+`openbase connect` merges one `openbase` entry into the tool's own file and
+keeps every other server and setting (and, in JSON files with comments, the
+comments). It
+backs the file up first (`<file>.openbase-backup-<UTC time>`), refuses a file
+it cannot parse rather than rewrite it, and running it again changes nothing.
+By default the entry runs `openbase mcp` (stdio), which reads the key
+`openbase up` saved, so no key is written to the file; with only
+`OPENBASE_URL`/`OPENBASE_API_KEY` in the environment, the user file gets an
+`env` block and is written with mode 0600.
+
+| Flag | Effect |
+|---|---|
+| `--dry-run` | print the change as a unified diff; write nothing |
+| `--project` (`--dir DIR`) | write the project file in the current directory (or DIR) instead of the user file |
+| `--remove` | take the entry out again (backed up the same way) |
+| `--name NAME` | entry name, default `openbase` |
+| `--transport http` | point the entry at `/mcp` with the key in a header (user scope only) |
+| `--command PATH` | the `openbase` binary to run, default this one |
+| `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client |
+| `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session |
+| `--list` | every client and the files it uses on this machine |
+
+### Where each tool keeps its config
+
+Taken from each tool's documentation on 2026-11-26 (the linked page).
+`~` is your home directory; `<VS Code user>` is `%APPDATA%\Code\User` on
+Windows, `~/Library/Application Support/Code/User` on macOS and
+`~/.config/Code/User` on Linux.
+
+| CLIENT | User file | Project file | Key | Docs |
+|---|---|---|---|---|
+| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) | `.mcp.json` | `mcpServers` | [code.claude.com](https://code.claude.com/docs/en/mcp) |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [developers.openai.com](https://developers.openai.com/codex/mcp) |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` | [antigravity.google](https://antigravity.google/docs/mcp) |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [cursor.com](https://cursor.com/docs/context/mcp) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [docs.windsurf.com](https://docs.windsurf.com/plugins/cascade/mcp) |
+| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.vscode/mcp.json` | `mcpServers` (user), `servers` (project) | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| `gemini-cli` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [gemini-cli docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
+| `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
+| `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
+| `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
+
+### By hand
+
+To write a config yourself, or for a remote server, create a project key first (`openbase keys create --project ID --name agent`, or the admin API). In the examples, `https://openbase.example.com` is your server and `OB_KEY` the key.
 
 ### Claude Code
 
