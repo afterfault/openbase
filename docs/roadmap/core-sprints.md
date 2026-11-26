@@ -26,7 +26,7 @@ interfaces, the way `runtime.Checkpointer` already is (`Pauser`,
 the control plane's leader (per node, through the runtime's `List`). A
 gRPC/mTLS daemon only becomes necessary when one control plane drives several
 plain-Docker hosts or needs host-privileged work it cannot do through the
-Docker API (OverlayFS/ZFS mounts, `cgroup.freeze` outside Docker's own
+Docker API (reflink clones on an XFS volume, `cgroup.freeze` outside Docker's own
 `pause`). That is Sprint 5's multi-node question, and Kubernetes already
 covers multi-node today. Recorded in [DECISIONS.md](../DECISIONS.md).
 
@@ -151,12 +151,17 @@ host label, commit and image digest committed under `bench/diet/`.
 
 ### Module 4: state store
 
+Measured inputs: the seats storage spikes (`ob-reports/seats-spikes.md` on the build host, raw rows under `openbase-cloud/spikes/seats-storage/rows/`) are the baseline for this module. Sprint 3 re-measures each number inside the real session agent before using it as a gate.
+
 | Requirement | Status on main | Where / design choice | Sprint |
 | --- | --- | --- | --- |
-| Never tar the whole user-data-dir | Partial | Contexts are a tar of the profile without caches, locks or crash data, sealed AES-256-GCM (DECISIONS 2026-11-24). It is still a full-profile copy per save. | 3 |
-| Curated CoW profile dir (OverlayFS/ZFS), cache dirs excluded | Missing | Sprint 3 design: a lower layer per context version and an upper dir per session on the node; Docker volume mounts; cache dirs on tmpfs | 3 |
-| Cookie encryption without host keyring | Partial | Chromium on Linux without a keyring uses its fixed "basic" key; the archive is sealed per installation key. Sprint 3: `--password-store=basic` explicitly and a per-context key derived from the installation key and context ID. | 3 |
+| Never tar the whole user-data-dir | Partial | Contexts are a tar of the profile without caches, locks or crash data, sealed AES-256-GCM (DECISIONS 2026-11-24). It is still a full-profile copy per save, and it works from a skip list. Measured (seats spikes, below): keepable state is about 2.3 MB of a 50 MB user-data-dir and a wake changes about 1 MB, while component-updater directories add about 46 MB and are not on today's skip list. Sprint 3 switches to a keep-list (only named profile files and directories are stored) plus `--disable-component-update` from Sprint 1. | 3 |
+| Curated CoW profile dir, cache dirs excluded | Missing | Sprint 3 design: a reflink (`cp --reflink`/`FICLONE`) copy on an XFS volume per session, from a per-context base; cache dirs on tmpfs. OverlayFS is rejected for profiles: it copied up 121.8 MB after one session because Chromium rewrites its databases, while a reflink fork of a 120 MB profile took 113 ms with small deltas. | 3 |
+| Cookie encryption without host keyring | Partial | Chromium on Linux without a keyring uses its fixed "basic" key, which is portable across hosts but is not real protection. Sprint 3: `--password-store=basic` explicitly for portability, and stored profiles are encrypted by OpenBase (per-context key derived from the installation key and context ID), as the tar is sealed today. | 3 |
 | fork(N): quiesce, extract state, WAL checkpoint, N CoW clones on warm sandboxes, < 1.5 s | Partial | Modal memory-snapshot fork only (ends the source). Docker CoW fork is new. | 3 |
+| No cookie loss after SIGKILL | Missing | Measured: the cookie DB was never corrupted by a kill, but cookies written in the last ~30 s before it were lost (Chromium commits the cookie store on a timer). Zero loss therefore needs an explicit flush protocol, not luck: the agent forces a cookie-store flush (CDP `Storage`/`Network` flush, then a WAL checkpoint) when a login or handoff completes, before every save and on quiesce; the gate counts cookies set within 30 s of the kill. | 3 |
+| Relaunch on another host after a kill | Missing | A SIGKILL leaves `Singleton*` lock files that block Chromium's relaunch on a new host. The agent deletes them only while it holds the context's one-writer lease. | 3 |
+| Pre-started sandboxes without a browser | Missing | Measured: about 13 MiB idle and a p50 wake of 0.61 s. Sprint 2 baseline for a cheaper warm tier beside today's warm browsers. | 2 |
 | Cross-node delta sync via S3 | Partial | Contexts already live in the S3 blob driver; deltas (only changed files) are new. | 5 |
 
 ### Module 5: devtools layer
@@ -181,7 +186,7 @@ host label, commit and image digest committed under `bench/diet/`.
 | --- | --- | --- | --- |
 | 1 | Diet in the agent proxy (TLS interception, classifier, `browserSettings.diet`), byte telemetry, `--disable-component-update`, BYO proxy real-browser test, diet bench | Playwright + Stagehand through the agent (already true: conformance phase zero); BYO proxy works; diet "agent" ≥ 45% without disabling the HTTP cache; RFC 1918/metadata blocked | The cache is checked with the diet on (second load served from disk cache). |
 | 2 | Runtime `Pauser`, idle sleep, agent watchdog reaper, `usage_events` ledger, conformance as gate | Full conformance; warm claim < 200 ms; exact per-second active time and proxy bytes in `usage_events` | No separate node daemon (decision above). |
-| 3 | CoW profiles, context lease expiry, Docker fork | Login survives sandbox restarts and node reboots; fork(10) < 1.5 s; SIGKILL chaos loses no cookies | |
+| 3 | CoW profiles (reflink on XFS, keep-list), cookie flush protocol, lease-held lock cleanup, context lease expiry, Docker fork | Login survives sandbox restarts and node reboots; fork(10) < 1.5 s; zero cookie loss after SIGKILL, counting cookies written within 30 s of the kill | Baselines from the seats spikes, re-measured inside the real session agent |
 | 4 | Takeover lock, `check_page` over REST/CLI, recordings to object storage check | Takeover without breaking the agent script; MP4 + CDP logs in object storage | |
 | 5 | containerd + gVisor driver, multi-node Docker routing, density bench | 50-100 browsers on one bare-metal node; cross-node context restore from S3 | Bare-metal part cannot run on this VPS; a scaled run plus a script for real hardware. |
 
