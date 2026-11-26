@@ -169,6 +169,9 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.wg.Go(s.listen)
 	s.wg.Go(s.sendClients)
 	s.wg.Go(s.recountLoop)
+	if s.cfg.SandboxDebug {
+		s.wg.Go(s.watchDenials)
+	}
 	return nil
 }
 

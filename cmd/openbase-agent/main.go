@@ -17,9 +17,22 @@ import (
 	"github.com/afterfault/openbase/internal/agent"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/seccomplog"
 )
 
 func main() { os.Exit(run()) }
+
+// seccompLog is the sandbox debug reader the Docker runtime starts
+// (OPENBASE_SANDBOX_DEBUG): it streams the host's seccomp denials as JSON.
+func seccompLog() int {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	if err := seccomplog.Follow(ctx, "/dev/kmsg", "/proc", os.Stdout); err != nil {
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("seccomp log reader failed", "error", err.Error())
+		return 1
+	}
+	return 0
+}
 
 func run() int {
 	if len(os.Args) == 2 && os.Args[1] == "licenses" {
@@ -27,6 +40,9 @@ func run() int {
 		return 0
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if len(os.Args) == 2 && os.Args[1] == "seccomp-log" {
+		return seccompLog()
+	}
 	var tokenPipe io.Reader
 	if len(os.Args) == 2 && os.Args[1] == "--token-stdin" {
 		tokenPipe = os.Stdin

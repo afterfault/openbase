@@ -33,6 +33,9 @@ type Config struct {
 	DownloadMaxSessionBytes int64
 	// SoftwareWebGL is the default for browserSettings.softwareWebGL.
 	SoftwareWebGL bool
+	// SandboxDebug logs the system calls sandboxes are refused, where the
+	// runtime can (docs/sandbox-debugging.md).
+	SandboxDebug bool
 	// ProxyPool is the operator's managed proxy pool (proxies: true); EgressAllow
 	// lists CIDR ranges sessions may reach despite the private-range deny.
 	ProxyPool, EgressAllow []string
@@ -251,6 +254,9 @@ func Load() (Config, error) {
 	}
 	if c.SoftwareWebGL, err = strconv.ParseBool(setting("BROWSER_SOFTWARE_WEBGL", "true")); err != nil {
 		return c, errors.New("OPENBASE_BROWSER_SOFTWARE_WEBGL must be true or false")
+	}
+	if c.SandboxDebug, err = strconv.ParseBool(setting("SANDBOX_DEBUG", "false")); err != nil {
+		return c, errors.New("OPENBASE_SANDBOX_DEBUG must be true or false")
 	}
 	if err = egressSettings(&c); err != nil {
 		return c, err
