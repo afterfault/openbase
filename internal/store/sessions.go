@@ -160,6 +160,15 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if err := tx.QueryRow(ctx, "SELECT concurrency,default_timeout FROM projects WHERE id=$1 FOR UPDATE", p.ProjectID).Scan(&limit, &timeout); err != nil {
 			return missing(err)
 		}
+		// A separate statement, so it sees a deletion that committed while
+		// this one waited for the project lock.
+		var deleting bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM project_deletions WHERE project_id=$1)", p.ProjectID).Scan(&deleting); err != nil {
+			return err
+		}
+		if deleting {
+			return contract.ErrNotFound
+		}
 		if p.IdempotencyKey != "" {
 			prior, e := session(tx.QueryRow(ctx, retryQuery, p.ProjectID, retryDigest(p.IdempotencyKey)))
 			if e == nil {

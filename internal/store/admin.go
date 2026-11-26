@@ -80,7 +80,7 @@ func (s *Store) Keys(ctx context.Context, project string) ([]APIKey, error) {
 // CreateKey stores a new key digest for a project.
 func (s *Store) CreateKey(ctx context.Context, project, name string, digest []byte) (APIKey, error) {
 	var k APIKey
-	err := s.db.QueryRow(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,id,$3 FROM projects WHERE id=$2 RETURNING id,project_id,name,created_at",
+	err := s.db.QueryRow(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,p.id,$3 FROM projects p WHERE p.id=$2 AND "+notDeleting+" RETURNING id,project_id,name,created_at",
 		digest, project, name).Scan(&k.ID, &k.ProjectID, &k.Name, &k.CreatedAt)
 	return k, missing(err)
 }
@@ -96,5 +96,5 @@ func (s *Store) RevokeKey(ctx context.Context, id string) error {
 
 // ProjectByID returns one project.
 func (s *Store) ProjectByID(ctx context.Context, id string) (Project, error) {
-	return project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p WHERE p.id=$1", id))
+	return project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p WHERE p.id=$1 AND "+notDeleting, id))
 }

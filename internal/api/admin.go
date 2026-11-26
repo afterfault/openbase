@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -24,6 +25,7 @@ func (a *API) adminRoutes(m *http.ServeMux) {
 	for pattern, fn := range map[string]adminEndpoint{
 		"GET /v1/x/admin/projects": a.adminProjects, "POST /v1/x/admin/projects": a.adminCreateProject,
 		"PATCH /v1/x/admin/projects/{id}":     a.adminUpdateProject,
+		"DELETE /v1/x/admin/projects/{id}":    a.adminDeleteProject,
 		"GET /v1/x/admin/projects/{id}/keys":  a.adminKeys,
 		"POST /v1/x/admin/projects/{id}/keys": a.adminCreateKey,
 		"DELETE /v1/x/admin/keys/{keyId}":     a.adminRevokeKey,
@@ -114,6 +116,25 @@ func (a *API) adminUpdateProject(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	write(w, 200, p)
+	return nil
+}
+
+// adminDeleteProject deletes a project and everything it owns
+// (session.Service.DeleteProject). force=true ends its live sessions first;
+// without it a project with live sessions is a 409. Repeating a deletion
+// resumes it, and one that finished is a 204 again.
+func (a *API) adminDeleteProject(w http.ResponseWriter, r *http.Request) error {
+	force := false
+	if v := r.URL.Query().Get("force"); v != "" {
+		var err error
+		if force, err = strconv.ParseBool(v); err != nil {
+			return bad("force must be true or false")
+		}
+	}
+	if _, err := a.service.DeleteProject(r.Context(), r.PathValue("id"), force); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 func (a *API) adminKeys(w http.ResponseWriter, r *http.Request) error {
