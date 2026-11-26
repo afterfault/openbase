@@ -1,0 +1,334 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/afterfault/openbase/internal/contract"
+)
+
+// dietOrigin is an HTTPS server (HTTP/2 and HTTP/1.1) with the kinds of
+// responses the diet decides on.
+func dietOrigin(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<title>diet</title><p>hello</p>")
+	})
+	body := func(ct string, n int, declare bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", ct)
+			if declare {
+				w.Header().Set("Content-Length", strconv.Itoa(n))
+			} else {
+				_, _ = w.Write(make([]byte, 1024))
+				w.(http.Flusher).Flush()
+				n -= 1024
+			}
+			_, _ = w.Write(make([]byte, n))
+		}
+	}
+	mux.HandleFunc("/font.woff2", body("font/woff2", 20<<10, true))
+	mux.HandleFunc("/big.jpg", body("image/jpeg", 300<<10, true))
+	mux.HandleFunc("/small.png", body("image/png", 2<<10, true))
+	mux.HandleFunc("/clip", body("video/mp4", 100<<10, true))
+	mux.HandleFunc("/stream.jpg", body("image/jpeg", 400<<10, false))
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "upgrade required", http.StatusUpgradeRequired)
+			return
+		}
+		c, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close() //nolint:errcheck // test
+		_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_, _ = io.Copy(c, buf)
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func pemOf(c *x509.Certificate) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
+}
+
+// dietProxy starts the egress proxy with its interceptor, as startEgress
+// does, and returns it with a pool that trusts the interceptor's CA (what
+// the SPKI flag does for Chromium).
+func dietProxy(t *testing.T, cfg *contract.Egress, roots ...string) (*egress, *url.URL, *x509.CertPool) {
+	t.Helper()
+	e, err := newEgress(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.mitm, err = newMITM(e, roots); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.mitm.run(ctx)
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	pool := x509.NewCertPool()
+	pool.AddCert(e.mitm.caCert)
+	return e, u, pool
+}
+
+func dietClient(proxy *url.URL, pool *x509.CertPool) *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}}
+}
+
+type got struct {
+	status int
+	diet   string
+	n      int
+	proto  int
+	issuer string
+	err    error
+}
+
+func fetch(c *http.Client, target, dest string) got {
+	req, _ := http.NewRequest(http.MethodGet, target, nil)
+	if dest != "" {
+		req.Header.Set("Sec-Fetch-Dest", dest)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return got{err: err}
+	}
+	defer resp.Body.Close() //nolint:errcheck // test
+	b, err := io.ReadAll(resp.Body)
+	g := got{status: resp.StatusCode, diet: resp.Header.Get("X-OpenBase-Diet"), n: len(b), proto: resp.ProtoMajor, err: err}
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		g.issuer = resp.TLS.PeerCertificates[0].Issuer.CommonName
+	}
+	return g
+}
+
+func TestDietInterceptsAndClassifies(t *testing.T) {
+	origin := dietOrigin(t)
+	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	c := dietClient(proxy, pool)
+	page := fetch(c, origin.URL+"/", "document")
+	if page.err != nil || page.status != 200 || page.issuer != "OpenBase session diet CA" || page.proto != 2 {
+		t.Fatalf("page through the interceptor: %+v", page)
+	}
+	for _, tc := range []struct {
+		path, dest, reason string
+		status             int
+	}{
+		{"/font.woff2", "font", "font", 403},
+		{"/font.woff2", "empty", "font", 403}, // by extension
+		{"/clip", "video", "media", 403},
+		{"/clip", "empty", "media", 403}, // by Content-Type, at the headers
+		{"/big.jpg", "image", "large-image", 403},
+		{"/small.png", "image", "", 200},
+	} {
+		g := fetch(c, origin.URL+tc.path, tc.dest)
+		if g.err != nil || g.status != tc.status || g.diet != tc.reason {
+			t.Errorf("%s (%s): %+v, want %d %q", tc.path, tc.dest, g, tc.status, tc.reason)
+		}
+	}
+	// An image that does not declare its length is cut at the cap.
+	if g := fetch(c, origin.URL+"/stream.jpg", "image"); g.err == nil && g.n >= 400<<10 {
+		t.Errorf("undeclared large image passed whole: %+v", g)
+	}
+	blocked, aborted := e.dietStats.snapshot()
+	if blocked["font"] != 2 || blocked["media"] != 2 || blocked["large-image"] != 2 || aborted < 300<<10 {
+		t.Errorf("stats %v aborted %d", blocked, aborted)
+	}
+	if e.all.Load() == 0 || e.bytes.Load() != 0 {
+		t.Errorf("all=%d upstream=%d: direct bytes must count as egress, not proxy", e.all.Load(), e.bytes.Load())
+	}
+	var u map[string]any
+	raw, _ := json.Marshal(e.usage())
+	if json.Unmarshal(raw, &u) != nil || u["diet"].(map[string]any)["mode"] != "agent" {
+		t.Errorf("usage report %s", raw)
+	}
+	// A request whose Host is not the tunnel's host is refused.
+	req, _ := http.NewRequest(http.MethodGet, origin.URL+"/", nil)
+	req.Host = "example.com"
+	if resp, err := c.Do(req); err != nil || resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("misdirected request: %v %v", resp, err)
+	} else {
+		_ = resp.Body.Close()
+	}
+}
+
+func TestDietStrictBlocksImages(t *testing.T) {
+	origin := dietOrigin(t)
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietStrict}, pemOf(origin.Certificate()))
+	c := dietClient(proxy, pool)
+	if g := fetch(c, origin.URL+"/small.png", "image"); g.status != 403 || g.diet != "image" {
+		t.Errorf("strict image: %+v", g)
+	}
+	if g := fetch(c, origin.URL+"/", "document"); g.status != 200 {
+		t.Errorf("strict page: %+v", g)
+	}
+}
+
+func TestDietOriginCertificateFailure(t *testing.T) {
+	origin := dietOrigin(t)
+	// The origin's CA is not trusted: the browser's handshake fails rather
+	// than the interceptor vouching for an unverified server.
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent})
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.err == nil {
+		t.Fatalf("untrusted origin was served: %+v", g)
+	}
+	// ignoreCertificateErrors carries through to the origin.
+	_, proxy, pool = dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent, IgnoreCertificateErrors: true})
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.err != nil || g.status != 200 {
+		t.Fatalf("ignoreCertificateErrors: %+v", g)
+	}
+}
+
+func TestDietOffDoesNotIntercept(t *testing.T) {
+	origin := dietOrigin(t)
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}}, pemOf(origin.Certificate()))
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.err == nil {
+		t.Fatalf("diet off presented the interceptor's certificate: %+v", g)
+	}
+	direct := x509.NewCertPool()
+	direct.AddCert(origin.Certificate())
+	g := fetch(dietClient(proxy, direct), origin.URL+"/font.woff2", "font")
+	if g.err != nil || g.status != 200 || g.issuer == "OpenBase session diet CA" {
+		t.Fatalf("diet off: %+v", g)
+	}
+}
+
+func TestDietWebSocketUpgrade(t *testing.T) {
+	origin := dietOrigin(t)
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	raw, err := net.Dial("tcp", proxy.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close() //nolint:errcheck // test
+	host := strings.TrimPrefix(origin.URL, "https://")
+	_, _ = io.WriteString(raw, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+	br := bufio.NewReader(raw)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	tc := tls.Client(&buffered{Conn: raw, r: br}, &tls.Config{RootCAs: pool, ServerName: "127.0.0.1", NextProtos: []string{"http/1.1"}})
+	_, _ = io.WriteString(tc, "GET /ws HTTP/1.1\r\nHost: "+host+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-Fetch-Dest: websocket\r\n\r\n")
+	tr := bufio.NewReader(tc)
+	resp, err = http.ReadResponse(tr, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade: %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	_, _ = io.WriteString(tc, "ping")
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(tr, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("echo %q %v", echo, err)
+	}
+}
+
+func TestDietThroughUpstreamProxy(t *testing.T) {
+	origin := dietOrigin(t)
+	seen := make(chan string, 8)
+	up := fakeUpstream(t, seen)
+	e, proxy, pool := dietProxy(t, &contract.Egress{Diet: dietAgent, Routes: []contract.ProxyRoute{{Server: "http://" + up, Trusted: true}}}, pemOf(origin.Certificate()))
+	c := dietClient(proxy, pool)
+	if g := fetch(c, origin.URL+"/", "document"); g.err != nil || g.status != 200 {
+		t.Fatalf("page via upstream: %+v", g)
+	}
+	if g := fetch(c, origin.URL+"/font.woff2", "font"); g.status != 403 {
+		t.Fatalf("font via upstream: %+v", g)
+	}
+	if s := <-seen; !strings.HasPrefix(s, "CONNECT 127.0.0.1:") {
+		t.Fatalf("upstream saw %q", s)
+	}
+	if e.bytes.Load() == 0 || e.all.Load() < e.bytes.Load() {
+		t.Fatalf("proxy bytes %d, all %d", e.bytes.Load(), e.all.Load())
+	}
+}
+
+func TestDietKeepsPrivateRangesBlocked(t *testing.T) {
+	origin := dietOrigin(t)
+	_, proxy, pool := dietProxy(t, &contract.Egress{Diet: dietAgent}, pemOf(origin.Certificate()))
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.err == nil || !strings.Contains(g.err.Error(), "Forbidden") {
+		t.Fatalf("loopback origin reached with a diet: %+v", g)
+	}
+}
+
+func TestDietPlainHTTP(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "plain") }))
+	defer origin.Close()
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent})
+	c := dietClient(proxy, pool)
+	if g := fetch(c, origin.URL+"/a.woff2", ""); g.status != 403 || g.diet != "font" {
+		t.Fatalf("plain font: %+v", g)
+	}
+	if g := fetch(c, origin.URL+"/", ""); g.status != 200 || g.n != 5 {
+		t.Fatalf("plain page: %+v", g)
+	}
+}
+
+func TestDietRejectsUnknownMode(t *testing.T) {
+	if _, err := newEgress(&contract.Egress{Diet: "lite"}); err == nil {
+		t.Fatal("unknown diet accepted")
+	}
+}
+
+func TestDietRequestClassifier(t *testing.T) {
+	for _, tc := range []struct {
+		mode, url, host, want string
+		h                     map[string]string
+	}{
+		{dietAgent, "https://x.test/", "x.test", "", map[string]string{"Sec-Fetch-Dest": "document"}},
+		{dietAgent, "https://ads.doubleclick.net/", "ads.doubleclick.net", "", map[string]string{"Sec-Fetch-Dest": "document"}},
+		{dietAgent, "https://ads.doubleclick.net/x.js", "ads.doubleclick.net", "ads", map[string]string{"Sec-Fetch-Dest": "script"}},
+		{dietAgent, "https://notdoubleclick.net/x.js", "notdoubleclick.net", "", map[string]string{"Sec-Fetch-Dest": "script"}},
+		{dietAgent, "https://x.test/next", "x.test", "prefetch", map[string]string{"Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch"}},
+		{dietAgent, "https://x.test/n.js", "x.test", "prefetch", map[string]string{"Sec-Fetch-Dest": "script", "Sec-Purpose": "prefetch;prerender"}},
+		{dietAgent, "https://x.test/a.css", "x.test", "", map[string]string{"Sec-Fetch-Dest": "style"}},
+		{dietAgent, "https://x.test/sub.vtt", "x.test", "media", map[string]string{"Sec-Fetch-Dest": "track"}},
+		{dietAgent, "https://x.test/p.jpg", "x.test", "", map[string]string{"Sec-Fetch-Dest": "image"}},
+		{dietStrict, "https://x.test/p.jpg", "x.test", "image", map[string]string{"Sec-Fetch-Dest": "image"}},
+		{dietStrict, "https://x.test/m.json", "x.test", "manifest", map[string]string{"Sec-Fetch-Dest": "manifest"}},
+		{dietAgent, "http://x.test/p", "x.test", "", map[string]string{"Accept": "image/avif,image/webp"}},
+		{dietStrict, "http://x.test/p", "x.test", "image", map[string]string{"Accept": "image/avif,image/webp"}},
+		{dietAgent, "http://x.test/v.mp4", "x.test", "media", nil},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		for k, v := range tc.h {
+			r.Header.Set(k, v)
+		}
+		if got := dietRequest(tc.mode, r, tc.host); got != tc.want {
+			t.Errorf("%s %s %v: %q, want %q", tc.mode, tc.url, tc.h, got, tc.want)
+		}
+	}
+}
+
+func TestMergeSPKIPins(t *testing.T) {
+	got := mergeSPKIPins([]string{"--a", "--ignore-certificate-errors-spki-list=X", "--b", "--ignore-certificate-errors-spki-list=Y"})
+	if strings.Join(got, " ") != "--a --b --ignore-certificate-errors-spki-list=X,Y" {
+		t.Fatal(got)
+	}
+	if got := mergeSPKIPins([]string{"--a"}); len(got) != 1 {
+		t.Fatal(got)
+	}
+}

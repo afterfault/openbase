@@ -50,7 +50,7 @@ func (s *Service) egressLaunch(r store.Session, cfg *contract.SessionConfig) err
 			if err != nil {
 				return err
 			}
-			if e.Navigation != nil || len(e.Routes) > 0 || len(e.AllowedDomains) > 0 {
+			if e.Navigation != nil || len(e.Routes) > 0 || len(e.AllowedDomains) > 0 || e.Diet != "" {
 				return errors.New("session egress settings need the egress proxy, which is disabled")
 			}
 		}

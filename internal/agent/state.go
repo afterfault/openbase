@@ -50,7 +50,7 @@ type state struct {
 	log       *slog.Logger
 	egress    *egress
 	recorder  atomic.Pointer[recorder]
-	reported  atomic.Int64
+	reported  atomic.Pointer[string] // last usage report body sent
 	tunnels   *tunnels
 	// onDownloadLimit runs when the control plane refuses a download because
 	// the session reached its download caps.
@@ -519,7 +519,31 @@ func (s *api) exportProfile(w http.ResponseWriter, r *http.Request) {
 	_ = writeProfile(w, st.profile)
 }
 
-// sendUsage reports the bytes sent through upstream proxies when they changed.
+// usageReport is what the agent tells the control plane about bandwidth:
+// upstream proxy bytes (metered), every egress byte, and what the diet
+// refused.
+type usageReport struct {
+	ProxyBytes  int64       `json:"proxyBytes"`
+	EgressBytes int64       `json:"egressBytes"`
+	Diet        *dietReport `json:"diet,omitempty"`
+}
+
+type dietReport struct {
+	Mode         string           `json:"mode"`
+	Blocked      map[string]int64 `json:"blocked"`
+	AbortedBytes int64            `json:"abortedBytes"`
+}
+
+func (e *egress) usage() usageReport {
+	u := usageReport{ProxyBytes: e.bytes.Load(), EgressBytes: e.all.Load()}
+	blocked, aborted := e.dietStats.snapshot()
+	if mode := e.rules.Load().diet; mode != "" || len(blocked) > 0 {
+		u.Diet = &dietReport{Mode: mode, Blocked: blocked, AbortedBytes: aborted}
+	}
+	return u
+}
+
+// sendUsage reports the session's bandwidth when it changed.
 func (st *state) sendUsage(ctx context.Context) error {
 	if st.egress == nil {
 		return nil
@@ -531,8 +555,12 @@ func (st *state) sendUsage(ctx context.Context) error {
 	if usage == "" {
 		return nil
 	}
-	n := st.egress.bytes.Load()
-	if n == st.reported.Load() {
+	raw, err := json.Marshal(st.egress.usage())
+	if err != nil {
+		return err
+	}
+	body := string(raw)
+	if last := st.reported.Load(); last != nil && *last == body {
 		return nil
 	}
 	target, err := st.controlURL(usage)
@@ -541,7 +569,7 @@ func (st *state) sendUsage(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(`{"proxyBytes":`+strconv.FormatInt(n, 10)+"}"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -555,7 +583,7 @@ func (st *state) sendUsage(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("usage report returned HTTP %d", resp.StatusCode)
 	}
-	st.reported.Store(n)
+	st.reported.Store(&body)
 	return nil
 }
 

@@ -215,6 +215,7 @@ func (a *API) Public() http.Handler {
 	a.mcpRoutes(m)
 	a.navigationRoutes(m)
 	a.botAuthRoutes(m)
+	a.bandwidthRoutes(m)
 	for pattern, fn := range a.phase4Routes() {
 		m.HandleFunc(pattern, a.secured(fn))
 	}

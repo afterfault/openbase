@@ -30,6 +30,11 @@ type settings struct {
 	// load in this session (image, font, media, stylesheet). Off by default.
 	BlockResources []string
 
+	// Diet is an OpenBase extension: "off" (default), "agent" or "strict".
+	// It lets the egress proxy refuse and cut bytes an agent does not need
+	// (fonts, media, ads, large images), which needs TLS interception.
+	Diet string
+
 	// OpenBase observability extensions, all off by default: a resource map
 	// to answer requests from (or record), per-phase wire timing, and the
 	// stats timeline.
@@ -127,7 +132,7 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if err != nil {
 		return in, err
 	}
-	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors, navigation)
+	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors, navigation, b.Diet)
 	if err != nil {
 		return in, err
 	}

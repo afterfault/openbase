@@ -88,7 +88,7 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	v := cfg.Browser.Viewport
 	args := []string{"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
 		"--user-data-dir=" + profile, "--window-size=" + fmt.Sprintf("%d,%d", v.Width, v.Height),
-		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
+		"--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-component-update",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
 	if !cfg.Browser.DisableSoftwareWebGL {
 		// Containers have no GPU; without this Chromium refuses its SwiftShader
@@ -211,7 +211,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	if path := cfg.Browser.FunctionSocket; path != "" {
 		defer serveFunction(session, path, api, logger)()
 	}
-	code := supervise(session, cancel, cfg, work, api, logger, extra)
+	code := supervise(session, cancel, cfg, work, api, logger, mergeSPKIPins(extra))
 	if ctx.Err() != nil {
 		code = contract.AgentExitOK
 	}
