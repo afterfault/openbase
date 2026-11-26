@@ -72,6 +72,24 @@ the bun runtime. Python uses uv.
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
 `feat(api): ...`, `fix(gateway): ...`, `docs: ...`, `test(conformance): ...`.
 
+## CI on the self-hosted runner
+
+While the repository is private, CI runs on the project's self-hosted runner;
+once it is public, every job moves to GitHub-hosted runners with no change to
+the workflows. On the self-hosted runner, setup-go's cache is off and Go keeps
+its module and build caches (`GOMODCACHE`, `GOCACHE`, set at the top of each
+workflow) in a directory on the runner host, used by this repository only.
+Create it once, owned by the runner's user and closed to everyone else:
+
+```sh
+sudo install -d -m 755 /mnt/volume_blr1_1795277818626/ci-cache
+sudo install -d -o openbase-ci -g openbase-ci -m 700 \
+  /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
+```
+
+Go creates `go-mod` and `go-build` inside it and trims build-cache entries
+unused for five days by itself. To start over, delete both while no job runs.
+
 ## Reporting bugs and security issues
 
 Bugs go in GitHub issues; include the version, deployment shape and the request

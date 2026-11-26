@@ -13,6 +13,17 @@ on:
 permissions:
   contents: read
 
+# On the self-hosted runner (private repository), Go's module and build
+# caches persist between jobs in a directory on the runner host that belongs to
+# the runner's user and is used by this repository only, so setup-go's own cache
+# is off there: restoring its multi-GB archive took about 20 minutes per job and
+# then failed. The directory must exist and be writable by the runner's user
+# (CONTRIBUTING.md, "CI on the self-hosted runner"). On GitHub-hosted runners both are empty, Go uses its defaults
+# and setup-go caches them as usual.
+env:
+  GOMODCACHE: ${{ github.event.repository.private && '/mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase/go-mod' || '' }}
+  GOCACHE: ${{ github.event.repository.private && '/mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase/go-build' || '' }}
+
 jobs:
   images:
     name: Publish images
@@ -69,7 +80,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3

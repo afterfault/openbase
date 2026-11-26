@@ -4,6 +4,28 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-26: Go caches on the self-hosted runner live on its disk, not in setup-go's cache (ci-cache)
+
+setup-go's cache restore on the self-hosted runner downloaded a 14 GB archive
+(the whole build cache, `-race` builds included) for about ten minutes, then
+failed with "Server failed to authenticate the request" and gave up after
+about 20 minutes, in every Go job. Its save at the end failed as well.
+
+- **Persistent caches, not a shorter timeout.** The runner keeps its disk
+  between jobs, so Go's own caches already persist; moving the archive around
+  costs time and fixes nothing. `actions/cache` with a short timeout would only
+  fail faster. Go's caches are safe for concurrent use if more runners are
+  added on the same host.
+- **On the volume, per repository, closed to others.** The directory sits on
+  the runner host's data volume (the root disk is nearly full), belongs to the
+  runner's user with mode 700, and other projects' runners on the host run as
+  other users.
+- **GitHub-hosted runners are unchanged.** The variables are empty there, so Go
+  uses its defaults and setup-go caches them as before.
+- **Revisit** if the runner moves to another host (create the directory there,
+  CONTRIBUTING.md) or becomes ephemeral (then actions/cache with a small,
+  module-only key is worth it).
+
 ## 2026-11-26: AGPL server, Apache-2.0 examples and SDK, commercial license, CLA
 
 Replaces the 2026-11-20 entry (Apache-2.0 for everything). Afterfault is the
