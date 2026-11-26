@@ -80,8 +80,9 @@ cluster, and you can give the control plane a public HTTPS address.
 Every Modal sandbox gets a new tunnel hostname, so each session's first
 connection needs a DNS lookup that no cache holds. Use a resolver that answers
 lookups in parallel: on a host whose systemd-resolved answered new names one
-at a time, a burst of 90 sessions took 34.8 s to all answer CDP, against 8.0 s
-with a direct resolver ([benchmarks](../benchmarks.md#modal)). The gateway
+at a time, a burst of 90 sessions took 35.5 s to all answer CDP through it,
+against 6.5 s with direct DNS (best case: fast parallel resolver;
+[benchmarks](../benchmarks.md#modal)). The gateway
 allows 20 s for the TLS handshake to a remote agent (5 s for a local one) and
 logs a failed dial with the session ID.
 

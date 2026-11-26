@@ -26,8 +26,8 @@ type Row = {
 
 // Each file holds one run; its name says which.
 const runs: Record<string, string> = {
-  "modal-direct-dns": "Modal, direct DNS",
-  "modal-host-dns": "Modal, host DNS",
+  "modal-direct-dns": "Modal, direct DNS (best case: fast parallel resolver)",
+  "modal-host-dns": "Modal, host resolver",
   docker: "Docker, no pool",
   "docker-warm": "Docker, warm pool of 2",
 };

@@ -416,10 +416,10 @@ OPENBASE_BENCH=modal OPENBASE_TEST_MODAL_IMAGE=openbase-browser:v... OPENBASE_TE
   OPENBASE_TEST_MODAL_CONCURRENCY=100 OPENBASE_BENCH_N=30 OPENBASE_BENCH_CASES=seq,restore,fork,burst \
   OPENBASE_BENCH_OUT=bench/modal/runs/modal-host-dns.jsonl \
   go test -tags integration -run '^TestBenchmark$' -v -timeout 40m ./cmd/openbase
-# Docker, without and with a warm pool of 2
-OPENBASE_BENCH=docker OPENBASE_BENCH_N=30 OPENBASE_BENCH_OUT=bench/modal/runs/docker.jsonl \
+# Docker, without and with a warm pool of 2, at Modal's 2 GiB per session
+OPENBASE_BENCH=docker OPENBASE_TEST_SESSION_MEMORY=2g OPENBASE_BENCH_N=30 OPENBASE_BENCH_OUT=bench/modal/runs/docker.jsonl \
   go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
-OPENBASE_BENCH=docker-warm OPENBASE_BENCH_N=30 OPENBASE_BENCH_OUT=bench/modal/runs/docker-warm.jsonl \
+OPENBASE_BENCH=docker-warm OPENBASE_TEST_SESSION_MEMORY=2g OPENBASE_BENCH_N=30 OPENBASE_BENCH_OUT=bench/modal/runs/docker-warm.jsonl \
   go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
 bun bench/modal/tables.ts
 ```
@@ -427,38 +427,43 @@ bun bench/modal/tables.ts
 Setup:
 
 - Control plane and client: the same shared VPS as above (Xeon Platinum 8280, 8 cores, 62 GiB, load
-  average 7 to 15 during the runs), Go 1.27, measured on 2026-11-26 from commit `03641c1273d4` of branch
-  `feat/modal` (clean tree; each row records it).
+  average 7 to 15 during the runs), Go 1.27, measured on 2026-11-26 on branch `feat/modal`, Modal rows from
+  commit `03641c1273d4` and Docker rows from `f778673e83b6`, which only adds the session-memory override
+  the Docker runs use (clean tree; each row records it).
 - Modal: workspace environment `main`, Modal picks the region (no region pinning), image
   `openbase-browser:ve8ff19cd5a78a34db137` (Chromium plus the agent), 2 CPUs and 2 GiB per session (the
   OpenBase defaults). Every session is a new sandbox; Modal has no warm pool in OpenBase.
-- Docker: `openbase/browser:modal` built by `make image`, 384 MiB per session (the integration-test
-  setting), no warm pool for "docker" and `OPENBASE_WARM_POOL_SIZE=2` for "docker-warm".
+- Docker: `openbase/browser:modal` built by `make image`, 2 CPUs and 2 GiB per session like Modal
+  (`OPENBASE_TEST_SESSION_MEMORY=2g`; the integration tests otherwise use 384 MiB), no warm pool for
+  "docker" and `OPENBASE_WARM_POOL_SIZE=2` for "docker-warm".
 - **create** is `POST /v1/sessions` until it returns (the session is RUNNING). **first CDP** is create plus
   a WebSocket dial through the gateway and one `Browser.getVersion` answer, timed from the same start.
 - Name lookups: each Modal sandbox has a new tunnel hostname, so every first CDP needs a DNS lookup nobody has
   cached. The VPS's systemd-resolved (127.0.0.53) answers lookups for new names one at a time: 30 parallel
-  lookups took 6.6 s through it and 0.33 s straight to 1.1.1.1. The rows marked "direct DNS" ran with
-  `/etc/resolv.conf` pointed at 1.1.1.1 for the test process only (a private mount namespace); the others used
-  the host resolver.
+  lookups took 6.6 s through it and 0.33 s straight to 1.1.1.1. The rows marked "direct DNS (best case: fast
+  parallel resolver)" ran with `/etc/resolv.conf` pointed at 1.1.1.1 and 8.8.8.8 for the test process only (a
+  private mount namespace); the "host resolver" rows are the same workload through the host's resolver. Each
+  table shows both.
 
 ### Create and first CDP, sequential (seconds)
 
 | runtime | samples | create p50 | p95 | p99 | first CDP p50 | p95 | p99 | errors |
 |---|---|---|---|---|---|---|---|---|
-| Modal, direct DNS | 30 | 2.15 | 2.94 | 3.13 | 3.31 | 4.11 | 4.19 | 0 |
-| Modal, host DNS | 30 | 4.73 | 5.73 | 6.80 | 6.38 | 7.66 | 7.76 | 0 |
-| Docker, no pool | 30 | 0.98 | 1.24 | 1.28 | 0.98 | 1.25 | 1.31 | 0 |
-| Docker, warm pool of 2 | 30 | 0.03 | 1.21 | 1.21 | 0.04 | 1.21 | 1.22 | 0 |
+| Modal, direct DNS (best case: fast parallel resolver) | 30 | 2.15 | 2.94 | 3.13 | 3.31 | 4.11 | 4.19 | 0 |
+| Modal, host resolver | 30 | 4.73 | 5.73 | 6.80 | 6.38 | 7.66 | 7.76 | 0 |
+| Docker, no pool | 30 | 0.85 | 0.97 | 1.09 | 0.88 | 0.97 | 1.10 | 0 |
+| Docker, warm pool of 2 | 30 | 0.04 | 1.24 | 1.28 | 0.04 | 1.25 | 1.29 | 0 |
 
 - **Cold vs warm on Modal.** OpenBase keeps no running sandboxes, so every Modal session is a cold sandbox
   start; what can be warm is the image on Modal's workers. These runs used an image Modal had already
   cached. An earlier, uncommitted run with a freshly built image (no worker had it) took 3.0 s for its first
   create and then matched the cached image; that run is not in the committed rows.
-- **Modal against Docker.** A Modal session is about 1.2 s slower to create than a local Docker container
-  without a pool (p50 2.15 s against 0.98 s) and adds about 1.2 s more before the first CDP answer (TLS through
-  Modal's tunnel, against a local socket). Docker's warm pool claims in 30 ms, but a pool of 2 refills more
-  slowly than back-to-back creates arrive: 9 of the 30 warm samples found it empty and took a cold start.
+- **Modal against Docker, both at 2 CPUs and 2 GiB per session.** Create p50 is 2.15 s on Modal with direct
+  DNS (best case: fast parallel resolver) and 4.73 s through the host resolver, against 0.85 s for a local
+  Docker container without a pool. First CDP p50 is 3.31 s (best case: fast parallel resolver) and 6.38 s (host
+  resolver) against 0.88 s: Modal adds about 1.2 s after create (TLS through Modal's tunnel, against a local
+  socket). Docker's warm pool claims in 40 ms, but a pool of 2 refills more slowly than back-to-back creates
+  arrive: 10 of the 30 warm samples found it empty and took a cold start.
 - The host-resolver row is the same workload with the slow resolver; about 2.5 s of its create time is the
   control plane's own lookups for the new sandbox's tunnel.
 
@@ -468,32 +473,31 @@ Setup:
 
 | run | ok | create p50 | p95 | first CDP p50 | p95 | p99 | wall |
 |---|---|---|---|---|---|---|---|
-| direct DNS | 90/90 | 2.81 | 3.77 | 3.89 | 4.82 | 5.43 | 6.5 s |
-| host DNS | 90/90 | 11.97 | 12.24 | 22.14 | 22.79 | 24.00 | 35.5 s |
+| Modal, direct DNS (best case: fast parallel resolver) | 90/90 | 2.81 | 3.77 | 3.89 | 4.82 | 5.43 | 6.5 s |
+| Modal, host resolver | 90/90 | 11.97 | 12.24 | 22.14 | 22.79 | 24.00 | 35.5 s |
 
 Before the fix below, a first burst run through the host resolver (not in the committed rows) lost 88 of 90
 first CDPs with `502 Session agent unavailable`: the gateway gave the
 agent handshake 5 s, and the queued name lookups alone took longer. The gateway now allows 20 s for an agent
 reached over TLS (a remote runtime's tunnel) and keeps 5 s for local agents, and logs why a dial failed. With
-that, the same burst through the slow resolver completes 90/90, and with a resolver that answers in parallel
-all 90 sessions answer CDP within 6.5 s of the first request.
+that, the same burst through the slow host resolver completes 90/90 in 35.5 s, and with direct DNS (best case:
+fast parallel resolver) all 90 sessions answer CDP within 6.5 s of the first request.
 
 ### Checkpoint, restore and fork (experimental)
 
 The checkpoint is a Modal memory snapshot of a running session ([runtimes/modal.md](runtimes/modal.md#checkpoint-and-fork-experimental)).
-Direct DNS.
 
-| what | samples | result |
-|---|---|---|
-| checkpoint a running session | 1 | 5.51 s |
-| restore one fork (fork with count 1), create | 10 | p50 2.22 s, p95 2.26 s |
-| restore one fork, first CDP | 10 | p50 3.31 s, p95 3.38 s |
-| fresh session for comparison (seq above), create / first CDP | 30 | p50 2.15 s / 3.31 s |
-| fork 20 from one checkpoint | 20 | 20/20 RUNNING, response 2.53 s, all 20 answering CDP by 3.67 s (p50 3.62 s) |
+| what | samples | direct DNS (best case: fast parallel resolver) | host resolver |
+|---|---|---|---|
+| checkpoint a running session | 1 | 5.51 s | 7.85 s |
+| restore one fork (fork with count 1), create | 10 | p50 2.22 s, p95 2.26 s | p50 6.21 s, p95 6.63 s |
+| restore one fork, first CDP | 10 | p50 3.31 s, p95 3.38 s | p50 7.57 s, p95 8.28 s |
+| fresh session for comparison (seq above), create / first CDP | 30 | p50 2.15 s / 3.31 s | p50 4.73 s / 6.38 s |
+| fork 20 from one checkpoint | 20 | 20/20 RUNNING, response 2.53 s, all 20 answering CDP by 3.67 s (p50 3.62 s) | 20/20 RUNNING, response 12.12 s, all 20 answering CDP by 16.27 s (p50 15.78 s) |
 
-A memory restore starts a session in about the same time as a fresh one (2.22 s against 2.15 s p50), but the
-restored browser already has the source's pages, cookies and page state; a fresh session would have to rebuild
-those. Through the host resolver the same fork 20 took 12.1 s to respond and 16.3 s until all 20 answered CDP.
+A memory restore starts a session in about the same time as a fresh one (p50 2.22 s against 2.15 s with direct
+DNS, best case: fast parallel resolver; 6.21 s against 4.73 s through the host resolver), but the restored
+browser already has the source's pages, cookies and page state; a fresh session would have to rebuild those.
 
 ### Cost
 
