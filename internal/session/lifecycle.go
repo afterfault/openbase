@@ -116,7 +116,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			// The runtime cannot enforce a setting: the create is refused
 			// with the reason, and nothing was started. The row keeps the
 			// reason, so a replayed create gets the same refusal.
-			s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, err.Error()})
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, err.Error(), nil})
 			return
 		}
 		if err != nil {

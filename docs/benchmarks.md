@@ -429,7 +429,9 @@ Setup:
 - Control plane and client: the same shared VPS as above (Xeon Platinum 8280, 8 cores, 62 GiB, load
   average 7 to 15 during the runs), Go 1.27, measured on 2026-11-26 on branch `feat/modal`, Modal rows from
   commit `03641c1273d4` and Docker rows from `f778673e83b6`, which only adds the session-memory override
-  the Docker runs use (clean tree; each row records it).
+  the Docker runs use (clean tree; each row records it). Both commits predate this branch's rebase onto
+  main at `91f802b` (the observe track, which also changes the agent), and the rows were not re-measured
+  after it; the pre-rebase commits stay in pull request #20's history.
 - Modal: workspace environment `main`, Modal picks the region (no region pinning), image
   `openbase-browser:ve8ff19cd5a78a34db137` (Chromium plus the agent), 2 CPUs and 2 GiB per session (the
   OpenBase defaults). Every session is a new sandbox; Modal has no warm pool in OpenBase.

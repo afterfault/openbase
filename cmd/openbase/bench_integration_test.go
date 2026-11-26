@@ -132,7 +132,7 @@ func writeRows(t *testing.T, path, mode string, out map[string]any) {
 	}
 	rows := []map[string]any{env}
 	metric := func(name string, xs []float64, extra map[string]any) {
-		r := map[string]any{"kind": "perf", "metric": name, "unit": "s", "summary": pct(xs), "samples": xs}
+		r := map[string]any{"kind": "perf", "metric": name, "unit": "s", "summary": quantiles(xs), "samples": xs}
 		maps.Copy(r, extra)
 		rows = append(rows, r)
 	}
@@ -211,7 +211,7 @@ type summary struct {
 	Errors           map[string]int `json:",omitempty"`
 }
 
-func pct(xs []float64) map[string]float64 {
+func quantiles(xs []float64) map[string]float64 {
 	if len(xs) == 0 {
 		return nil
 	}
@@ -235,7 +235,7 @@ func summarize(ss []sample) summary {
 		sum.OK++
 		c, d = append(c, s.Create), append(d, s.FirstCDP)
 	}
-	sum.Create, sum.FirstCDP = pct(c), pct(d)
+	sum.Create, sum.FirstCDP = quantiles(c), quantiles(d)
 	return sum
 }
 
@@ -381,7 +381,7 @@ func benchFork(t *testing.T, f *stack, n int) forkResult {
 	}
 	wg.Wait()
 	res.AllFirstCDP = time.Since(t0).Seconds()
-	res.FirstCDP, res.FirstCDPs = pct(cdps), cdps
+	res.FirstCDP, res.FirstCDPs = quantiles(cdps), cdps
 	for _, b := range out.Sessions {
 		f.json(context.WithoutCancel(t.Context()), "POST", "/v1/sessions/"+b.ID, f.key, `{"status":"REQUEST_RELEASE"}`)
 	}
