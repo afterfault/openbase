@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- MCP server: per-project evaluate gate, agent artifacts, visual baselines and
 -- human handoff links.
 ALTER TABLE projects ADD COLUMN mcp_evaluate boolean NOT NULL DEFAULT false;

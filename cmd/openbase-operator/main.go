@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command openbase-operator reconciles OpenBase resources
 // (openbase.afterfault.dev/v1alpha1) into running installations.
 package main

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { escapePath, type Target } from "./schema";

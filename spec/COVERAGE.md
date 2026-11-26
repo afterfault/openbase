@@ -1,7 +1,8 @@
 # Browserbase API coverage
 
 Every operation in Browserbase's v1 API, what OpenBase does with it, and when.
-The source is `spec/browserbase/openapi.yaml` (Browserbase's published reference)
+The source is `spec/browserbase/openapi.yaml` (Browserbase's published reference,
+kept as third-party material outside OpenBase's licenses; see `NOTICE`)
 plus three operations that exist only in the official SDKs
 (`@browserbasehq/sdk` 2.28.0, `browserbase` for Python), marked *SDK*.
 

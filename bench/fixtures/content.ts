@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { createCipheriv, createHash } from "node:crypto";
 
 // Deterministic file bodies shared by the fixture server and the bench harness:

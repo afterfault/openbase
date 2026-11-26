@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -37,4 +40,5 @@ COPY --chmod=0755 images/browser/entrypoint /usr/local/bin/openbase-entrypoint
 # The directory is created above as root with 0755: a directory COPY creates
 # here is unreadable to the browser user, and Chromium then ignores the policy.
 COPY --chmod=0644 images/browser/policy.json /etc/chromium/policies/managed/openbase.json
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["/usr/local/bin/openbase-entrypoint"]

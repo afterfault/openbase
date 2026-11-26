@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Contributor License Agreement (CLA.md), collected with CLA Assistant Lite.
+# Signatures live in signatures/v1/cla.json on the cla-signatures branch.
+#
+# Security: pull_request_target runs this workflow from the base branch with a
+# write token. It must never check out or run pull request code; the job only
+# calls the GitHub API.
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, closed]
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+
+jobs:
+  cla:
+    name: CLA signed
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == 'recheck' ||
+        github.event.comment.body == 'I have read the OpenBase CLA Document and I hereby sign the CLA'))
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      # The action writes to an existing branch only; create it from the
+      # default branch the first time.
+      - name: Signature branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          auth="Authorization: Bearer $GH_TOKEN"
+          if curl -fsS -o /dev/null -H "$auth" "$API/branches/cla-signatures"; then
+            exit 0
+          fi
+          sha=$(curl -fsS -H "$auth" "$API/git/ref/heads/$DEFAULT_BRANCH" |
+            sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
+          test -n "$sha"
+          curl -fsS -o /dev/null -X POST -H "$auth" "$API/git/refs" \
+            -d "{\"ref\":\"refs/heads/cla-signatures\",\"sha\":\"$sha\"}"
+      - name: Check signatures
+        # contributor-assistant/github-action v2.6.1
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-signatures: signatures/v1/cla.json
+          path-to-document: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CLA.md
+          branch: cla-signatures
+          # Exact GitHub logins. Organization members who signed CLA-CORPORATE.md
+          # are added here.
+          allowlist: ychampion,dependabot[bot],renovate[bot],github-actions[bot]
+          custom-pr-sign-comment: I have read the OpenBase CLA Document and I hereby sign the CLA
+          custom-notsigned-prcomment: >-
+            Thank you for your contribution. Before we can merge it, please read
+            the [OpenBase Contributor License Agreement](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CLA.md)
+            and sign it by posting the comment below. You keep the copyright in
+            your work. If you contribute for an employer, see CLA-CORPORATE.md.
+          custom-allsigned-prcomment: All contributors have signed the OpenBase CLA.
+          signed-commit-message: "chore(cla): $contributorName signed the CLA in $owner/$repo"
+          create-file-commit-message: "chore(cla): create the signature file"
+          lock-pullrequest-aftermerge: false

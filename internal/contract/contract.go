@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package contract holds the types and interfaces shared by the control plane,
 // the CDP gateway and the session agent. It is the seam that lets those parts be
 // built, tested and replaced independently, so it changes only by deliberate,

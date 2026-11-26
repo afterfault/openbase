@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package netguard decides which addresses server-side requests may reach.
 //
 // Fetch, webhook deliveries and the session egress proxy all refuse loopback,

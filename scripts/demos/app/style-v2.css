@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Afterfault */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 /* The change under review: a bigger call to action. visual_compare shows it. */
 .signup button { padding: 14px 28px; background: #1f7a4d; border-radius: 999px; }
 .plans { grid-template-columns: 1fr; }

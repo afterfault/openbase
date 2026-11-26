@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package operator reconciles OpenBase resources into a running installation:
 // the control plane Deployment and Services, its keys, RBAC in the sessions
 // namespace, node setup (seccomp profile and browser pre-pull) and the

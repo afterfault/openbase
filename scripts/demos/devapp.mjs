@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // devapp.mjs: start the Fieldnotes dev server and "openbase tunnel" to it, as a
 // developer would before handing the app to a coding agent.
 import { spawn } from "node:child_process";

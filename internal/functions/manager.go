@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package functions builds and runs user functions. A build bundles an
 // uploaded archive in a network-less container and records one version per
 // defineFn call; an invocation runs a version in another network-less

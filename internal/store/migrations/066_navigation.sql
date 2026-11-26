@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE navigation_policies (
     project_id text PRIMARY KEY REFERENCES projects,
     policy jsonb NOT NULL CHECK (jsonb_typeof(policy) = 'object'),

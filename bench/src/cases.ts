@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // The deterministic hard suite. Every case drives a real browser against the
 // fixture server and checks an exact outcome; none uses a model. A case that
 // needs a capability its provider lacks is skipped, never counted as a pass.

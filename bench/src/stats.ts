@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Summary statistics used by the perf harness, the report and the CI gate.
 
 /** Nearest-rank percentile of an unsorted sample (p in 0..100). */

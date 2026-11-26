@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package login runs openbase login and openbase contexts: it opens a
 // session on a persistent context, hands the live view to a person to sign in
 // once, and saves the signed-in profile for agents to reuse.

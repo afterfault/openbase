@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { toFile } from "@browserbasehq/sdk";

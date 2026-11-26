@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // CI regression gate. A case fails the gate only if it failed every attempt
 // (retries absorb one-off flakes) and is not listed as known-failing; a perf
 // metric fails past an absolute ceiling set well above measured noise, and

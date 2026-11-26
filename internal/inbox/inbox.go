@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package inbox is OpenBase's test inbox: a catch-all SMTP sink for addresses
 // under one domain, so agents can finish signup and email-verification flows.
 // The app under test sends mail to the SMTP listener; agents create fresh

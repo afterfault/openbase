@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package browser drives a session's Chromium over CDP on behalf of the MCP
 // server: tabs, accessibility snapshots with element refs, input, screenshots,
 // console and network capture, page checks and performance traces.

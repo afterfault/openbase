@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { fileURLToPath } from "node:url";
 import { MockLanguageModelV4 } from "ai/test";
 import { expect, it, vi } from "vitest";

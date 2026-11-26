@@ -78,7 +78,29 @@ Bugs go in GitHub issues; include the version, deployment shape and the request
 or script that fails. Security issues go through private reporting as described
 in [`SECURITY.md`](SECURITY.md), never in a public issue.
 
-## License
+## License and Contributor License Agreement
 
-By contributing you agree that your contributions are licensed under the
-[Apache License 2.0](LICENSE).
+OpenBase is AGPL-3.0-only, with the examples and the Functions SDK under
+Apache-2.0 ([`LICENSE`](LICENSE), [`docs/licensing.md`](docs/licensing.md)).
+Afterfault also licenses it commercially, so every contribution is accepted
+under the [Contributor License Agreement](CLA.md). You keep the copyright in
+your work; the agreement lets Afterfault distribute it under the project's open
+source licenses and under commercial terms, and includes a patent license.
+
+- **Individuals:** on your first pull request a bot asks you to sign. Reply on
+  the pull request with `I have read the OpenBase CLA Document and I hereby sign the CLA`.
+  One signature covers all your future pull requests.
+- **Organizations:** if you contribute as part of your job, your employer signs
+  the [corporate agreement](CLA-CORPORATE.md) and lists who may contribute.
+
+Every new source file starts with an SPDX header for its directory, for example:
+
+```go
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+```
+
+`make license-fix` adds it for you and `make license-check` (part of CI)
+checks it. Code under an Apache-2.0 directory must not import AGPL code. If you
+add code written by someone else, keep its license and copyright lines, add it
+to [`NOTICE`](NOTICE), and say so in the pull request.

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # stack.sh up|down|env: a throwaway OpenBase stack for the demo captures.
 #
 # It runs the compose install from deploy/compose as project

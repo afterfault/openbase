@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Experimental checkpoint/fork (Modal runtime, off by default). A checkpoint
 -- is a memory snapshot of a session's sandbox; forks are sessions started
 -- from it. policy digests the runtime settings the snapshot was taken under,

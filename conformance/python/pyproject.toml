@@ -1,5 +1,6 @@
 [project]
 name = "openbase-conformance-python"
+license = "AGPL-3.0-only"
 version = "0.0.0"
 requires-python = ">=3.10"
 dependencies = ["browserbase==1.25.0", "httpx==0.28.1"]

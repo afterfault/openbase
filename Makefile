@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 SHELL := /bin/bash
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/afterfault/openbase/internal/version.Version=$(VERSION)
@@ -12,7 +15,7 @@ HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-000
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 HELM_OUT := $(or $(TMPDIR),/tmp)/openbase-helm-check.yaml
 
-.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check k8s-up k8s-down k8s-conformance demos
+.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check license-check license-fix k8s-up k8s-down k8s-conformance demos
 
 web:
 	cd web && bun install --frozen-lockfile && bun run build
@@ -28,6 +31,14 @@ test:
 
 test-integration:
 	go test -race -count=1 -tags integration -timeout 15m ./...
+
+# License layout (LICENSE, docs/licensing.md): SPDX headers, no Apache-2.0
+# file importing AGPL code, manifest license fields.
+license-check:
+	go run ./scripts/spdx
+
+license-fix:
+	go run ./scripts/spdx -fix
 
 lint:
 	@test -z "$$(gofmt -l $$(git ls-files '*.go'))" || (gofmt -l $$(git ls-files '*.go'); echo 'gofmt needed'; exit 1)
@@ -51,7 +62,7 @@ conformance:
 
 # Operator API: deepcopy functions and the CRD manifest.
 generate:
-	$(CONTROLLER_GEN) object paths=./internal/operator/api/...
+	$(CONTROLLER_GEN) object:headerFile=scripts/spdx/boilerplate.go.txt paths=./internal/operator/api/...
 	$(CONTROLLER_GEN) crd paths=./internal/operator/api/... output:crd:dir=deploy/operator/crd
 
 generate-check: generate

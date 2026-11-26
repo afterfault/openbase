@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Fixture web server for the OpenBase bench. It runs in its own container on
 // the session network (see bench/scripts/stack.sh) so no result depends on a
 // public site. One process serves two cross-site origins (fixa.test and

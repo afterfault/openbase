@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { Failure, RunnerName } from "./result.js";
 
 export type RunStep = "infra" | "execute" | "grade";

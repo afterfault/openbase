@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Prints the Modal tables of docs/benchmarks.md from the committed rows in
 // bench/modal/runs, written by cmd/openbase/bench_integration_test.go
 // (OPENBASE_BENCH_OUT). Run from the repository root:

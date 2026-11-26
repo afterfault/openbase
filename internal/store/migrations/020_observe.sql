@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE observe_chunks (
     session_id text NOT NULL REFERENCES sessions,
     kind text NOT NULL CHECK (kind IN ('recording','console','network')),

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
@@ -29,5 +32,6 @@ COPY --chmod=0555 deploy/compose/entrypoint.sh /usr/local/bin/openbase-compose
 ENV OPENBASE_SECCOMP_PROFILE=/etc/openbase/seccomp-chromium.json \
     OPENBASE_BLOB_DIR=/var/lib/openbase/blobs
 USER 65532:65532
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["openbase"]
 CMD ["serve"]

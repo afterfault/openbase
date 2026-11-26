@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Rebuild spec/browserbase/openapi.yaml from Browserbase's public API reference.
 
 Browserbase publishes one OpenAPI fragment per operation on docs.browserbase.com.

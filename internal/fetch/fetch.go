@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package fetch retrieves one URL for the Fetch API, either with a real
 // browser session (the default) or with a plain HTTP client.
 package fetch

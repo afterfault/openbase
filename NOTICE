@@ -2,6 +2,23 @@ OpenBase
 Copyright 2026 Afterfault
 
 This product includes software developed at Afterfault (https://github.com/afterfault).
+OpenBase is licensed under the GNU Affero General Public License version 3 only,
+except for the parts listed in LICENSE as Apache-2.0. Afterfault offers a
+commercial license as well (COMMERCIAL-LICENSE.md).
+
+Third-party material in this repository:
+
+- internal/agent/rrweb/rrweb-record.min.js: the rrweb recorder
+  (https://github.com/rrweb-io/rrweb), Copyright (c) 2018 Contributors and
+  SmartX Inc., MIT License. Its license is in internal/agent/rrweb/LICENSE and
+  ships inside the openbase-agent binary.
+- spec/browserbase/openapi.yaml: a structural copy of the Browserbase v1 API
+  reference published at https://docs.browserbase.com/reference, with prose and
+  code samples removed. It is used to check API compatibility and is not
+  covered by OpenBase's licenses.
+
+Go modules and npm packages that OpenBase depends on keep their own licenses;
+they are listed in go.mod and the package.json files and are not vendored here.
 
 OpenBase implements an API compatible with Browserbase's public v1 API.
 "Browserbase" and "Stagehand" are trademarks of Browserbase, Inc. OpenBase is an

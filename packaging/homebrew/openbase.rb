@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Homebrew formula for the openbase CLI. The release workflow fills in the
 # version and checksums and attaches the result to each GitHub release as
 # openbase.rb; copy that file to Formula/openbase.rb in a tap repository
@@ -6,7 +9,7 @@ class Openbase < Formula
   desc "Self-hosted, Browserbase-compatible browser infrastructure for AI agents"
   homepage "https://github.com/afterfault/openbase"
   version "@VERSION@"
-  license "Apache-2.0"
+  license "AGPL-3.0-only"
 
   on_macos do
     on_arm do

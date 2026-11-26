@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package modal
 
 import (
@@ -99,9 +102,10 @@ func ParseDockerfile(r io.Reader, root, stage string, artifacts map[string]strin
 			if !final {
 				rec.Commands = append(rec.Commands, line)
 			}
-		case "USER", "EXPOSE", "WORKDIR":
+		case "USER", "EXPOSE", "WORKDIR", "LABEL":
 			// The driver runs the agent as the browser user itself (setpriv);
-			// Modal has no exposed ports, only tunnels.
+			// Modal has no exposed ports, only tunnels; labels (such as the
+			// image license) are image metadata Modal does not keep.
 		case "COPY":
 			f, err := copyFile(rest, root, artifacts)
 			if err != nil {

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 /**
  * Runs inside a session container's network namespace (perf.ts starts it with
  * nsenter) and times the gateway-overhead commands against Chromium's own

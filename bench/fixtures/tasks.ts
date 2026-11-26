@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Pages for the fixture-backed agent tasks in tasks/src/fixture-tasks.ts.
 // Every flow keys its server-side state by an "evrun" cookie (or run query
 // parameter for the cross-site widget) so graders read exactly what the

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { setTimeout as delay } from "node:timers/promises";
 import type { Stagehand } from "@browserbasehq/stagehand";
 import { generateText, type LanguageModel, type LanguageModelUsage, stepCountIs, tool } from "ai";

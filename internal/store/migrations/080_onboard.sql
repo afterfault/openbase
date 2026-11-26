@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- browserSettings.context.confirmSave: a persisting session saves its
 -- context only once its client confirms (openbase login after Done).
 ALTER TABLE sessions

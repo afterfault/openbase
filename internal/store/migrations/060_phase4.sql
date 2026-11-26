@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Phase 4: secrets, webhooks, functions.
 ALTER TABLE sessions ADD COLUMN function_bridge boolean NOT NULL DEFAULT false;
 

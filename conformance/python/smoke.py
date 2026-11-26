@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Exercise the official Python client and send wire responses over a private pipe."""
 
 import json

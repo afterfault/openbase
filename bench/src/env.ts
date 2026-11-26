@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Facts recorded next to every result: machine, software versions, commit.
 import { execFileSync } from "node:child_process";
 import { cpus, freemem, release, totalmem } from "node:os";

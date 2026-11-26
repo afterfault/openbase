@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Checks the session NetworkPolicy on a running install: from inside a live
 # session Pod, only the control plane's internal port, DNS and the public
 # internet are reachable (not the API server or any node address, even

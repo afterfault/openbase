@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Browser providers behind one interface: local Chromium launched by the
 // harness, OpenBase, and Browserbase (same REST API, different base URL).
 import { type ChildProcess, spawn } from "node:child_process";

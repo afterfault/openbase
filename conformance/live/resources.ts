@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { Page } from "playwright-core";
 import type { ConformanceCase } from "../src/cases";
 import { cover } from "../src/coverage-matrix";

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Afterfault */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 /* Flat surfaces: fills and spacing separate things; hairlines only where needed.
    No shadows, glows, rings or gradients. Focus shows as a fill change. */
 :root {

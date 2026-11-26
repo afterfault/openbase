@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // A small raw CDP client over Node's built-in WebSocket. The perf harness uses
 // it instead of Playwright so round-trip numbers measure the transport, not a
 // client library.

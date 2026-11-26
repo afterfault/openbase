@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 document.getElementById("signup").addEventListener("submit", (e) => {
   e.preventDefault();
   e.target.hidden = true;

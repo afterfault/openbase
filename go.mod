@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The license layout, including the Apache-2.0 directories, is in LICENSE.
+
 module github.com/afterfault/openbase
 
 go 1.27.0

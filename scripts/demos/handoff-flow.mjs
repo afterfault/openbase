@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // handoff-flow.mjs: an agent that meets a sign-in it must not do itself. It
 // hands the live browser to a person with the MCP handoff tool, waits for
 // Done, then carries on in the signed-in session. Scripted, no model.

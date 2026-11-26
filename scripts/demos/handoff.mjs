@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // handoff.mjs: the human-handoff clip. handoff-flow.mjs (left) hands the browser
 // over; on the right, a person (played by this script through the real
 // handoff page and its live view) signs in, writes a note and presses Done.

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # encode.sh RAW_DIR MEDIA_DIR: turn the raw captures into README/docs media.
 # MP4: H.264, yuv420p, faststart, no audio. Posters: PNG. Hero GIF: < 4 MB.
 set -euo pipefail

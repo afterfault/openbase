@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package kubernetes runs each session as one hardened Pod through the
 // Kubernetes API. It implements internal/runtime with the semantics the
 // session lifecycle relies on from the Docker driver: Start returns once the

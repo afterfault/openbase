@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { navigation } from "./navigation";
 import { phaseFour } from "./phase-four";
 import { phaseOne } from "./phase-one";

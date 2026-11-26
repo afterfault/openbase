@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // mcp.mjs: the coding-agent clip. mcp-flow.mjs (left) drives OpenBase over MCP;
 // the dashboard (right) shows the session's live view, then the run's steps
 // and the grader's verdict.

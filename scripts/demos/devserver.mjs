@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // devserver.mjs: serves the Fieldnotes demo app (scripts/demos/app) on
 // 127.0.0.1:PORT, the "local dev server" a coding agent works on. With
 // DEMOS_APP_V2 present in the working directory's flag file it also serves

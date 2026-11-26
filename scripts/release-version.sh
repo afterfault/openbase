@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Keeps the release version in one place across the deploy manifests.
 #   release-version.sh set vX.Y.Z   writes the version into the Helm chart
 #                                   (version X.Y.Z, appVersion vX.Y.Z) and the

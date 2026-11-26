@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Phase 2b: control-plane replicas, leader leases, cross-replica session
 -- signalling and warm sandbox pools.
 

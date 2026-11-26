@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # term-win guest setup: runs once from FirstLogonCommands as the autologged-on admin (obterm).
 # Installs virtio drivers, OpenSSH Server (key auth), PowerShell 7, Windows Terminal, sets
 # defaults, disables sleep/lock, sets the display mode, then powers the VM off.

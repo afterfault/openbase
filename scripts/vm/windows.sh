@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # windows.sh - scripted Windows 11 Enterprise evaluation VM ("term-win") for testing openbase term on Windows.
 # See scripts/vm/README.md. All subcommands are idempotent.
 set -euo pipefail

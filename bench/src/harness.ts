@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Shared plumbing for suite cases and perf runs: sessions that are always
 // released, Playwright and raw CDP connections, and small page helpers.
 import { type Browser, type BrowserContext, chromium, type Page } from "playwright";

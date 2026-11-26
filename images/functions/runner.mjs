@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // OpenBase function runner. One process handles one build or one
 // invocation, reading its job as JSON on stdin. Control messages go to
 // stdout as lines that start with the job's nonce: "<nonce> PART <chunk>"

@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Installs the openbase CLI from GitHub Releases:
 #
 #   curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh

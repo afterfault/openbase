@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package term shows and controls an OpenBase browser session inside a
 // terminal. Frames come from the session's live-view screencast and are drawn
 // with the best graphics protocol the terminal supports (kitty, iTerm2 inline

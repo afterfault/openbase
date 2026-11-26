@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type Hls from "hls.js";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { api, type ConsoleEntry, type FileDownload, type NavigationViolation, type NetworkEntry, type ReplayPage, blob } from "./api";

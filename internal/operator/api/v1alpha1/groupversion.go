@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package v1alpha1 is the OpenBase operator API (openbase.afterfault.dev/v1alpha1).
 // +kubebuilder:object:generate=true
 // +groupName=openbase.afterfault.dev

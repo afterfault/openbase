@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE projects (
     id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     name text NOT NULL CHECK (name <> ''),

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Function runtime: Node.js for invocations, Bun for bundling at build time.
 FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS bun
 
@@ -23,4 +26,5 @@ ENV NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:3128 HTTPS_PROXY=http://127
     HOME=/tmp NODE_ENV=production
 USER 10001:10001
 WORKDIR /tmp
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only AND Apache-2.0"
 ENTRYPOINT ["/sbin/tini", "--", "node", "/opt/openbase/runner.mjs"]

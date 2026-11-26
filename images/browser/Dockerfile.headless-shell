@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Experimental browser image with chrome-headless-shell instead of headful
 # Chromium on Xvfb (docs/benchmarks.md, "Speed"). The agent reads
 # OPENBASE_BROWSER_FLAVOR and runs the headless shell without a display.
@@ -28,4 +31,5 @@ FROM runtime
 ENV PATH="/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin" OPENBASE_BROWSER_FLAVOR=headless-shell
 COPY --from=build /openbase-agent /usr/local/bin/openbase-agent
 COPY --chmod=0755 images/browser/entrypoint /usr/local/bin/openbase-entrypoint
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["/usr/local/bin/openbase-entrypoint"]

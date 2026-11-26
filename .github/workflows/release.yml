@@ -90,11 +90,13 @@ jobs:
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X github.com/afterfault/openbase/internal/version.Version=$RELEASE_TAG" \
               -o "$dir/$exe" ./cmd/openbase
-            cp LICENSE "$dir/"
+            # The binary contains the server, so it ships under the AGPL.
+            cp LICENSE-AGPL-3.0 "$dir/LICENSE"
+            cp NOTICE "$dir/"
             if [ "$os" = windows ]; then
-              (cd "$dir" && zip -q "../../cli/openbase_${os}_${arch}.zip" "$exe" LICENSE)
+              (cd "$dir" && zip -q "../../cli/openbase_${os}_${arch}.zip" "$exe" LICENSE NOTICE)
             else
-              tar -C "$dir" -czf "dist/cli/openbase_${os}_${arch}.tar.gz" "$exe" LICENSE
+              tar -C "$dir" -czf "dist/cli/openbase_${os}_${arch}.tar.gz" "$exe" LICENSE NOTICE
             fi
           done
       - name: Homebrew formula

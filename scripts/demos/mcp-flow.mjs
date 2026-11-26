@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // mcp-flow.mjs: a coding agent's loop over OpenBase MCP, scripted (no model).
 // It tunnels a local dev server into a cloud session, checks the page at three
 // viewports, compares it with a visual baseline after an edit, proves the

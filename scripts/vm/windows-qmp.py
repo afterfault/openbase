@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Minimal QMP client for the term-win VM: screendump, keys, typing, mouse clicks, power-down.
 
 usage: windows-qmp.py <qmp.sock> screendump <out.png>

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Fails when Kubernetes manifests (files, or stdin when none are given) use a
 # moving image reference. Every image must carry an explicit tag other than
 # "latest"; OpenBase's own images (ghcr.io/afterfault/) must use a release

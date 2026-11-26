@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { performance } from "node:perf_hooks";
 import Browserbase, { type ClientOptions } from "@browserbasehq/sdk";
 import type { Config } from "./config";

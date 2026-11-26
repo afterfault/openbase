@@ -2,7 +2,7 @@
   "name": "@browserbasehq/sdk-functions",
   "version": "0.0.0-openbase",
   "description": "OpenBase stand-in for the Browserbase Functions SDK: defineFn registers handlers for the OpenBase runner.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",
   "types": "index.d.ts",

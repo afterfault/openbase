@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // openbase-bench: deterministic suite, performance runs, report and CI gate.
 //   tsx src/cli.ts suite --provider openbase [--only frames,net.sse] [--light] [--repeat 3]
 //   tsx src/cli.ts perf  --provider openbase [--quick] [--only create,cdp-rtt]
