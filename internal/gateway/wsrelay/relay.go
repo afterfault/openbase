@@ -176,6 +176,12 @@ type Oversize func() func(piece []byte) bool
 // limit (unless oversize approves it) or a binary one ends it with
 // ErrFiltered after closing src with an explanation.
 func FilterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize) (bool, error) {
+	return filterCopy(ctx, dst, src, activity, observe, filter, oversize, FilterLimit)
+}
+
+// filterCopy is FilterCopy with the limit as a parameter, so tests can send
+// messages over it without moving tens of MiB through the race detector.
+func filterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize, limit int) (bool, error) {
 	for {
 		kind, r, err := src.Reader(ctx)
 		if err != nil {
@@ -185,14 +191,14 @@ func FilterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), 
 			_ = src.Close(websocket.StatusUnsupportedData, "binary CDP messages are not accepted")
 			return true, ErrFiltered
 		}
-		msg, err := io.ReadAll(io.LimitReader(r, FilterLimit+1))
+		msg, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 		if activity != nil {
 			activity()
 		}
 		if err != nil {
 			return true, err
 		}
-		if len(msg) > FilterLimit {
+		if len(msg) > limit {
 			var check func([]byte) bool
 			if oversize != nil {
 				check = oversize()

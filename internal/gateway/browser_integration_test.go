@@ -192,7 +192,9 @@ func TestBrowserGateway(t *testing.T) {
 		id := root.target(t, "about:blank")
 		page := dial(t, base+"/devtools/page/"+id+suffix)
 		const size = 64<<20 + 1
-		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		// A hang guard, not a speed check: under -race this took 24-31 s on a
+		// loaded host, too close to the 45 s it used to have.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		msg := fmt.Sprintf(`{"id":1,"method":"Runtime.evaluate","params":{"expression":"'q'.repeat(%d)","returnByValue":true}}`, size)
 		if err := page.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
@@ -484,6 +486,22 @@ func (s *stack) checkLifecycle(t *testing.T, b browser) {
 	t.Log("two clients closed with 1001 session_ended; idle_timeout after 2s; fresh gateway reconnected; observers exactly once")
 }
 
+// stoppedAt returns when the agent logged its exit.
+func stoppedAt(t *testing.T, logs string) time.Time {
+	t.Helper()
+	for line := range strings.Lines(logs) {
+		var entry struct {
+			Time time.Time
+			Msg  string
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "session agent stopped" {
+			return entry.Time
+		}
+	}
+	t.Fatalf("no exit in agent log: %s", logs)
+	return time.Time{}
+}
+
 func (s *stack) checkFailures(t *testing.T, cfg contract.SessionConfig) {
 	cfg.Extensions = []contract.ExtensionRef{{ID: "bad", ArchiveURL: s.site + "/unsafe.zip"}}
 	bad := s.browser(t, cfg)
@@ -531,11 +549,15 @@ func (s *stack) checkFailures(t *testing.T, cfg contract.SessionConfig) {
 	mustRun(t, "", nil, "docker", "exec", stuck.name, "sh", "-ec", `kill -STOP "$(readlink /tmp/openbase-*/profile/SingletonLock | sed 's/.*-//')"`)
 	start = time.Now()
 	mustRun(t, "", nil, "docker", "kill", "--signal=TERM", stuck.name)
-	s.waitExit(t, stuck, 0, 7*time.Second)
-	if elapsed := time.Since(start); elapsed < 5*time.Second || elapsed > 7*time.Second {
-		t.Fatalf("stalled Chromium escalation took %v", elapsed)
+	signalled := time.Now()
+	// The escalation is timed to the agent's own exit log: Docker's teardown
+	// after it can take seconds more on a loaded host.
+	s.waitExit(t, stuck, 0, 30*time.Second)
+	stopped := stoppedAt(t, s.logs(t, stuck))
+	if stopped.Sub(start) < 5*time.Second || stopped.Sub(signalled) > 7*time.Second {
+		t.Fatalf("stalled Chromium escalation took %v to %v", stopped.Sub(signalled), stopped.Sub(start))
 	}
-	t.Logf("stalled Chromium SIGKILL escalation completed in %v", time.Since(start).Round(time.Millisecond))
+	t.Logf("stalled Chromium SIGKILL escalation completed in %v", stopped.Sub(start).Round(time.Millisecond))
 	limited := s.browser(t, cfg, "--memory", "32m", "--memory-swap", "32m")
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
