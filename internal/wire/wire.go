@@ -63,6 +63,7 @@ type Sample struct {
 	Event    string  `json:"event"`
 	TaskMS   float64 `json:"taskMs"`
 	ScriptMS float64 `json:"scriptMs"`
+	Targets  int     `json:"targets"`
 }
 
 // Command is one CDP command: its total time through the gateway and, when
@@ -167,10 +168,14 @@ type Report struct {
 		AgentMS  float64 `json:"agentMs"` // agent and Chromium answering CDP commands
 	} `json:"browser"`
 	Gateway struct {
-		Commands   int     `json:"commands"`
-		Measured   int     `json:"measured"`
-		TotalMS    float64 `json:"totalMs"`
-		OverheadMS float64 `json:"overheadMs"` // gateway time minus agent time, measured commands only
+		Commands int     `json:"commands"`
+		Measured int     `json:"measured"`
+		TotalMS  float64 `json:"totalMs"`
+		// OverheadMS is the sum of gateway time minus agent time over the
+		// measured commands. The journal keeps whole milliseconds, so each
+		// difference is off by up to 1 ms either way; the signed sum lets
+		// those errors cancel instead of clamping each at zero.
+		OverheadMS float64 `json:"overheadMs"`
 	} `json:"gateway"`
 	Flags []Flag   `json:"flags"`
 	Notes []string `json:"notes,omitempty"`
@@ -252,10 +257,10 @@ func Explain(reqs []Request, cmds []Command, samples []Sample, from, to time.Tim
 			r.Browser.Commands++
 			r.Browser.AgentMS += *c.AgentMS
 			r.Gateway.Measured++
-			r.Gateway.OverheadMS += max(0, c.GatewayMS-*c.AgentMS)
+			r.Gateway.OverheadMS += c.GatewayMS - *c.AgentMS
 		}
 	}
-	r.Gateway.TotalMS, r.Gateway.OverheadMS, r.Browser.AgentMS = round(r.Gateway.TotalMS), round(r.Gateway.OverheadMS), round(r.Browser.AgentMS)
+	r.Gateway.TotalMS, r.Gateway.OverheadMS, r.Browser.AgentMS = round(r.Gateway.TotalMS), round(max(0, r.Gateway.OverheadMS)), round(r.Browser.AgentMS)
 	if r.Network.Requests > 0 && r.Network.Timed == 0 {
 		r.Notes = append(r.Notes, "no per-phase timing: create the session with browserSettings.wireTiming")
 	}
@@ -298,7 +303,9 @@ func bursts(reqs []Request, th Thresholds) []Flag {
 
 // mainThread sums the growth of the pages' task and script time between
 // samples inside the window. Sums fall when a page closes; those steps count
-// as zero.
+// as zero. One step can grow by at most its wall time per open target (a
+// page's main thread runs at most that long), so a sample that lost a page
+// for a moment cannot add that page's whole lifetime when it comes back.
 func mainThread(samples []Sample, from, to time.Time) *MainThread {
 	var prev *Sample
 	var out *MainThread
@@ -312,8 +319,9 @@ func mainThread(samples []Sample, from, to time.Time) *MainThread {
 			if out == nil {
 				out = &MainThread{}
 			}
-			out.TaskMS += max(0, s.TaskMS-prev.TaskMS)
-			out.ScriptMS += max(0, s.ScriptMS-prev.ScriptMS)
+			most := float64(s.Wall-prev.Wall) * float64(max(1, s.Targets, prev.Targets))
+			out.TaskMS += min(most, max(0, s.TaskMS-prev.TaskMS))
+			out.ScriptMS += min(most, max(0, s.ScriptMS-prev.ScriptMS))
 		}
 		prev = s
 	}

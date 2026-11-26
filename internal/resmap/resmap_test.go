@@ -30,7 +30,7 @@ const testHAR = `{"log":{"version":"1.2","entries":[
 ]}}`
 
 func TestHARArchiveMatch(t *testing.T) {
-	m, skipped, err := FromHAR([]byte(testHAR), 1<<20)
+	m, skipped, err := FromHAR(strings.NewReader(testHAR), Options{Limit: 1 << 20})
 	if err != nil || skipped != 1 || len(m.Entries) != 4 {
 		t.Fatalf("FromHAR = %v entries, %d skipped, %v", m, skipped, err)
 	}
@@ -42,30 +42,30 @@ func TestHARArchiveMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := NewMatcher(back)
-	e, body, ok := x.Match("GET", "https://example.test/#other", "")
+	x := NewMatcher(back, nil)
+	e, body, ok := x.Match("GET", "https://example.test/#other", nil)
 	if !ok || string(body) != "<h1>hi</h1>" || e.Status != 200 {
 		t.Fatalf("document = %v %q %v", e, body, ok)
 	}
 	if Get(e.Headers, "content-encoding") != "" || Get(e.Headers, "content-length") != "" {
 		t.Fatalf("transfer headers kept: %v", e.Headers)
 	}
-	if _, body, ok := x.Match("GET", "https://example.test/logo.png", ""); !ok || !bytes.HasPrefix(body, []byte("\x89PNG")) {
+	if _, body, ok := x.Match("GET", "https://example.test/logo.png", nil); !ok || !bytes.HasPrefix(body, []byte("\x89PNG")) {
 		t.Fatalf("png = %q %v", body, ok)
 	}
-	if _, body, ok := x.Match("POST", "https://example.test/api", sum(`{"q":1}`)); !ok || string(body) != `{"a":1}` {
+	if _, body, ok := x.Match("POST", "https://example.test/api", []byte(`{"q":1}`)); !ok || string(body) != `{"a":1}` {
 		t.Fatalf("POST = %q %v", body, ok)
 	}
-	if _, _, ok := x.Match("POST", "https://example.test/api", sum(`{"q":2}`)); ok {
+	if _, _, ok := x.Match("POST", "https://example.test/api", []byte(`{"q":2}`)); ok {
 		t.Fatal("POST with another body matched")
 	}
-	if _, _, ok := x.Match("GET", "https://example.test/api", ""); ok {
+	if _, _, ok := x.Match("GET", "https://example.test/api", nil); ok {
 		t.Fatal("GET matched a POST entry")
 	}
-	if e, _, ok := x.Match("GET", "https://example.test/old", ""); !ok || e.Status != 302 || Get(e.Headers, "location") != "https://example.test/" {
+	if e, _, ok := x.Match("GET", "https://example.test/old", nil); !ok || e.Status != 302 || Get(e.Headers, "location") != "https://example.test/" {
 		t.Fatalf("redirect = %v %v", e, ok)
 	}
-	if _, _, ok := x.Match("GET", "https://example.test/missing", ""); ok {
+	if _, _, ok := x.Match("GET", "https://example.test/missing", nil); ok {
 		t.Fatal("unmapped URL matched")
 	}
 }
@@ -83,22 +83,22 @@ func TestMatcherSequenceAndPatterns(t *testing.T) {
 	if err := b.add(Entry{URL: "https://cdn.test/app.js"}, []byte("exact")); err != nil {
 		t.Fatal(err)
 	}
-	x := NewMatcher(&b.m)
+	x := NewMatcher(&b.m, nil)
 	var got []string
 	for range 3 {
-		_, body, _ := x.Match("GET", "https://x.test/poll", "")
+		_, body, _ := x.Match("GET", "https://x.test/poll", nil)
 		got = append(got, string(body))
 	}
 	if strings.Join(got, ",") != "one,two,two" {
 		t.Fatalf("sequence = %v", got)
 	}
-	if _, body, _ := x.Match("GET", "https://cdn.test/app.js", ""); string(body) != "exact" {
+	if _, body, _ := x.Match("GET", "https://cdn.test/app.js", nil); string(body) != "exact" {
 		t.Fatalf("exact did not win: %q", body)
 	}
-	if _, body, ok := x.Match("HEAD", "http://cdn.test/lib/v1.js", ""); !ok || string(body) != "js" {
+	if _, body, ok := x.Match("HEAD", "http://cdn.test/lib/v1.js", nil); !ok || string(body) != "js" {
 		t.Fatalf("pattern = %q %v", body, ok)
 	}
-	if _, _, ok := x.Match("GET", "https://cdn.test/lib/v1.js?x=1", ""); ok {
+	if _, _, ok := x.Match("GET", "https://cdn.test/lib/v1.js?x=1", nil); ok {
 		t.Fatal("pattern without a trailing * matched a query")
 	}
 	for pattern, s := range map[string]string{"a*c": "abbc", "*": "", "a*b*c": "aXbYc", "https://h/*": "https://h/"} {
@@ -210,11 +210,11 @@ func TestFromCaptured(t *testing.T) {
 			}
 		}
 		return nil
-	}, 1<<20)
+	}, Options{Limit: 1 << 20})
 	if err != nil || skipped != 1 || len(m.Entries) != 2 {
 		t.Fatalf("FromCaptured = %v, %d, %v", m, skipped, err)
 	}
-	if _, body, ok := NewMatcher(m).Match("GET", "https://a.test/", ""); !ok || string(body) != "hi" {
+	if _, body, ok := NewMatcher(m, nil).Match("GET", "https://a.test/", nil); !ok || string(body) != "hi" {
 		t.Fatalf("captured body = %q %v", body, ok)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/coder/websocket"
 )
 
@@ -187,6 +188,13 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 		proxy.loopback = api.state.tunnels.active
 		api.state.violations = newViolations(api.state, eg.ViolationsURL)
 		proxy.report = api.state.violations.add
+		if obs := cfg.Browser.Observe; obs != nil && obs.ResourceMap != nil && obs.ResourceMap.Mode == resmap.ModeStrict {
+			// Strict: no socket leaves the sandbox, from Chromium's first
+			// moment (preconnects, WebSockets, pages opened before the
+			// interceptor attached); the map answers in the browser.
+			proxy.offline.Store(true)
+			proxy.onOffline = func(addr string) { api.state.pinned.Load().socket(addr) }
+		}
 		go api.state.violations.run(session)
 		more, err := startEgress(session, cfg.Browser, proxy, logger)
 		if err != nil {
@@ -286,7 +294,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	}
 	children = append(children, chrome)
 	st.chrome.Store(chrome)
-	st.began = time.Now()
+	st.began.Store(time.Now().UnixNano())
 	var ready *browserVersion
 	if !waitFor(startup, chrome.done, func() bool {
 		probe, cancel := context.WithTimeout(startup, time.Second)
@@ -313,6 +321,9 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		if pin, err = loadPinned(startup, st, obs.ResourceMap); err != nil {
 			logger.Error("resource map could not be loaded", "error", err.Error())
 			return contract.AgentExitBrowserStart
+		}
+		if st.egress != nil {
+			pin.floor = st.egress.mapFloor
 		}
 		st.pinned.Store(pin)
 	}

@@ -79,8 +79,11 @@ Observability extras run in the agent too, each off unless the session asks for 
 - **Resource maps.** The agent downloads the session's map from the internal listener
   before Chromium takes its first client and answers matching requests with
   `Fetch.fulfillRequest`, after the navigation policy's own check on the same
-  interception. Record mode reads each response body at the response stage and uploads
-  it as a stream. Maps never add a network path, so they cannot widen egress.
+  interception, and refuses answers the egress proxy's floor would (domain allowlist,
+  private IP literals). Record mode streams each response body from Chromium in 1 MiB
+  chunks at the response stage, drops credential headers and uploads it as a stream;
+  event streams and media pass through unread. In strict mode the egress proxy refuses
+  every connection. Maps never add a network path, so they cannot widen egress.
 - **Wire timing.** The recorder keeps Chromium's resource timing per request and a
   tap on the CDP relay times each client command from the agent's side; the control
   plane pairs those with the gateway's CDP journal to separate gateway overhead

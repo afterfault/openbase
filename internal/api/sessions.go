@@ -30,7 +30,12 @@ type settings struct {
 	// OpenBase observability extensions, all off by default: a resource map
 	// to answer requests from (or record), per-phase wire timing, and the
 	// stats timeline.
-	ResourceMap   *struct{ ID, Mode string }
+	ResourceMap *struct {
+		ID, Mode string
+		// KeepCredentials keeps cookies and Authorization headers in what
+		// record mode captures; they are dropped by default.
+		KeepCredentials bool
+	}
 	WireTiming    bool
 	StatsTimeline bool
 }
@@ -158,7 +163,10 @@ func observeParams(b settings) (store.ObserveOptions, error) {
 		default:
 			return o, bad("browserSettings.resourceMap.mode must be record, strict or passthrough")
 		}
-		o.ResourceMapID, o.ResourceMapMode = m.ID, m.Mode
+		if m.KeepCredentials && m.Mode != resmap.ModeRecord {
+			return o, bad("browserSettings.resourceMap.keepCredentials applies to record mode only")
+		}
+		o.ResourceMapID, o.ResourceMapMode, o.KeepCredentials = m.ID, m.Mode, m.KeepCredentials
 	}
 	return o, nil
 }

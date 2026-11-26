@@ -48,6 +48,10 @@ type Config struct {
 	// CrashReportsKeep is how many crash reports each project keeps.
 	ResourceMapMaxBytes int64
 	CrashReportsKeep    int
+	// ResourceMapProjectMaxCount and ResourceMapProjectMaxBytes are each
+	// project's quotas on stored resource maps.
+	ResourceMapProjectMaxCount int
+	ResourceMapProjectMaxBytes int64
 	// FFmpeg renders replays and MP4 downloads of recorded sessions.
 	FFmpeg   string
 	LogLevel slog.Level
@@ -253,6 +257,20 @@ func Load() (Config, error) {
 	}
 	if c.ResourceMapMaxBytes < 1<<20 || c.ResourceMapMaxBytes > 1<<30 {
 		return c, errors.New("OPENBASE_RESOURCE_MAP_MAX_BYTES must be 1m to 1g")
+	}
+	// A record-mode session's captured bodies (base64, 4/3 their size) count
+	// against the session's observe cap with its recording and network data.
+	if c.ObserveMaxBytes < c.ResourceMapMaxBytes/3*4+(16<<20) {
+		return c, errors.New("OPENBASE_OBSERVE_MAX_BYTES must be at least 4/3 of OPENBASE_RESOURCE_MAP_MAX_BYTES plus 16m, or record mode stops at the observe cap first")
+	}
+	if c.ResourceMapProjectMaxCount, err = strconv.Atoi(setting("RESOURCE_MAP_PROJECT_MAX_COUNT", "100")); err != nil || c.ResourceMapProjectMaxCount < 1 || c.ResourceMapProjectMaxCount > 100000 {
+		return c, errors.New("OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT must be 1 to 100000")
+	}
+	if c.ResourceMapProjectMaxBytes, err = byteSize("RESOURCE_MAP_PROJECT_MAX_BYTES", "2g"); err != nil {
+		return c, err
+	}
+	if c.ResourceMapProjectMaxBytes < c.ResourceMapMaxBytes {
+		return c, errors.New("OPENBASE_RESOURCE_MAP_PROJECT_MAX_BYTES must be at least OPENBASE_RESOURCE_MAP_MAX_BYTES")
 	}
 	if c.CrashReportsKeep, err = strconv.Atoi(setting("CRASH_REPORTS_KEEP", "100")); err != nil || c.CrashReportsKeep < 1 || c.CrashReportsKeep > 100000 {
 		return c, errors.New("OPENBASE_CRASH_REPORTS_KEEP must be 1 to 100000")

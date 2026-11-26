@@ -18,7 +18,7 @@ A resource map pins the web a session sees. OpenBase stores responses once, then
    {"sessionId": "<session id>", "name": "checkout flow, 2026-11-26"}
    ```
 
-   The answer is `{id, createdAt, name, source, entries, bytes, skipped}`. `skipped` counts responses that could not be stored (see [Limits](#limits)).
+   The answer is `{id, createdAt, name, source, entries, bytes, skipped}`. `skipped` counts responses that could not be stored (see [Limits](#limits)). Cookies and `Authorization` headers are left out unless the session asked to keep them (see [Credentials](#credentials)).
 
 3. Run later sessions from the map:
 
@@ -46,22 +46,33 @@ The MCP `session_create` tool takes `resourceMapId`, `resourceMapMode`, `wireTim
 
 | `browserSettings.resourceMap` | What happens |
 | --- | --- |
-| `{"mode": "record"}` | Requests go to the network as usual. Each response's status, headers and body are stored with the session. Takes no `id`. |
-| `{"id": "...", "mode": "strict"}` | Matching requests are answered from the map. Any other request fails with `net::ERR_INTERNET_DISCONNECTED` and is listed in the session's map report. Nothing reaches the network. |
+| `{"mode": "record"}` | Requests go to the network as usual. Each response's status, headers and body are stored with the session, without credentials. Takes no `id`. `"keepCredentials": true` keeps cookies and `Authorization` headers. |
+| `{"id": "...", "mode": "strict"}` | Matching requests are answered from the map. Any other request fails with `net::ERR_INTERNET_DISCONNECTED` and is listed in the session's map report. Nothing reaches the network: the session's egress proxy refuses every connection, so preconnects, `dns-prefetch`, WebSockets and developer tunnels fail too, and each refused connection is listed in the report as `socket`. |
 | `{"id": "...", "mode": "passthrough"}` | Matching requests are answered from the map. Other requests go to the network, through the same egress proxy and navigation policy as any session, and are listed in the report. |
 
 The map is downloaded and indexed before the browser takes its first client, so no request runs unanswered by it. A session whose map cannot be loaded (deleted, or too large) fails to start.
 
-`GET /v1/x/sessions/{id}/resource-map` reports what a session did with its map: `{mode, resourceMapId, served, passedThrough, failed, unmapped: [...], dropped}` for strict and passthrough sessions (`unmapped` lists up to 5,000 requests the map did not hold, with method, URL, resource type and what happened), `{mode, captured, dropped}` for record mode.
+`GET /v1/x/sessions/{id}/resource-map` reports what a session did with its map: `{mode, resourceMapId, served, passedThrough, failed, blocked, unmapped: [...], dropped}` for strict and passthrough sessions (`unmapped` lists up to 5,000 requests the map did not hold or was not allowed to answer, with method, URL, resource type and what happened: `miss`, `passthrough`, `blocked` or `socket`), `{mode, captured, dropped}` for record mode. URLs have credentials removed and secret query parameters (`token`, `key`, `password` and the like) masked.
 
 ## Maps never widen egress
 
 A map can only take traffic away from the network, never add any:
 
 - Answers are made inside the browser and never open a connection, so a map cannot reach a host the session could not.
-- The navigation policy is checked before the map. A request the policy blocks is blocked even when the map holds a response for it.
+- The navigation policy is checked before the map, its domain rules (`blockedDomains`, `allowedDomains`) as well as its URL rules. A request the policy blocks is blocked even when the map holds a response for it.
+- The egress proxy's own rules are applied to every answer too: a host outside the session's `allowedDomains`, a private address given as an IP literal (`10.0.0.1`, `[::1]`) or `localhost` is refused with `ERR_BLOCKED_BY_CLIENT` and reported as a navigation violation, unless `OPENBASE_EGRESS_ALLOW` or a developer tunnel allows it. Host names are not resolved for this check: an answer opens no connection, so what a name resolves to cannot be reached through it, and resolving would itself send a DNS query from a strict session.
 - In passthrough mode, unmatched requests take the ordinary path through the session's egress proxy, `allowedDomains`, private-network rules and navigation policy.
 - Maps belong to one project. A session can only use its own project's maps; another project's id is `400`, as if it did not exist.
+
+## Credentials
+
+Record mode stores what a site sent, and a session that logs in receives secrets. By default:
+
+- `Set-Cookie`, `Authorization`, `Cookie`, `Proxy-Authorization` and headers named like a token or API key are dropped from stored responses. A map from a HAR upload drops them the same way.
+- Request bodies are matched by `bodyHmac`, an HMAC-SHA256 keyed per project from `OPENBASE_SECRET_KEY`, never by a plain hash, so a stored map cannot be used to guess a password offline. Rotating `OPENBASE_SECRET_KEY` changes the key: entries recorded before then no longer match request bodies (entries without a body digest still match).
+- Maps made from sessions follow `OPENBASE_RETENTION_DAYS`, like the session data they came from. Uploaded maps stay until deleted.
+
+**Keeping credentials.** `browserSettings.resourceMap.keepCredentials: true` (record mode), or `?keepCredentials=true` on `POST /v1/x/resource-maps` for a HAR upload, keeps those headers (a map made from a session keeps them when either is set). Use it only for test accounts: anyone with the project's API key can download the map's archive, and a strict session plants the stored cookies into its browser. Response bodies are stored as sent either way, so a token returned in a JSON body is kept.
 
 ## Sources
 
@@ -70,7 +81,7 @@ A map can only take traffic away from the network, never add any:
 | Body | Content-Type | Notes |
 | --- | --- | --- |
 | `{"sessionId": "..."}` | `application/json` | The responses a record-mode session stored. |
-| `{"har": {...}}` or a bare HAR (`{"log": {...}}`) | `application/json` | HAR 1.2 with response bodies, e.g. from Chrome DevTools or Playwright (`recordHar`). Entries without a response (status 0) and `data:` URLs are skipped and counted. OpenBase's own `GET /v1/x/sessions/{id}/har` holds timings, not bodies; use a record-mode session instead. |
+| `{"har": {...}}` or a bare HAR (`{"log": {...}}`) | `application/json` | HAR 1.2 with response bodies, e.g. from Chrome DevTools or Playwright (`recordHar`). Entries without a response (status 0), `304` and `206` answers and `data:` URLs are skipped and counted. OpenBase's own `GET /v1/x/sessions/{id}/har` holds timings, not bodies; use a record-mode session instead. |
 | `{"entries": [...]}` | `application/json` | A manifest with inline bodies (`bodyText` or `bodyBase64`). |
 | A tar or tar.gz of a directory | `application/x-tar`, `application/gzip` or `application/octet-stream` | A top-level `manifest.json` plus the files its entries name in `bodyFile`. |
 
@@ -91,7 +102,7 @@ A manifest entry:
 - `method` defaults to `GET`; `*` matches any method.
 - `url` is an absolute `http` or `https` URL without credentials. The fragment is ignored.
 - `pattern: true` makes `url` a glob: each `*` matches any run of characters, and a leading `*://` matches both schemes, e.g. `*://cdn.example/assets/*`.
-- `bodySha256` (optional) is the hex SHA-256 of the request body. An entry with one answers only that body; entries without one answer any body.
+- `bodySha256` (optional) is the hex SHA-256 of the request body. An entry with one answers only that body; entries without one answer any body. Maps built from sessions and HARs carry `bodyHmac` instead (see [Credentials](#credentials)); an entry has at most one of the two.
 - `status` defaults to `200`. A redirect (`3xx`) needs a `Location` header; the browser follows it and asks the map again for the next URL.
 - `headers` are sent as given, except `Content-Encoding`, `Content-Length` and `Transfer-Encoding`, which are dropped because bodies are stored decoded. `contentType` is a shortcut for `Content-Type`; without either, a `bodyFile` gets one from its extension.
 - Give at most one of `bodyFile`, `bodyText` and `bodyBase64`; none means an empty body.
@@ -100,8 +111,8 @@ Directory archives may hold only regular files and directories. Absolute names, 
 
 ## Matching
 
-1. The request's method and URL (without fragment) are looked up among exact entries, first for its method, then for `*`.
-2. Among those, entries whose `bodySha256` equals the request body's digest win; otherwise entries without a digest are used.
+1. The request's method and URL (without fragment) are looked up among exact entries, first for its method, then for `*`. URLs are compared the way Chromium reports them: scheme and host in lower case, IDN hosts in punycode, the default port dropped and an empty path as `/`, so `HTTPS://Shop.Example:443` in a manifest matches `https://shop.example/`.
+2. Among those, entries whose `bodySha256` or `bodyHmac` equals the request body's digest win; otherwise entries without a digest are used.
 3. When several entries share a method, URL and digest, they are served in the order they were stored, and the last one repeats. A page that polls an endpoint sees the stored sequence, then its final state.
 4. If no exact entry matches, the first pattern entry that matches is used.
 
@@ -114,12 +125,20 @@ Directory archives may hold only regular files and directories. Absolute names, 
 | Entries | 20,000 |
 | Headers per entry | 200 |
 | URL | 8 KiB |
+| Maps per project | `OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT` (default `100`); one more is `429` |
+| Bytes per project | `OPENBASE_RESOURCE_MAP_PROJECT_MAX_BYTES` (default `2g`); over it is `413` |
+| Uploads at once | 3 per control plane, 1 per project (`429` while one runs) |
+| tar.gz upload expansion | at most 100 times the compressed size |
 
-A record-mode session stores responses until the map limit is reached. Responses it cannot store are counted as `skipped` when the map is made: bodies over the limits, responses Chromium could not hand over (streamed media, downloads), and requests that failed.
+A record-mode session stores responses until the map limit is reached. A body refused for the limit costs nothing, so later smaller bodies are still stored. Responses it does not store are counted as `skipped` when the map is made: bodies over the limits, requests that failed, `304` and `206` answers, and responses that stream: event streams (`text/event-stream`), media, `multipart/x-mixed-replace`, downloads (`Content-Disposition: attachment`). Those streams reach the page as they arrive and are never held.
+
+Bodies are read from Chromium in 1 MiB chunks, up to 16 MiB and 60 seconds each. A body whose `Content-Length` is over the cap goes to the page unrecorded. A body without a length that turns out to be over the cap, or still arriving after 60 seconds, cannot be handed back whole, so that one request fails in the page (`net::ERR_FAILED`); the session goes on.
+
+Stored response lines count against `OPENBASE_OBSERVE_MAX_BYTES` with the session's recording and logs, base64 encoded (4/3 of their size). The control plane refuses to start when `OPENBASE_OBSERVE_MAX_BYTES` is under 4/3 of `OPENBASE_RESOURCE_MAP_MAX_BYTES` plus 16m, so the map limit, not the observe cap, ends a recording.
 
 ## What a map does not cover
 
-- **WebSockets, WebTransport and WebRTC.** Chromium's request interception does not see them, so even in strict mode they go to the egress proxy like any session's traffic. Close them with a navigation policy or `allowedDomains` when a run must stay offline.
+- **WebSockets, WebTransport and WebRTC.** Chromium's request interception does not see them. In strict mode the egress proxy refuses their connections (WebRTC over UDP never had a path out); in passthrough and record mode they go to the egress proxy like any session's traffic.
 - **Requests that are not HTTP(S)**: `data:`, `blob:` and `about:` URLs need no map.
 - **Page code that is not deterministic.** A map pins responses, not the clock, `Math.random` or animation timing. Pages that render the time or random ids will differ.
 - **Browser state outside the network**: cookies, storage and service-worker caches from a context are used as they are.
@@ -132,7 +151,7 @@ A record-mode session stores responses until the map limit is reached. Responses
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/x/resource-maps` | Create a map (see [Sources](#sources)). `201`; `400` for an invalid source, `413` over the size limit. |
+| `POST /v1/x/resource-maps` | Create a map (see [Sources](#sources)). `201`; `400` for an invalid source, `413` over the size or project byte limit, `429` at the project's map count or while another upload of the project runs. |
 | `GET /v1/x/resource-maps` | The project's maps, newest first (`limit` 1-1000). |
 | `GET /v1/x/resource-maps/{id}` | One map's metadata. |
 | `GET /v1/x/resource-maps/{id}/archive` | The stored map as tar.gz: a normalized `manifest.json` (version 1) plus `bodies/`, for inspection or backup. |

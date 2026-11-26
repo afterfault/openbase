@@ -1,6 +1,8 @@
 package resmap
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 )
@@ -15,11 +17,13 @@ type Matcher struct {
 	patterns []int
 	served   map[string]int // exact group key -> times served
 	m        *Map
+	key      []byte
 }
 
-// NewMatcher indexes m.
-func NewMatcher(m *Map) *Matcher {
-	x := &Matcher{exact: map[string][]int{}, served: map[string]int{}, m: m}
+// NewMatcher indexes m. key is the project's body key (BodyDigest), which
+// entries with a BodyHMAC need; nil matches them never.
+func NewMatcher(m *Map, key []byte) *Matcher {
+	x := &Matcher{exact: map[string][]int{}, served: map[string]int{}, m: m, key: key}
 	for i, e := range m.Entries {
 		if e.Pattern {
 			x.patterns = append(x.patterns, i)
@@ -31,14 +35,26 @@ func NewMatcher(m *Map) *Matcher {
 	return x
 }
 
-// Match returns the entry and body for a request, or ok false. bodySHA256 is
-// the hex SHA-256 of the request body, empty without one.
-func (x *Matcher) Match(method, rawURL, bodySHA256 string) (Entry, []byte, bool) {
+// Match returns the entry and body for a request, or ok false. body is the
+// request body, nil without one.
+func (x *Matcher) Match(method, rawURL string, body []byte) (Entry, []byte, bool) {
 	method = strings.ToUpper(method)
 	key, err := Key(rawURL)
 	if err != nil {
 		return Entry{}, nil, false
 	}
+	var bodySHA256, bodyHMAC string
+	if body != nil {
+		sum := sha256.Sum256(body)
+		bodySHA256 = hex.EncodeToString(sum[:])
+		if x.key != nil {
+			bodyHMAC = BodyDigest(x.key, body)
+		}
+	}
+	names := func(e Entry) bool {
+		return (e.BodySHA256 != "" && e.BodySHA256 == bodySHA256) || (e.BodyHMAC != "" && e.BodyHMAC == bodyHMAC)
+	}
+	anyBody := func(e Entry) bool { return e.BodySHA256 == "" && e.BodyHMAC == "" }
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, m := range []string{method, "*"} {
@@ -49,14 +65,14 @@ func (x *Matcher) Match(method, rawURL, bodySHA256 string) (Entry, []byte, bool)
 		// Entries that name this body first, then the ones for any body.
 		var pick []int
 		for _, i := range list {
-			if d := x.m.Entries[i].BodySHA256; d != "" && d == bodySHA256 {
+			if names(x.m.Entries[i]) {
 				pick = append(pick, i)
 			}
 		}
 		group := m + " " + key + " " + bodySHA256
 		if len(pick) == 0 {
 			for _, i := range list {
-				if x.m.Entries[i].BodySHA256 == "" {
+				if anyBody(x.m.Entries[i]) {
 					pick = append(pick, i)
 				}
 			}
@@ -72,7 +88,7 @@ func (x *Matcher) Match(method, rawURL, bodySHA256 string) (Entry, []byte, bool)
 	}
 	for _, i := range x.patterns {
 		e := x.m.Entries[i]
-		if (e.Method == "*" || e.Method == method) && (e.BodySHA256 == "" || e.BodySHA256 == bodySHA256) && Glob(e.URL, key) {
+		if (e.Method == "*" || e.Method == method) && (anyBody(e) || names(e)) && Glob(e.URL, key) {
 			return e, x.m.Bodies[e.Body], true
 		}
 	}

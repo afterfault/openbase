@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 )
 
@@ -251,7 +252,18 @@ type ResourceMap struct {
 	ArchiveURL string `json:"archiveUrl,omitempty"`
 	// MaxBytes caps the map's bodies: what the agent loads, or records.
 	MaxBytes int64 `json:"maxBytes,omitempty"`
+	// BodyKey (hex) keys request body digests (resmap.BodyDigest): record
+	// mode stores them, serving modes match them. It is the project's key,
+	// derived from the control plane's secret.
+	BodyKey string `json:"bodyKey,omitempty"`
+	// KeepCredentials keeps Set-Cookie, Authorization, Cookie and the other
+	// credential headers in recorded responses, which are dropped otherwise.
+	KeepCredentials bool `json:"keepCredentials,omitempty"`
 }
+
+// CDPMethodName matches a CDP method name ("Domain.method"). Crash reports
+// keep only names that match, never other text.
+var CDPMethodName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 // CrashContext is what the agent knows when its browser or one of its
 // renderers dies. It carries no page content: no URLs, titles, cookies or

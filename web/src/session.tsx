@@ -461,7 +461,7 @@ function Stats({ project, id, running }: { project: string; id: string; running:
             {near ? (
               <>
                 <span className="mono">{(near.t / 1000).toFixed(1)} s</span>
-                {statSeries.map((s) => near[s.key] !== undefined && <span key={s.key}>{s.label} {s.fmt(near[s.key] ?? 0)}</span>)}
+                {statSeries.map((s) => <span key={s.key}>{s.label} {s.fmt(near[s.key] ?? 0)}</span>)}
               </>
             ) : (
               <>
@@ -470,8 +470,9 @@ function Stats({ project, id, running }: { project: string; id: string; running:
             )}
           </p>
           {statSeries.map((s) => {
-            const pts = samples.filter((p) => p[s.key] !== undefined);
-            if (pts.length === 0) return null;
+            // A missing value is a zero: older agents left zeros out of samples.
+            if (!samples.some((p) => p[s.key] !== undefined)) return null;
+            const pts = samples;
             const top = Math.max(1, ...pts.map((p) => p[s.key] ?? 0));
             const y = (v: number) => h - 4 - (v / top) * (h - 8);
             return (

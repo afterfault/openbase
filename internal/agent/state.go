@@ -65,9 +65,11 @@ type state struct {
 	timer atomic.Pointer[cdpTimer]
 	// methods keeps recent CDP method names for crash reports.
 	methods methodRing
-	// began is when Chromium was started; browserVersion its product string;
-	// oomBase the cgroup's OOM-kill count before the session began.
-	began          time.Time
+	// began is when the session's browser began serving it (Unix nanoseconds):
+	// Chromium's start, or the claim for a pooled sandbox. browserVersion is
+	// its product string; oomBase the cgroup's OOM-kill count before the
+	// session began.
+	began          atomic.Int64
 	browserVersion atomic.Pointer[string]
 	oomBase        atomic.Int64
 }

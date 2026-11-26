@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,9 @@ type ObserveOptions struct {
 	ResourceMapMode string `json:"resourceMapMode,omitempty"`
 	WireTiming      bool   `json:"wireTiming,omitempty"`
 	Stats           bool   `json:"stats,omitempty"`
+	// KeepCredentials keeps cookies and Authorization headers in what a
+	// record-mode session captures (browserSettings.resourceMap.keepCredentials).
+	KeepCredentials bool `json:"keepCredentials,omitempty"`
 }
 
 // ResourceMap is a stored map's metadata; its archive is the blob.
@@ -40,10 +44,65 @@ func resourceMap(row pgx.Row) (ResourceMap, error) {
 	return m, missing(err)
 }
 
-// AddResourceMap stores a map's metadata.
-func (s *Store) AddResourceMap(ctx context.Context, m ResourceMap) (ResourceMap, error) {
-	return resourceMap(s.db.QueryRow(ctx, "INSERT INTO resource_maps(project_id,name,source,entries,bytes,blob_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING "+resourceMapCols,
-		m.ProjectID, m.Name, m.Source, m.Entries, m.Bytes, m.BlobID))
+// The project resource map quotas (OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT
+// and _MAX_BYTES).
+var (
+	ErrMapCount = errors.New("the project has its maximum number of resource maps")
+	ErrMapBytes = errors.New("the project's resource maps would exceed their byte quota")
+)
+
+// CheckMapQuota tells whether a project holding count maps of total bytes
+// may add one of size bytes.
+func CheckMapQuota(count int, total, size int64, maxCount int, maxBytes int64) error {
+	switch {
+	case count >= maxCount:
+		return ErrMapCount
+	case total+size > maxBytes:
+		return ErrMapBytes
+	}
+	return nil
+}
+
+// ResourceMapUsage returns how many maps a project holds and their bytes.
+func (s *Store) ResourceMapUsage(ctx context.Context, project string) (count int, total int64, err error) {
+	err = s.db.QueryRow(ctx, "SELECT count(*), coalesce(sum(bytes),0) FROM resource_maps WHERE project_id=$1", project).Scan(&count, &total)
+	return count, total, err
+}
+
+// AddResourceMap stores a map's metadata if the project stays within its
+// quotas. The project row is locked, so concurrent uploads cannot both pass.
+func (s *Store) AddResourceMap(ctx context.Context, m ResourceMap, maxCount int, maxBytes int64) (ResourceMap, error) {
+	var out ResourceMap
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM projects WHERE id=$1 FOR UPDATE", m.ProjectID); err != nil {
+			return err
+		}
+		var count int
+		var total int64
+		if err := tx.QueryRow(ctx, "SELECT count(*), coalesce(sum(bytes),0) FROM resource_maps WHERE project_id=$1", m.ProjectID).Scan(&count, &total); err != nil {
+			return err
+		}
+		if err := CheckMapQuota(count, total, m.Bytes, maxCount, maxBytes); err != nil {
+			return err
+		}
+		var err error
+		out, err = resourceMap(tx.QueryRow(ctx, "INSERT INTO resource_maps(project_id,name,source,entries,bytes,blob_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING "+resourceMapCols,
+			m.ProjectID, m.Name, m.Source, m.Entries, m.Bytes, m.BlobID))
+		return err
+	})
+	return out, err
+}
+
+// ExpireResourceMaps removes maps recorded from sessions (source "session")
+// created before cutoff, and returns their blobs. Uploaded maps are kept
+// until deleted.
+func (s *Store) ExpireResourceMaps(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	rows, err := s.db.Query(ctx, `DELETE FROM resource_maps WHERE id IN (
+		SELECT id FROM resource_maps WHERE source='session' AND created_at < $1 ORDER BY created_at LIMIT $2) RETURNING blob_id`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // ResourceMap returns one of a project's maps.
@@ -112,8 +171,10 @@ func (s *Store) AddCrashReport(ctx context.Context, project, session string, c C
 		if _, e = tx.Exec(ctx, "UPDATE sessions SET crash_report_id=$2 WHERE id=$1", session, out.ID); e != nil {
 			return e
 		}
-		_, e = tx.Exec(ctx, `DELETE FROM crash_reports WHERE project_id=$1 AND id NOT IN (
-			SELECT id FROM crash_reports WHERE project_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2)`, project, max(keep, 1))
+		// Sessions whose report is trimmed stop pointing at it.
+		_, e = tx.Exec(ctx, `WITH gone AS (DELETE FROM crash_reports WHERE project_id=$1 AND id NOT IN (
+			SELECT id FROM crash_reports WHERE project_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2) RETURNING id)
+			UPDATE sessions SET crash_report_id=NULL WHERE crash_report_id IN (SELECT id FROM gone)`, project, max(keep, 1))
 		return e
 	})
 	return out, err

@@ -3,11 +3,12 @@ package browser
 import (
 	"encoding/json"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/redact"
 )
 
 // Request is one network request seen in a tab.
@@ -200,56 +201,15 @@ func (b *Browser) Requests(f NetworkFilter) ([]Request, int64) {
 
 // HAR files are shareable, so credentials are redacted from them: headers,
 // query parameters and body fields whose names look like they carry one.
-var redactedHeaders = map[string]bool{"authorization": true, "cookie": true, "set-cookie": true, "proxy-authorization": true,
-	"x-bb-api-key": true, "x-api-key": true, "api-key": true, "x-csrf-token": true, "x-xsrf-token": true}
+var secretField = redact.Field
 
-// secretHeader matches header names beyond the fixed list.
-var secretHeader = regexp.MustCompile(`(?i)token|secret|api-?key|auth|session|signature|credential|password`)
+const redacted = redact.Mask
 
-// secretField matches query parameter and body field names.
-var secretField = regexp.MustCompile(`(?i)^(code|key|sig|signature|otp|pin|cvv|cvc|ssn)$|pass|pwd|secret|token|api.?key|auth|credential|signature|session|card.?num|^x-amz-|^x-goog-`)
+func secretHeaderName(k string) bool { return redact.Header(k) }
 
-const redacted = "[redacted]"
+func redactQuery(q string) string { return redact.Query(q) }
 
-func secretHeaderName(k string) bool {
-	k = strings.ToLower(k)
-	return redactedHeaders[k] || secretHeader.MatchString(k)
-}
-
-// redactQuery masks secret values in a query string, keeping its order.
-func redactQuery(q string) string {
-	if q == "" {
-		return q
-	}
-	parts := strings.Split(q, "&")
-	for i, p := range parts {
-		k, _, ok := strings.Cut(p, "=")
-		name, err := url.QueryUnescape(k)
-		if err != nil {
-			name = k
-		}
-		if ok && secretField.MatchString(name) {
-			parts[i] = k + "=" + url.QueryEscape(redacted)
-		}
-	}
-	return strings.Join(parts, "&")
-}
-
-// redactURL masks secret query parameters and any userinfo in a URL.
-func redactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		if strings.Contains(raw, "?") {
-			return raw[:strings.Index(raw, "?")] + "?" + redacted
-		}
-		return raw
-	}
-	if u.User != nil {
-		u.User = url.User(redacted)
-	}
-	u.RawQuery = redactQuery(u.RawQuery)
-	return u.String()
-}
+func redactURL(raw string) string { return redact.URL(raw) }
 
 // redactJSON masks the values of secret-named keys at any depth.
 func redactJSON(v any) any {

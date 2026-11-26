@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -86,10 +87,47 @@ func cdpMethod(msg []byte) string {
 // cdpTimer measures how long the agent and Chromium took to answer each
 // client command (browserSettings.wireTiming). The gateway's journal holds
 // the same command's total time; the difference is OpenBase gateway overhead.
+// Each client connection has its own pending commands (connTiming), since
+// clients choose their own command ids.
 type cdpTimer struct {
 	out     *stream
 	mu      sync.Mutex
 	pending map[string]pendingCommand
+	added   int
+}
+
+// pendingTTL is how long a command waits for its reply before it is
+// forgotten: refused commands (the agent answers them) never get one.
+const pendingTTL = time.Minute
+
+// connTiming is one client connection's timer, created when the first
+// command arrives while wire timing is on.
+type connTiming struct {
+	st *state
+	t  atomic.Pointer[cdpTimer]
+}
+
+func (c *connTiming) get(create bool) *cdpTimer {
+	if c == nil || c.st == nil {
+		return nil
+	}
+	if t := c.t.Load(); t != nil || !create {
+		return t
+	}
+	shared := c.st.timer.Load()
+	if shared == nil {
+		return nil
+	}
+	c.t.CompareAndSwap(nil, &cdpTimer{out: shared.out})
+	return c.t.Load()
+}
+
+// tap observes one message from Chromium for the connection's timer.
+func (c *connTiming) tap() wsrelay.Tap {
+	if t := c.get(false); t != nil {
+		return t.tap()
+	}
+	return nil
 }
 
 type pendingCommand struct {
@@ -114,15 +152,43 @@ func (t *cdpTimer) command(msg []byte) {
 	if json.Unmarshal(msg, &v) != nil || v.Method == "" {
 		return
 	}
+	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.pending == nil {
 		t.pending = map[string]pendingCommand{}
 	}
+	if t.added++; t.added%256 == 0 || len(t.pending) >= maxPendingCommands {
+		for k, p := range t.pending {
+			if now.Sub(p.at) > pendingTTL {
+				delete(t.pending, k)
+			}
+		}
+	}
 	if len(t.pending) >= maxPendingCommands {
 		return
 	}
-	t.pending[v.SessionID+"/"+strconv.FormatInt(v.ID, 10)] = pendingCommand{method: v.Method, at: time.Now()}
+	t.pending[v.SessionID+"/"+strconv.FormatInt(v.ID, 10)] = pendingCommand{method: v.Method, at: now}
+}
+
+// replySession reads the top-level sessionId of a reply from the end of its
+// frame, where Chromium writes it: ,"sessionId":"…"} closes the message. A
+// sessionId inside the result (Target.attachToTarget's) ends in "}} and is
+// not the reply's.
+func replySession(tail []byte) string {
+	tail = bytes.TrimRight(tail, " \r\n\t")
+	if !bytes.HasSuffix(tail, []byte(`"}`)) || bytes.HasSuffix(tail, []byte(`\"}`)) {
+		return ""
+	}
+	i := bytes.LastIndex(tail, []byte(`,"sessionId":"`))
+	if i < 0 {
+		return ""
+	}
+	v := tail[i+14 : len(tail)-2]
+	if bytes.ContainsAny(v, "\"\\") {
+		return ""
+	}
+	return string(v)
 }
 
 // answered matches a Chromium reply to its command and emits its timing.
@@ -131,14 +197,7 @@ func (t *cdpTimer) answered(head, tail []byte) {
 	if !ok {
 		return
 	}
-	session := ""
-	if i := bytes.LastIndex(tail, []byte(`"sessionId":"`)); i >= 0 {
-		rest := tail[i+13:]
-		if end := bytes.IndexByte(rest, '"'); end > 0 {
-			session = string(rest[:end])
-		}
-	}
-	key := session + "/" + id
+	key := replySession(tail) + "/" + id
 	t.mu.Lock()
 	p, found := t.pending[key]
 	delete(t.pending, key)
@@ -190,16 +249,24 @@ func (p *timingTap) Abort()  {}
 
 // statsLine is one line of the stats stream: a sample or an event, on the
 // recorder's monotonic clock (t, milliseconds) with the wall clock beside it.
+// A sample writes every value, zeros included, so a chart can tell an idle
+// second from a missing one; an event writes only its name (statsEvent).
 type statsLine struct {
 	T        int64   `json:"t"`
 	Wall     int64   `json:"wall"`
 	Event    string  `json:"event,omitempty"`
-	RSS      int64   `json:"rssBytes,omitempty"`
-	CPU      float64 `json:"cpuPercent,omitempty"`
-	Heap     int64   `json:"jsHeapBytes,omitempty"`
-	Targets  int     `json:"targets,omitempty"`
-	TaskMS   float64 `json:"taskMs,omitempty"`
-	ScriptMS float64 `json:"scriptMs,omitempty"`
+	RSS      int64   `json:"rssBytes"`
+	CPU      float64 `json:"cpuPercent"`
+	Heap     int64   `json:"jsHeapBytes"`
+	Targets  int     `json:"targets"`
+	TaskMS   float64 `json:"taskMs"`
+	ScriptMS float64 `json:"scriptMs"`
+}
+
+type statsEvent struct {
+	T     int64  `json:"t"`
+	Wall  int64  `json:"wall"`
+	Event string `json:"event"`
 }
 
 func (r *recorder) stats(line statsLine) {
@@ -210,7 +277,12 @@ func (r *recorder) stats(line statsLine) {
 	since := time.Since(r.began)
 	line.T = since.Milliseconds()
 	line.Wall = r.began.Add(since).UnixMilli()
-	b, _ := json.Marshal(line)
+	var b []byte
+	if line.Event != "" {
+		b, _ = json.Marshal(statsEvent{T: line.T, Wall: line.Wall, Event: line.Event})
+	} else {
+		b, _ = json.Marshal(line)
+	}
 	s.add(b)
 }
 
@@ -225,6 +297,11 @@ func (r *recorder) sample(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	lastCPU, lastAt := cgroupCPU(), time.Now()
+	// last holds each page's latest metrics. A page that cannot answer in
+	// time (a busy main thread, the case explain-slow is for) keeps its last
+	// values, so the sums never dip and jump back.
+	type metrics struct{ heap, task, script float64 }
+	last := map[string]metrics{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -246,29 +323,42 @@ func (r *recorder) sample(ctx context.Context) {
 			return true
 		})
 		call, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		r.pages.Range(func(session, _ any) bool {
+		open := map[string]bool{}
+		r.pages.Range(func(key, _ any) bool {
+			session := key.(string)
+			open[session] = true
 			var m struct {
 				Metrics []struct {
 					Name  string
 					Value float64
 				}
 			}
-			if r.mux.call(call, session.(string), "Performance.getMetrics", map[string]any{}, &m) != nil {
-				return true
-			}
-			for _, v := range m.Metrics {
-				switch v.Name {
-				case "JSHeapUsedSize":
-					line.Heap += int64(v.Value)
-				case "TaskDuration":
-					line.TaskMS += v.Value * 1000
-				case "ScriptDuration":
-					line.ScriptMS += v.Value * 1000
+			if r.mux.call(call, session, "Performance.getMetrics", map[string]any{}, &m) == nil {
+				var x metrics
+				for _, v := range m.Metrics {
+					switch v.Name {
+					case "JSHeapUsedSize":
+						x.heap = v.Value
+					case "TaskDuration":
+						x.task = v.Value * 1000
+					case "ScriptDuration":
+						x.script = v.Value * 1000
+					}
 				}
+				last[session] = x
 			}
 			return true
 		})
 		cancel()
+		for session, x := range last {
+			if !open[session] {
+				delete(last, session)
+				continue
+			}
+			line.Heap += int64(x.heap)
+			line.TaskMS += x.task
+			line.ScriptMS += x.script
+		}
 		r.stats(line)
 	}
 }
@@ -340,8 +430,8 @@ func oomKills() int64 { return cgroupKey("memory.events", "oom_kill") }
 func (st *state) crashContext(kind string) contract.CrashContext {
 	c := contract.CrashContext{Kind: kind, MemoryBytes: memoryNow(), MemoryPeakBytes: cgroupInt("memory.peak"),
 		MemoryLimitBytes: cgroupInt("memory.max"), LastMethods: st.methods.list(), At: time.Now().UTC()}
-	if !st.began.IsZero() {
-		c.UptimeMS = time.Since(st.began).Milliseconds()
+	if began := st.began.Load(); began != 0 {
+		c.UptimeMS = time.Since(time.Unix(0, began)).Milliseconds()
 	}
 	if v := st.browserVersion.Load(); v != nil {
 		c.BrowserVersion = *v
@@ -350,9 +440,16 @@ func (st *state) crashContext(kind string) contract.CrashContext {
 	return c
 }
 
-// crash reports a renderer (or other target) crash once per target.
+// crashDedup is how long after a target's crash another crash report for it
+// is taken as the same crash: Chromium reports one crash both as
+// Inspector.targetCrashed and as Target.targetCrashed.
+const crashDedup = 5 * time.Second
+
+// crash reports a renderer (or other target) crash. A target that crashes,
+// is reloaded and crashes again is reported each time.
 func (r *recorder) crash(target, status string, code int) {
-	if _, seen := r.crashed.LoadOrStore(target, true); seen {
+	now := time.Now()
+	if prev, seen := r.crashed.Swap(target, now); seen && now.Sub(prev.(time.Time)) < crashDedup {
 		return
 	}
 	c := r.st.crashContext("renderer")

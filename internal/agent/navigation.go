@@ -111,7 +111,14 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 			}
 		}
 		if policy.URLRules() || pin != nil {
-			return n.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil)
+			if err := n.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil); err != nil {
+				return err
+			}
+			// The browser session's own interception covers what a target
+			// requests before auto-attach reaches it: the first document
+			// of Target.createTarget({url}) is fetched as the target is
+			// created. A request is paused once, by one of the two.
+			return n.mux.call(ctx, "", "Fetch.enable", map[string]any{"patterns": n.patterns()}, nil)
 		}
 		return nil
 	}
@@ -162,16 +169,21 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 	}
 }
 
+// patterns are the Fetch stages the interceptor pauses requests at.
+func (n *navigator) patterns() []map[string]string {
+	var patterns []map[string]string
+	if n.policy.URLRules() || n.pin.serving() {
+		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+	}
+	if n.pin.recording() {
+		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Response"})
+	}
+	return patterns
+}
+
 func (n *navigator) attach(session, target, kind string, waiting bool) {
 	if interceptTypes[kind] {
-		var patterns []map[string]string
-		if n.policy.URLRules() || n.pin.serving() {
-			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
-		}
-		if n.pin.recording() {
-			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Response"})
-		}
-		if err := n.mux.call(n.ctx, session, "Fetch.enable", map[string]any{"patterns": patterns}, nil); err != nil {
+		if err := n.mux.call(n.ctx, session, "Fetch.enable", map[string]any{"patterns": n.patterns()}, nil); err != nil {
 			// A target that refused interception must not run unchecked. One
 			// that already closed makes no requests, and closing fails then.
 			_ = n.mux.call(n.ctx, "", "Target.closeTarget", map[string]any{"targetId": target}, nil)
@@ -195,6 +207,7 @@ type pausedRequest struct {
 	}
 	ResourceType        string
 	ResponseStatusCode  int
+	ResponseStatusText  string
 	ResponseErrorReason string
 	ResponseHeaders     []resmap.Header
 }
@@ -203,18 +216,21 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	id, raw := v.RequestID, v.Request.URL
 	if v.ResponseStatusCode != 0 || v.ResponseErrorReason != "" {
 		// Response stage: only record mode asks for it.
-		n.pin.capture(n.ctx, n.mux, session, v)
-		_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
+		if !n.pin.capture(n.ctx, n.mux, session, v) {
+			_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
+		}
 		return
 	}
-	if n.policy.URLRules() {
+	// Every rule of the policy applies here, domain rules included: a map
+	// answer never reaches the proxy, which checks domains otherwise.
+	if n.policy != nil {
 		if d := n.policy.Check(raw); !d.Allowed() {
 			_ = n.mux.call(n.ctx, session, "Fetch.failRequest", map[string]any{"requestId": id, "errorReason": "BlockedByClient"}, nil)
 			n.hooks.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: d.Kind, Source: contract.SourceBrowser, Target: reportURL(raw), Rule: d.Rule})
 			return
 		}
 	}
-	if n.pin.serving() && n.pin.answer(n.ctx, n.mux, session, v) {
+	if n.pin.serving() && n.pin.answer(n.ctx, n.mux, session, v, n.hooks.report) {
 		return
 	}
 	_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
@@ -257,13 +273,14 @@ func (st *state) currentCDPFilter() *navpolicy.CDPFilter {
 // one, egress proxy or not. Each message is checked against the policy current
 // when it arrives; onDownload, when set, hears the download behavior each
 // forwarded setDownloadBehavior command sets, as the filter decoded it.
-func (st *state) cdpFilter(onDownload func(string)) wsrelay.Filter {
+// timing is the connection's wire timer, nil for none.
+func (st *state) cdpFilter(onDownload func(string), timing *connTiming) wsrelay.Filter {
 	return func(msg []byte) ([]byte, []byte) {
 		if st != nil {
 			if name := cdpMethod(msg); name != "" {
 				st.methods.add(name)
 			}
-			if t := st.timer.Load(); t != nil {
+			if t := timing.get(true); t != nil {
 				t.command(msg)
 			}
 		}

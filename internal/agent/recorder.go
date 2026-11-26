@@ -196,7 +196,7 @@ type recorder struct {
 	send    sync.Mutex
 	// kinds maps target IDs to their type, for crash reports.
 	kinds   sync.Map
-	crashed sync.Map // target IDs already reported as crashed
+	crashed sync.Map // target ID -> time of its last crash report
 	// began is the recorder's monotonic origin for the stats stream.
 	began time.Time
 }
@@ -421,10 +421,21 @@ func (r *recorder) attach(s, target string, page bool) {
 	defer func() {
 		// The target waits for every auto-attached client, so this runs even
 		// when setup failed or timed out.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = r.mux.call(ctx, s, "Runtime.runIfWaitingForDebugger", nil, nil)
-		if !page {
+		resume := func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return r.mux.call(ctx, s, "Runtime.runIfWaitingForDebugger", nil, nil)
+		}
+		err := resume()
+		if err != nil {
+			err = resume() // one retry: the first call can race the attach
+		}
+		resumed := err == nil
+		if !page || !resumed {
+			// Detaching releases the wait too, so a target whose resume
+			// failed twice is not left paused for the session.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 			_ = r.mux.call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": s}, nil)
 		}
 	}()
@@ -539,6 +550,14 @@ func (r *recorder) network(session, method string, params json.RawMessage) {
 			Protocol          string
 			Timing            *cdpTiming
 		}
+		// RedirectResponse is the response that ended the previous hop
+		// when a redirect reuses the request ID.
+		RedirectResponse *struct {
+			Status   int
+			MimeType string
+			Protocol string
+			Timing   *cdpTiming
+		}
 		EncodedDataLength float64
 		ErrorText         string
 	}
@@ -557,9 +576,17 @@ func (r *recorder) network(session, method string, params json.RawMessage) {
 		}
 		e := &netEntry{PageID: r.page(session), RequestID: v.RequestID, URL: u, Method: v.Request.Method,
 			ResourceType: v.Type, Started: v.WallTime * 1000, wallStart: v.WallTime, monoStart: v.Timestamp}
-		if prev, ok := r.reqs.Load(key); ok && r.cfg.WireTiming {
-			// A redirect reuses the request ID: keep the hop that ended.
-			r.finish(prev.(*netEntry), v.Timestamp, 0, "")
+		if prev, ok := r.reqs.Load(key); ok {
+			// A redirect reuses the request ID: keep the hop that ended,
+			// with the response Chromium reports only here.
+			n := prev.(*netEntry)
+			if rr := v.RedirectResponse; rr != nil {
+				n.Status, n.MimeType = rr.Status, rr.MimeType
+				if r.cfg.WireTiming {
+					n.timing, n.Protocol = rr.Timing, rr.Protocol
+				}
+			}
+			r.finish(n, v.Timestamp, 0, "")
 		}
 		if r.cfg.WireTiming {
 			e.Host = hostOf(u)

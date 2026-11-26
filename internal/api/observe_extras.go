@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,15 +8,16 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/redact"
 	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/wire"
@@ -56,69 +56,61 @@ func mapError(err error) error {
 	return err
 }
 
+// mapUploads bounds the resource map uploads the control plane builds at
+// once (each may hold up to RESOURCE_MAP_MAX_BYTES of bodies), and
+// mapProjects allows one at a time per project.
+var (
+	mapUploads  = make(chan struct{}, 3)
+	mapProjects sync.Map
+)
+
 // createResourceMap stores a map built from a HAR, a JSON manifest, a
 // directory (tar or tar.gz with manifest.json) or a session recorded with
 // browserSettings.resourceMap.mode "record".
 func (a *API) createResourceMap(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	if _, busy := mapProjects.LoadOrStore(p.ID, true); busy {
+		return problem{http.StatusTooManyRequests, "the project is already creating a resource map; try again when it is done"}
+	}
+	defer mapProjects.Delete(p.ID)
+	select {
+	case mapUploads <- struct{}{}:
+		defer func() { <-mapUploads }()
+	case <-r.Context().Done():
+		return r.Context().Err()
+	}
 	limit := a.cfg.ResourceMapMaxBytes
 	// HAR bodies may be base64 (4/3 larger) and come with JSON around them.
 	r.Body = http.MaxBytesReader(w, r.Body, limit/3*4+(8<<20))
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	q := r.URL.Query()
+	name := strings.TrimSpace(q.Get("name"))
+	key, err := resmap.ProjectKey(a.cfg.SecretKey, p.ID)
+	if err != nil {
+		return err
+	}
+	opts := resmap.Options{Limit: limit, BodyKey: key, KeepCredentials: q.Get("keepCredentials") == "true"}
 	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	var (
 		m       *resmap.Map
 		skipped int
 		source  string
-		err     error
 	)
 	switch ct {
 	case "application/x-tar", "application/gzip", "application/x-gzip", "application/octet-stream":
 		source = "directory"
 		m, err = resmap.FromDirectory(r.Body, limit)
 	case "", "application/json":
-		raw, rerr := io.ReadAll(r.Body)
-		if rerr != nil {
-			return mapError(rerr)
-		}
-		var in struct {
-			Name      string          `json:"name"`
-			SessionID string          `json:"sessionId"`
-			HAR       json.RawMessage `json:"har"`
-			Log       json.RawMessage `json:"log"`
-			Entries   json.RawMessage `json:"entries"`
-		}
-		if json.Unmarshal(raw, &in) != nil {
-			return bad("expected a JSON object: a HAR, {\"har\": ...}, {\"entries\": [...]} or {\"sessionId\": ...}")
+		var u *resmap.Upload
+		if u, err = resmap.ParseUpload(r.Body, opts); err != nil {
+			return mapError(err)
 		}
 		if name == "" {
-			name = strings.TrimSpace(in.Name)
+			name = strings.TrimSpace(u.Name)
 		}
-		set := 0
-		for _, v := range []bool{in.SessionID != "", len(in.HAR) > 0, len(in.Log) > 0, len(in.Entries) > 0} {
-			if v {
-				set++
-			}
-		}
-		if set != 1 {
-			return bad("give exactly one of sessionId, har, log (a HAR) or entries (a manifest)")
-		}
-		switch {
-		case in.SessionID != "":
+		m, skipped, source = u.Map, u.Skipped, u.Source
+		if u.SessionID != "" {
+			opts.KeepCredentials = opts.KeepCredentials || u.KeepCredentials
 			source = "session"
-			m, skipped, err = a.capturedMap(r.Context(), p, in.SessionID, limit)
-		case len(in.HAR) > 0:
-			source = "har"
-			m, skipped, err = resmap.FromHAR(in.HAR, limit)
-		case len(in.Log) > 0:
-			source = "har"
-			m, skipped, err = resmap.FromHAR(raw, limit)
-		default:
-			source = "manifest"
-			var man resmap.SourceManifest
-			if json.Unmarshal(raw, &man) != nil {
-				return bad("entries must be a list of manifest entries")
-			}
-			m, err = resmap.FromManifest(man, nil, limit)
+			m, skipped, err = a.capturedMap(r.Context(), p, u.SessionID, opts)
 		}
 	default:
 		return problem{http.StatusUnsupportedMediaType, "send application/json (HAR, manifest or sessionId) or application/x-tar / application/gzip (a directory with manifest.json)"}
@@ -132,27 +124,51 @@ func (a *API) createResourceMap(w http.ResponseWriter, r *http.Request, p store.
 	if utf8.RuneCountInString(name) > 200 || !utf8.ValidString(name) {
 		return bad("name must be valid UTF-8 of at most 200 characters")
 	}
-	archive, err := m.Archive()
-	if err != nil {
+	if err := a.mapQuota(r.Context(), p, m.Size()); err != nil {
 		return err
 	}
 	blobID := uuid.NewString()
-	if err := a.blobs.Put(r.Context(), blobID, bytes.NewReader(archive)); err != nil {
+	// The archive streams into the blob store; it is never held whole.
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(m.WriteArchive(pw)) }()
+	err = a.blobs.Put(r.Context(), blobID, pr)
+	_ = pr.CloseWithError(errors.New("archive upload ended"))
+	if err != nil {
 		return err
 	}
 	rec, err := a.db.AddResourceMap(r.Context(), store.ResourceMap{ProjectID: p.ID, Name: name, Source: source,
-		Entries: len(m.Entries), Bytes: m.Size(), BlobID: blobID})
+		Entries: len(m.Entries), Bytes: m.Size(), BlobID: blobID}, a.cfg.ResourceMapProjectMaxCount, a.cfg.ResourceMapProjectMaxBytes)
 	if err != nil {
 		_ = a.blobs.Remove(context.WithoutCancel(r.Context()), blobID)
-		return err
+		return mapQuotaError(err)
 	}
 	write(w, http.StatusCreated, map[string]any{"id": rec.ID, "createdAt": rec.CreatedAt, "name": rec.Name, "source": rec.Source,
 		"entries": rec.Entries, "bytes": rec.Bytes, "skipped": skipped})
 	return nil
 }
 
+// mapQuota refuses a map that would take the project over its quotas before
+// the archive is written (AddResourceMap checks again, atomically).
+func (a *API) mapQuota(ctx context.Context, p store.Project, size int64) error {
+	count, total, err := a.db.ResourceMapUsage(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	return mapQuotaError(store.CheckMapQuota(count, total, size, a.cfg.ResourceMapProjectMaxCount, a.cfg.ResourceMapProjectMaxBytes))
+}
+
+func mapQuotaError(err error) error {
+	switch {
+	case errors.Is(err, store.ErrMapCount):
+		return problem{http.StatusTooManyRequests, "the project has OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT resource maps; delete one first"}
+	case errors.Is(err, store.ErrMapBytes):
+		return problem{http.StatusRequestEntityTooLarge, "the project's resource maps would exceed OPENBASE_RESOURCE_MAP_PROJECT_MAX_BYTES; delete one first"}
+	}
+	return err
+}
+
 // capturedMap builds a map from a session's recorded responses.
-func (a *API) capturedMap(ctx context.Context, p store.Project, id string, limit int64) (*resmap.Map, int, error) {
+func (a *API) capturedMap(ctx context.Context, p store.Project, id string, opts resmap.Options) (*resmap.Map, int, error) {
 	record, err := a.db.Get(ctx, p.ID, id)
 	if err != nil {
 		return nil, 0, err
@@ -160,6 +176,7 @@ func (a *API) capturedMap(ctx context.Context, p store.Project, id string, limit
 	if record.Observe.ResourceMapMode != resmap.ModeRecord {
 		return nil, 0, bad("the session was not created with browserSettings.resourceMap.mode \"record\"")
 	}
+	opts.KeepCredentials = opts.KeepCredentials || record.Observe.KeepCredentials
 	return resmap.FromCaptured(func(add func(resmap.Captured) error) error {
 		return a.eachLine(ctx, record.ID, "mapcapture", func(line []byte) error {
 			var c resmap.Captured
@@ -168,7 +185,7 @@ func (a *API) capturedMap(ctx context.Context, p store.Project, id string, limit
 			}
 			return add(c)
 		})
-	}, limit)
+	}, opts)
 }
 
 func listLimit(r *http.Request, fallback, most int) (int, error) {
@@ -293,7 +310,8 @@ func parseMapEvent(line []byte) (mapEvent, bool) {
 	if json.Unmarshal(line, &v) != nil || v.Outcome == "" {
 		return mapEvent{}, false
 	}
-	return mapEvent{At: time.UnixMilli(v.At).UTC(), Outcome: v.Outcome, Method: v.Method, URL: v.URL, Status: v.Status, ResourceType: v.ResourceType}, true
+	// The agent masks secrets already; this covers lines from older agents.
+	return mapEvent{At: time.UnixMilli(v.At).UTC(), Outcome: v.Outcome, Method: v.Method, URL: redact.URL(v.URL), Status: v.Status, ResourceType: v.ResourceType}, true
 }
 
 // sessionResourceMap reports how a session used its map: what was served,
@@ -310,7 +328,7 @@ func (a *API) sessionResourceMap(w http.ResponseWriter, r *http.Request, p store
 	if record.Observe.ResourceMapID != "" {
 		out["resourceMapId"] = record.Observe.ResourceMapID
 	}
-	served, passed, missed, captured := 0, 0, 0, 0
+	served, passed, missed, blocked, captured := 0, 0, 0, 0, 0
 	misses := []mapEvent{}
 	err = a.eachLine(r.Context(), record.ID, "mapevents", func(line []byte) error {
 		e, ok := parseMapEvent(line)
@@ -325,8 +343,13 @@ func (a *API) sessionResourceMap(w http.ResponseWriter, r *http.Request, p store
 			if len(misses) < 5000 {
 				misses = append(misses, e)
 			}
-		case "miss":
+		case "miss", "socket":
 			missed++
+			if len(misses) < 5000 {
+				misses = append(misses, e)
+			}
+		case "blocked":
+			blocked++
 			if len(misses) < 5000 {
 				misses = append(misses, e)
 			}
@@ -346,7 +369,7 @@ func (a *API) sessionResourceMap(w http.ResponseWriter, r *http.Request, p store
 		}
 		out["captured"] = captured
 	} else {
-		out["served"], out["passedThrough"], out["failed"] = served, passed, missed
+		out["served"], out["passedThrough"], out["failed"], out["blocked"] = served, passed, missed, blocked
 		out["unmapped"] = misses
 	}
 	dropped, err := a.db.ObserveDropped(r.Context(), record.ID)
@@ -539,7 +562,7 @@ func (a *API) sessionHAR(w http.ResponseWriter, r *http.Request, p store.Project
 		e := map[string]any{
 			"startedDateTime": time.UnixMicro(int64(l.Started * 1000)).UTC().Format(time.RFC3339Nano),
 			"time":            l.Duration,
-			"request": map[string]any{"method": l.Method, "url": l.URL, "httpVersion": proto, "cookies": []any{}, "headers": []any{},
+			"request": map[string]any{"method": l.Method, "url": redact.URL(l.URL), "httpVersion": proto, "cookies": []any{}, "headers": []any{},
 				"queryString": []any{}, "headersSize": -1, "bodySize": -1},
 			"response": map[string]any{"status": l.Status, "statusText": "", "httpVersion": proto, "cookies": []any{}, "headers": []any{},
 				"content": map[string]any{"size": -1, "mimeType": l.MimeType}, "redirectURL": "", "headersSize": -1, "bodySize": l.Bytes},
@@ -631,8 +654,6 @@ func (a *API) getCrashReport(w http.ResponseWriter, r *http.Request, p store.Pro
 	return nil
 }
 
-var cdpMethodName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$`)
-
 // clip keeps at most n bytes of s, on a rune boundary, and drops anything
 // that is not printable ASCII-safe text.
 func clip(s string, n int) string {
@@ -654,7 +675,7 @@ func sanitizeCrash(c *contract.CrashContext) error {
 	c.TargetType, c.Status, c.Signal, c.BrowserVersion = clip(c.TargetType, 32), clip(c.Status, 32), clip(c.Signal, 32), clip(c.BrowserVersion, 128)
 	methods := make([]string, 0, min(len(c.LastMethods), 50))
 	for _, m := range c.LastMethods[max(0, len(c.LastMethods)-50):] {
-		if cdpMethodName.MatchString(m) {
+		if contract.CDPMethodName.MatchString(m) {
 			methods = append(methods, m)
 		}
 	}

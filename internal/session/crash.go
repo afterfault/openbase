@@ -50,8 +50,15 @@ func (s *Service) crashReport(id string, end ending) string {
 	if r.RunningAt != nil {
 		c.UptimeMS = time.Since(*r.RunningAt).Milliseconds()
 	}
-	if c.LastMethods, err = s.db.RecentMethods(ctx, id, 50); err != nil || c.LastMethods == nil {
-		c.LastMethods = []string{}
+	// The journal holds whatever a client sent as "method": keep only
+	// method names, as agent reports do.
+	c.LastMethods = []string{}
+	if recent, err := s.db.RecentMethods(ctx, id, 50); err == nil {
+		for _, m := range recent {
+			if contract.CDPMethodName.MatchString(m) {
+				c.LastMethods = append(c.LastMethods, m)
+			}
+		}
 	}
 	if prior.ID != "" {
 		// A renderer crashed earlier in this session: keep what only the
