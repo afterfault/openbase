@@ -302,6 +302,11 @@ func TestRecordStreamsBodies(t *testing.T) {
 					t.Error("decoded body handed back with Content-Encoding")
 				}
 			}
+			// The body is stored after the page has it; under -race encoding
+			// 5 MiB can take a while.
+			for deadline := time.Now().Add(10 * time.Second); pin.recorded.Load()+pin.skipped.Load() == 0 && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
 			if pin.recorded.Load() != 1 || pin.budget.Load() != 64<<20-int64(size) {
 				t.Errorf("recorded %d, budget %d", pin.recorded.Load(), pin.budget.Load())
 			}
