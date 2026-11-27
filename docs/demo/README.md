@@ -4,7 +4,7 @@
 `openbase demo` and `openbase demo --json`, recorded back to back on
 2026-11-28 from commit 0798cbf. Every number comes from that run.
 
-Hardware: an 8-vCPU virtual machine (Intel Xeon Platinum 8280 at 2.70 GHz, 62 GB RAM) running Ubuntu 24.04 (Linux 6.8) and Docker 29.1.3. The machine was shared with other work at the time (load average about 8.6), and the browser image was already built locally. The control plane ran as `openbase serve` on the same
+Hardware: an 8-vCPU virtual machine (Intel Xeon Platinum 8280 at 2.70 GHz, 62 GB RAM) running Ubuntu 24.04 (Linux 6.8) and Docker 29.1.3. The machine was shared with other work at the time (load average about 14.4), and the browser image was already built locally. The control plane ran as `openbase serve` on the same
 machine, with Postgres 17 in a container and the browser image
 `openbase/browser` built from the same commit; the CLI talked to it over
 `http://127.0.0.1`.
