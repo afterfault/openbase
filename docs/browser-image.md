@@ -159,6 +159,9 @@ Chromium's HTTP cache on.
 - **How it sees HTTPS.** At start the agent makes an ECDSA P-256 CA in
   memory and adds its SPKI hash to `--ignore-certificate-errors-spki-list`;
   the key is never written or sent anywhere, and no trust store is changed.
+  The image's managed policy sets `CommandLineFlagSecurityWarningsEnabled`
+  to false, so headful Chromium shows no "unsupported flag" bar for the
+  pin; that bar would take height from the page and break the viewport.
   With a diet on, the proxy completes the origin's TLS handshake first,
   verifying it against the image's CA bundle plus
   `proxySettings.caCertificates` (or not, with `ignoreCertificateErrors`),
