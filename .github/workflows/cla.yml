@@ -27,32 +27,55 @@ concurrency:
 jobs:
   cla:
     name: CLA signed
+    # Dependency bots are skipped by the pull request's opener, which GitHub
+    # verifies. There is no allowlist: the action matches allowlist entries
+    # against the git author name of commits whose email belongs to no
+    # account, which anyone can set (docs/DECISIONS.md).
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.user.login != 'dependabot[bot]' &&
+       github.event.pull_request.user.login != 'renovate[bot]') ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
         github.event.comment.body == 'I have read the OpenBase CLA Document and I hereby sign the CLA'))
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
-      # The action writes to an existing branch only; create it from the
-      # default branch the first time.
+      # cla-signatures is an orphan branch holding only signatures/v1/cla.json,
+      # protected against deletion and force-push. It is never recreated here:
+      # an empty new branch would drop every signature without anyone noticing.
       - name: Signature branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           API: ${{ github.api_url }}/repos/${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -eu
-          auth="Authorization: Bearer $GH_TOKEN"
-          if curl -fsS -o /dev/null -H "$auth" "$API/branches/cla-signatures"; then
-            exit 0
+          if ! curl -fsS -o /dev/null -H "Authorization: Bearer $GH_TOKEN" "$API/branches/cla-signatures"; then
+            echo "::error::The cla-signatures branch is missing, so the CLA signatures cannot be read. Restore it from a clone or backup (it holds signatures/v1/cla.json); do not let it be recreated empty."
+            exit 1
           fi
-          sha=$(curl -fsS -H "$auth" "$API/git/ref/heads/$DEFAULT_BRANCH" |
-            sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
-          test -n "$sha"
-          curl -fsS -o /dev/null -X POST -H "$auth" "$API/git/refs" \
-            -d "{\"ref\":\"refs/heads/cla-signatures\",\"sha\":\"$sha\"}"
+      # A commit attributed to an account counts as that account's, and the
+      # attribution comes from the email address, which anyone can copy. So an
+      # unsigned (Unverified) commit attributed to someone other than the
+      # pull request's opener fails the check.
+      - name: Commits attributed to other accounts are signed
+        if: github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          OPENER: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+        run: |
+          set -eu
+          bad=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" | jq -r --arg opener "$OPENER" '
+            .[] | ((.author.login // .committer.login) // "") as $who
+            | select($who != "" and $who != $opener and (.commit.verification.verified | not))
+            | "\(.sha[0:12]) \($who)"')
+          if [ -n "$bad" ]; then
+            echo "::error::Unverified commits attributed to accounts other than @$OPENER. Ask that person to open the pull request, or sign the commits (CONTRIBUTING.md)."
+            printf '%s\n' "$bad"
+            exit 1
+          fi
       - name: Check signatures
         # contributor-assistant/github-action v2.6.1
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08
@@ -62,9 +85,6 @@ jobs:
           path-to-signatures: signatures/v1/cla.json
           path-to-document: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CLA.md
           branch: cla-signatures
-          # Exact GitHub logins. Organization members who signed CLA-CORPORATE.md
-          # are added here.
-          allowlist: ychampion,dependabot[bot],renovate[bot],github-actions[bot]
           custom-pr-sign-comment: I have read the OpenBase CLA Document and I hereby sign the CLA
           custom-notsigned-prcomment: >-
             Thank you for your contribution. Before we can merge it, please read

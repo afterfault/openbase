@@ -17,16 +17,22 @@ COPY --from=web /src/internal/web/dist ./internal/web/dist
 COPY deploy/compose/embed.go deploy/compose/docker-compose.yml ./deploy/compose/
 COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
+COPY scripts/notices ./scripts/notices
 ARG VERSION=dev
 RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
+    go run ./scripts/notices -pkgs ./cmd/openbase,./cmd/openbase-operator -goos linux \
+      -web internal/web/dist/.vite/license.md -o /out/THIRD_PARTY_NOTICES
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates su-exec ffmpeg && \
     addgroup -g 65532 openbase && adduser -D -H -u 65532 -G openbase openbase && \
-    mkdir -p /var/lib/openbase/blobs && chown -R openbase:openbase /var/lib/openbase
+    mkdir -p /var/lib/openbase/blobs /usr/share/doc/openbase && chown -R openbase:openbase /var/lib/openbase
 COPY --from=build /out/openbase /usr/local/bin/openbase
 COPY --from=build /out/openbase-operator /usr/local/bin/openbase-operator
+# License texts and notices (docs/licensing.md).
+COPY LICENSE LICENSE-AGPL-3.0 LICENSE-APACHE-2.0 NOTICE /usr/share/doc/openbase/
+COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/openbase/
 COPY images/browser/seccomp-chromium.json /etc/openbase/seccomp-chromium.json
 COPY --chmod=0555 deploy/compose/entrypoint.sh /usr/local/bin/openbase-compose
 ENV OPENBASE_SECCOMP_PROFILE=/etc/openbase/seccomp-chromium.json \

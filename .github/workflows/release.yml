@@ -75,6 +75,12 @@ jobs:
           bun-version: 1.4.3
       - name: Dashboard
         run: make web
+      - name: Third-party notices
+        # License texts of every Go module in the binary and of the npm
+        # packages Vite bundled into the dashboard (internal/web/dist).
+        run: |
+          go run ./scripts/notices -pkgs ./cmd/openbase -goos darwin,linux,windows \
+            -web internal/web/dist/.vite/license.md -o THIRD_PARTY_NOTICES
       - name: Cross-compile
         env:
           GOTOOLCHAIN: auto
@@ -92,11 +98,11 @@ jobs:
               -o "$dir/$exe" ./cmd/openbase
             # The binary contains the server, so it ships under the AGPL.
             cp LICENSE-AGPL-3.0 "$dir/LICENSE"
-            cp NOTICE "$dir/"
+            cp NOTICE THIRD_PARTY_NOTICES "$dir/"
             if [ "$os" = windows ]; then
-              (cd "$dir" && zip -q "../../cli/openbase_${os}_${arch}.zip" "$exe" LICENSE NOTICE)
+              (cd "$dir" && zip -q "../../cli/openbase_${os}_${arch}.zip" "$exe" LICENSE NOTICE THIRD_PARTY_NOTICES)
             else
-              tar -C "$dir" -czf "dist/cli/openbase_${os}_${arch}.tar.gz" "$exe" LICENSE NOTICE
+              tar -C "$dir" -czf "dist/cli/openbase_${os}_${arch}.tar.gz" "$exe" LICENSE NOTICE THIRD_PARTY_NOTICES
             fi
           done
       - name: Homebrew formula

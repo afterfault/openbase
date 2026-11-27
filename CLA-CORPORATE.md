@@ -2,10 +2,6 @@
 
 Version 1.0
 
-<!-- TODO(owner): have a lawyer review this agreement before the repository
-goes public, and confirm licensing@afterfault.com as the address for signed
-copies. -->
-
 This agreement is adapted from the Apache Software Foundation's Software Grant
 and Corporate Contributor License Agreement (version r190612). Section 2 adds
 an explicit right for Afterfault to license Contributions under any terms,

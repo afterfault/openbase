@@ -41,17 +41,38 @@ only author so far, so it can relicense; the plain-words guide is
   right to relicense, including commercially; contributors keep their
   copyright and grant a patent license. Signatures are collected by CLA
   Assistant Lite (`contributor-assistant/github-action`, pinned by commit) on
-  pull requests and stored in the repository's `cla-signatures` branch, which
-  the workflow creates on first use. The workflow runs on
-  `pull_request_target` and never checks out pull request code, so a fork's
-  code never runs with its write token. `ychampion` and dependency bots are
-  allowlisted. A self-hosted git server or a separate signatures repository
-  were the alternatives; one branch in this repository needs no extra token.
+  pull requests and stored in the repository's `cla-signatures` branch: an
+  orphan branch holding only `signatures/v1/cla.json`, protected by a ruleset
+  against deletion and force-push. The workflow fails with a clear message if
+  the branch is missing instead of recreating it, because a recreated branch
+  would silently drop every signature, and one made from main would carry a
+  stale copy of the workflows. The workflow runs on `pull_request_target` and
+  never checks out pull request code, so a fork's code never runs with its
+  write token. **No allowlist:** the action falls back to the git author name
+  for commits whose email is linked to no account, so an allowlisted login
+  could be claimed by anyone with `git -c user.name=...`. The owner signs once
+  like everyone else, and signatures match on account id. Dependency bots are
+  skipped by the pull request's opener, which GitHub verifies. A second step
+  fails when an unsigned (unverified) commit is attributed to an account other
+  than the opener, the case of someone using a signer's email address.
+  A self-hosted git server or a separate signatures repository were the
+  alternatives; one branch in this repository needs no extra token.
 - **Third-party material keeps its own terms**: rrweb (MIT) and the copy of
   Browserbase's API reference are listed in `NOTICE`, have no OpenBase header
-  and are skipped by the check.
+  and are skipped by the check as exact files.
+- **Notices travel with what ships**: `scripts/notices` (our own, about 250
+  lines, standard library only) writes `THIRD_PARTY_NOTICES` from `go list
+  -deps` and the module cache, plus Vite's `build.license` output for the
+  dashboard. It runs offline inside the image builds, which a separately
+  installed `go-licenses` would not, and fails when a module has no license
+  file. The browser images embed the agent's notices in the binary, because the
+  Modal runtime rebuilds that image from its Dockerfile and only takes the
+  agent binary from the build stage.
+- **The license check fails closed**: an unknown file type is a problem until
+  it is classified, and Python, aliased and dynamic imports are checked at the
+  Apache-2.0 boundary.
 - Revisit if a client-only CLI is split out, if a first-party SDK is published,
-  or if a lawyer's review of the CLA or commercial terms changes them.
+  or if the CLA or commercial terms change.
 
 ## 2026-11-26: Modal as a session runtime, with an experimental checkpoint and fork (modal)
 

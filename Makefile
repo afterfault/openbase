@@ -15,7 +15,7 @@ HELM_KEYS := --set secrets.secretKey=helm-check-secret-key-not-a-real-secret-000
   --set secrets.adminKeyValue=helm-check-admin-key --set postgres.password=helm-check
 HELM_OUT := $(or $(TMPDIR),/tmp)/openbase-helm-check.yaml
 
-.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check license-check license-fix k8s-up k8s-down k8s-conformance demos
+.PHONY: web build test test-integration lint fmt image image-functions image-server conformance tasks spec-sync spec-check clean generate generate-check helm-check license-check license-fix notices k8s-up k8s-down k8s-conformance demos
 
 web:
 	cd web && bun install --frozen-lockfile && bun run build
@@ -39,6 +39,12 @@ license-check:
 
 license-fix:
 	go run ./scripts/spdx -fix
+
+# THIRD_PARTY_NOTICES for the openbase binary, as the release ships it
+# (run make web first). The browser images generate the agent's own.
+notices:
+	go run ./scripts/notices -pkgs ./cmd/openbase -goos darwin,linux,windows \
+	  -web internal/web/dist/.vite/license.md -o THIRD_PARTY_NOTICES
 
 lint:
 	@test -z "$$(gofmt -l $$(git ls-files '*.go'))" || (gofmt -l $$(git ls-files '*.go'); echo 'gofmt needed'; exit 1)

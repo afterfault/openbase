@@ -290,8 +290,9 @@ Everything in this document is AGPL-3.0-only, including the `openbase` binary,
 which links the server. The Apache-2.0 parts are `examples/` and the Functions
 SDK in `images/functions/shim/`; they must not import AGPL code, and
 `make license-check` fails if they do or if a source file's SPDX header does
-not match its directory. See [licensing.md](licensing.md) and the root
-`LICENSE`.
+not match its directory. Release archives and images carry the license texts
+and `THIRD_PARTY_NOTICES` (`scripts/notices`), and `openbase-agent licenses`
+prints the agent's. See [licensing.md](licensing.md) and the root `LICENSE`.
 
 ## Testing
 

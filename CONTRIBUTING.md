@@ -89,7 +89,14 @@ source licenses and under commercial terms, and includes a patent license.
 
 - **Individuals:** on your first pull request a bot asks you to sign. Reply on
   the pull request with `I have read the OpenBase CLA Document and I hereby sign the CLA`.
-  One signature covers all your future pull requests.
+  One signature covers all your future pull requests. Everyone signs,
+  maintainers included; only dependency bots are skipped.
+- **Commits by someone else:** if your pull request contains commits that
+  GitHub attributes to another account and that are not signed (GitHub shows
+  them as "Unverified"), the CLA check fails, because anyone can put another
+  person's email address in a commit. Have that person open the pull request,
+  or sign the commits. Maintainers also look at "Unverified" commits before
+  merging.
 - **Organizations:** if you contribute as part of your job, your employer signs
   the [corporate agreement](CLA-CORPORATE.md) and lists who may contribute.
 

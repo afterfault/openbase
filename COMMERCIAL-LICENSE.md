@@ -15,7 +15,6 @@ license or describes its terms.
 want one.
 
 To ask about a commercial license, write to licensing@afterfault.com.
-<!-- TODO(owner): confirm licensing@afterfault.com is the address to publish before this repository goes public. -->
 
 The Apache-2.0 parts of the repository (examples and the Functions SDK, listed
 in [`LICENSE`](LICENSE)) need no commercial license.

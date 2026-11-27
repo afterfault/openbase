@@ -15,10 +15,14 @@ RUN bun install --frozen-lockfile --production && cp -rL shim node_modules/@brow
 
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 RUN apk add --no-cache libstdc++ libgcc tini \
- && adduser -D -H -u 10001 -h /tmp -s /sbin/nologin fn
+ && adduser -D -H -u 10001 -h /tmp -s /sbin/nologin fn \
+ && mkdir -p /usr/share/doc/openbase
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=deps /opt/openbase/node_modules /opt/openbase/node_modules
 COPY images/functions/runner.mjs /opt/openbase/runner.mjs
+# License texts and notices (docs/licensing.md). The npm packages in
+# /opt/openbase/node_modules keep their own license files.
+COPY LICENSE LICENSE-AGPL-3.0 LICENSE-APACHE-2.0 NOTICE /usr/share/doc/openbase/
 # Outbound HTTP goes to the runner's forwarder, which reaches the session's
 # egress proxy over the shared socket. CDP stays on loopback.
 ENV NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:3128 HTTPS_PROXY=http://127.0.0.1:3128 \

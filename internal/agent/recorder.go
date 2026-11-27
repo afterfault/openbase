@@ -28,6 +28,31 @@ import (
 //go:embed rrweb/rrweb-record.min.js
 var rrwebRecord string
 
+// rrwebLicense is rrweb's MIT license. The MIT terms require it to travel
+// with every copy of the bundle, so it is built into the binary next to it.
+//
+//go:embed rrweb/LICENSE
+var rrwebLicense string
+
+// thirdPartyNotices is THIRD_PARTY_NOTICES for this binary. The image builds
+// generate it with scripts/notices before compiling; the committed file is a
+// placeholder that says so.
+//
+//go:embed third_party_notices.txt
+var thirdPartyNotices string
+
+// Licenses is what openbase-agent licenses prints: the binary's own license
+// and the notices of the third-party code built into it.
+func Licenses() string {
+	head := "openbase-agent is part of OpenBase, Copyright 2026 Afterfault, licensed under\n" +
+		"the GNU Affero General Public License version 3 only (AGPL-3.0-only).\n\n"
+	if strings.HasPrefix(thirdPartyNotices, "THIRD-PARTY NOTICES") {
+		return head + thirdPartyNotices // includes rrweb's license
+	}
+	return head + "It contains the rrweb 1.1.3 record bundle (https://github.com/rrweb-io/rrweb),\n" +
+		"used under the following license:\n\n" + rrwebLicense + "\n" + thirdPartyNotices
+}
+
 // recorderWorld is the isolated world the recorder runs in. Page scripts
 // cannot see rrweb, its globals or its binding there.
 const recorderWorld = "openbase-recorder"

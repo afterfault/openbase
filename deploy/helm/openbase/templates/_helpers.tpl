@@ -1,3 +1,6 @@
+{{/* SPDX-FileCopyrightText: 2026 Afterfault */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
+
 {{- define "openbase.fullname" -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 50 | trimSuffix "-" -}}

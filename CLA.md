@@ -2,9 +2,6 @@
 
 Version 1.0
 
-<!-- TODO(owner): have a lawyer review this agreement, CLA-CORPORATE.md and
-COMMERCIAL-LICENSE.md before the repository goes public. -->
-
 This agreement is adapted from the Apache Software Foundation's Individual
 Contributor License Agreement (version 2.2). Section 2 adds an explicit right
 for Afterfault to license Contributions under any terms, including commercial

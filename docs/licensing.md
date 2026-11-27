@@ -44,8 +44,8 @@ people the complete source code of your modified version, under the AGPL.
 - **Running OpenBase unmodified**, for yourself, your company or your
   customers: no obligation beyond keeping the license and notices intact.
 - **Modifying it for internal use only**, where only your own staff use it: no
-  obligation to publish. (Contractors and other companies count as other
-  people.)
+  obligation to publish. Contractors who work only on your behalf count as
+  you. Other companies, and contractors' own use, count as other people.
 - **Modifying it and offering it to others** (as a hosted service, inside a
   product, or to customers who reach it over a network): you must give those
   users the source of your modified version under the AGPL, including your
@@ -72,7 +72,6 @@ Consider the [commercial license](../COMMERCIAL-LICENSE.md) if you want to:
 
 The commercial license is a written agreement with Afterfault; its terms are
 set in that agreement. Contact: licensing@afterfault.com.
-<!-- TODO(owner): confirm licensing@afterfault.com is the address to publish before this repository goes public. -->
 
 ## Contributing
 
@@ -90,20 +89,41 @@ for the signature on your first pull request
 
 - a source file has no `SPDX-License-Identifier`, more than one, or the wrong
   one for its directory;
-- an Apache-2.0 file imports AGPL code (Go packages of this module, or relative
-  imports in TypeScript and JavaScript), which would make it a combined work
-  under the AGPL;
+- an Apache-2.0 file imports AGPL code, which would make it a combined work
+  under the AGPL: Go packages of this module; Python packages from the AGPL
+  top-level directories and relative imports that leave the Apache-2.0 tree;
+  relative TypeScript and JavaScript imports and the dashboard's or other
+  workspace packages by name. Path aliases (`@/`, `~/`, `#`) and dynamic
+  imports with a template literal fail too, because the check cannot see where
+  they lead;
 - a `package.json` or `pyproject.toml` declares a license different from its
-  directory.
+  directory (in `pyproject.toml`, any table's `license`, such as
+  `[tool.poetry]`);
+- a file's type is not classified as covered or exempt, so a new kind of source
+  file cannot slip past.
 
 `make license-fix` adds the header to new files. It never changes a header
 that names the wrong license: moving code from one license to another is a
-decision for a person. The covered file types are Go, TypeScript, JavaScript,
-Python, shell, Ruby, PowerShell, SQL, CSS, HTML, Dockerfiles and Makefiles.
-YAML, JSON, Markdown, lock files and media carry no header; they follow the
-license of their directory. The rules live in
-[`scripts/spdx/check.go`](../scripts/spdx/check.go).
+decision for a person. The covered file types are Go, TypeScript, JavaScript
+(including `.jsx`, `.mts`, `.cts` and hand-written `.min.js`), Python, shell
+(`.sh`, `.bash`, `.zsh` and any file starting with `#!`), Ruby, PowerShell,
+SQL, CSS, SCSS, Less, HTML, Helm templates (`.tpl`), config files (`.conf`),
+Dockerfiles, Containerfiles and Makefiles. YAML, JSON, Markdown, lock files and
+media carry no header; they follow the license of their directory. Third-party
+files are listed one by one, so an Afterfault file next to them is still
+checked. The rules live in [`scripts/spdx/check.go`](../scripts/spdx/check.go).
 
-Release archives of `openbase` ship the AGPL text as `LICENSE` together with
-`NOTICE`, and every image carries an `org.opencontainers.image.licenses`
-label.
+## What ships with the binaries and images
+
+- Release archives of `openbase` hold the AGPL text as `LICENSE`, `NOTICE` and
+  `THIRD_PARTY_NOTICES`: the license texts of the Go standard library, every
+  Go module compiled into the binary, and the npm packages Vite bundled into
+  the dashboard. `scripts/notices` writes it and fails when a module ships no
+  license file; `make notices` runs it locally.
+- Every image has `LICENSE`, `LICENSE-AGPL-3.0` and `NOTICE` in
+  `/usr/share/doc/openbase/`, and an `org.opencontainers.image.licenses`
+  label. The server image adds `LICENSE-APACHE-2.0` and `THIRD_PARTY_NOTICES`;
+  the browser images add `rrweb-LICENSE`. Their `openbase-agent` embeds its
+  notices, and `openbase-agent licenses` prints them, rrweb's included. The
+  functions image adds `LICENSE-APACHE-2.0`; its npm packages keep their own
+  license files in `/opt/openbase/node_modules`.

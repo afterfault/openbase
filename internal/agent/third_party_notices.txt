@@ -1,0 +1,4 @@
+The license texts of the Go modules compiled into this binary were not
+generated for this build. The OpenBase browser images generate them with
+scripts/notices before compiling openbase-agent and print them with
+openbase-agent licenses.

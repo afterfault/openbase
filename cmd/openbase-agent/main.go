@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Command openbase-agent runs one Chromium session inside its container.
+// "openbase-agent licenses" prints its license and third-party notices.
 package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -20,6 +22,10 @@ import (
 func main() { os.Exit(run()) }
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == "licenses" {
+		fmt.Print(agent.Licenses())
+		return 0
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	var tokenPipe io.Reader
 	if len(os.Args) == 2 && os.Args[1] == "--token-stdin" {
