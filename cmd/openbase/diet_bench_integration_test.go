@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/google/uuid"
 )
 
@@ -95,7 +98,12 @@ func TestDietBench(t *testing.T) {
 		})
 	}
 	var allowed []string
+	proxyOnly := os.Getenv("OPENBASE_DIET_BENCH_ONLY") == "proxy"
 	for _, u := range urls {
+		if proxyOnly {
+			allowed = append(allowed, u)
+			continue
+		}
 		if why := robotsAllow(u); why != "" {
 			emit(map[string]any{"url": u, "skipped": why})
 			continue
@@ -119,7 +127,9 @@ func TestDietBench(t *testing.T) {
 	}
 }
 
-// dietLoad loads target once in a fresh session and returns the row.
+// dietLoad loads target once in a fresh session and returns the row. It
+// runs on worker goroutines, so it never fails the test: errors go into the
+// row.
 func (f *stack) dietLoad(t *testing.T, target, mode, proxy string) map[string]any {
 	settings := map[string]any{"diet": mode, "viewport": map[string]int{"width": 1280, "height": 800}}
 	req := map[string]any{"browserSettings": settings}
@@ -131,59 +141,128 @@ func (f *stack) dietLoad(t *testing.T, target, mode, proxy string) map[string]an
 	r := f.json(t.Context(), "POST", "/v1/sessions", f.key, string(body))
 	var b browser
 	if r.err != nil || r.status != 201 || json.Unmarshal(r.data, &b) != nil {
-		row["error"] = fmt.Sprintf("create: %d %v", r.status, r.err)
+		row["error"] = fmt.Sprintf("create: %d %v %s", r.status, r.err, r.data)
 		return row
 	}
-	c := dial(t, b.ConnectURL)
-	s := openPage(t, c)
-	start := time.Now()
-	raw, msg := cdpTry(t, c, 10, "Page.navigate", map[string]any{"url": target}, s)
+	row["sessionId"] = b.ID
+	defer func() {
+		f.json(context.Background(), "POST", "/v1/sessions/"+b.ID, f.key, `{"status":"REQUEST_RELEASE"}`)
+		// The agent sends a last report as the session ends; take the value
+		// once it holds still.
+		var last bandwidthView
+		for i, same := 0, 0; i < 30 && same < 3; i++ {
+			time.Sleep(time.Second)
+			var v bandwidthView
+			r := f.json(context.Background(), "GET", "/v1/x/sessions/"+b.ID+"/bandwidth", f.key, "")
+			if r.status != 200 || json.Unmarshal(r.data, &v) != nil {
+				continue
+			}
+			if v.EgressBytes > 0 && v.EgressBytes == last.EgressBytes {
+				same++
+			} else {
+				same = 0
+			}
+			last = v
+		}
+		row["egressBytes"], row["proxyBytes"] = last.EgressBytes, last.ProxyBytes
+		if last.Diet != nil {
+			row["blocked"], row["abortedBytes"] = last.Diet.Blocked, last.Diet.AbortedBytes
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, b.ConnectURL, nil) //nolint:bodyclose // Dial owns the upgrade response body.
+	if err != nil {
+		row["error"] = "dial: " + err.Error()
+		return row
+	}
+	defer c.CloseNow() //nolint:errcheck // bench
+	c.SetReadLimit(64 << 20)
+	call := func(id int, method string, params any, session string, wait time.Duration) (json.RawMessage, error) {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		cmd := map[string]any{"id": id, "method": method, "params": params}
+		if session != "" {
+			cmd["sessionId"] = session
+		}
+		if err := wsjson.Write(ctx, c, cmd); err != nil {
+			return nil, err
+		}
+		for {
+			var r struct {
+				ID     int
+				Result json.RawMessage
+				Error  *struct{ Message string }
+			}
+			if err := wsjson.Read(ctx, c, &r); err != nil {
+				return nil, fmt.Errorf("%s: %w", method, err)
+			}
+			if r.ID != id {
+				continue
+			}
+			if r.Error != nil {
+				return nil, fmt.Errorf("%s: %s", method, r.Error.Message)
+			}
+			return r.Result, nil
+		}
+	}
+	raw, err := call(1, "Target.createTarget", map[string]any{"url": "about:blank"}, "", 15*time.Second)
+	var tgt struct{ TargetID string }
+	if err == nil {
+		_ = json.Unmarshal(raw, &tgt)
+		raw, err = call(2, "Target.attachToTarget", map[string]any{"targetId": tgt.TargetID, "flatten": true}, "", 15*time.Second)
+	}
+	var attach struct{ SessionID string }
+	if err == nil {
+		_ = json.Unmarshal(raw, &attach)
+	}
+	s := attach.SessionID
+	if err != nil {
+		row["error"] = "page: " + err.Error()
+		return row
+	}
+	evalOn := func(id int, js string, wait time.Duration) (string, error) {
+		raw, err := call(id, "Runtime.evaluate", map[string]any{"expression": js, "awaitPromise": true, "returnByValue": true}, s, wait)
+		if err != nil {
+			return "", err
+		}
+		var v struct{ Result struct{ Value any } }
+		_ = json.Unmarshal(raw, &v)
+		return fmt.Sprint(v.Result.Value), nil
+	}
+	began := time.Now()
+	raw, err = call(10, "Page.navigate", map[string]any{"url": target}, s, 45*time.Second)
 	var nav struct{ ErrorText string }
 	_ = json.Unmarshal(raw, &nav)
-	if msg != "" || nav.ErrorText != "" {
-		row["error"] = "navigate: " + msg + nav.ErrorText
-	} else {
-		// The load event (at most 30 s), then a fixed 5 s quiet window for
-		// late scripts, lazy images and beacons.
-		evaluate(t, c, 11, s, `new Promise(done => { const t0 = Date.now(); const tick = () => document.readyState === "complete" || Date.now() - t0 > 30000 ? done(document.readyState) : setTimeout(tick, 100); tick() })`)
-		row["loadMs"] = time.Since(start).Milliseconds()
-		time.Sleep(5 * time.Second)
-		var dom struct {
-			Title  string
-			Text   int
-			Links  int
-			H1     string
-			Status int
-			Images int
-		}
-		v := evaluate(t, c, 12, s, `JSON.stringify({title: document.title, text: (document.body ? document.body.innerText : "").length, links: document.links.length,
-		  h1: ((document.querySelector("h1") || {}).innerText || "").trim().slice(0, 200), images: document.images.length,
-		  status: (performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0})`)
-		if err := json.Unmarshal([]byte(v), &dom); err != nil {
-			row["error"] = "dom: " + v
-		}
-		row["title"], row["textLen"], row["links"], row["h1"], row["status"], row["images"] = dom.Title, dom.Text, dom.Links, dom.H1, dom.Status, dom.Images
+	if err != nil || nav.ErrorText != "" {
+		row["error"] = fmt.Sprintf("navigate: %v %s", err, nav.ErrorText)
+		return row
 	}
-	_ = c.CloseNow()
-	f.release(t, f.key, b.ID)
-	// The agent sends a last report as the session ends; take the value
-	// once it holds still.
-	var last bandwidthView
-	for i, same := 0, 0; i < 30 && same < 3; i++ {
-		time.Sleep(time.Second)
-		var v bandwidthView
-		f.json(t.Context(), "GET", "/v1/x/sessions/"+b.ID+"/bandwidth", f.key, "").expect(t, 200, &v)
-		if v.EgressBytes > 0 && v.EgressBytes == last.EgressBytes {
-			same++
-		} else {
-			same = 0
-		}
-		last = v
+	// The load event (at most 30 s), then a fixed 5 s quiet window for late
+	// scripts, lazy images and beacons.
+	state, err := evalOn(11, `new Promise(done => { const t0 = Date.now(); const tick = () => document.readyState === "complete" || Date.now() - t0 > 30000 ? done(document.readyState) : setTimeout(tick, 100); tick() })`, 40*time.Second)
+	row["loadMs"], row["readyState"] = time.Since(began).Milliseconds(), state
+	if err != nil {
+		row["error"] = "load: " + err.Error()
+		return row
 	}
-	row["egressBytes"], row["proxyBytes"], row["sessionId"] = last.EgressBytes, last.ProxyBytes, b.ID
-	if last.Diet != nil {
-		row["blocked"], row["abortedBytes"] = last.Diet.Blocked, last.Diet.AbortedBytes
+	time.Sleep(5 * time.Second)
+	v, err := evalOn(12, `JSON.stringify({title: document.title, text: (document.body ? document.body.innerText : "").length, links: document.links.length,
+	  h1: ((document.querySelector("h1") || {}).innerText || "").trim().slice(0, 200), images: document.images.length,
+	  status: (performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0})`, 20*time.Second)
+	var dom struct {
+		Title  string
+		Text   int
+		Links  int
+		H1     string
+		Status int
+		Images int
 	}
+	if err != nil || json.Unmarshal([]byte(v), &dom) != nil {
+		row["error"] = fmt.Sprintf("dom: %v %s", err, v)
+		return row
+	}
+	row["title"], row["textLen"], row["links"], row["h1"], row["status"], row["images"] = dom.Title, dom.Text, dom.Links, dom.H1, dom.Status, dom.Images
 	return row
 }
 
@@ -244,6 +323,17 @@ func robotsAllow(target string) string {
 	return ""
 }
 
+type countWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
 // countingProxy is a CONNECT proxy that counts the bytes it carries.
 func countingProxy(t *testing.T, host string) (string, *atomic.Int64) {
 	t.Helper()
@@ -273,9 +363,12 @@ func countingProxy(t *testing.T, host string) (string, *atomic.Int64) {
 				}
 				defer target.Close() //nolint:errcheck // bench
 				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n")
-				go func() { n, _ := io.Copy(target, br); carried.Add(n) }()
-				n, _ := io.Copy(c, target)
-				carried.Add(n)
+				// Count as bytes flow, not when a copy ends: an idle
+				// keep-alive origin connection may outlive the session.
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(countWriter{target, &carried}, br); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(countWriter{c, &carried}, target); done <- struct{}{} }()
+				<-done
 			}()
 		}
 	}()
