@@ -88,9 +88,13 @@ it again prints `already connected`.
 Variants:
 
 - `openbase connect "$CLIENT" --dry-run` shows the change as a diff and writes nothing.
+  It never prints an API key (keys show as `<OPENBASE_API_KEY>`), so its
+  output is safe to read back; do not print key files or `env` yourself.
 - `openbase connect "$CLIENT" --project` writes the project's file (such as
   `.mcp.json` or `.cursor/mcp.json`) in the current directory instead.
-- `openbase connect "$CLIENT" --remove` takes the entry out again.
+- `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
+  of the file still holds an API key, it names the backup;
+  `--remove --delete-backups` deletes those backups.
 - `openbase connect --print generic` prints a standard `mcpServers` entry for
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.

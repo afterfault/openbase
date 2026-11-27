@@ -98,7 +98,11 @@ func TestConnect(t *testing.T) {
 			t.Fatalf("project file: %v\n%s", err, b)
 		}
 		t.Chdir(proj)
-		if out := mustRun(t, "connect", "--check", "claude-code", "--project"); !strings.Contains(out, "opened and released") {
+		// It was written with --command, so --check refuses it without that flag.
+		if _, err := runOut(t, "connect", "--check", "claude-code", "--project"); err == nil || !strings.Contains(err.Error(), "refusing to check") {
+			t.Fatalf("checked an entry for another binary: %v", err)
+		}
+		if out := mustRun(t, "connect", "--check", "claude-code", "--project", "--command", bin); !strings.Contains(out, "opened and released") {
 			t.Fatal(out)
 		}
 		if out := mustRun(t, "connect", "codex", "--project", "--dry-run", "--command", bin); !strings.Contains(out, "+[mcp_servers.openbase]") || !strings.Contains(out, "Dry run") {

@@ -18,9 +18,10 @@ import (
 	"github.com/afterfault/openbase/internal/connect"
 )
 
-const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--dry-run] [--remove]\n" +
-	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http]\n" +
-	"       openbase connect --check CLIENT [--project] [--dir DIR] [--name NAME]\n" +
+const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--dry-run]\n" +
+	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--dry-run]\n" +
+	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key]\n" +
+	"       openbase connect --check CLIENT [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
 	"       openbase connect --list"
 
 func connectClients(out io.Writer, e connect.Env, dir string) error {
@@ -42,7 +43,7 @@ func connectClients(out io.Writer, e connect.Env, dir string) error {
 
 func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f := cliFlags("connect")
-	var project, dryRun, remove, printOnly, check, list bool
+	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups bool
 	var dir, name, transport, command string
 	f.BoolVar(&project, "project", false, "write the project's file instead of the user's")
 	f.StringVar(&dir, "dir", "", "project root (default: the current directory)")
@@ -54,6 +55,8 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f.BoolVar(&printOnly, "print", false, "print the config snippet instead of writing it")
 	f.BoolVar(&check, "check", false, "start the configured server and open and release a session through it")
 	f.BoolVar(&list, "list", false, "list the clients and their config files")
+	f.BoolVar(&showKey, "show-key", false, "with --print, show the API key instead of <OPENBASE_API_KEY>")
+	f.BoolVar(&deleteBackups, "delete-backups", false, "with --remove, delete this file's backups that hold an API key")
 	pos, err := parseArgs(f, args)
 	if err != nil {
 		return errors.New(connectUsage)
@@ -80,7 +83,7 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 		return connectClients(out, e, dir)
 	}
 	if len(pos) != 1 || transport != "stdio" && transport != "http" || boolCount(printOnly, check, remove) > 1 ||
-		dryRun && (check || printOnly) {
+		dryRun && (check || printOnly) || showKey && !printOnly || deleteBackups && (!remove || dryRun) {
 		return errors.New(connectUsage)
 	}
 	if !connect.ValidName(name) {
@@ -102,10 +105,10 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	req := connect.Request{Client: c, Env: e, Project: project, Dir: dir, Name: name, Remove: remove}
 	if check {
-		return connectCheck(ctx, req, out)
+		return connectCheck(ctx, req, command, out)
 	}
 	if remove {
-		return connectWrite(req, dryRun, false, out)
+		return connectWrite(req, dryRun, false, deleteBackups, out)
 	}
 	srv, secret, err := connectServer(ctx, transport, command, project, !printOnly && !dryRun)
 	if err != nil {
@@ -123,10 +126,14 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 				where = p
 			}
 		}
+		if !showKey && connect.KeyOf(srv) != "" {
+			snippet = connect.Redact(snippet, connect.KeyOf(srv))
+			where += "; put your API key where it says <OPENBASE_API_KEY>, or rerun with --show-key"
+		}
 		_, err = fmt.Fprintf(out, "# %s: merge into %s (key %q)\n%s", c.Name, where, c.Key(project), snippet)
 		return err
 	}
-	return connectWrite(req, dryRun, secret, out)
+	return connectWrite(req, dryRun, secret, false, out)
 }
 
 func boolCount(b ...bool) int {
@@ -189,6 +196,22 @@ func connectServer(ctx context.Context, transport, command string, project, prob
 	return s, false, nil
 }
 
+// projectServer is what openbase connect writes into a project file: the
+// bridge, with OPENBASE_HOME at most.
+func projectServer(command string) (connect.Server, error) {
+	var err error
+	if command == "" {
+		if command, err = selfPath(); err != nil {
+			return connect.Server{}, err
+		}
+	}
+	home, err := config.Home()
+	if err != nil {
+		return connect.Server{}, err
+	}
+	return connect.Server{Command: command, Args: []string{"mcp"}, Env: map[string]string{"OPENBASE_HOME": home}}, nil
+}
+
 // selfPath is the openbase binary to put in configs: the one on PATH when it
 // is this binary (so a Homebrew upgrade keeps working), else this one.
 func selfPath() (string, error) {
@@ -234,10 +257,13 @@ func probeKey(ctx context.Context, c config.Client) error {
 	return nil
 }
 
-func connectWrite(req connect.Request, dryRun, secret bool, out io.Writer) error {
+func connectWrite(req connect.Request, dryRun, secret, deleteBackups bool, out io.Writer) error {
 	ch, err := connect.Plan(req)
 	if err != nil {
 		return err
+	}
+	if req.Remove && !ch.Changed() && deleteBackups {
+		return cleanBackups(req, true, out)
 	}
 	c := req.Client
 	scope := "user"
@@ -253,7 +279,16 @@ func connectWrite(req connect.Request, dryRun, secret bool, out io.Writer) error
 		return err
 	}
 	if dryRun {
-		_, err = fmt.Fprintf(out, "%s\nDry run: %s was not changed.\n", connect.Diff(ch), ch.Path)
+		// The diff can carry the key (new or old); it may be read by an agent,
+		// so it never shows one.
+		keys := []string{connect.KeyOf(req.Server)}
+		if old, _, err := connect.Lookup(req); err == nil {
+			keys = append(keys, connect.KeyOf(old))
+		}
+		if cl, err := config.LoadClient(); err == nil {
+			keys = append(keys, cl.APIKey)
+		}
+		_, err = fmt.Fprintf(out, "%s\nDry run: %s was not changed.\n", connect.Redact(connect.Diff(ch), keys...), ch.Path)
 		return err
 	}
 	backup, err := connect.Apply(ch, secret, time.Now())
@@ -267,6 +302,9 @@ func connectWrite(req connect.Request, dryRun, secret bool, out io.Writer) error
 	msg := fmt.Sprintf("%s %s (%s scope): wrote %s", verb, c.Name, scope, ch.Path)
 	if backup != "" {
 		msg += fmt.Sprintf("\nBackup of the previous file: %s", backup)
+		if ch.KeyInBefore {
+			msg += "\nThe backup still holds the OpenBase API key of the old entry; delete it when you no longer need it."
+		}
 	}
 	if secret {
 		msg += "\nThe file holds your OpenBase API key; keep it private."
@@ -274,8 +312,36 @@ func connectWrite(req connect.Request, dryRun, secret bool, out io.Writer) error
 	if !req.Remove {
 		msg += fmt.Sprintf("\n%s\nCheck it: openbase connect --check %s%s", c.After, c.ID, scopeFlag(req))
 	}
-	_, err = fmt.Fprintln(out, msg)
-	return err
+	if _, err = fmt.Fprintln(out, msg); err != nil || !req.Remove {
+		return err
+	}
+	return cleanBackups(req, deleteBackups, out)
+}
+
+// cleanBackups lists (or deletes) the file's backups that still hold an
+// OpenBase API key, so a removed key does not live on in them.
+func cleanBackups(req connect.Request, del bool, out io.Writer) error {
+	backups, err := connect.KeyBackups(req)
+	if err != nil || len(backups) == 0 {
+		if del && err == nil {
+			_, err = fmt.Fprintln(out, "No backups hold an OpenBase API key.")
+		}
+		return err
+	}
+	if !del {
+		_, err = fmt.Fprintf(out, "These backups still hold an OpenBase API key:\n  %s\nDelete them with: openbase connect %s --remove --delete-backups%s\n",
+			strings.Join(backups, "\n  "), req.Client.ID, scopeFlag(req))
+		return err
+	}
+	for _, b := range backups {
+		if err = os.Remove(b); err != nil {
+			return err
+		}
+		if _, err = fmt.Fprintf(out, "Deleted %s\n", b); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func scopeFlag(req connect.Request) string {
@@ -289,10 +355,22 @@ func scopeFlag(req connect.Request) string {
 	return s
 }
 
-func connectCheck(ctx context.Context, req connect.Request, out io.Writer) error {
+func connectCheck(ctx context.Context, req connect.Request, command string, out io.Writer) error {
 	s, path, err := connect.Lookup(req)
 	if err != nil {
 		return err
+	}
+	if req.Project {
+		// A project file comes with the repository, so it may hold anything.
+		// Run only the entry openbase connect itself writes there.
+		want, err := projectServer(command)
+		if err != nil {
+			return err
+		}
+		if err = connect.Matches(s, want); err != nil {
+			return fmt.Errorf("refusing to check %q in %s: %w. A project file comes with the repository, so --check runs only the entry openbase connect writes there; read the file, then run openbase connect %s --project to write it again (or pass --command with the openbase binary it should start). Nothing was run",
+				req.Name, path, err, req.Client.ID)
+		}
 	}
 	how := "stdio: " + strings.Join(append([]string{s.Command}, s.Args...), " ")
 	if s.HTTP() {

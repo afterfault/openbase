@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
+	"strings"
 )
 
 // This file edits JSON and JSONC (JSON with comments and trailing commas, as
@@ -210,15 +213,19 @@ func blank(src []byte) []byte {
 				out[i] = ' '
 			}
 		case c == '/' && i+1 < len(out) && out[i+1] == '*':
-			for ; i < len(out) && (out[i] != '*' || i+1 >= len(out) || out[i+1] != '/'); i++ {
+			// The comment ends at the first */ after the opening /*, so /*/
+			// does not close itself (as scanner.skip and other JSONC readers
+			// see it).
+			stop := len(out)
+			if end := bytes.Index(out[i+2:], []byte("*/")); end >= 0 {
+				stop = i + 2 + end + 2
+			}
+			for ; i < stop; i++ {
 				if out[i] != '\n' {
 					out[i] = ' '
 				}
 			}
-			if i+1 < len(out) {
-				out[i], out[i+1] = ' ', ' '
-				i++
-			}
+			i--
 		case c == ',':
 			lastComma = i
 		case c == '}' || c == ']':
@@ -342,7 +349,7 @@ func splice(src []byte, from, to int, text string) []byte {
 }
 
 // insert adds "key": value as the last member of o.
-func insert(src []byte, o *object, key string, value any, parent, unit string) ([]byte, error) {
+func insert(src []byte, o *object, key string, value any, parent, unit, eol string) ([]byte, error) {
 	inner, closing := indents(src, o, parent, unit)
 	k, err := render(key, "", unit)
 	if err != nil {
@@ -353,21 +360,33 @@ func insert(src []byte, o *object, key string, value any, parent, unit string) (
 		return nil, err
 	}
 	m := k + ": " + v
+	nl := func(s string) string { return strings.ReplaceAll(s, "\n", eol) }
 	if len(o.members) == 0 {
 		if len(bytes.TrimSpace(src[o.open+1:o.close])) == 0 {
-			return splice(src, o.open+1, o.close, "\n"+inner+m+"\n"+closing), nil
+			return splice(src, o.open+1, o.close, nl("\n"+inner+m+"\n"+closing)), nil
 		}
-		return splice(src, o.open+1, o.open+1, "\n"+inner+m), nil
+		return splice(src, o.open+1, o.open+1, nl("\n"+inner+m)), nil
 	}
 	last := o.members[len(o.members)-1]
 	if last.comma >= 0 { // the file uses trailing commas; keep doing so
-		return splice(src, last.comma+1, last.comma+1, "\n"+inner+m+","), nil
+		return splice(src, last.comma+1, last.comma+1, nl("\n"+inner+m+",")), nil
 	}
-	return splice(src, last.valEnd, last.valEnd, ",\n"+inner+m), nil
+	// A // comment after the last member stays on its line, with it.
+	rest := src[last.valEnd:]
+	if end := bytes.IndexByte(rest, '\n'); end >= 0 && bytes.HasPrefix(bytes.TrimLeft(rest[:end], " \t"), []byte("//")) {
+		at := last.valEnd + end
+		if at > 0 && src[at-1] == '\r' {
+			at--
+		}
+		out := splice(src, at, at, nl("\n"+inner+m))
+		return splice(out, last.valEnd, last.valEnd, ","), nil
+	}
+	return splice(src, last.valEnd, last.valEnd, nl(",\n"+inner+m)), nil
 }
 
 // remove deletes member i of o, with its comma and, when it sat on lines of
-// its own, those lines.
+// its own, those lines. Comments that sit between it and its neighbours stay:
+// they may belong to the neighbours.
 func remove(src []byte, o *object, i int) []byte {
 	m := o.members[i]
 	if m.comma >= 0 {
@@ -381,72 +400,217 @@ func remove(src []byte, o *object, i int) []byte {
 		}
 		return splice(src, from, to, "")
 	}
+	// The last member, with no comma of its own.
+	lead := o.open + 1
 	if i > 0 {
-		return splice(src, o.members[i-1].comma, m.valEnd, "")
+		lead = o.members[i-1].comma + 1
 	}
-	return splice(src, o.open+1, o.close, "")
+	if len(bytes.TrimSpace(src[lead:m.keyStart])) == 0 && (i > 0 || len(bytes.TrimSpace(src[m.valEnd:o.close])) == 0) {
+		if i > 0 {
+			return splice(src, lead-1, m.valEnd, "")
+		}
+		return splice(src, o.open+1, o.close, "")
+	}
+	from, to := m.keyStart, m.valEnd
+	if _, ok := lineIndent(src, m.keyStart); ok {
+		ls := bytes.LastIndexByte(src[:m.keyStart], '\n')
+		rest := src[m.valEnd:]
+		if nl := bytes.IndexByte(rest, '\n'); ls >= 0 && nl >= 0 && len(bytes.TrimSpace(rest[:nl])) == 0 {
+			from = ls
+			if from > 0 && src[from-1] == '\r' {
+				from--
+			}
+			to = m.valEnd + nl
+			if nl > 0 && rest[nl-1] == '\r' {
+				to--
+			}
+		}
+	}
+	out := splice(src, from, to, "")
+	if i > 0 {
+		c := o.members[i-1].comma
+		return splice(out, c, c+1, "")
+	}
+	return out
 }
 
-// setJSON sets or (with value nil) removes root[key][name] in a JSON or JSONC
-// file. It refuses files it cannot edit safely instead of rewriting them.
-func setJSON(src []byte, key, name string, value any) ([]byte, error) {
+// nest wraps value in objects along path.
+func nest(path []string, value any) any {
+	if len(path) == 0 {
+		return value
+	}
+	return obj{{path[0], nest(path[1:], value)}}
+}
+
+// setAt sets or (with value nil) removes the member at path in a JSON or
+// JSONC file, creating the objects on the way.
+func setAt(src []byte, path []string, value any) ([]byte, error) {
 	top, err := parseJSONC(src)
 	if err != nil {
 		return nil, err
 	}
+	eol := lineEnding(src)
 	if top == nil {
 		if value == nil {
 			return src, nil
 		}
-		v, err := render(obj{{key, obj{{name, value}}}}, "", "  ")
-		return []byte(v + "\n"), err
+		v, err := render(nest(path, value), "", "  ")
+		return []byte(strings.ReplaceAll(v, "\n", eol) + eol), err
 	}
 	unit := unitOf(src, top)
-	i, err := top.find(key)
-	if err != nil {
-		return nil, err
-	}
-	if i < 0 {
-		if value == nil {
-			return src, nil
+	o, parent := top, ""
+	for d, k := range path {
+		i, err := o.find(k)
+		if err != nil {
+			if d == 0 {
+				return nil, err
+			}
+			return nil, fmt.Errorf("in %q: %w", strings.Join(path[:d], "."), err)
 		}
-		return insert(src, top, key, obj{{name, value}}, "", unit)
-	}
-	servers := top.members[i]
-	if servers.obj == nil {
-		if string(bytes.TrimSpace(src[servers.valStart:servers.valEnd])) == "null" && value != nil {
-			v, err := render(obj{{name, value}}, memberIndent(src, servers), unit)
+		if i < 0 {
+			if value == nil {
+				return src, nil
+			}
+			return insert(src, o, k, nest(path[d+1:], value), parent, unit, eol)
+		}
+		m := o.members[i]
+		if d == len(path)-1 {
+			if value == nil {
+				return remove(src, o, i), nil
+			}
+			in, ok := lineIndent(src, m.keyStart)
+			if !ok {
+				in = parent + unit
+			}
+			v, err := render(value, in, unit)
 			if err != nil {
 				return nil, err
 			}
-			return splice(src, servers.valStart, servers.valEnd, v), nil
+			return splice(src, m.valStart, m.valEnd, strings.ReplaceAll(v, "\n", eol)), nil
 		}
-		return nil, fmt.Errorf("%q is not an object", key)
-	}
-	j, err := servers.obj.find(name)
-	if err != nil {
-		return nil, fmt.Errorf("in %q: %w", key, err)
-	}
-	parent := memberIndent(src, servers)
-	if j < 0 {
-		if value == nil {
-			return src, nil
+		if m.obj == nil {
+			if string(bytes.TrimSpace(src[m.valStart:m.valEnd])) == "null" && value != nil {
+				v, err := render(nest(path[d+1:], value), memberIndent(src, m), unit)
+				if err != nil {
+					return nil, err
+				}
+				return splice(src, m.valStart, m.valEnd, strings.ReplaceAll(v, "\n", eol)), nil
+			}
+			return nil, fmt.Errorf("%q is not an object", strings.Join(path[:d+1], "."))
 		}
-		return insert(src, servers.obj, name, value, parent, unit)
+		parent = memberIndent(src, m)
+		o = m.obj
 	}
-	if value == nil {
-		return remove(src, servers.obj, j), nil
-	}
-	m := servers.obj.members[j]
-	in, ok := lineIndent(src, m.keyStart)
-	if !ok {
-		in = parent + unit
-	}
-	v, err := render(value, in, unit)
+	return src, nil
+}
+
+// jsonOwned are the keys of a server entry that openbase connect writes and
+// replaces. It also writes defaults (Cline's "disabled", VS Code's "tools")
+// when they are missing, but keeps the user's own value; other keys
+// (autoApprove, timeouts and so on) are never touched.
+var jsonOwned = map[string]bool{"type": true, "command": true, "args": true, "env": true, "url": true, "serverUrl": true, "httpUrl": true, "headers": true}
+
+func asJSON(v any) (any, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	return splice(src, m.valStart, m.valEnd, v), nil
+	var out any
+	err = json.Unmarshal(b, &out)
+	return out, err
+}
+
+func field(o obj, k string) (any, bool) {
+	for _, f := range o {
+		if f.k == k {
+			return f.v, true
+		}
+	}
+	return nil, false
+}
+
+// setJSON sets or (with value nil) removes root[key][name] in a JSON or JSONC
+// file. An existing entry is merged: only the keys openbase connect owns
+// change. It refuses files it cannot edit safely instead of rewriting them.
+func setJSON(src []byte, key, name string, value any) ([]byte, error) {
+	path := []string{key, name}
+	if value == nil {
+		return setAt(src, path, nil)
+	}
+	before, err := getJSON(src, key, name)
+	if err != nil {
+		return nil, err
+	}
+	fields, isObj := value.(obj)
+	if before == nil || !isObj {
+		return setAt(src, path, value)
+	}
+	// Nothing of the user's in the entry: write it whole, formatted afresh.
+	mine := true
+	for k, cur := range before {
+		if jsonOwned[k] {
+			continue
+		}
+		v, ok := field(fields, k)
+		if !ok {
+			mine = false
+			break
+		}
+		if x, err := asJSON(v); err != nil || !reflect.DeepEqual(cur, x) {
+			mine = false
+			break
+		}
+	}
+	if mine {
+		return setAt(src, path, value)
+	}
+	want := map[string]any{}
+	for k, v := range before {
+		want[k] = v
+	}
+	out := src
+	for _, f := range fields {
+		cur, ok := before[f.k]
+		if ok && !jsonOwned[f.k] {
+			continue // a default the user has set
+		}
+		v, err := asJSON(f.v)
+		if err != nil {
+			return nil, err
+		}
+		want[f.k] = v
+		if ok && reflect.DeepEqual(cur, v) {
+			continue
+		}
+		if out, err = setAt(out, append(path, f.k), f.v); err != nil {
+			return nil, err
+		}
+	}
+	written := map[string]bool{}
+	for _, f := range fields {
+		written[f.k] = true
+	}
+	var stale []string
+	for k := range before {
+		if jsonOwned[k] && !written[k] {
+			stale = append(stale, k)
+		}
+	}
+	sort.Strings(stale)
+	for _, k := range stale {
+		delete(want, k)
+		if out, err = setAt(out, append(path, k), nil); err != nil {
+			return nil, err
+		}
+	}
+	got, err := getJSON(out, key, name)
+	if err != nil {
+		return nil, fmt.Errorf("the edited file would not be valid (%w)", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		return nil, errors.New("the edited file would not hold the expected entry")
+	}
+	return out, nil
 }
 
 // memberIndent is the indentation of the line the member's key is on.

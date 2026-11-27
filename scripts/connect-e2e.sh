@@ -57,8 +57,9 @@ timeout 60 codex mcp get openbase 2>&1 | tee "$tmp/codex-get.txt"
 grep -q "$bin" "$tmp/codex-get.txt" || fail "codex shows another command"
 
 echo "== gemini mcp list"
-# Gemini CLI starts no MCP server, user-level ones included, in a folder the
-# user has not trusted; trust the folder the check runs in.
+# Gemini CLI's folder trust is off by default (security.folderTrust.enabled).
+# When a user turns it on, Gemini connects to no MCP server in an untrusted
+# folder, so trust the folder the check runs in; with it off this is a no-op.
 mkdir -p "$tmp/work" "$HOME/.gemini"
 printf '{"%s": "TRUST_FOLDER"}\n' "$tmp/work" >"$HOME/.gemini/trustedFolders.json"
 cd "$tmp/work"

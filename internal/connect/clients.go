@@ -309,7 +309,9 @@ var clients = []*Client{
 		read: func(m map[string]any) (Server, error) {
 			s, err := readEntry([]string{"url"}, "http_headers")(m)
 			if err == nil && s.HTTP() {
-				if v := str(m, "bearer_token_env_var"); v != "" {
+				// Only OpenBase's own key: the file names the variable, and
+				// --check must not send any other secret to the file's URL.
+				if v := str(m, "bearer_token_env_var"); v == "OPENBASE_API_KEY" {
 					if s.Headers == nil {
 						s.Headers = map[string]string{}
 					}

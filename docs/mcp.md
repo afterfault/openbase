@@ -25,6 +25,10 @@ keeps every other server and setting (and, in JSON files with comments, the
 comments). It
 backs the file up first (`<file>.openbase-backup-<UTC time>`), refuses a file
 it cannot parse rather than rewrite it, and running it again changes nothing.
+On an existing entry it changes only the keys it owns (`command`, `args`,
+`env`, the URL and headers, `type`) and keeps yours, such as `disabled`,
+`autoApprove`, timeouts or Codex `tools` tables. In project scope it does not
+follow a symlink out of the project.
 By default the entry runs `openbase mcp` (stdio), which reads the key
 `openbase up` saved, so no key is written to the file; with only
 `OPENBASE_URL`/`OPENBASE_API_KEY` in the environment, the user file gets an
@@ -32,14 +36,15 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | print the change as a unified diff; write nothing |
+| `--dry-run` | print the change as a unified diff; write nothing. API keys show as `<OPENBASE_API_KEY>` |
 | `--project` (`--dir DIR`) | write the project file in the current directory (or DIR) instead of the user file |
-| `--remove` | take the entry out again (backed up the same way) |
+| `--remove` | take the entry out again (backed up the same way); names any backups that still hold an API key |
+| `--delete-backups` | with `--remove`: delete this file's backups that hold an API key |
 | `--name NAME` | entry name, default `openbase` |
 | `--transport http` | point the entry at `/mcp` with the key in a header (user scope only) |
 | `--command PATH` | the `openbase` binary to run, default this one |
-| `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client |
-| `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session |
+| `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
+| `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
 | `--list` | every client and the files it uses on this machine |
 
 ### Where each tool keeps its config

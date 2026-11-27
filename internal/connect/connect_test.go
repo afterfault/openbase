@@ -120,72 +120,80 @@ func existing(c *Client, project bool) string {
 func TestMergeKeepsEverythingElse(t *testing.T) {
 	for _, c := range Clients() {
 		for _, sc := range scopes(c) {
-			t.Run(c.ID+"/"+sc.name, func(t *testing.T) {
-				r := Request{Client: c, Env: testEnv(t), Project: sc.project, Dir: t.TempDir(), Name: "openbase", Server: stdioServer}
-				p, err := c.Path(r.Env, sc.project, r.Dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				orig := existing(c, sc.project)
-				if err = os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err = os.WriteFile(p, []byte(orig), 0o640); err != nil {
-					t.Fatal(err)
-				}
-				ch := plan(t, r)
-				after := string(ch.After)
-				// Every original line except closing brackets survives as is.
-				for _, l := range strings.Split(orig, "\n") {
-					if !strings.Contains(after, l) {
-						t.Errorf("line %q was lost:\n%s", l, after)
+			for _, eol := range []string{"lf", "crlf"} {
+				t.Run(c.ID+"/"+sc.name+"/"+eol, func(t *testing.T) {
+					r := Request{Client: c, Env: testEnv(t), Project: sc.project, Dir: t.TempDir(), Name: "openbase", Server: stdioServer}
+					p, err := c.Path(r.Env, sc.project, r.Dir)
+					if err != nil {
+						t.Fatal(err)
 					}
-				}
-				if d := Diff(ch); !strings.Contains(d, "+") || strings.Contains(d, "\n-        \"github\"") {
-					t.Errorf("unexpected diff:\n%s", d)
-				}
-				backup := apply(t, ch, false)
-				if b, err := os.ReadFile(backup); err != nil || string(b) != orig { //nolint:gosec // test data
-					t.Fatalf("backup %s: %q, %v", backup, b, err)
-				}
-				if st, err := os.Stat(p); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
-					t.Fatalf("mode not kept: %v %v", st.Mode(), err)
-				}
-				got, _, err := Lookup(r)
-				if err != nil || !reflect.DeepEqual(got, stdioServer) {
-					t.Fatalf("lookup %+v %v", got, err)
-				}
-				other := r
-				other.Name = "github"
-				if g, _, err := Lookup(other); err != nil || g.Command != "gh-mcp" {
-					t.Fatalf("other server: %+v %v", g, err)
-				}
-				// Idempotent.
-				if again := plan(t, r); again.Changed() {
-					t.Fatalf("second run changed the file:\n%s", Diff(again))
-				}
-				// An update replaces only the entry.
-				r.Server = httpServer
-				upd := plan(t, r)
-				apply(t, upd, true)
-				if got, _, err = Lookup(r); err != nil || !reflect.DeepEqual(got, httpServer) {
-					t.Fatalf("after update %+v %v", got, err)
-				}
-				if st, _ := os.Stat(p); runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-					t.Fatalf("a file holding a key is readable by others: %v", st.Mode())
-				}
-				// Remove gives back the original file.
-				r.Remove = true
-				rm := plan(t, r)
-				apply(t, rm, false)
-				final, _ := os.ReadFile(p) //nolint:gosec // test data
-				if string(final) != orig {
-					t.Fatalf("after remove\n%s\nwant\n%s", final, orig)
-				}
-				if again := plan(t, r); again.Changed() {
-					t.Fatal("removing twice changed the file")
-				}
-			})
+					orig := existing(c, sc.project)
+					if eol == "crlf" {
+						orig = strings.ReplaceAll(orig, "\n", "\r\n")
+					}
+					if err = os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err = os.WriteFile(p, []byte(orig), 0o640); err != nil {
+						t.Fatal(err)
+					}
+					ch := plan(t, r)
+					after := string(ch.After)
+					if eol == "crlf" && bareLF(after) {
+						t.Errorf("mixed line endings:\n%q", after)
+					}
+					// Every original line except closing brackets survives as is.
+					for _, l := range strings.Split(orig, "\n") {
+						if !strings.Contains(after, l) {
+							t.Errorf("line %q was lost:\n%s", l, after)
+						}
+					}
+					if d := Diff(ch); !strings.Contains(d, "+") || strings.Contains(d, "\n-        \"github\"") {
+						t.Errorf("unexpected diff:\n%s", d)
+					}
+					backup := apply(t, ch, false)
+					if b, err := os.ReadFile(backup); err != nil || string(b) != orig { //nolint:gosec // test data
+						t.Fatalf("backup %s: %q, %v", backup, b, err)
+					}
+					if st, err := os.Stat(p); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
+						t.Fatalf("mode not kept: %v %v", st.Mode(), err)
+					}
+					got, _, err := Lookup(r)
+					if err != nil || !reflect.DeepEqual(got, stdioServer) {
+						t.Fatalf("lookup %+v %v", got, err)
+					}
+					other := r
+					other.Name = "github"
+					if g, _, err := Lookup(other); err != nil || g.Command != "gh-mcp" {
+						t.Fatalf("other server: %+v %v", g, err)
+					}
+					// Idempotent.
+					if again := plan(t, r); again.Changed() {
+						t.Fatalf("second run changed the file:\n%s", Diff(again))
+					}
+					// An update replaces only the entry.
+					r.Server = httpServer
+					upd := plan(t, r)
+					apply(t, upd, true)
+					if got, _, err = Lookup(r); err != nil || !reflect.DeepEqual(got, httpServer) {
+						t.Fatalf("after update %+v %v", got, err)
+					}
+					if st, _ := os.Stat(p); runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+						t.Fatalf("a file holding a key is readable by others: %v", st.Mode())
+					}
+					// Remove gives back the original file.
+					r.Remove = true
+					rm := plan(t, r)
+					apply(t, rm, false)
+					final, _ := os.ReadFile(p) //nolint:gosec // test data
+					if string(final) != orig {
+						t.Fatalf("after remove\n%s\nwant\n%s", final, orig)
+					}
+					if again := plan(t, r); again.Changed() {
+						t.Fatal("removing twice changed the file")
+					}
+				})
+			}
 		}
 	}
 }
