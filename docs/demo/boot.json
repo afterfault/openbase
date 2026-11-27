@@ -1,0 +1,59 @@
+{
+  "server": "http://127.0.0.1:18471",
+  "cliVersion": "4117cdf",
+  "browser": "Chrome/156.0.8078.108",
+  "sessionId": "81a50013-531f-48cd-aab1-55b80f6058fb",
+  "startedAt": "2026-11-27T22:23:32.766247689Z",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpus": 8
+  },
+  "ok": true,
+  "steps": [
+    {
+      "id": "server",
+      "title": "Reached OpenBase at http://127.0.0.1:18471 (Postgres and Docker ready)",
+      "ok": true,
+      "durationMs": 1.902683
+    },
+    {
+      "id": "session",
+      "title": "Started browser session 81a50013-531f-48cd-aab1-55b80f6058fb in its own sandbox",
+      "ok": true,
+      "durationMs": 944.033569
+    },
+    {
+      "id": "cdp",
+      "title": "Connected to Chrome/156.0.8078.108 over CDP",
+      "ok": true,
+      "durationMs": 6.018431
+    },
+    {
+      "id": "navigate",
+      "title": "Opened http://openbase-demo.test/, a form page this CLI serves over CDP",
+      "ok": true,
+      "durationMs": 334.589488
+    },
+    {
+      "id": "act",
+      "title": "Typed into 2 fields and clicked Send; the form was posted",
+      "ok": true,
+      "durationMs": 441.51787
+    },
+    {
+      "id": "read",
+      "title": "Read the result: \"Request sent for Ada Lovelace <ada@example.com>.\"",
+      "ok": true,
+      "durationMs": 11.585482
+    },
+    {
+      "id": "close",
+      "title": "Closed the session (status COMPLETED)",
+      "ok": true,
+      "durationMs": 1374.66675
+    }
+  ],
+  "browserReadyMs": 952.019145,
+  "totalMs": 3114.417658
+}

@@ -56,6 +56,30 @@ OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand, Playwright,
 Puppeteer and MCP (Claude Code, Cursor) are in [examples/](examples/README.md);
 the full walkthrough is [docs/quickstart.md](docs/quickstart.md).
 
+## See it run
+
+`openbase demo` starts a browser session on your OpenBase server and has it act
+the way an agent does, printing each step with the time it took:
+
+```text
+$ openbase demo
+[  OK  ] Reached OpenBase at http://127.0.0.1:18471 (Postgres and Docker ready) (3.2 ms)
+[  OK  ] Started browser session 08d2e413-8152-4099-a207-aead4e6b651f in its own sandbox (1.22 s)
+[  OK  ] Connected to Chrome/156.0.8078.108 over CDP (6.7 ms)
+[  OK  ] Opened http://openbase-demo.test/, a form page this CLI serves over CDP (383 ms)
+[  OK  ] Typed into 2 fields and clicked Send; the form was posted (394 ms)
+[  OK  ] Read the result: "Request sent for Ada Lovelace <ada@example.com>." (1.8 ms)
+[  OK  ] Closed the session (status COMPLETED) (2.33 s)
+Browser ready in 1.24 s. All steps done in 4.34 s.
+```
+
+The page is a local form that the CLI serves to the browser over CDP, so the
+demo needs no internet and no account. Every time is measured during the run;
+`openbase demo --json` prints the same timings for scripts and benchmarks. The
+log above is [`docs/demo/boot.txt`](docs/demo/boot.txt), recorded on an 8-vCPU
+Linux VM ([details](docs/demo/README.md)); [`docs/demos.md`](docs/demos.md#boot-log-openbase-demo)
+explains each step.
+
 ## Why OpenBase
 
 - **Drop-in compatible.** The Browserbase Node and Python SDKs, Stagehand,
