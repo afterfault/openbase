@@ -82,10 +82,11 @@ Two ways to diet HTTPS:
 **Decision: (2), only for sessions that ask for a diet.** `diet: "off"`
 (the default) never intercepts, so Browserbase behaviour, certificate errors
 and pinning stay exactly as they are. Sessions with `"agent"` or
-`"strict"` get interception; the cost is that an origin's certificate
-failure shows to the page as a `502` from the proxy rather than a Chromium
-certificate interstitial, and client certificates are not supported there.
-Both are documented with the option. The interception point is also the right
+`"strict"` get interception; the costs are that an origin's certificate
+failure shows to the page as a failed TLS handshake (a network error) rather
+than a Chromium certificate interstitial, that client certificates are not
+supported there, and that origins see Go's TLS and HTTP/2 fingerprint instead
+of Chromium's. All three are documented with the option. The interception point is also the right
 hook for request headers that must not disable caching (for example the
 "botauth" track's Web Bot Auth signatures); see Coordination below.
 

@@ -19,6 +19,7 @@ import (
 	"io"
 	"math/big"
 	mrand "math/rand/v2"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"strconv"
@@ -112,6 +113,22 @@ func dietSite(t *testing.T, host string, cert tls.Certificate) (string, func(str
 		defer mu.Unlock()
 		return hits[p]
 	}
+}
+
+// uploadCA stores caPEM in the project and returns its ID.
+func (f *stack) uploadCA(t *testing.T, caPEM string) string {
+	t.Helper()
+	var body bytes.Buffer
+	m := multipart.NewWriter(&body)
+	part, err := m.CreateFormFile("file", "ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(part, caPEM)
+	_ = m.Close()
+	var c struct{ ID string }
+	f.call(t.Context(), "POST", "/v1/certificates", f.key, &body, map[string]string{"Content-Type": m.FormDataContentType()}).expect(t, 200, &c)
+	return c.ID
 }
 
 // connectProxy is a customer's own HTTP CONNECT proxy.
@@ -210,8 +227,9 @@ func TestDiet(t *testing.T) {
 	site, hits := dietSite(t, gw, cert)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
 	f := newStackOn(t, network)
+	caID := f.uploadCA(t, caPEM)
 	body := func(settings map[string]any) string {
-		b, _ := json.Marshal(map[string]any{"browserSettings": settings, "proxySettings": map[string]any{"caCertificates": []string{caPEM}}})
+		b, _ := json.Marshal(map[string]any{"browserSettings": settings, "proxySettings": map[string]any{"caCertificates": []string{caID}}})
 		return string(b)
 	}
 
@@ -265,7 +283,7 @@ func TestDiet(t *testing.T) {
 			b := f.create(t, f.key, func() string {
 				v, _ := json.Marshal(map[string]any{"browserSettings": map[string]any{"diet": diet},
 					"proxies":       []map[string]string{{"type": "external", "server": proxy}},
-					"proxySettings": map[string]any{"caCertificates": []string{caPEM}}})
+					"proxySettings": map[string]any{"caCertificates": []string{caID}}})
 				return string(v)
 			}())
 			c := dial(t, b.ConnectURL)

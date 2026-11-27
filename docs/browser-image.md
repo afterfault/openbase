@@ -149,6 +149,43 @@ screenshots and visual checks differ. Use it for reading and extraction, not
 for flows that depend on layout. The gain is measured in
 [benchmarks](benchmarks.md#speed).
 
+## Bandwidth diet
+
+`browserSettings.diet` (an OpenBase extension) is `"off"` (the default),
+`"agent"` or `"strict"`. It works in the agent's loopback egress proxy, so
+it covers every context, worker and service worker without CDP, and it leaves
+Chromium's HTTP cache on.
+
+- **How it sees HTTPS.** At start the agent makes an ECDSA P-256 CA in
+  memory and adds its SPKI hash to `--ignore-certificate-errors-spki-list`;
+  the key is never written or sent anywhere, and no trust store is changed.
+  With a diet on, the proxy completes the origin's TLS handshake first,
+  verifying it against the image's CA bundle plus
+  `proxySettings.caCertificates` (or not, with `ignoreCertificateErrors`),
+  then answers Chromium with a leaf for the same host signed by that CA,
+  offering the protocol the origin chose (HTTP/2 or HTTP/1.1). WebSockets
+  pass through. With the diet off, nothing is intercepted.
+- **What `agent` blocks.** Prefetches and prerenders (`Sec-Purpose`), ad
+  and analytics hosts, web fonts, video, audio and text tracks (by
+  `Sec-Fetch-Dest`, then `Content-Type`), and images larger than 256 KiB:
+  by `Content-Length`, or cut after 256 KiB when the length is not given.
+  Top-level documents are never blocked. `strict` also blocks every image
+  and web manifest. A blocked request gets `403` with
+  `X-OpenBase-Diet: <reason>`.
+- **Counting.** Every byte the proxy sends to or receives from the network is
+  counted at its dial (TLS included), next to `proxyBytes` for upstream
+  proxies. The agent reports both, with blocked requests per reason and the
+  declared size of responses it cut, every 10 seconds and at the end;
+  `GET /v1/x/sessions/{id}/bandwidth` returns them.
+- **Upstream proxies.** A diet works through `proxies`; the upstream sees the
+  same CONNECTs as without one.
+- **Costs.** Origins see Go's TLS and HTTP/2 fingerprint instead of
+  Chromium's, which some bot defences notice; an origin certificate error is a
+  failed handshake in the page, not Chromium's interstitial; TLS client
+  certificates are not supported. Pages lose web fonts, video and large
+  images, so use it for reading and extraction. Measured savings:
+  [benchmarks](benchmarks.md#bandwidth-diet).
+
 ## Headless-shell image (experimental)
 
 `images/browser/Dockerfile.headless-shell` builds the same image with

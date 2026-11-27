@@ -128,6 +128,14 @@ only author so far, so it can relicense; the plain-words guide is
   bytes on the wire at the proxy's dial, per cold page load, diet off against
   agent. Revisit if Chromium stops honouring the SPKI flag or a site class
   breaks under interception that a domain-only diet would not.
+- **Interception shows Go's TLS and HTTP/2 fingerprint to origins.** The
+  proxy is a Go client, so a dieted session no longer looks like Chromium on
+  the wire. That is why the diet is opt-in and off by default, and documented
+  as a cost. A uTLS-style mimic is not worth its upkeep until a user needs a
+  diet on sites that fingerprint.
+- **No warm-pool bypass for the diet.** The CA's pin is on Chromium's command
+  line in every sandbox, and the diet is set with the rest of the egress
+  rules at claim, so a pooled browser serves a diet session unchanged.
 - Full gap map and sprint plan: [roadmap/core-sprints.md](roadmap/core-sprints.md).
 
 ## 2026-11-26: Modal as a session runtime, with an experimental checkpoint and fork (modal)

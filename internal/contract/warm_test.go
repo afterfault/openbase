@@ -36,3 +36,15 @@ func TestWarmBypassBlockResources(t *testing.T) {
 		t.Fatalf("WarmBypass = %q, want block_resources", got)
 	}
 }
+
+// A diet is applied with the egress rules at claim, and every sandbox's
+// Chromium already pins the agent's interception CA, so it needs no pool
+// bypass.
+func TestWarmBypassDiet(t *testing.T) {
+	launch := SessionConfig{Viewport: Viewport{Width: 1280, Height: 720}, Egress: &Egress{Allow: []string{"10.0.0.0/8"}}}
+	cfg := launch
+	cfg.Egress = &Egress{Allow: []string{"10.0.0.0/8"}, Diet: "strict"}
+	if got := WarmBypass(launch, cfg); got != "" {
+		t.Fatalf("diet session bypassed the pool: %q", got)
+	}
+}
