@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acme account: request access</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;margin:48px;max-width:480px;color:#1c1c1c}
+label{display:block;margin-top:16px}
+input{display:block;width:100%;padding:8px;font:inherit;border:1px solid #d0d0d0;background:#f6f6f6}
+button{margin-top:24px;padding:8px 20px;font:inherit;border:0;background:#1c1c1c;color:#fff}
+</style>
+</head>
+<body>
+<h1>Request access</h1>
+<form method="post" action="/request">
+<label>Full name <input id="name" name="name" autocomplete="off" required></label>
+<label>Work email <input id="email" name="email" type="email" autocomplete="off" required></label>
+<button id="send" type="submit">Send request</button>
+</form>
+</body>
+</html>
