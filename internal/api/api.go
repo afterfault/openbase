@@ -37,6 +37,8 @@ type API struct {
 	signer  auth.Signer
 	// platform holds the phase 4 services (SetPlatform).
 	platform Platform
+	// directories caches signed bot auth key directories.
+	directories botAuthDirectories
 }
 
 // New builds the handlers after reconciliation.

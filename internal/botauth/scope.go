@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/afterfault/openbase/internal/navpolicy"
+	"golang.org/x/net/publicsuffix"
 )
 
 // MaxScopeHosts is the most host entries one scope accepts.
@@ -15,15 +16,18 @@ const MaxScopeHosts = 100
 // Scope says which requests are signed. A host entry is an exact host name
 // or IP address ("example.com" signs example.com only), or "*.example.com",
 // which signs every subdomain of example.com but not example.com itself.
-// Only http and https requests are ever signed.
+// Only https and wss requests are signed: a signature sent in the clear
+// could be copied and replayed over https within its lifetime, because it
+// covers the authority but not the scheme.
 type Scope struct {
-	all   bool
-	exact map[string]bool
-	sub   []string // ".example.com" for "*.example.com"
-	hosts []string
+	all      bool
+	insecure bool // also plain http to IP-literal hosts; tests only
+	exact    map[string]bool
+	sub      []string // ".example.com" for "*.example.com"
+	hosts    []string
 }
 
-// NewScope compiles a scope: every http(s) host when all is set, otherwise
+// NewScope compiles a scope: every https host when all is set, otherwise
 // the listed hosts. It returns an error naming the first invalid entry.
 func NewScope(all bool, hosts []string) (*Scope, error) {
 	s := &Scope{all: all, exact: map[string]bool{}}
@@ -70,6 +74,11 @@ func CanonicalHosts(hosts []string) ([]string, error) {
 			return nil, bad
 		}
 		if wild {
+			// "*.com" or "*.github.io" would sign for every site under a
+			// public suffix; only scope "all" may be that broad.
+			if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
+				return nil, fmt.Errorf("scope entry %q covers every site under the public suffix %q; list the sites, or use scope \"all\" to sign for every host", raw, name)
+			}
 			name = "*." + name
 		}
 		if !seen[name] {
@@ -80,7 +89,17 @@ func CanonicalHosts(hosts []string) ([]string, error) {
 	return out, nil
 }
 
-// All reports whether the scope signs every http(s) host.
+// AllowInsecureHTTP makes the scope also sign plain-http requests to
+// IP-literal hosts in it (or any IP-literal host with scope "all"). It is
+// for test sites without TLS (OPENBASE_BOTAUTH_INSECURE_HTTP), never for
+// production: such a signature can be replayed over https.
+func (s *Scope) AllowInsecureHTTP() {
+	if s != nil {
+		s.insecure = true
+	}
+}
+
+// All reports whether the scope signs every https host.
 func (s *Scope) All() bool { return s != nil && s.all }
 
 // Hosts returns the canonical host entries.
@@ -100,11 +119,14 @@ func (s *Scope) Match(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme != "https" && u.Scheme != "wss" && (u.Scheme != "http" || !s.insecure) {
 		return false
 	}
 	host, err := navpolicy.Host(u.Hostname())
-	if err != nil {
+	if err != nil || (u.Scheme == "http" && !navpolicy.IsIP(host)) {
 		return false
 	}
 	if s.all {
@@ -125,22 +147,30 @@ func (s *Scope) Match(raw string) bool {
 }
 
 // Patterns are CDP Fetch URL patterns that pause at least every request
-// Match accepts. They can pause more; Match decides.
+// Match accepts that CDP Fetch can see (it never sees WebSocket handshakes).
+// They can pause more; Match decides.
 func (s *Scope) Patterns() []string {
 	if s.Empty() {
 		return nil
 	}
 	if s.all {
-		return []string{"http://*", "https://*"}
+		if s.insecure {
+			return []string{"https://*", "http://*"}
+		}
+		return []string{"https://*"}
 	}
 	var out []string
 	for _, h := range s.hosts {
-		if navpolicy.IsIP(h) && strings.Contains(h, ":") {
+		ip := navpolicy.IsIP(h)
+		if ip && strings.Contains(h, ":") {
 			h = "[" + h + "]"
 		}
 		h = strings.NewReplacer("\\", "\\\\", "?", "\\?").Replace(h) // "*." stays a wildcard
 		// "h*" also covers a port, a trailing dot and the bare authority.
-		out = append(out, "http://"+h+"*", "https://"+h+"*")
+		out = append(out, "https://"+h+"*")
+		if ip && s.insecure {
+			out = append(out, "http://"+h+"*")
+		}
 	}
 	return out
 }

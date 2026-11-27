@@ -89,6 +89,7 @@ func TestBotAuthBench(t *testing.T) {
 	siteA, hitsA := cacheSite(t, gwA)
 	siteB, hitsB := cacheSite(t, gwB)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gwA+"/32,"+gwB+"/32")
+	t.Setenv("OPENBASE_BOTAUTH_INSECURE_HTTP", "true") // the test sites have no TLS
 	f := newStackOn(t, network)
 	ctx := t.Context()
 	f.json(ctx, "PUT", "/v1/x/botauth/settings", f.key, `{"signatureAgent":"https://agent.example/","scope":[`+strconv.Quote(gwA)+`]}`).expect(t, 200, nil)

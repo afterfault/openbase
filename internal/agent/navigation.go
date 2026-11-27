@@ -247,8 +247,11 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	// replace the request's own, so they carry them too; a redirect's next
 	// hop is paused, checked and signed again on its own.
 	if headers := n.sign.headers(raw, v.Request.Headers); headers != nil {
-		_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id, "headers": headers}, nil)
-		return
+		if n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id, "headers": headers}, nil) == nil {
+			return
+		}
+		// Chromium refused the headers: the request goes as it was, unsigned,
+		// rather than staying paused.
 	}
 	_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
 }

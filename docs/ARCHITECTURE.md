@@ -94,7 +94,8 @@ Observability extras run in the agent too, each off unless the session asks for 
 - **Web Bot Auth signing.** With `browserSettings.botAuth`, the agent downloads the
   project's current Ed25519 key from `GET /internal/v1/sessions/{id}/botauth-key` with its
   own token before Chromium takes its first client, keeps it in memory and refetches it
-  every 15 s, so rotation and revocation reach running sessions. It signs on the same
+  every 10 s, so rotation and revocation reach running sessions; a key not confirmed in
+  the last 15 s does not sign. Only `https` requests are signed. It signs on the same
   `Fetch.requestPaused` as the navigation policy and resource maps, last: a request the
   policy refuses or a map answers is never signed, and the rest continue with
   `Signature-Agent`, `Signature-Input` and `Signature` added to the original headers.

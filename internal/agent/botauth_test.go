@@ -152,8 +152,8 @@ func TestBotAuthPausesOnlyScope(t *testing.T) {
 		sign *botSigner
 		want []string
 	}{
-		"hosts": {testSigner(t, false, "a.test"), []string{"http://a.test/*", "http://a.test:*", "https://a.test/*", "https://a.test:*"}},
-		"all":   {testSigner(t, true), []string{"http://*", "https://*"}},
+		"hosts": {testSigner(t, false, "a.test"), []string{"https://a.test/*", "https://a.test:*"}},
+		"all":   {testSigner(t, true), []string{"https://*"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCDP(t)
@@ -189,6 +189,9 @@ func TestBotAuthPausesOnlyScope(t *testing.T) {
 				if g == "*" {
 					t.Errorf("signing alone paused every request: %v", got)
 				}
+				if globMatchCDP(g, "http://a.test/x") {
+					t.Errorf("plain http is paused for signing: %v", got)
+				}
 			}
 		})
 	}
@@ -214,7 +217,8 @@ func globMatchCDP(p, s string) bool {
 }
 
 // A revoked key stops signing at the next refresh, a new key takes over,
-// and a key the control plane cannot confirm is dropped after botAuthStale.
+// and a key the control plane cannot confirm stops signing botAuthKeyTTL
+// after its last confirmation.
 func TestBotSignerRefresh(t *testing.T) {
 	s := testSigner(t, true)
 	now := time.Now()
@@ -253,15 +257,17 @@ func TestBotSignerRefresh(t *testing.T) {
 		t.Fatalf("signed with %q after rotation, want %q", got, k2.KeyID)
 	}
 	next.signer, next.err = nil, errors.New("control plane unreachable")
-	now = now.Add(botAuthStale - time.Second)
+	now = now.Add(botAuthRefresh)
 	s.refresh(context.Background())
 	if got := signedWith(); got != k2.KeyID {
-		t.Fatalf("key dropped before it went stale: %q", got)
+		t.Fatalf("key dropped before its TTL: %q", got)
 	}
-	now = now.Add(2 * time.Second)
-	s.refresh(context.Background())
+	now = now.Add(botAuthKeyTTL - botAuthRefresh + time.Second)
 	if got := signedWith(); got != "" {
-		t.Fatalf("stale key still signs: %q", got)
+		t.Fatalf("unconfirmed key still signs: %q", got)
+	}
+	if botAuthRefresh >= botAuthKeyTTL {
+		t.Fatalf("refresh every %v cannot keep a %v key confirmed", botAuthRefresh, botAuthKeyTTL)
 	}
 }
 

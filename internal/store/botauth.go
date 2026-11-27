@@ -123,9 +123,11 @@ func publishedCount(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	return n, err
 }
 
-// AddBotAuthKey stores a new key that activates after delay. It refuses
+// AddBotAuthKey stores a new key that activates after delay, or after first
+// when the project publishes no key yet (there is no key for it to take
+// over from, so verifiers have nothing cached to catch up with). It refuses
 // with ErrBotAuthKeyLimit when the project already publishes limit keys.
-func (s *Store) AddBotAuthKey(ctx context.Context, k BotAuthKey, delay time.Duration, limit int) (BotAuthKey, error) {
+func (s *Store) AddBotAuthKey(ctx context.Context, k BotAuthKey, first, delay time.Duration, limit int) (BotAuthKey, error) {
 	var out BotAuthKey
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockBotAuth(ctx, tx, k.ProjectID); err != nil {
@@ -137,6 +139,9 @@ func (s *Store) AddBotAuthKey(ctx context.Context, k BotAuthKey, delay time.Dura
 		}
 		if n >= limit {
 			return ErrBotAuthKeyLimit
+		}
+		if n == 0 {
+			delay = first
 		}
 		out, err = insertBotAuthKey(ctx, tx, k, delay)
 		return err

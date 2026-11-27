@@ -68,7 +68,7 @@ func TestBotAuthKeysAndSettings(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 6)
 	for i := range errs {
-		wg.Go(func() { _, errs[i] = s.AddBotAuthKey(ctx, botAuthKey(t, p.ID), 0, limit) })
+		wg.Go(func() { _, errs[i] = s.AddBotAuthKey(ctx, botAuthKey(t, p.ID), 0, 0, limit) })
 	}
 	wg.Wait()
 	ok, refused := 0, 0
@@ -110,7 +110,7 @@ func TestBotAuthKeysAndSettings(t *testing.T) {
 	if _, err := s.RevokeBotAuthKey(ctx, "nope", keys[1].ID); !errors.Is(err, contract.ErrNotFound) {
 		t.Fatalf("another project revoked a key: %v", err)
 	}
-	if _, err := s.AddBotAuthKey(ctx, other, 0, limit); err == nil {
+	if _, err := s.AddBotAuthKey(ctx, other, 0, 0, limit); err == nil {
 		t.Fatal("a key was stored for a missing project")
 	}
 

@@ -42,6 +42,10 @@ type Config struct {
 	// BotAuthDirectoryProject is the project whose Web Bot Auth key directory
 	// the control plane serves at /.well-known/http-message-signatures-directory.
 	BotAuthDirectoryProject string
+	// BotAuthInsecureHTTP lets sessions sign plain-http requests to IP-literal
+	// hosts, for test sites without TLS. Never on in production: a signature
+	// sent in the clear can be replayed over https.
+	BotAuthInsecureHTTP bool
 	// LiveOrigins are the extra web origins (normalized by Origin) whose
 	// pages may open the live viewer's WebSocket; the public URL's own
 	// origin is always allowed.
@@ -285,6 +289,9 @@ func Load() (Config, error) {
 	}
 	c.FFmpeg = setting("FFMPEG", "ffmpeg")
 	c.BotAuthDirectoryProject = setting("BOTAUTH_DIRECTORY_PROJECT", "")
+	if c.BotAuthInsecureHTTP, err = strconv.ParseBool(setting("BOTAUTH_INSECURE_HTTP", "false")); err != nil {
+		return c, errors.New("OPENBASE_BOTAUTH_INSECURE_HTTP must be true or false")
+	}
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
 	}

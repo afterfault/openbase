@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/afterfault/openbase/internal/blob"
@@ -34,6 +36,44 @@ const (
 	botAuthMaxDelay       = 30 * 24 * time.Hour
 	botAuthMaxOverlap     = 90 * 24 * time.Hour
 )
+
+// botAuthDirectories caches each project's signed directory response, so a
+// burst of verifier fetches does not unseal and sign every key each time.
+// An entry is reused while the signed inputs (the agent's authority and the
+// published keys with their validity) are unchanged and it is younger than
+// botAuthDirectoryMaxAge, so a cached copy at a verifier still verifies for
+// most of botAuthDirectoryTTL. A key or settings change alters the inputs,
+// so it is re-signed at the next fetch, on every API replica.
+type botAuthDirectories struct {
+	mu      sync.Mutex
+	entries map[string]botAuthDirectory
+}
+
+type botAuthDirectory struct {
+	inputs string
+	signed time.Time
+	body   []byte
+	h      botauth.DirectoryHeaders
+}
+
+func (c *botAuthDirectories) get(project, inputs string, now time.Time) (botAuthDirectory, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[project]
+	if !ok || e.inputs != inputs || now.Before(e.signed) || now.Sub(e.signed) >= botAuthDirectoryMaxAge {
+		return botAuthDirectory{}, false
+	}
+	return e, true
+}
+
+func (c *botAuthDirectories) put(project string, e botAuthDirectory) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]botAuthDirectory{}
+	}
+	c.entries[project] = e
+}
 
 // botAuthSealKey derives the key that seals a project's signing keys.
 func botAuthSealKey(secret, project string) ([]byte, error) {
@@ -168,7 +208,15 @@ func (a *API) createBotAuthKey(w http.ResponseWriter, r *http.Request, p store.P
 	if v.OverlapSeconds != nil {
 		return bad("overlapSeconds applies to rotation only")
 	}
-	delay, err := seconds(v.ActivateAfterSeconds, 0, botAuthMaxDelay, "activateAfterSeconds")
+	// Like a rotation, a key added beside published ones waits until
+	// verifiers' cached directories list it before it signs; the project's
+	// first key signs at once. An explicit activateAfterSeconds applies
+	// either way.
+	first, err := seconds(v.ActivateAfterSeconds, 0, botAuthMaxDelay, "activateAfterSeconds")
+	if err != nil {
+		return err
+	}
+	delay, err := seconds(v.ActivateAfterSeconds, botAuthDefaultActivation, botAuthMaxDelay, "activateAfterSeconds")
 	if err != nil {
 		return err
 	}
@@ -176,7 +224,7 @@ func (a *API) createBotAuthKey(w http.ResponseWriter, r *http.Request, p store.P
 	if err != nil {
 		return err
 	}
-	if k, err = a.db.AddBotAuthKey(r.Context(), k, delay, botAuthKeyLimit); err != nil {
+	if k, err = a.db.AddBotAuthKey(r.Context(), k, first, delay, botAuthKeyLimit); err != nil {
 		return err
 	}
 	write(w, 201, keyView(k, time.Now()))
@@ -362,11 +410,25 @@ func (a *API) directory(ctx context.Context, project string, now time.Time) ([]b
 	if err != nil {
 		return nil, h, err
 	}
-	list := []botauth.DirectoryKey{}
+	published := make([]store.BotAuthKey, 0, len(keys))
+	inputs := []string{authority}
 	for _, k := range keys {
 		if !k.Published(now) {
 			continue
 		}
+		published = append(published, k)
+		input := k.ID + " " + strconv.FormatInt(k.ActivatesAt.Unix(), 10)
+		if k.RetiresAt != nil {
+			input += " " + strconv.FormatInt(k.RetiresAt.Unix(), 10)
+		}
+		inputs = append(inputs, input)
+	}
+	fingerprint := strings.Join(inputs, "\n")
+	if e, ok := a.directories.get(project, fingerprint, now); ok {
+		return e.body, e.h, nil
+	}
+	list := []botauth.DirectoryKey{}
+	for _, k := range published {
 		priv, err := a.openSeed(k)
 		if err != nil {
 			return nil, h, errors.New("a bot auth key could not be unsealed; was OPENBASE_SECRET_KEY changed?")
@@ -377,7 +439,21 @@ func (a *API) directory(ctx context.Context, project string, now time.Time) ([]b
 		}
 		list = append(list, d)
 	}
-	return botauth.Directory(list, authority, now.Unix(), now.Add(botAuthDirectoryTTL).Unix())
+	body, h, err := botauth.Directory(list, authority, now.Unix(), now.Add(botAuthDirectoryTTL).Unix())
+	if err != nil {
+		return nil, h, err
+	}
+	a.directories.put(project, botAuthDirectory{inputs: fingerprint, signed: now, body: body, h: h})
+	return body, h, nil
+}
+
+// agentAuthority is the authority a Signature-Agent URL names.
+func agentAuthority(raw string) (string, error) {
+	u, err := botauth.CheckAgentURL(raw)
+	if err != nil {
+		return "", err
+	}
+	return botauth.Authority(u)
 }
 
 // botAuthParams reads browserSettings.botAuth: the session signs with the
@@ -405,17 +481,26 @@ func (a *API) botAuthParams(ctx context.Context, project string, raw json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	o := &store.BotAuthOptions{KeyID: v.KeyID}
-	if settings != nil {
-		o.SignatureAgent, o.Format, o.All, o.Hosts = settings.SignatureAgent, settings.Format, settings.All, settings.Hosts
+	// Without settings the project serves no directory, so no verifier
+	// could check what the session signs.
+	if settings == nil {
+		return nil, bad("this project has no bot auth settings, so it publishes no key directory for verifiers; set them with PUT /v1/x/botauth/settings")
 	}
+	o := &store.BotAuthOptions{KeyID: v.KeyID, SignatureAgent: settings.SignatureAgent, Format: settings.Format, All: settings.All, Hosts: settings.Hosts}
 	if v.SignatureAgent != "" {
 		if o.SignatureAgent, err = agentURL(v.SignatureAgent, "browserSettings.botAuth.signatureAgent"); err != nil {
 			return nil, err
 		}
-	}
-	if o.SignatureAgent == "" {
-		return nil, bad("browserSettings.botAuth needs a signatureAgent, in the session or the project's bot auth settings")
+		// The directory is signed for the settings' authority; a
+		// Signature-Agent on another host would point verifiers at a
+		// directory that does not vouch for these keys.
+		want, err := agentAuthority(settings.SignatureAgent)
+		if err != nil {
+			return nil, err
+		}
+		if got, err := agentAuthority(o.SignatureAgent); err != nil || got != want {
+			return nil, bad("browserSettings.botAuth.signatureAgent must be on " + want + ", the host the project's key directory is served for")
+		}
 	}
 	if v.Format != "" {
 		f, err := botauth.ParseFormat(v.Format)

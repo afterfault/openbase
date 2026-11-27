@@ -28,10 +28,17 @@ evade bot checks. Signing is how its agents get let in honestly.
    openbase botauth keys create
    ```
 
+   The project's first key signs at once. A key created while others are
+   published waits an hour before it signs, like a rotation (below), unless
+   you pass `--activate-after`.
+
 2. **Choose the Signature-Agent URL and scope.** The URL is where verifiers
    fetch your key directory. It must be an `https` URL on a domain you control.
    An origin alone means the well-known path. The scope lists the hosts to sign
-   requests to.
+   requests to. `*.example.com` covers every subdomain of `example.com`, but a
+   wildcard over a public suffix (`*.com`, `*.github.io`, `*.co.uk`, per the
+   [Public Suffix List](https://publicsuffix.org/)) is refused: use `--all` to
+   sign for every host on purpose.
 
    ```sh
    openbase botauth settings set --agent https://bots.example.com --hosts shop.example.net,api.example.net
@@ -51,16 +58,20 @@ evade bot checks. Signing is how its agents get let in honestly.
    ```
 
    Or use `openbase term --bot-auth`. A session can override the project's
-   defaults: `keyId` pins a key, `signatureAgent`, `format` (`cloudflare`,
-   the default, or `ietf`), and `scope` (a list of hosts, or `"all"`).
-   A session that cannot sign is refused with `400` rather than started
-   unsigned: no active key, no Signature-Agent, an empty scope, or an unknown
-   `keyId`.
+   defaults: `keyId` pins a key, `signatureAgent` (another path on the same
+   host as the project's, since the directory is signed for that host),
+   `format` (`cloudflare`, the default, or `ietf`), and `scope` (a list of
+   hosts, or `"all"`). A session that cannot sign is refused with `400` rather
+   than started unsigned: no bot auth settings (so no directory for verifiers),
+   no active key, a `signatureAgent` on another host, an empty scope, or an
+   unknown `keyId`.
 
 ## What a signed request carries
 
-Each in-scope request gets three headers, with a fresh 64-byte nonce and a
-60-second lifetime:
+Each in-scope `https` request gets three headers, with a fresh 64-byte nonce
+and a 60-second lifetime. Plain `http` is never signed: the signature covers
+the authority but not the scheme, so one sent in the clear could be copied
+and replayed over `https` until it expires.
 
 ```http
 Signature-Agent: "https://bots.example.com/.well-known/http-message-signatures-directory"
@@ -71,7 +82,9 @@ Signature: sig1=:…:
 `keyid` is the key's JWK thumbprint (RFC 7638). In the `ietf` format,
 `Signature-Agent` is a dictionary (`sig1="https://…"`) and is covered as
 `"signature-agent";key="sig1"`. All other headers, cookies included, reach the
-site unchanged.
+site unchanged. A request with a header value CDP cannot pass back byte for
+byte (empty, or not printable ASCII, such as a Latin-1 `0xE9` a page set) goes
+unsigned instead, so signing never rewrites it.
 
 Signing happens inside the session's sandbox, where Chromium's requests are
 paused through the CDP Fetch domain. That is the same interception point the
@@ -95,9 +108,12 @@ openbase botauth keys revoke KEY_ID
   published through the overlap (24 h by default, 90 days at most), so
   signatures made just before the switch still verify.
 - **Revoke.** Revocation removes the key from the directory immediately.
-  Running sessions pick up the change at their next key refresh, every 15 s.
-  They switch to another active key, or stop signing if none is left; pages
-  keep loading either way.
+  Running sessions stop signing with it within 15 s: they refresh their key
+  every 10 s, and a key the control plane has not confirmed in the last 15 s
+  does not sign, even if the control plane cannot be reached. They switch to
+  another active key, or stop signing if none is left; pages keep loading
+  either way. Verifiers holding a cached directory may accept its signatures
+  until their copy expires, up to an hour.
 - **Limits.** A project publishes at most 10 keys. A session that pins a
   revoked or retired key stops signing.
 
@@ -117,7 +133,8 @@ serves it, with no credentials, at:
 It carries `Cache-Control: public, max-age=3600` and a `Content-Digest`. Each
 published key adds one signature over `"@authority";req` and
 `"content-digest"`, tagged `http-message-signatures-directory` and valid for
-24 h. These signatures prove the operator holds each key. `@authority` is the
+24 h. A response is signed once and served again until a key or the
+Signature-Agent changes, or for an hour at most. These signatures prove the operator holds each key. `@authority` is the
 Signature-Agent's host, so **the directory must be served at that host**. Two
 ways to do that:
 
@@ -174,8 +191,10 @@ CORS.
 
 - **Signature only.** A signature identifies the agent; it does not make a site
   allow it. Each site and CDN decides what verified agents may do.
-- **HTTP(S) requests the browser makes.** WebSocket handshakes are not seen by
-  CDP Fetch and are not signed.
+- **HTTPS requests the browser makes.** Plain `http` is never signed.
+  WebSocket handshakes are not seen by CDP Fetch and are not signed.
+  `OPENBASE_BOTAUTH_INSECURE_HTTP=true` signs plain `http` to IP-literal hosts
+  for test sites without TLS; never set it in production.
 - **Signing costs page-load time.** On a 41-request test page, signing added
   about 44 ms at p50, about 1 ms per request. An allowlist pauses and signs
   only its hosts' requests, and every host keeps its HTTP cache. Other hosts'

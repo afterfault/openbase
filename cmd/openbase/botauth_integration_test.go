@@ -121,6 +121,10 @@ func botSites(t *testing.T, hostA, hostB string) (string, string, *capture) {
 			page(w, `Promise.all([fetch("/data").then(r => r.text()), fetch(`+strconv.Quote(peer+"/cors")+`).then(r => r.text())]).then(
   v => v.join("|"), e => "error " + e).then(v => { document.documentElement.dataset.result = v; document.documentElement.dataset.done = "1" })`)
 		})
+		// A same-origin fetch with a header value that is not UTF-8.
+		mux.HandleFunc("GET /latin1", func(w http.ResponseWriter, _ *http.Request) {
+			page(w, `fetch("/data", {headers: {"x-t": "\u00e9"}}).then(r => r.text(), e => "error " + e).then(v => { document.documentElement.dataset.result = v; document.documentElement.dataset.done = "1" })`)
+		})
 		mux.HandleFunc("GET /landing", func(w http.ResponseWriter, _ *http.Request) {
 			page(w, `document.documentElement.dataset.result = location.href; document.documentElement.dataset.done = "1"`)
 		})
@@ -167,6 +171,8 @@ func TestBotAuth(t *testing.T) {
 	gwB := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", other)
 	siteA, siteB, seen := botSites(t, gwA, gwB)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gwA+"/32,"+gwB+"/32")
+	// The test sites have no TLS; production signs only https.
+	t.Setenv("OPENBASE_BOTAUTH_INSECURE_HTTP", "true")
 	f := newStackOn(t, network)
 	t.Setenv("OPENBASE_URL", f.base)
 	t.Setenv("OPENBASE_API_KEY", f.key)
@@ -206,7 +212,8 @@ func TestBotAuth(t *testing.T) {
 
 	var k1 string
 	t.Run("keys, settings and the directory", func(t *testing.T) {
-		create(t, `{"browserSettings":{"botAuth":{"enabled":true}}}`, 400, "signatureAgent")
+		create(t, `{"browserSettings":{"botAuth":{"enabled":true}}}`, 400, "no bot auth settings")
+		create(t, `{"browserSettings":{"botAuth":{"enabled":true,"signatureAgent":"https://agent.example/","scope":["a.test"]}}}`, 400, "no bot auth settings")
 		create(t, `{"browserSettings":{"botAuth":true}}`, 400, "must be an object")
 		f.json(ctx, "GET", "/v1/x/botauth/directories/"+f.project, "", "").expect(t, 404, nil)
 		f.json(ctx, "GET", botauth.WellKnownPath, "", "").expect(t, 404, nil)
@@ -228,6 +235,9 @@ func TestBotAuth(t *testing.T) {
 			t.Fatalf("settings set: %s", set)
 		}
 		create(t, `{"browserSettings":{"botAuth":{"enabled":true}}}`, 400, "no active bot auth key")
+		// A Signature-Agent off the directory's host would send verifiers to a
+		// directory that does not vouch for the keys.
+		create(t, `{"browserSettings":{"botAuth":{"enabled":true,"signatureAgent":"https://other.example/"}}}`, 400, "agent.example")
 		var k keyView
 		r := f.json(ctx, "POST", "/v1/x/botauth/keys", f.key, `{}`)
 		r.expect(t, 201, &k)
@@ -322,6 +332,19 @@ func TestBotAuth(t *testing.T) {
 			t.Errorf("%d nonces for %d requests", len(nonces), len(onA))
 		}
 		signedByK1 = onA
+
+		// A header value that is not UTF-8 (Latin-1 0xE9) reaches the site
+		// byte for byte, unsigned, instead of blanked by a signed rewrite.
+		if got := visit(t, c, s, siteA+"/latin1"); got != "data "+siteA {
+			t.Errorf("latin1 page: %q", got)
+		}
+		latin1 := seen.last(t, siteA+"/data")
+		if got := header(latin1, "X-T"); got != "\xe9" {
+			t.Errorf("x-t arrived as %q, want the byte 0xE9", got)
+		}
+		if !unsigned(latin1) {
+			t.Error("a request whose headers CDP cannot carry was signed")
+		}
 		t.Logf("%d requests to %s signed and verified, %d to %s left unsigned", len(onA), hostA, len(reqs)-len(onA), strings.TrimPrefix(siteB, "http://"))
 
 		// Expired: a verifier two minutes later refuses every signature.

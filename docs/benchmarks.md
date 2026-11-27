@@ -367,7 +367,7 @@ These are whole containers (Chromium, the virtual display and the agent) on a sm
 
 ## Web Bot Auth
 
-Measured by `TestBotAuthBench` (`cmd/openbase/botauth_bench_integration_test.go`) at commit `7731f70` on 2026-11-26, on the same shared 8-vCPU host (other projects' containers running), with `openbase/browser:botauth` (Chromium 156). Two local sites stand in for the signed host (in the allowlist) and another host (not in it). Each serves a no-store page with 40 no-store subresources, and a no-store page whose 40 subresources are `Cache-Control: max-age=3600`. Rerun with:
+Measured by `TestBotAuthBench` (`cmd/openbase/botauth_bench_integration_test.go`) at commit `7731f70` on 2026-11-26, on the same shared 8-vCPU host (other projects' containers running), with `openbase/browser:botauth` (Chromium 156). Two local sites stand in for the signed host (in the allowlist) and another host (not in it). Each serves a no-store page with 40 no-store subresources, and a no-store page whose 40 subresources are `Cache-Control: max-age=3600`. The sites are plain `http` on IP literals, which the test lets sessions sign with `OPENBASE_BOTAUTH_INSECURE_HTTP`; the pause and signing path is the same as for `https`. Rerun with:
 
 ```sh
 OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev OPENBASE_BOTAUTH_BENCH=/tmp/botauth-bench.json OPENBASE_BOTAUTH_BENCH_ROUNDS=8 \

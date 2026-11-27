@@ -13,5 +13,5 @@ func (s *Service) botAuthLaunch(r store.Session, cfg *contract.SessionConfig) {
 		return
 	}
 	cfg.BotAuth = &contract.BotAuth{KeyURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/botauth-key",
-		SignatureAgent: b.SignatureAgent, Format: b.Format, All: b.All, Hosts: b.Hosts}
+		SignatureAgent: b.SignatureAgent, Format: b.Format, All: b.All, Hosts: b.Hosts, InsecureHTTP: s.cfg.BotAuthInsecureHTTP}
 }

@@ -17,7 +17,7 @@ func TestScopeMatch(t *testing.T) {
 	}
 	for raw, want := range map[string]bool{
 		"https://shop.example/":              true,
-		"http://SHOP.example:8080/a?b":       true,
+		"https://SHOP.example:8080/a?b":      true,
 		"https://shop.example./":             true,
 		"https://www.shop.example/":          false, // exact entries do not cover subdomains
 		"https://api.example/":               false, // a wildcard does not cover its parent
@@ -26,11 +26,12 @@ func TestScopeMatch(t *testing.T) {
 		"https://evilapi.example/":           false,
 		"https://api.example.evil/":          false,
 		"https://10.0.0.7/":                  true,
-		"http://0x0a.0.0.7/":                 true, // the same IPv4 address spelled in hex
-		"http://10.0.0.8/":                   false,
+		"https://0x0a.0.0.7/":                true, // the same IPv4 address spelled in hex
+		"https://10.0.0.8/":                  false,
 		"https://[2001:db8::1]:443/":         true,
 		"https://bücher.example/":            true,
-		"wss://shop.example/":                false,
+		"wss://shop.example/":                true,
+		"http://shop.example/":               false,
 		"ftp://shop.example/":                false,
 		"data:text/html,shop.example":        false,
 		"https://user@shop.example/":         false,
@@ -43,7 +44,7 @@ func TestScopeMatch(t *testing.T) {
 		}
 	}
 	all, _ := NewScope(true, nil)
-	if !all.Match("https://anything.example/") || !all.Match("http://10.1.1.1/") || all.Match("file:///etc/passwd") || all.Match("chrome://settings") {
+	if !all.Match("https://anything.example/") || !all.Match("https://10.1.1.1/") || all.Match("http://10.1.1.1/") || all.Match("file:///etc/passwd") || all.Match("chrome://settings") {
 		t.Error("scope all")
 	}
 	var none *Scope
@@ -143,11 +144,57 @@ func TestScopePatternsCoverMatches(t *testing.T) {
 		}
 	}
 	all, _ := NewScope(true, nil)
-	for _, raw := range []string{"http://a.example/", "https://10.0.0.1:8443/x"} {
-		if !globMatch(all.Patterns()[0], raw) && !globMatch(all.Patterns()[1], raw) {
+	for _, raw := range []string{"https://a.example/", "https://10.0.0.1:8443/x"} {
+		if !globMatch(all.Patterns()[0], raw) {
 			t.Fatalf("scope all does not pause %s", raw)
 		}
 	}
+	// With insecure http allowed, the http IP-literal requests it signs
+	// are paused too.
+	s.AllowInsecureHTTP()
+	all.AllowInsecureHTTP()
+	pats = append(s.Patterns(), all.Patterns()...)
+	for _, raw := range []string{"http://10.0.0.7/", "http://10.0.0.7:8080/a", "http://[2001:db8::1]:80/", "http://10.9.9.9/"} {
+		covered := false
+		for _, p := range pats {
+			covered = covered || globMatch(p, raw)
+		}
+		if !covered {
+			t.Fatalf("%s is signed but no Fetch pattern pauses it (%v)", raw, pats)
+		}
+	}
+}
+
+// OPENBASE_BOTAUTH_INSECURE_HTTP signs plain http for test sites, and only
+// to IP literals: never a name someone could also serve over https.
+func TestScopeInsecureHTTP(t *testing.T) {
+	s, err := NewScope(false, []string{"shop.example", "*.api.example", "10.0.0.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.AllowInsecureHTTP()
+	all, _ := NewScope(true, nil)
+	all.AllowInsecureHTTP()
+	for raw, want := range map[string]bool{
+		"http://10.0.0.7:8080/":  true,
+		"http://10.0.0.8/":       false,
+		"http://shop.example/":   false,
+		"http://v1.api.example/": false,
+		"https://shop.example/":  true,
+		"https://10.0.0.7/":      true,
+	} {
+		if got := s.Match(raw); got != want {
+			t.Errorf("Match(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	if !all.Match("http://10.1.1.1/") || all.Match("http://a.example/") {
+		t.Error("insecure scope all")
+	}
+	if got := strings.Join(s.Patterns(), " "); got != "https://shop.example* https://*.api.example* https://10.0.0.7* http://10.0.0.7*" {
+		t.Errorf("patterns %s", got)
+	}
+	var none *Scope
+	none.AllowInsecureHTTP()
 }
 
 func ascii(s string) bool {

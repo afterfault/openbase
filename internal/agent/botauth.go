@@ -22,10 +22,12 @@ import (
 const (
 	// botAuthRefresh is how often the agent asks for its signing key again,
 	// so a rotation or a revocation reaches a running session.
-	botAuthRefresh = 15 * time.Second
-	// botAuthStale is how long a key is used while the control plane cannot
-	// be reached; after that requests go unsigned until it answers again.
-	botAuthStale = 2 * time.Minute
+	botAuthRefresh = 10 * time.Second
+	// botAuthKeyTTL is how long a key signs after the control plane last
+	// confirmed it. A revoked key stops signing within botAuthKeyTTL even
+	// when the control plane cannot be reached: requests go unsigned until
+	// it answers again.
+	botAuthKeyTTL = 15 * time.Second
 )
 
 // botSigner signs requests in its scope with the session's current key. The
@@ -38,7 +40,8 @@ type botSigner struct {
 	key     atomic.Pointer[signingKey]
 	log     *slog.Logger
 	signed  atomic.Int64
-	skipped atomic.Int64 // in scope, but no key to sign with
+	skipped atomic.Int64 // in scope, but no key to sign with, or headers CDP cannot pass on intact
+	stale   atomic.Bool  // a refresh failed and was logged
 	now     func() time.Time
 }
 
@@ -64,6 +67,9 @@ func newBotSigner(ctx context.Context, st *state, cfg *contract.BotAuth) (*botSi
 	if scope.Empty() {
 		return nil, errors.New("bot auth scope is empty")
 	}
+	if cfg.InsecureHTTP {
+		scope.AllowInsecureHTTP()
+	}
 	format, err := botauth.ParseFormat(cfg.Format)
 	if err != nil {
 		return nil, err
@@ -73,11 +79,12 @@ func newBotSigner(ctx context.Context, st *state, cfg *contract.BotAuth) (*botSi
 	}
 	s := &botSigner{scope: scope, agent: cfg.SignatureAgent, format: format, log: st.log, now: time.Now}
 	s.fetch = func(ctx context.Context) (*botauth.Signer, error) { return s.download(ctx, st, cfg.KeyURL) }
+	at := s.now()
 	signer, err := s.fetch(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s.key.Store(&signingKey{signer: signer, fetched: s.now()})
+	s.key.Store(&signingKey{signer: signer, fetched: at})
 	return s, nil
 }
 
@@ -121,7 +128,7 @@ func (s *botSigner) download(ctx context.Context, st *state, keyURL string) (*bo
 
 // run refreshes the key until ctx ends. A key the control plane no longer
 // gives out (revoked, retired) stops signing at once; one it cannot confirm
-// stops after botAuthStale.
+// stops botAuthKeyTTL after its last confirmation (see headers).
 func (s *botSigner) run(ctx context.Context) {
 	tick := time.NewTicker(botAuthRefresh)
 	defer tick.Stop()
@@ -136,6 +143,8 @@ func (s *botSigner) run(ctx context.Context) {
 }
 
 func (s *botSigner) refresh(ctx context.Context) {
+	// The key is confirmed as of the request, not the answer.
+	at := s.now()
 	signer, err := s.fetch(ctx)
 	if ctx.Err() != nil {
 		return
@@ -148,16 +157,17 @@ func (s *botSigner) refresh(ctx context.Context) {
 		} else if old.signer.KeyID != signer.KeyID {
 			s.log.Info("bot auth signing key changed", "keyId", signer.KeyID)
 		}
-		s.key.Store(&signingKey{signer: signer, fetched: s.now()})
+		s.stale.Store(false)
+		s.key.Store(&signingKey{signer: signer, fetched: at})
 	case errors.Is(err, errNoBotAuthKey):
 		if old != nil && old.signer != nil {
 			s.log.Warn("no active bot auth key; requests in scope go unsigned")
 		}
-		s.key.Store(&signingKey{fetched: s.now()})
+		s.stale.Store(false)
+		s.key.Store(&signingKey{fetched: at})
 	default:
-		if old != nil && old.signer != nil && s.now().Sub(old.fetched) > botAuthStale {
-			s.log.Warn("bot auth key could not be refreshed; requests in scope go unsigned", "error", err.Error())
-			s.key.Store(&signingKey{fetched: old.fetched})
+		if old != nil && old.signer != nil && !s.stale.Swap(true) {
+			s.log.Warn("bot auth key could not be refreshed; requests in scope go unsigned once it is 15 s old", "error", err.Error())
 		}
 	}
 }
@@ -167,20 +177,30 @@ func (s *botSigner) refresh(ctx context.Context) {
 var signatureHeaders = []string{"signature", "signature-input", "signature-agent"}
 
 // headers returns the request's headers with a signature added, or nil when
-// the request is not signed: out of scope, already signed, or no key.
+// the request is not signed: out of scope, already signed, no key confirmed
+// in the last botAuthKeyTTL, or a header value CDP cannot pass on intact.
 func (s *botSigner) headers(raw string, have map[string]string) []map[string]string {
 	if s == nil || !s.scope.Match(raw) {
 		return nil
 	}
-	for name := range have {
+	intact := true
+	for name, value := range have {
 		for _, h := range signatureHeaders {
 			if strings.EqualFold(name, h) {
 				return nil
 			}
 		}
+		intact = intact && plainHeaderValue(value)
+	}
+	if !intact {
+		// Continuing with headers replaces all of them, and CDP reports a
+		// value that is not UTF-8 (a Latin-1 byte such as 0xE9) as "", so
+		// signing would change the request. It goes as it is, unsigned.
+		s.skipped.Add(1)
+		return nil
 	}
 	k := s.key.Load()
-	if k == nil || k.signer == nil {
+	if k == nil || k.signer == nil || s.now().Sub(k.fetched) > botAuthKeyTTL {
 		s.skipped.Add(1)
 		return nil
 	}
@@ -203,6 +223,21 @@ func (s *botSigner) headers(raw string, have map[string]string) []map[string]str
 		map[string]string{"name": "Signature", "value": sig.Signature})
 	s.signed.Add(1)
 	return out
+}
+
+// plainHeaderValue reports whether CDP passes value back byte for byte:
+// non-empty printable ASCII. An empty value may be one CDP blanked, and a
+// non-ASCII one may not round-trip through CDP's UTF-8 strings.
+func plainHeaderValue(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; (c < 0x20 && c != '\t') || c >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // patterns are the Fetch patterns that pause the requests the scope may sign.
