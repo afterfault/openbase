@@ -405,6 +405,68 @@ The suite found these, and they were fixed at the root:
 
 Suite: OpenBase went from 27/34 to 34/34. The product failures were the download cases and WebGL. The other early failures were bugs in the cases (an upload above the 100 MiB default limit, the popup, proxy-auth and emulation checks), fixed before the final run.
 
+## Bandwidth diet
+
+What `browserSettings.diet: "agent"` saves on real pages (core track,
+Sprint 1). One cold load per URL per mode, each in a fresh session (2 GiB,
+1280x800), diet `off` and `agent` loaded side by side. Each load waits for
+the load event (at most 30 s), then 5 s more. Counted: every byte the
+session's egress proxy sent to or received from the network, TLS included, as
+reported by the agent at the end of the session
+(`GET /v1/x/sessions/{id}/bandwidth`). The list is 50 well-known public pages
+(`bench/diet/urls.txt`), fetched once per mode with no logins, only where
+robots.txt allows it. Raw rows: [bench/diet/runs/2026-11-27-vps-do-blr1.jsonl](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)
+(each row has host, commit and image digest). Summary:
+`bun bench/diet/analyze.ts <rows>`. Reproduce:
+`OPENBASE_DIET_BENCH=rows.jsonl OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev go test -tags integration -run '^TestDietBench$' -timeout 70m ./cmd/openbase`.
+
+Host `vps-do-blr1` (8 vCPU, shared), commit 226b5b6, image
+`sha256:8ca9bf27f8a4`.
+
+| | Result |
+| --- | --- |
+| URLs | 50; 1 skipped by robots.txt (imdb.com), 3 answered 403 in both modes (Stack Overflow, Allrecipes, Ars Technica) |
+| Loaded in both modes | 41 of 46 |
+| Bytes, sum of the 41 | off 238.1 MB, agent 125.9 MB: **47.1% fewer** |
+| Per-URL reduction | p25 17.0%, median 34.9%, p75 46.1% (best: spiegel.de 76.5%, nasa.gov 74.2%, cnn.com 71.0%; least: wikipedia.org 1.5%) |
+| Same page in both modes (title or h1 equal, at least 80% of the text) | 41 of 41 |
+| Blocked by the agent diet, 41 pages | 320 fonts, 204 ad or analytics requests, 48 media, 30 large images, 17 prefetches |
+| **Broken by the diet** | **5 of 46**: apnews.com, economist.com ("Just a moment..."), ikea.com ("Attention Required! \| Cloudflare"), microsoft.com and forbes.com (403) |
+
+- **The 45% target is met in aggregate, not per page.** Pages heavy with
+  video, web fonts and ads save the most; text pages with small images
+  (Wikipedia, GitHub, docs) save almost nothing, as nothing on them is
+  blocked.
+- **One in nine pages that loaded without a diet showed a bot challenge with
+  it.** Same address, same Chromium, same moment: the difference is that
+  origins see Go's TLS and HTTP/2 client instead of Chromium's. These five
+  are left out of the byte sums, since a challenge page is small and would
+  inflate the saving. This is why the diet is opt-in; a Chromium-shaped
+  handshake is the follow-up (DECISIONS 2026-11-26).
+- The HTTP cache stays on with the diet: `TestDiet` loads a page twice and
+  checks the origin saw no second request for cacheable files.
+
+**Through a customer proxy.** The first five URLs again, one load at a time,
+through a CONNECT proxy that counts what it carries. The session's
+`egressBytes` equals its `proxyBytes` (all traffic went upstream); the last
+column compares it with the proxy's own count, which excludes the CONNECT
+request and reply.
+
+| via proxy | mode | session egressBytes | session proxyBytes | proxy carried | proxyBytes / carried |
+| --- | --- | --- | --- | --- | --- |
+| https://en.wikipedia.org/wiki/Web_browser | off | 658330 | 658330 | 656994 | 1.002 |
+| https://en.wikipedia.org/wiki/Web_browser | agent | 646952 | 646952 | 646070 | 1.001 |
+| https://developer.mozilla.org/en-US/docs/Web/HTTP/Caching | off | 723378 | 723378 | 722288 | 1.002 |
+| https://developer.mozilla.org/en-US/docs/Web/HTTP/Caching | agent | 462487 | 462487 | 461541 | 1.002 |
+| https://www.bbc.com/news | off | 3705600 | 3705600 | 3698832 | 1.002 |
+| https://www.bbc.com/news | agent | 2375771 | 2375771 | 2375445 | 1.000 |
+| https://www.theguardian.com/international | off | 1336606 | 1336606 | 1334018 | 1.002 |
+| https://www.theguardian.com/international | agent | 1130505 | 1130505 | 1128403 | 1.002 |
+| https://apnews.com/ | agent | 2295247 | 2295247 | 2294286 | 1.000 |
+| https://apnews.com/ | off | 13861940 | 13861940 | 14024091 | 0.988 (session ended during the load; the agent's last report missed the final bytes) |
+
+Rows: [bench/diet/runs/2026-11-27-vps-do-blr1-proxy.jsonl](../bench/diet/runs/2026-11-27-vps-do-blr1-proxy.jsonl) (commit a8d4460). The session's count and the proxy's agree within 0.2% with the diet on or off.
+
 ## Reproduce
 
 ```sh

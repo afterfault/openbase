@@ -138,15 +138,15 @@ host label, commit and image digest committed under `bench/diet/`.
 | Requirement | Status on main | Where / design choice | Sprint |
 | --- | --- | --- | --- |
 | `--disable-background-networking` | Done | `internal/agent/run.go` `flags` | — |
-| `--disable-component-update` | Missing | Added in Sprint 1 | 1 |
+| `--disable-component-update` | Done | Added to Chromium's flags in Sprint 1 (`internal/agent/run.go`) | 1 |
 | `--proxy-server=127.0.0.1` so all egress uses the agent | Done | `startEgress` (`internal/agent/egress.go`); bypass is loopback plus the self-connect host only | — |
-| BYO upstream proxy, HTTP/SOCKS5 with auth | Done (unit) | `dialUpstream`, `httpConnect`, `socksConnect`; `TestEgressRoutesThroughUpstream`. A real-browser test through an upstream proxy is added in Sprint 1. | 1 (test) |
-| Diet "agent": ad/analytics hosts, video/audio, web fonts, oversized media | Missing | TLS interception (above) plus a request classifier; see Sprint 1 | 1 |
+| BYO upstream proxy, HTTP/SOCKS5 with auth | Done | `dialUpstream`, `httpConnect`, `socksConnect`; `TestEgressRoutesThroughUpstream`; real browser through a customer CONNECT proxy, diet off and on, in `TestDiet` (Sprint 1). | 1 |
+| Diet "agent": ad/analytics hosts, video/audio, web fonts, oversized media | Done (opt-in) | `internal/agent/diet.go`, `mitm.go`; `browserSettings.diet`. Bot defences challenge 5 of 46 test pages under it ([benchmarks](../benchmarks.md#bandwidth-diet)). | 1 |
 | Diet "strict" | Missing | "agent" plus all images and prefetches | 1 |
 | Optional shared per-node static cache | Missing | Chromium's own HTTP cache stays on (no `setCacheDisabled`). A per-node shared cache would let one tenant learn what another fetched (timing) and needs per-tenant keys; deferred until there is a measured win. | Not scheduled |
 | Egress filter: RFC 1918, loopback, metadata, CGNAT; DNS rebinding | Done | `netguard.Ranges`, `dialChecked`; `TestEgressDeniesPrivateRanges`, `internal/agent/rebind_test.go`; conformance navigation policy case | — |
 | Navigation policies enforced | Done | navigation-policies.md; conformance "Navigation policy blocks bypass attempts" | — |
-| Byte telemetry: upstream vs blocked/cached | Partial | `proxyBytes` counts bytes through upstream proxies only. Sprint 1 adds all-egress bytes, blocked requests by cause and the bytes not read from cut responses, reported to the control plane and shown at `GET /v1/x/sessions/{id}/bandwidth`. Bytes of a request blocked before it was sent are not knowable without sending it, so they are counted as requests, not guessed as bytes; the bench measures the saving. | 1 |
+| Byte telemetry: upstream vs blocked/cached | Done | `proxyBytes` counts bytes through upstream proxies only. Sprint 1 adds all-egress bytes, blocked requests by cause and the bytes not read from cut responses, reported to the control plane and shown at `GET /v1/x/sessions/{id}/bandwidth`. Bytes of a request blocked before it was sent are not knowable without sending it, so they are counted as requests, not guessed as bytes; the bench measures the saving. | 1 |
 | CDP multiplexer: agent socket plus observers; takeover without disconnecting the agent | Partial | Chromium accepts several CDP clients at once and keeps their sessions separate, so the gateway gives each client its own relay to the agent (no session-ID rewriting is needed); the live view is a separate, allowlisted page socket. Missing: a takeover lock (readonly versus takeover) and a test that a human's input does not break a running Playwright script. | 4 |
 | Live frames: screencast; terminal bridge; input with `human_lock` | Partial | Screencast live view and `openbase term` exist (terminal.md); handoff links exist (MCP). The lock is new. | 4 |
 
@@ -179,7 +179,7 @@ Measured inputs: the seats storage spikes (`ob-reports/seats-spikes.md` on the b
 | --- | --- | --- |
 | G1. Unmodified Stagehand, browser-use, Playwright and Puppeteer with only the base URL changed: sessions, persistent contexts, multi-tab live view, uploads/downloads, proxies, logs, recordings | Partial | Conformance (`conformance/live`) covers Playwright, Puppeteer, Stagehand 4 and the Browserbase SDK; `tasks/` covers browser-use and Stagehand agents on public sites (nightly). Proxies have no real-browser case yet: Sprint 1 adds one; Sprint 2 runs the full suite as its gate. |
 | G2. Density and chaos on one 16-32 vCPU box: 50-100 sandboxes, fork(10), random Chromium kills mid-write; warm claim p95 < 200 ms; fork(10) p95 < 1.5 s; zero orphans and zero leaked RAM 10 s after teardown; zero corrupted contexts after SIGKILL | Partial | Warm claim measured (69-80 ms p95). Kubernetes load and chaos runs exist (benchmarks.md, Kubernetes). **This VPS has 8 shared vCPUs and about 10-16 GB free**, so the 50-100 browser run cannot be done here; Sprint 5 runs a scaled-down version and records what remains for bare metal. |
-| G3. 50 real-world URLs, diet off vs agent, ≥ 45% fewer upstream bytes, zero DOM/extraction breakage | Missing | Sprint 1, measured as defined above, on well-known public sites at one request per URL per mode, with robots.txt checked and no logins. |
+| G3. 50 real-world URLs, diet off vs agent, ≥ 45% fewer upstream bytes, zero DOM/extraction breakage | Partial | Bytes met: 47.1% fewer in aggregate over the 41 pages that loaded in both modes (per-URL median 34.9%), same page content on 41 of 41. Breakage not met: 5 of 46 pages showed a bot challenge with the diet (Go TLS/HTTP2 fingerprint). [benchmarks](../benchmarks.md#bandwidth-diet) |
 
 ## Sprints
 

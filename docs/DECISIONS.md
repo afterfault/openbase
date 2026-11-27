@@ -132,7 +132,9 @@ only author so far, so it can relicense; the plain-words guide is
   proxy is a Go client, so a dieted session no longer looks like Chromium on
   the wire. That is why the diet is opt-in and off by default, and documented
   as a cost. A uTLS-style mimic is not worth its upkeep until a user needs a
-  diet on sites that fingerprint.
+  diet on sites that fingerprint. Measured in the Sprint 1 bench: 5 of 46
+  public pages that loaded without a diet showed a bot challenge with it
+  (D-g1iav: ship opt-in now, a Chromium-shaped handshake later).
 - **No warm-pool bypass for the diet.** The CA's pin is on Chromium's command
   line in every sandbox, and the diet is set with the rest of the egress
   rules at claim, so a pooled browser serves a diet session unchanged.
