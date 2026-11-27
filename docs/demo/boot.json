@@ -1,9 +1,9 @@
 {
   "server": "http://127.0.0.1:18471",
-  "cliVersion": "4117cdf",
+  "cliVersion": "0798cbf",
   "browser": "Chrome/156.0.8078.108",
-  "sessionId": "81a50013-531f-48cd-aab1-55b80f6058fb",
-  "startedAt": "2026-11-27T22:23:32.766247689Z",
+  "sessionId": "0cacdf5f-07e3-4611-9319-1d2e4fc3f38b",
+  "startedAt": "2026-11-27T23:39:53.437083339Z",
   "host": {
     "os": "linux",
     "arch": "amd64",
@@ -13,47 +13,47 @@
   "steps": [
     {
       "id": "server",
-      "title": "Reached OpenBase at http://127.0.0.1:18471 (Postgres and Docker ready)",
+      "title": "Reached OpenBase at http://127.0.0.1:18471 (ready)",
       "ok": true,
-      "durationMs": 1.902683
+      "durationMs": 1.849225
     },
     {
       "id": "session",
-      "title": "Started browser session 81a50013-531f-48cd-aab1-55b80f6058fb in its own sandbox",
+      "title": "Started browser session 0cacdf5f-07e3-4611-9319-1d2e4fc3f38b",
       "ok": true,
-      "durationMs": 944.033569
+      "durationMs": 1288.928197
     },
     {
       "id": "cdp",
       "title": "Connected to Chrome/156.0.8078.108 over CDP",
       "ok": true,
-      "durationMs": 6.018431
+      "durationMs": 10.152679
     },
     {
       "id": "navigate",
       "title": "Opened http://openbase-demo.test/, a form page this CLI serves over CDP",
       "ok": true,
-      "durationMs": 334.589488
+      "durationMs": 367.048825
     },
     {
       "id": "act",
       "title": "Typed into 2 fields and clicked Send; the form was posted",
       "ok": true,
-      "durationMs": 441.51787
+      "durationMs": 404.227907
     },
     {
       "id": "read",
       "title": "Read the result: \"Request sent for Ada Lovelace <ada@example.com>.\"",
       "ok": true,
-      "durationMs": 11.585482
+      "durationMs": 4.116488
     },
     {
       "id": "close",
       "title": "Closed the session (status COMPLETED)",
       "ok": true,
-      "durationMs": 1374.66675
+      "durationMs": 581.043737
     }
   ],
-  "browserReadyMs": 952.019145,
-  "totalMs": 3114.417658
+  "browserReadyMs": 1300.98302,
+  "totalMs": 2657.456121
 }
