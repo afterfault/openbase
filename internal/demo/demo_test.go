@@ -124,12 +124,47 @@ func TestFixture(t *testing.T) {
 	if code != 200 || !strings.Contains(page, "Request sent for &lt;b&gt;Ada &lt;a@b.test&gt;.") {
 		t.Fatalf("result page %d %s", code, page)
 	}
-	if code, _ := fixture("GET", FixtureOrigin+"/other", ""); code != 404 {
-		t.Fatalf("unknown path %d", code)
+	for _, u := range []string{FixtureOrigin + "/other", "http://example.com/", "http://openbase-demo.test.evil.example/", "https://openbase-demo.test/", "http://openbase-demo.test:8080/", "::"} {
+		if code, _ := fixture("GET", u, ""); code != 404 {
+			t.Fatalf("%s: %d, want 404", u, code)
+		}
+	}
+	// Form encoding round-trips as the browser sends it.
+	code, page = fixture("POST", FixtureOrigin+"/request", "name=Jos%C3%A9+%26+Co&email=a%2Bb%40c.test")
+	if code != 200 || !strings.Contains(page, "Request sent for José &amp; Co &lt;a+b@c.test&gt;.") {
+		t.Fatalf("encoded form %s", page)
 	}
 	if got := post("x", []struct {
 		Bytes string `json:"bytes"`
 	}{{"YT0x"}, {"JmI9Mg=="}}); got != "a=1&b=2" {
 		t.Fatalf("post entries %q", got)
+	}
+}
+
+func TestErrorsHideTokens(t *testing.T) {
+	const token = "sk_live_0123456789"
+	for _, in := range []string{
+		"failed to WebSocket dial: Get \"http://127.0.0.1:1/devtools/browser/x?signingKey=" + token + "\": dial tcp: refused",
+		"ws://h/connect?a=1&signingKey=" + token + "&b=2",
+		"wss://h/?token=" + token + "\n next line",
+	} {
+		got := oneLine(in)
+		if strings.Contains(got, token) || !strings.Contains(got, "REDACTED") || strings.Contains(got, "\n") {
+			t.Errorf("%q leaks or wraps: %q", in, got)
+		}
+	}
+	if got := oneLine("plain error, no URL"); got != "plain error, no URL" {
+		t.Errorf("changed %q", got)
+	}
+}
+
+func TestDialErrorHidesToken(t *testing.T) {
+	const token = "sk_live_0123456789"
+	_, err := dial(t.Context(), "ws://127.0.0.1:1/devtools/browser/x?signingKey="+token)
+	if err == nil {
+		t.Fatal("dial to a closed port succeeded")
+	}
+	if got := oneLine(err.Error()); strings.Contains(got, token) {
+		t.Fatalf("token in %q", got)
 	}
 }

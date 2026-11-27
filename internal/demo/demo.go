@@ -157,7 +157,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		if code != http.StatusOK {
 			return "", fmt.Errorf("not ready (HTTP %d: %s)", code, body.Message)
 		}
-		return "Reached OpenBase at " + o.Base + " (Postgres and Docker ready)", nil
+		return "Reached OpenBase at " + o.Base + " (ready)", nil
 	})
 	x.step(ctx, "session", "Creating a browser session", 90*time.Second, func(ctx context.Context) (string, error) {
 		var body struct {
@@ -176,7 +176,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		if s.Status != "RUNNING" || s.ConnectURL == "" {
 			return "", fmt.Errorf("session %s is %s, want RUNNING with a connect URL", s.ID, s.Status)
 		}
-		return "Started browser session " + s.ID + " in its own sandbox", nil
+		return "Started browser session " + s.ID, nil
 	})
 	x.step(ctx, "cdp", "Connecting to the browser over CDP", 30*time.Second, func(ctx context.Context) (string, error) {
 		var err error
@@ -420,8 +420,8 @@ func post(data string, entries []struct {
 // fixture is the demo site: the form, and the page its POST returns.
 func fixture(method, raw, body string) (int, string) {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return http.StatusBadRequest, "bad request"
+	if err != nil || u.Scheme+"://"+u.Host != FixtureOrigin {
+		return http.StatusNotFound, "not found"
 	}
 	switch {
 	case u.Path == "/" && method == http.MethodGet:

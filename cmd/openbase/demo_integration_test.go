@@ -32,6 +32,9 @@ func TestDemo(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
 			t.Fatalf("%v in %s", err, out.String())
 		}
+		if strings.Contains(out.String(), f.key) || strings.Contains(out.String(), "signingKey") {
+			t.Fatal("the report contains a credential")
+		}
 		var got []string
 		var sum float64
 		for _, s := range r.Steps {

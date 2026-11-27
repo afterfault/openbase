@@ -14,8 +14,8 @@ start one first with `openbase up`.
 
 | Step | What it measures |
 |---|---|
-| Reached OpenBase | `GET /readyz`: the server answers and Postgres and Docker are up |
-| Started browser session | `POST /v1/sessions` until the session is running in its own sandbox |
+| Reached OpenBase | `GET /readyz`: the server answers, and its database and session runtime are up |
+| Started browser session | `POST /v1/sessions` until the session is `RUNNING` |
 | Connected over CDP | Opening the session's `connectUrl` and the first command (`Browser.getVersion`) |
 | Opened the demo page | A new tab navigates to `http://openbase-demo.test/` and finishes loading. The CLI answers the request over CDP (`Fetch`), so no network is used |
 | Typed into 2 fields and clicked Send | Mouse clicks and typed text, as an agent sends them, then the form's POST and the next page load |
@@ -37,7 +37,9 @@ finished step. `NO_COLOR` turns the colours off.
 `navigate`, `act`, `read` and `close`.
 
 When a step fails, its line reads `[ FAIL ]` with the error, the remaining steps
-are skipped, a session already created is released, and the command exits 1:
+are skipped, a session already created is released, and the command exits 1.
+URL query values in errors (connect URLs carry signing tokens) are shown as
+`REDACTED`:
 
 ```text
 [ FAIL ] Reaching OpenBase at http://127.0.0.1:1: could not reach http://127.0.0.1:1: dial tcp 127.0.0.1:1: connect: connection refused (start a server with openbase up) (after 0.3 ms)

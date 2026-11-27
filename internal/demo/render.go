@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -104,7 +105,12 @@ func (j *jsonRenderer) Done(r *Report) error {
 	return e.Encode(r)
 }
 
-// oneLine keeps an error message on one line for the log.
+// secretQuery matches the value of a URL query parameter. Connect URLs carry
+// signing tokens in their query, and dial errors can quote the URL.
+var secretQuery = regexp.MustCompile(`([?&][^=?&\s"']*=)[^&\s"']*`)
+
+// oneLine keeps an error message on one line for the log, with every URL
+// query value replaced by REDACTED.
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	return secretQuery.ReplaceAllString(strings.Join(strings.Fields(s), " "), "${1}REDACTED")
 }
