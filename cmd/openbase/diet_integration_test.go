@@ -302,6 +302,27 @@ func TestDiet(t *testing.T) {
 		}
 	})
 
+	t.Run("diet keeps private ranges and metadata blocked", func(t *testing.T) {
+		b := f.create(t, f.key, body(map[string]any{"diet": "agent"}))
+		c := dial(t, b.ConnectURL)
+		s := openPage(t, c)
+		for i, target := range []string{"https://169.254.169.254/latest/meta-data/", "http://169.254.169.254/latest/meta-data/",
+			"https://10.255.255.1/", "http://192.168.255.1/", "http://[fd00::1]/"} {
+			raw, msg := cdpTry(t, c, 100+2*i, "Page.navigate", map[string]any{"url": target}, s)
+			var nav struct{ ErrorText string }
+			_ = json.Unmarshal(raw, &nav)
+			if msg != "" || nav.ErrorText != "" {
+				continue // refused at the proxy: a network error
+			}
+			// Plain HTTP is answered by the proxy itself with an error page.
+			status := evaluate(t, c, 101+2*i, s, `new Promise(done => { const t0 = Date.now(); const tick = () => document.readyState === "complete" || Date.now() - t0 > 10000 ? done(String((performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0)) : setTimeout(tick, 50); tick() })`)
+			if n, _ := strconv.Atoi(status); n < 400 {
+				t.Fatalf("%s reached with a diet: status %s", target, status)
+			}
+		}
+		f.release(t, f.key, b.ID)
+	})
+
 	t.Run("invalid diet is refused", func(t *testing.T) {
 		r := f.json(t.Context(), "POST", "/v1/sessions", f.key, `{"browserSettings":{"diet":"lite"}}`)
 		if r.status != 400 || !strings.Contains(string(r.data), "diet") {
