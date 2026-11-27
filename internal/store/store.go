@@ -117,7 +117,7 @@ func (s *Store) CreateProject(ctx context.Context, name string, concurrency int)
 
 // AddKey associates a key digest with a project.
 func (s *Store) AddKey(ctx context.Context, id, name string, digest []byte) error {
-	tag, err := s.db.Exec(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,id,$3 FROM projects WHERE id=$2", digest, id, name)
+	tag, err := s.db.Exec(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,p.id,$3 FROM projects p WHERE p.id=$2 AND "+notDeleting, digest, id, name)
 	if err == nil && tag.RowsAffected() == 0 {
 		return contract.ErrNotFound
 	}
@@ -144,7 +144,7 @@ func (s *Store) Bootstrap(ctx context.Context, digest []byte, concurrency int) e
 
 // Authenticate returns the project bound to a valid key digest.
 func (s *Store) Authenticate(ctx context.Context, digest []byte) (Project, error) {
-	p, err := project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p JOIN api_keys k ON k.project_id=p.id WHERE k.digest=$1", digest))
+	p, err := project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p JOIN api_keys k ON k.project_id=p.id WHERE k.digest=$1 AND "+notDeleting, digest))
 	if errors.Is(err, contract.ErrNotFound) {
 		return p, contract.ErrUnauthorized
 	}

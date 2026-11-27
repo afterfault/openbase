@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -85,6 +86,8 @@ func TestScan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proc, "748897", "cgroup"), []byte("0::/system.slice/docker-"+id+".scope\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The process started 10 s before the record and is named as it says.
+	fakeProc(t, proc, "748897", 1795681660, "perl", nil)
 	gone := strings.Replace(errnoRecord, "pid=748897", "pid=9", 1)
 	// A record split across reads, an overrun (EPIPE) between records, and
 	// a process that exited before its cgroup was read.
@@ -103,6 +106,82 @@ func TestScan(t *testing.T) {
 	// io.EOF ends a scan without an error.
 	if err := Scan(context.Background(), strings.NewReader(errnoRecord+"\n"), proc, func(Denial) {}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fakeProc gives the process pid under proc a start time (wall-clock
+// seconds), a name and thread names, and proc a boot time.
+func fakeProc(t *testing.T, proc, pid string, start int64, comm string, threads []string) {
+	t.Helper()
+	const boot = 1795600000
+	write := func(name, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(proc, "stat"), "cpu  1 2 3 4\nbtime "+strconv.Itoa(boot)+"\nprocesses 9\n")
+	// A name with a space and a parenthesis, as comm allows.
+	write(filepath.Join(proc, pid, "stat"), pid+" ("+comm+" (x)) S"+strings.Repeat(" 0", 18)+" "+strconv.FormatInt((start-boot)*100, 10)+" 0 0\n")
+	write(filepath.Join(proc, pid, "comm"), comm+"\n")
+	for i, th := range threads {
+		write(filepath.Join(proc, pid, "task", strconv.Itoa(i+1), "comm"), th+"\n")
+	}
+}
+
+// A record whose PID now belongs to another process, one that started after
+// the record or has no thread of the record's name, is not attributed to
+// that process's container.
+func TestScanSkipsReusedPIDs(t *testing.T) {
+	proc := t.TempDir()
+	at := int64(1795681670) // errnoRecord's audit timestamp
+	cases := []struct {
+		pid     string
+		start   int64
+		comm    string
+		threads []string
+		owned   bool
+	}{
+		{"100", at - 3600, "perl", nil, true},
+		{"101", at, "perl", nil, true},                           // within the second btime rounds away
+		{"102", at + 30, "perl", nil, false},                     // started after the record
+		{"103", at - 60, "bash", nil, false},                     // another program
+		{"104", at - 60, "bash", []string{"bash", "perl"}, true}, // a thread made the call
+	}
+	id := strings.Repeat("ab", 32)
+	var records strings.Builder
+	for _, c := range cases {
+		fakeProc(t, proc, c.pid, c.start, c.comm, c.threads)
+		if err := os.WriteFile(filepath.Join(proc, c.pid, "cgroup"), []byte("0::/system.slice/docker-"+id+".scope\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		records.WriteString(strings.Replace(errnoRecord, "pid=748897", "pid="+c.pid, 1) + "\n")
+	}
+	var got []Denial
+	if err := Scan(context.Background(), strings.NewReader(records.String()), proc, func(d Denial) { got = append(got, d) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(cases) {
+		t.Fatalf("%d denials, want %d", len(got), len(cases))
+	}
+	for i, c := range cases {
+		if owned := got[i].Container == id; owned != c.owned {
+			t.Errorf("pid %s: attributed %v, want %v", c.pid, owned, c.owned)
+		}
+	}
+	// Without a stat file the start time is unknown: not attributed.
+	if err := os.Remove(filepath.Join(proc, "100", "stat")); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := Scan(context.Background(), strings.NewReader(strings.Replace(errnoRecord, "pid=748897", "pid=100", 1)+"\n"), proc, func(d Denial) { got = append(got, d) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Container != "" {
+		t.Fatalf("no stat: %+v", got)
 	}
 }
 

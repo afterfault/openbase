@@ -103,7 +103,9 @@ func processReplica(t *testing.T, a *stack, id string) (*stack, func()) {
 // are still there, the survivor adopts the session after the lease, and the
 // session never ends as session_lost. It ends normally when the client leaves.
 func TestReplicaKilledMidSession(t *testing.T) {
-	t.Setenv("OPENBASE_REPLICA_LEASE", "2s")
+	// Long enough that the reconnect below lands well inside it.
+	const lease = 5 * time.Second
+	t.Setenv("OPENBASE_REPLICA_LEASE", lease.String())
 	t.Setenv("OPENBASE_REPLICA_ID", "replica-a")
 	a := newStackOn(t, "openbase-kill-"+uuid.NewString()[:8])
 	b, kill := processReplica(t, a, "replica-b")
@@ -140,6 +142,21 @@ func TestReplicaKilledMidSession(t *testing.T) {
 
 	kill()
 	killed := time.Now()
+	// sinceBeat is how long ago b's last heartbeat was, by the database's
+	// clock: the lease runs from there, not from the kill.
+	sinceBeat := func() time.Duration {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), a.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background()) //nolint:errcheck // test connection
+		var ms float64
+		if err := conn.QueryRow(t.Context(), "SELECT extract(epoch FROM clock_timestamp()-heartbeat_at)*1000 FROM control_replicas WHERE id='replica-b'").Scan(&ms); err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(ms) * time.Millisecond
+	}
 	// The client's connection drops: one disconnect, no CDP error frames.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	err := wsjson.Write(ctx, c, map[string]any{"id": 99, "method": "Browser.getVersion", "params": map[string]any{}})
@@ -160,6 +177,9 @@ func TestReplicaKilledMidSession(t *testing.T) {
 	// One reconnect, through a, at once: before the lease lapses.
 	connect := strings.Replace(s.ConnectURL, strings.TrimPrefix(b.base, "http://"), strings.TrimPrefix(a.base, "http://"), 1)
 	c2 := dial(t, connect)
+	if since := sinceBeat(); since >= lease || owner(s.ID) != "replica-b" {
+		t.Fatalf("reconnected %s after b's last heartbeat (owner %q), not before the %s lease lapsed", since, owner(s.ID), lease)
+	}
 	var targets struct {
 		TargetInfos []struct{ TargetID, Type, Title string }
 	}
@@ -180,9 +200,10 @@ func TestReplicaKilledMidSession(t *testing.T) {
 	}
 
 	waitFor(t, "adoption by replica-a", 30*time.Second, func() bool { return owner(s.ID) == "replica-a" })
-	t.Logf("adopted %s after the kill", time.Since(killed).Round(100*time.Millisecond))
-	if since := time.Since(killed); since < 2*time.Second {
-		t.Fatalf("adopted %s after the kill, before the 2s lease lapsed", since)
+	since := sinceBeat()
+	t.Logf("adopted %s after the kill, %s after b's last heartbeat", time.Since(killed).Round(100*time.Millisecond), since.Round(100*time.Millisecond))
+	if since < lease {
+		t.Fatalf("adopted %s after b's last heartbeat, before the %s lease lapsed", since, lease)
 	}
 	// The late client reconnects after the adoption, within the reattach
 	// window an adopted session without clients gets.

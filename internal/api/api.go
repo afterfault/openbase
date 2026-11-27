@@ -66,7 +66,7 @@ func Problem(err error) (int, string) {
 	case errors.As(err, &p):
 	case errors.Is(err, contract.ErrUnauthorized):
 		p = problem{401, "unauthorized"}
-	case errors.Is(err, contract.ErrNotFound):
+	case errors.Is(err, contract.ErrNotFound), store.ProjectDeleted(err):
 		p = problem{404, "resource not found"}
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}

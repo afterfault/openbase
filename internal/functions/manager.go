@@ -131,6 +131,13 @@ func (m *Manager) reap(ctx context.Context) error {
 		m.wg.Go(func() { m.releaseSession(inv.ProjectID, inv.SessionID) })
 		m.emit(inv.ProjectID, webhook.InvocationFailed, inv)
 	}
+	return m.SweepJobs(ctx)
+}
+
+// SweepJobs removes the job containers of work nobody holds a lease on now,
+// such as the work of a project being deleted, without waiting for the next
+// reap.
+func (m *Manager) SweepJobs(ctx context.Context) error {
 	return m.jobs.SweepJobs(ctx, func(job, owner string) bool {
 		live, err := m.db.JobLeased(ctx, job, owner)
 		return live || err != nil // when unsure, leave the container for the next sweep

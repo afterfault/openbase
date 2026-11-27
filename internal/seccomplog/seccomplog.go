@@ -158,9 +158,7 @@ func Scan(ctx context.Context, r io.Reader, proc string, emit func(Denial)) erro
 				break
 			}
 			if d, ok := Parse(string(data[:i])); ok {
-				if b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(d.PID), "cgroup")); err == nil { // #nosec G304 -- a numeric pid under the configured /proc.
-					d.Container = ContainerID(string(b))
-				}
+				d.Container = owner(proc, d, recordTime(string(data[:i])))
 				emit(d)
 			}
 			data = data[i+1:]
@@ -175,6 +173,87 @@ func Scan(ctx context.Context, r io.Reader, proc string, emit func(Denial)) erro
 		}
 	}
 	return ctx.Err()
+}
+
+var stamp = regexp.MustCompile(`audit\((\d+)\.(\d{1,9}):`)
+
+// recordTime is the wall-clock time in seconds an audit record was written,
+// 0 when the line has none.
+func recordTime(line string) float64 {
+	m := stamp.FindStringSubmatch(line)
+	if m == nil {
+		return 0
+	}
+	t, _ := strconv.ParseFloat(m[1]+"."+m[2], 64)
+	return t
+}
+
+// owner returns the container of the process that made a record, or "" when
+// the process is gone or its PID now belongs to another process: one that
+// started after the record, or one with no thread of the record's name. A
+// reused PID would otherwise put the record in another container's log.
+func owner(proc string, d Denial, at float64) string {
+	dir := filepath.Join(proc, strconv.Itoa(d.PID))
+	b, err := os.ReadFile(filepath.Join(dir, "cgroup")) // #nosec G304 -- a numeric pid under the configured /proc.
+	if err != nil {
+		return ""
+	}
+	if at > 0 {
+		// btime has whole seconds, so a start time read here is up to a
+		// second early; one more second covers clock adjustments.
+		if start, ok := started(proc, dir); !ok || start > at+1 {
+			return ""
+		}
+	}
+	if d.Comm != "" && !hasThread(dir, d.Comm) {
+		return ""
+	}
+	return ContainerID(string(b))
+}
+
+// started is when the process in dir started, in wall-clock seconds.
+func started(proc, dir string) (float64, bool) {
+	st, err := os.ReadFile(filepath.Join(dir, "stat")) // #nosec G304 -- under the configured /proc.
+	if err != nil {
+		return 0, false
+	}
+	// The command name can hold spaces and parentheses: fields start after the last ")".
+	i := strings.LastIndexByte(string(st), ')')
+	f := strings.Fields(string(st)[i+1:])
+	if i < 0 || len(f) < 20 {
+		return 0, false
+	}
+	ticks, err := strconv.ParseUint(f[19], 10, 64) // field 22, starttime
+	if err != nil {
+		return 0, false
+	}
+	all, err := os.ReadFile(filepath.Join(proc, "stat")) // #nosec G304 -- under the configured /proc.
+	if err != nil {
+		return 0, false
+	}
+	for line := range strings.Lines(string(all)) {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			boot, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			// USER_HZ is 100 on every Linux architecture Go supports.
+			return float64(boot) + float64(ticks)/100, err == nil
+		}
+	}
+	return 0, false
+}
+
+// hasThread reports whether a thread of the process in dir is named comm (a
+// record names the thread that made the call).
+func hasThread(dir, comm string) bool {
+	names := []string{filepath.Join(dir, "comm")}
+	if tasks, err := filepath.Glob(filepath.Join(dir, "task", "*", "comm")); err == nil {
+		names = append(names, tasks...)
+	}
+	for _, n := range names {
+		if b, err := os.ReadFile(n); err == nil && strings.TrimSuffix(string(b), "\n") == comm { // #nosec G304 -- under the configured /proc.
+			return true
+		}
+	}
+	return false
 }
 
 // Follow streams the denials logged from now on in kmsg (normally

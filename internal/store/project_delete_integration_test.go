@@ -4,7 +4,6 @@ package store_test
 
 import (
 	"errors"
-	"regexp"
 	"slices"
 	"testing"
 
@@ -17,10 +16,12 @@ import (
 	"github.com/afterfault/openbase/internal/store/storetest"
 )
 
-// TestProjectPurgeCoversSchema fails when a table gains a foreign key to a
-// table the project purge empties without ON DELETE CASCADE and without being
-// purged itself, before its parent. Such a table would make every project
-// deletion fail.
+// TestProjectPurgeCoversSchema fails when a table gains a foreign key to
+// projects or to a table the project purge empties, unless the purge removes
+// that table too, before its parent: without ON DELETE CASCADE such a table
+// would make every project deletion fail, and with it its rows would go
+// uncounted in the audit record. It also fails when a table with a foreign
+// key to projects lacks the trigger that refuses writes during a deletion.
 func TestProjectPurgeCoversSchema(t *testing.T) {
 	_, dsn := storetest.Postgres(t)
 	conn, err := pgx.Connect(t.Context(), dsn)
@@ -29,14 +30,11 @@ func TestProjectPurgeCoversSchema(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(t.Context()) }()
 	order := map[string]int{}
-	table := regexp.MustCompile(`^DELETE FROM (\w+) `)
-	for i, q := range store.ProjectPurge {
-		m := table.FindStringSubmatch(q)
-		if m == nil {
-			t.Fatalf("unexpected purge statement %q", q)
-		}
-		order[m[1]] = i
+	tables := store.PurgeTables()
+	for i, table := range tables {
+		order[table] = i
 	}
+	order["projects"] = len(tables)
 	rows, err := conn.Query(t.Context(), `SELECT c.conrelid::regclass::text,c.confrelid::regclass::text,c.confdeltype::text
 		FROM pg_constraint c WHERE c.contype='f'`)
 	if err != nil {
@@ -53,17 +51,29 @@ func TestProjectPurgeCoversSchema(t *testing.T) {
 	checked := 0
 	for _, k := range keys {
 		parent, purged := order[k.parent]
-		if !purged || k.action == "c" {
+		if !purged {
 			continue
 		}
 		checked++
 		child, ok := order[k.child]
 		if !ok || child > parent {
-			t.Errorf("%s references %s without ON DELETE CASCADE but is not purged before it", k.child, k.parent)
+			t.Errorf("%s references %s but is not purged before it", k.child, k.parent)
 		}
 	}
-	if checked < 10 {
+	if checked < 30 {
 		t.Fatalf("checked only %d foreign keys", checked)
+	}
+	rows, err = conn.Query(t.Context(), `SELECT DISTINCT conrelid::regclass::text FROM pg_constraint WHERE contype='f' AND confrelid='projects'::regclass
+		EXCEPT SELECT tgrelid::regclass::text FROM pg_trigger WHERE tgname='refuse_deleting_project'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unguarded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unguarded) > 0 {
+		t.Errorf("tables without the refuse_deleting_project trigger (add it in a migration): %v", unguarded)
 	}
 }
 

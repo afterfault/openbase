@@ -29,7 +29,9 @@ func Postgres(t *testing.T) (*store.Store, string) {
 		t.Fatalf("start disposable Postgres: %v: %s", err, out)
 	}
 	t.Cleanup(func() {
-		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		// A shared, busy Docker host can take well over 15 s to remove a
+		// container; a removal cut short fails the test and leaks the fixture.
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		if out, err := exec.CommandContext(c, "docker", "rm", "-fv", name).CombinedOutput(); err != nil { // #nosec G204 -- removes this test fixture only.
 			t.Errorf("remove fixture: %v: %s", err, out)

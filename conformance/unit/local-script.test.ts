@@ -96,6 +96,10 @@ function setup({
         '  *" up "*) [[ "$FAIL_UP" == 0 ]] || exit 17; touch "$COMMAND_LOG.net" ;;',
         '  *" projects create "*) echo second-project ;;',
         '  *" keys create "*) echo second-test-credential ;;',
+        // A sandbox-debug log reader and a function volume a killed control
+        // plane left on the session network.
+        '  *" ps -aq "*"label=openbase.seccomp_log"*) echo reader-1 ;;',
+        '  *" volume ls -q --filter label=openbase.network="*) echo fn-volume-1 ;;',
         "esac",
       ].join("\n"),
     );
@@ -207,6 +211,14 @@ test("removes the sessions on its own network before compose down", () => {
   expect(result.status).toBe(42);
   expect(log).toMatch(
     /bunx vitest run[\s\S]*stop -t 20 openbase[\s\S]*docker ps -aq --filter network=openbase-sessions-conformance-unit --filter label=openbase.managed[\s\S]*docker network rm openbase-sessions-conformance-unit[\s\S]*down -v --remove-orphans/,
+  );
+});
+
+test("removes the log reader and function volumes on its network", () => {
+  const { result, log } = run();
+  expect(result.status).toBe(42);
+  expect(log).toMatch(
+    /docker ps -aq --filter label=openbase.seccomp_log --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker rm -fv reader-1[\s\S]*docker volume ls -q --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker volume rm fn-volume-1[\s\S]*docker network rm openbase-sessions-conformance-unit/,
   );
 });
 

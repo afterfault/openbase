@@ -62,6 +62,38 @@ func debugRuntime(configured, daemonDefault string) bool {
 	return name == "" || name == "runc" || strings.HasSuffix(name, "/runc")
 }
 
+// denialSessions maps the containers in denial records to the sessions they
+// run.
+type denialSessions struct {
+	inspect func(context.Context, string) (runtime.Instance, error)
+	known   map[string]string
+}
+
+// session returns the session a container runs: "" for containers that are
+// not this installation's sandboxes (other workloads on the host), which are
+// never reported, and for pooled sandboxes until they are claimed. ok is
+// false when the container could not be inspected. Pooled sandboxes are not
+// remembered: a claim gives the same container a session.
+func (c *denialSessions) session(ctx context.Context, container string) (sid string, ok bool) {
+	if sid, ok := c.known[container]; ok {
+		return sid, true
+	}
+	i, err := c.inspect(ctx, container)
+	switch {
+	case err != nil && !errors.Is(err, contract.ErrNotFound):
+		return "", false
+	case err != nil:
+		i = runtime.Instance{}
+	case i.Pool != "":
+		return "", true
+	}
+	if len(c.known) >= 4096 {
+		clear(c.known)
+	}
+	c.known[container] = i.SessionID
+	return i.SessionID, true
+}
+
 // Denials runs a reader container that follows the host's kernel log and
 // reports the seccomp denials of this installation's sandboxes until ctx
 // ends. It needs OPENBASE_SANDBOX_DEBUG and the runc runtime.
@@ -110,7 +142,7 @@ func (d *Driver) Denials(ctx context.Context, notify func(runtime.Denial)) error
 	if _, err = d.c.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		return err
 	}
-	sessions := map[string]string{}
+	sessions := &denialSessions{inspect: d.Inspect, known: map[string]string{}}
 	var mu sync.Mutex
 	var stderr []string
 	out := &lineWriter{mu: &mu, emit: func(line []byte, isErr bool) {
@@ -122,21 +154,8 @@ func (d *Driver) Denials(ctx context.Context, notify func(runtime.Denial)) error
 		if json.Unmarshal(line, &den) != nil || den.Container == "" {
 			return
 		}
-		sid, ok := sessions[den.Container]
-		if !ok {
-			// Containers that are not this installation's sandboxes (other
-			// workloads on the host) map to "" and are never reported.
-			if i, err := d.Inspect(ctx, den.Container); err == nil && i.Pool == "" {
-				sid = i.SessionID
-			} else if err != nil && !errors.Is(err, contract.ErrNotFound) {
-				return
-			}
-			if len(sessions) >= 4096 {
-				clear(sessions)
-			}
-			sessions[den.Container] = sid
-		}
-		if sid != "" {
+		sid, ok := sessions.session(ctx, den.Container)
+		if ok && sid != "" {
 			notify(runtime.Denial{SessionID: sid, At: time.Now(), Denial: den})
 		}
 	}}

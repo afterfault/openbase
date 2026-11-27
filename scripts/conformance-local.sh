@@ -51,17 +51,25 @@ server_image="openbase/openbase:$tag"
 project_label="label=com.docker.compose.project=$project"
 
 # sweep_sessions removes the session, warm-pool and function-job containers
-# OpenBase started on the run's own session network, then the network. They
-# are not Compose's, so "compose down" leaves them (and then cannot remove the
-# network they hold).
+# OpenBase started on the run's own session network, the sandbox-debug log
+# reader and the function volumes labelled with that network, then the
+# network. They are not Compose's, so "compose down" leaves them (and then
+# cannot remove the network they hold), and a control plane killed mid-run
+# never removes them.
 sweep_sessions() {
   local net="$OPENBASE_SESSION_NETWORK" ids
   docker network inspect "$net" >/dev/null 2>&1 || return 0
   ids="$( { docker ps -aq --filter "network=$net" --filter label=openbase.managed
-            docker ps -aq --filter "network=$net" --filter label=openbase.job; } | sort -u)"
+            docker ps -aq --filter "network=$net" --filter label=openbase.job
+            docker ps -aq --filter label=openbase.seccomp_log --filter "label=openbase.network=$net"; } | sort -u)"
   if [[ -n "$ids" ]]; then
     # shellcheck disable=SC2086 # one container ID per word
     docker rm -fv $ids >/dev/null || printf 'conformance-local: could not remove session containers on %s\n' "$net" >&2
+  fi
+  ids="$(docker volume ls -q --filter "label=openbase.network=$net")"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086 # one volume name per word
+    docker volume rm $ids >/dev/null || printf 'conformance-local: could not remove function volumes on %s\n' "$net" >&2
   fi
   docker network rm "$net" >/dev/null 2>&1 || {
     if docker network inspect "$net" >/dev/null 2>&1; then printf 'conformance-local: could not remove network %s\n' "$net" >&2; fi

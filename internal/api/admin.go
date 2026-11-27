@@ -131,7 +131,7 @@ func (a *API) adminDeleteProject(w http.ResponseWriter, r *http.Request) error {
 			return bad("force must be true or false")
 		}
 	}
-	if _, err := a.service.DeleteProject(r.Context(), r.PathValue("id"), force); err != nil {
+	if _, err := a.service.DeleteProject(r.Context(), r.PathValue("id"), force, "admin key from "+r.RemoteAddr); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
