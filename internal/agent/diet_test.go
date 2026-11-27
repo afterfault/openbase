@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 )
@@ -330,5 +331,82 @@ func TestMergeSPKIPins(t *testing.T) {
 	}
 	if got := mergeSPKIPins([]string{"--a"}); len(got) != 1 {
 		t.Fatal(got)
+	}
+}
+
+// A request inside an intercepted tunnel goes only to the CONNECT target: a
+// Host header for another host is refused, never relayed elsewhere.
+func TestDietHostHeaderDoesNotRedirect(t *testing.T) {
+	origin := dietOrigin(t)
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "other origin") }))
+	defer other.Close()
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	c := dietClient(proxy, pool)
+	for _, host := range []string{strings.TrimPrefix(other.URL, "https://"), "ads.doubleclick.net", "169.254.169.254"} {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/", nil)
+		req.Host = host
+		req.Header.Set("Sec-Fetch-Dest", "script")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("Host %s: %v", host, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if strings.HasPrefix(host, "127.0.0.1:") {
+			// Same host, another port: still the CONNECT target's page.
+			if resp.StatusCode != 200 || !strings.Contains(string(b), "hello") {
+				t.Fatalf("Host %s: %d %q, want the CONNECT target's page", host, resp.StatusCode, b)
+			}
+		} else if resp.StatusCode != http.StatusMisdirectedRequest {
+			t.Fatalf("Host %s: %d %q, want 421", host, resp.StatusCode, b)
+		}
+	}
+}
+
+// Ad hosts match by canonical host: case, a trailing dot and a port do not
+// slip past, and look-alike names that only contain an entry do not match.
+func TestDietAdHostSpellings(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "https://x.test/x.js", nil)
+	r.Header.Set("Sec-Fetch-Dest", "script")
+	var rules egressRules
+	for addr, want := range map[string]string{
+		"ads.doubleclick.net:443": "ads", "ADS.DoubleClick.NET.:443": "ads", "doubleclick.net.:443": "ads",
+		"xn--doubleclick-.net:443": "", "doubleclick.net.evil.test:443": "", "evil-doubleclick.net:443": "",
+		"notdoubleclick.net:443": "", "doubleclick.network:443": "", "[::1]:443": "",
+	} {
+		if got := dietRequest(dietAgent, r, rules.dietHost(r, addr)); got != want {
+			t.Errorf("%s: %q, want %q", addr, got, want)
+		}
+	}
+}
+
+// An upstream proxy's password never shows in what the browser is answered
+// when the upstream cannot be reached, with or without a diet.
+func TestDietUpstreamFailureHidesCredentials(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := ln.Addr().String()
+	_ = ln.Close()
+	const secret = "s3cr3t-proxy-pass"
+	for _, diet := range []string{"", dietAgent} {
+		_, proxy, _ := dietProxy(t, &contract.Egress{Diet: diet, Routes: []contract.ProxyRoute{{Server: "http://" + dead, Username: "user", Password: secret, Trusted: true}}})
+		for _, raw := range []string{"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n", "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n"} {
+			c, err := net.Dial("tcp", proxy.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(c, raw)
+			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			b, _ := io.ReadAll(c)
+			_ = c.Close()
+			if !strings.HasPrefix(string(b), "HTTP/1.1 ") || strings.HasPrefix(string(b), "HTTP/1.1 200") {
+				t.Fatalf("diet %q %q: answered %q", diet, raw[:8], b)
+			}
+			if strings.Contains(string(b), secret) || strings.Contains(string(b), "dXNlcjpzM2NyM3Q") {
+				t.Fatalf("diet %q: password in the answer: %q", diet, b)
+			}
+		}
 	}
 }

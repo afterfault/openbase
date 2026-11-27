@@ -345,13 +345,11 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 	rp.ServeHTTP(w, r)
 }
 
-// dietHost is the canonical host a request is for.
-func (*egressRules) dietHost(r *http.Request, addr string) string {
-	h := r.Host
-	if h == "" {
-		h = addr
-	}
-	host, err := navpolicy.Host(hostOnly(h))
+// dietHost is the canonical host a request goes to: the authority the proxy
+// dials (the CONNECT target, or the plain request's URL), never the Host
+// header, which a request may set to something else.
+func (*egressRules) dietHost(_ *http.Request, addr string) string {
+	host, err := navpolicy.Host(hostOnly(addr))
 	if err != nil {
 		return ""
 	}
