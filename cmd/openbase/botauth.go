@@ -60,7 +60,37 @@ func botAuthCommand(ctx context.Context, args []string, out io.Writer) error {
 
 func seconds(d time.Duration) int64 { return int64(d / time.Second) }
 
+// revokeArg is revoke's one argument, taken as is: key IDs are base64url
+// thumbprints and can start with "-". A leading "--" is allowed.
+func revokeArg(args []string) (string, error) {
+	if len(args) == 2 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) != 1 || args[0] == "" || args[0] == "--" {
+		return "", errors.New(botAuthUsage)
+	}
+	return args[0], nil
+}
+
 func botAuthKeys(ctx context.Context, verb string, args []string, out io.Writer) error {
+	if verb == "revoke" {
+		id, err := revokeArg(args)
+		if err != nil {
+			return err
+		}
+		c, err := apiClient()
+		if err != nil {
+			return err
+		}
+		if err := c.Send(ctx, http.MethodPost, "/v1/x/botauth/keys/"+url.PathEscape(id)+"/revoke", "", nil, nil); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "Revoked key %s: removed from the directory; sessions stop signing with it within a minute.\n", id)
+		return err
+	}
+	if verb != "list" && verb != "create" && verb != "rotate" {
+		return errors.New(botAuthUsage)
+	}
 	f := flag.NewFlagSet("botauth keys "+verb, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	after := f.Duration("activate-after", -1, "publish the key this long before it signs")
@@ -69,10 +99,7 @@ func botAuthKeys(ctx context.Context, verb string, args []string, out io.Writer)
 		return errors.New(botAuthUsage)
 	}
 	rest := f.NArg()
-	if verb != "rotate" && *overlap >= 0 || (verb == "list" || verb == "revoke") && *after >= 0 {
-		return errors.New(botAuthUsage)
-	}
-	if (verb == "revoke") != (rest == 1) || rest > 1 {
+	if rest != 0 || verb != "rotate" && *overlap >= 0 || verb == "list" && *after >= 0 {
 		return errors.New(botAuthUsage)
 	}
 	c, err := apiClient()
@@ -132,18 +159,14 @@ func botAuthKeys(ctx context.Context, verb string, args []string, out io.Writer)
 			}
 		}
 		return nil
-	case "revoke":
-		id := f.Arg(0)
-		if err := c.Send(ctx, http.MethodPost, "/v1/x/botauth/keys/"+url.PathEscape(id)+"/revoke", "", nil, nil); err != nil {
-			return err
-		}
-		_, err := fmt.Fprintf(out, "Revoked key %s: removed from the directory; sessions stop signing with it within a minute.\n", id)
-		return err
 	}
 	return errors.New(botAuthUsage)
 }
 
 func botAuthSettings(ctx context.Context, verb string, args []string, out io.Writer) error {
+	if verb != "get" && verb != "set" && verb != "delete" {
+		return errors.New(botAuthUsage)
+	}
 	f := flag.NewFlagSet("botauth settings "+verb, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	agent := f.String("agent", "", "Signature-Agent: the key directory URL on a domain you control")

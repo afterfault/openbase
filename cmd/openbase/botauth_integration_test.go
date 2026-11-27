@@ -151,7 +151,7 @@ func visit(t *testing.T, c *websocket.Conn, s, u string) string {
 	if msg != "" || nav.ErrorText != "" {
 		t.Fatalf("navigate %s: %s %s", u, msg, nav.ErrorText)
 	}
-	js := `new Promise((done, fail) => { const t0 = Date.now(); const tick = () => document.documentElement.dataset.done ? done(document.documentElement.dataset.result) : Date.now() - t0 > 15000 ? fail(new Error("page did not finish")) : setTimeout(tick, 50); tick() })`
+	js := `new Promise((done, fail) => { const t0 = Date.now(); const tick = () => document.documentElement && document.documentElement.dataset.done ? done(document.documentElement.dataset.result) : Date.now() - t0 > 15000 ? fail(new Error("page did not finish")) : setTimeout(tick, 50); tick() })`
 	return evaluate(t, c, 4, s, js)
 }
 

@@ -176,10 +176,12 @@ CORS.
   allow it. Each site and CDN decides what verified agents may do.
 - **HTTP(S) requests the browser makes.** WebSocket handshakes are not seen by
   CDP Fetch and are not signed.
-- **`scope: "all"` costs more.** With it, every request is paused and signed.
-  An allowlist pauses only its hosts' requests, so other hosts' traffic and
-  their HTTP cache are untouched. The measured cost is in
-  [benchmarks.md](benchmarks.md#web-bot-auth).
+- **Signing costs page-load time.** On a 41-request test page, signing added
+  about 44 ms at p50, about 1 ms per request. An allowlist pauses and signs
+  only its hosts' requests, and every host keeps its HTTP cache. Other hosts'
+  pages still loaded about 34 ms slower, because enabling CDP Fetch interception
+  at all slows every request. `scope: "all"` pauses and signs every request.
+  The numbers are in [benchmarks.md](benchmarks.md#web-bot-auth).
 - **The private key is in the sandbox.** A signing session's agent downloads its
   current private key over the authenticated internal listener and keeps it in
   memory only, so per-request signing adds no network round trip. Code that

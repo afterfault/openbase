@@ -104,7 +104,11 @@ func TestBotAuthBench(t *testing.T) {
 	}
 	modes := []string{"off", "allowlist", "all"}
 	// Modes alternate across rounds so drift on the shared host hits each alike.
-	const rounds, loads = 3, 15
+	const loads = 15
+	rounds, _ := strconv.Atoi(os.Getenv("OPENBASE_BOTAUTH_BENCH_ROUNDS"))
+	if rounds <= 0 {
+		rounds = 3
+	}
 	load := map[string]map[string][]float64{}
 	cached := map[string]map[string][]float64{}
 	for _, m := range modes {
