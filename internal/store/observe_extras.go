@@ -25,6 +25,9 @@ type ObserveOptions struct {
 	// KeepCredentials keeps cookies and Authorization headers in what a
 	// record-mode session captures (browserSettings.resourceMap.keepCredentials).
 	KeepCredentials bool `json:"keepCredentials,omitempty"`
+	// SafeActions holds state-changing requests for a decision
+	// (browserSettings.safeActions), validated; nil when off.
+	SafeActions *contract.SafeActions `json:"safeActions,omitempty"`
 }
 
 // ResourceMap is a stored map's metadata; its archive is the blob.

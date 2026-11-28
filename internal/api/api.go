@@ -308,6 +308,8 @@ func (a *API) Internal() http.Handler {
 	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/resource-map", a.serveResourceMap)
 	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/botauth-key", a.serveBotAuthKey)
 	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/crashes", a.receiveCrash)
+	// Agents report safe-action records here, never on the public listener.
+	m.HandleFunc("POST /internal/v1/sessions/{sessionId}/actions", a.receiveAction)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, contract.ErrNotFound) })
 	return m
 }

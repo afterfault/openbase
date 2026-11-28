@@ -388,6 +388,33 @@ Eight rounds, each opening one session per mode in turn so host drift hits all m
 - **`scope: "all"` adds little more on these pages.** Most of the cost is the interception itself, not pausing more hosts. Pages with many third-party requests pay about 1 ms more per request.
 - A 3-round run on the same commit gave the same picture: off 179/171 ms, allowlist 252/214 ms, all 229/228 ms (signed/other p50), and 40/40 cache hits everywhere.
 
+## Safe-action overhead
+
+What `safeActions` costs on traffic it does not hold. Each mode runs 2 sessions,
+and each session loads a page 15 times (navigation to the load event) and sends
+100 GET `fetch()` calls to a `no-store` endpoint from the page. The page links
+60 subresources (20 stylesheets, 20 scripts, 20 images), all cacheable
+(`max-age=3600`), and the site counts the subresource requests that reach it
+after the first load. `hold+urlRule` adds a navigation policy URL rule, so the
+navigation policy and the hold share the interceptor. Run on the 8-CPU VPS with
+`openbase/browser:safe` at 1ea8bb3 (`OPENBASE_SAFE_BENCH=FILE go test -tags integration -run
+TestSafeActionsBench ./cmd/openbase`).
+
+| Mode | load p50 | load p95 | GET fetch p50 | fetch p95 | subresource requests per reload | HTTP cache hit rate |
+| --- | --- | --- | --- | --- | --- | --- |
+| off | 108 ms | 149 ms | 5.1 ms | 10.8 ms | 0 | 100% |
+| hold | 111 ms | 143 ms | 8.3 ms | 16.2 ms | 0 | 100% |
+| hold + URL rule | 110 ms | 173 ms | 7.3 ms | 16.4 ms | 0 | 100% |
+
+- Page loads barely move (about 3 ms at p50): only the document request pauses.
+  Subresources are not in the Fetch patterns, so they are never paused and the
+  HTTP cache serves every one of them on reloads, with the mode on or off.
+- A GET `fetch()` pauses and is let through by the agent: about 2-3 ms more at
+  p50, one CDP round trip over loopback. No request in the run was held.
+- The p95 cells come from a few slow loads on a shared host; read them as upper
+  bounds, not typical costs.
+- Off attaches nothing: no extra Fetch patterns, no watcher script and no records.
+
 ## Before and after
 
 The suite found these, and they were fixed at the root:

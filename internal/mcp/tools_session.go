@@ -32,6 +32,7 @@ type createIn struct {
 	ResourceMapMode string         `json:"resourceMapMode,omitempty" jsonschema:"strict (unmapped requests fail), passthrough (unmapped requests go to the network) or record (capture responses for a new map; no resourceMapId)"`
 	WireTiming      bool           `json:"wireTiming,omitempty" jsonschema:"record per-phase network timing for explain_slow"`
 	StatsTimeline   bool           `json:"statsTimeline,omitempty" jsonschema:"sample browser memory, JS heap, CPU and open tabs every second"`
+	SafeActions     map[string]any `json:"safeActions,omitempty" jsonschema:"hold state-changing requests (form posts, purchases, sends) for a decision: {mode: hold or block, rules, timeoutMs, onTimeout, mcpApprove (lets approve_action approve; off by default)}; see list_pending_actions"`
 	Options         map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
 }
 
@@ -79,6 +80,9 @@ func (s *Server) sessionTools() {
 			}
 			if in.StatsTimeline {
 				bs["statsTimeline"] = true
+			}
+			if in.SafeActions != nil {
+				bs["safeActions"] = in.SafeActions
 			}
 			if len(bs) > 0 {
 				body["browserSettings"] = bs

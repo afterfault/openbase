@@ -74,7 +74,7 @@ func termCommand(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if *session != "" && len(o.BrowserSettings) > 0 {
-		return errors.New("--resource-map, --wire-timing and --stats apply to a created session, not --session")
+		return errors.New("--resource-map, --wire-timing, --stats and --safe-actions apply to a created session, not --session")
 	}
 	if *viewport != "" {
 		if o.Width, o.Height, err = size(*viewport); err != nil || o.Width < 100 || o.Height < 100 || o.Width > 7680 || o.Height > 4320 {

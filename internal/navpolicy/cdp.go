@@ -39,7 +39,14 @@ type CDPFilter struct {
 	// full is set when p has URL rules or blocks downloads; an oversize
 	// message is then refused outright.
 	full bool
+	// safe is set in safe-action mode: a client may not continue a request
+	// as a different method, body or URL, which would turn a request the
+	// session agent let through (a GET) into one it would have held.
+	safe bool
 }
+
+// SafeActionRule is the refusal rule for a request override in safe-action mode.
+const SafeActionRule = "safe-action request override"
 
 // NewCDPFilter returns the filter for p (p may be nil).
 func NewCDPFilter(p *contract.NavigationPolicy) (*CDPFilter, error) {
@@ -58,6 +65,14 @@ func NewCDPFilter(p *contract.NavigationPolicy) (*CDPFilter, error) {
 func (f *CDPFilter) WithDownloadDir(dir string) *CDPFilter {
 	c := *f
 	c.downloadDir = dir
+	return &c
+}
+
+// WithSafeActions returns a copy of f that refuses Fetch.continueRequest and
+// Network.continueInterceptedRequest overrides of url, method or postData.
+func (f *CDPFilter) WithSafeActions() *CDPFilter {
+	c := *f
+	c.safe, c.full = true, true
 	return &c
 }
 
@@ -222,6 +237,8 @@ func (f *CDPFilter) refuse(msg []byte, ref *Refusal, err error) ([]byte, []byte,
 		text = "Blocked: chrome: pages are not available in OpenBase sessions"
 	case ref != nil && ref.Rule == LocalFileRule:
 		text = "Blocked: file: pages are not available in OpenBase sessions"
+	case ref != nil && ref.Rule == SafeActionRule:
+		text = "Blocked: safe-action mode does not allow changing a request's URL, method or body"
 	}
 	if err != nil {
 		text = err.Error()
@@ -268,6 +285,16 @@ func (f *CDPFilter) command(msg []byte, depth int, download *string) ([]byte, *R
 	}
 	switch method {
 	case "Fetch.continueRequest", "Network.continueInterceptedRequest":
+		if f.safe {
+			for _, k := range []string{"url", "method", "postData"} {
+				if raw, ok := params[k]; ok && string(raw) != "null" {
+					return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: SafeActionRule}}, nil
+				}
+			}
+			if overridesMethod(params["headers"]) {
+				return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: SafeActionRule}}, nil
+			}
+		}
 		raw, ok := params["url"]
 		if f.policy == nil || !ok {
 			return msg, nil, nil
@@ -382,4 +409,34 @@ func object(b []byte) (map[string]json.RawMessage, error) {
 		return nil, errMalformed
 	}
 	return m, nil
+}
+
+// overridesMethod reports whether continue-request headers ask the site to
+// treat the request as another method (X-HTTP-Method-Override and the like),
+// which would turn a request safe-action mode let through into one it holds.
+// Fetch passes headers as a list of name/value pairs, the older Network
+// domain as an object.
+func overridesMethod(raw json.RawMessage) bool {
+	var names []string
+	var list []struct{ Name string }
+	var obj map[string]json.RawMessage
+	switch {
+	case len(raw) == 0:
+		return false
+	case json.Unmarshal(raw, &list) == nil:
+		for _, h := range list {
+			names = append(names, h.Name)
+		}
+	case json.Unmarshal(raw, &obj) == nil:
+		for k := range obj {
+			names = append(names, k)
+		}
+	}
+	for _, n := range names {
+		switch strings.ToLower(strings.TrimSpace(n)) {
+		case "x-http-method-override", "x-http-method", "x-method-override":
+			return true
+		}
+	}
+	return false
 }

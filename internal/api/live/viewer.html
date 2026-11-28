@@ -10,7 +10,7 @@
 <style>
   :root { --bg:#111214; --bar:#1a1b1e; --tab:#1a1b1e; --tab-on:#2a2c31; --text:#e6e6e3; --muted:#8b8d93; --line:#26282c; }
   * { box-sizing:border-box; margin:0; }
-  html,body { height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font:13px/1.4 Geist,"Geist Sans",system-ui,-apple-system,"Segoe UI",sans-serif; }
   body { display:flex; flex-direction:column; }
   header { display:flex; align-items:center; gap:4px; padding:6px 8px; background:var(--bar); border-bottom:1px solid var(--line); min-height:38px; }
   header.hidden { display:none; }
@@ -23,11 +23,36 @@
   main:focus-visible { background:#16171a; }
   #screen { max-width:100%; max-height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; background:var(--bar); }
   #empty { color:var(--muted); }
+  #row { flex:1; display:flex; min-height:0; }
+  /* Safe-action panel (docs/safe-actions.md): flat fills, no borders, rings or shadows; focus is a fill change. */
+  #acts { width:340px; flex:none; overflow-y:auto; background:var(--bar); padding:12px; display:flex; flex-direction:column; gap:10px; }
+  #acts[hidden] { display:none; }
+  #acts h2 { font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.02em; }
+  .act { background:var(--tab-on); border-radius:6px; padding:10px; display:flex; flex-direction:column; gap:6px; }
+  .act.done { background:transparent; padding:6px 10px; color:var(--muted); }
+  .act .sum { font-weight:600; }
+  .act .req, .act .meta { color:var(--muted); font-size:12px; word-break:break-all; }
+  .act dl { display:grid; grid-template-columns:auto 1fr; gap:2px 8px; font-size:12px; }
+  .act dt { color:var(--muted); }
+  .act dd { margin:0; word-break:break-all; }
+  .act img { width:100%; border-radius:4px; cursor:zoom-in; background:var(--bg); }
+  .act img.big { cursor:zoom-out; }
+  .act .row { display:flex; gap:6px; }
+  .act button { all:unset; cursor:pointer; padding:7px 14px; border-radius:5px; font-weight:600; background:#2f6f4f; color:#fff; }
+  .act button.no { background:#3a2d2f; color:#f0c9c9; }
+  .act button:hover, .act button:focus-visible { background:#3c8a63; }
+  .act button.no:hover, .act button.no:focus-visible { background:#55393c; }
+  .act button[disabled] { opacity:.5; cursor:default; }
+  .act .err { color:#f0c9c9; font-size:12px; }
+  .act .warn { color:#f0d9a0; font-size:12px; font-weight:600; }
+  .act details { font-size:12px; }
+  .act summary { cursor:pointer; color:var(--muted); }
+  .act pre { margin:0; font-size:12px; white-space:pre-wrap; word-break:break-all; }
 </style>
 </head>
 <body>
 <header id="bar"><div id="tabs" role="tablist"></div><span id="status">Connecting</span></header>
-<main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main>
+<div id="row"><main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main><aside id="acts" aria-label="Held actions" hidden></aside></div>
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
@@ -103,9 +128,84 @@
   });
   stage.addEventListener("keyup", (e) => { if (ws) send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode }); });
   stage.addEventListener("paste", (e) => { const t = e.clipboardData.getData("text"); if (t) send("Input.insertText", { text: t }); });
+  // Safe-action panel: long-polls the held actions; hidden when the session
+  // does not use safe-action mode (the endpoint answers 404).
+  const acts = document.getElementById("acts");
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+  let canDecide = false, seen = "";
+  function card(a) {
+    if (a.status !== "pending") {
+      const d = el("div", "act done");
+      d.append(el("div", "", a.status + ": " + a.summary));
+      if (a.decidedBy) d.append(el("div", "meta", "by " + a.decidedBy + (a.reason ? ": " + a.reason : "")));
+      return d;
+    }
+    const c = el("div", "act");
+    c.append(el("div", "sum", a.summary), el("div", "req", a.method + " " + a.url));
+    // Everything an approval sends: warnings, every body field (the first
+    // 8 open, the rest one click away), the body text and every header.
+    for (const w of a.warnings || []) c.append(el("div", "warn", "Warning: it " + w));
+    const pairs = (list, name, value) => { const dl = el("dl"); for (const x of list) dl.append(el("dt", "", x[name]), el("dd", "", x[value])); return dl; };
+    const more = (label, node) => { const d = el("details"); d.append(el("summary", "", label), node); return d; };
+    const body = a.body, fields = (body && body.fields) || [];
+    if (fields.length) {
+      c.append(pairs(fields.slice(0, 8), "name", "value"));
+      if (fields.length > 8) c.append(more((fields.length - 8) + " more field" + (fields.length > 9 ? "s" : ""), pairs(fields.slice(8), "name", "value")));
+    }
+    if (body && body.text) c.append(more("Body text (" + body.kind + ")", el("pre", "", body.text)));
+    if (body && !fields.length && !body.text && body.bytes) c.append(el("div", "meta", "Body: " + body.bytes + " bytes, " + body.kind + ", not shown"));
+    if (body && body.fieldsOmitted) c.append(el("div", "warn", body.fieldsOmitted + " more fields are sent that the preview does not show"));
+    if (body && body.trailingData) c.append(el("div", "warn", "The body has data the preview did not decode: the site may read more than shown"));
+    const headers = a.headers || [];
+    if (headers.length) c.append(more(headers.length + " headers" + (a.headersOmitted ? " (and " + a.headersOmitted + " not shown)" : ""), pairs(headers, "name", "value")));
+    if (a.element) c.append(el("div", "meta", "clicked " + a.element));
+    if (a.hasScreenshot) {
+      const img = el("img");
+      img.alt = "The page when the action was held";
+      img.src = "/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/screenshot?" + auth;
+      img.onclick = () => img.classList.toggle("big");
+      c.append(img);
+    }
+    if (a.expiresAt) {
+      const sent = a.onTimeout === "approve";
+      c.append(el("div", sent ? "warn" : "meta", (sent ? "Approved and sent automatically at " : "Rejected automatically at ") + new Date(a.expiresAt).toLocaleTimeString() + " unless decided"));
+    }
+    if (canDecide) {
+      const row = el("div", "row"), ok = el("button", "", "Approve"), no = el("button", "no", "Reject"), err = el("div", "err");
+      const decide = async (verb) => {
+        ok.disabled = no.disabled = true;
+        const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => null);
+        if (!res || (!res.ok && res.status !== 409)) { err.textContent = "Could not send the decision; try again"; ok.disabled = no.disabled = false; return; }
+        seen = ""; poll(0);
+      };
+      ok.onclick = () => decide("approve"); no.onclick = () => decide("reject");
+      row.append(ok, no); c.append(row, err);
+    }
+    return c;
+  }
+  async function poll(wait) {
+    if (ended) return;
+    const res = await fetch("/live/" + id + "/actions?wait=" + wait + "&" + auth).catch(() => null);
+    if (res && res.status === 404) { acts.hidden = true; return; }
+    if (res && res.ok) {
+      const v = await res.json();
+      canDecide = v.canDecide;
+      const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status));
+      if (key !== seen) {
+        seen = key;
+        const pending = list.filter((a) => a.status === "pending");
+        const done = list.filter((a) => a.status !== "pending").slice(-5).reverse();
+        const head = el("h2", "", pending.length ? pending.length + " waiting for a decision" : "Nothing waiting for a decision");
+        acts.replaceChildren(head, ...pending.map(card), ...done.map(card));
+      }
+      acts.hidden = false;
+    }
+    setTimeout(() => poll(25), res && res.ok ? 300 : 3000);
+  }
   if (pageId) connect(pageId);
   refresh();
   setInterval(refresh, 3000);
+  poll(0);
 })();
 </script>
 </body>

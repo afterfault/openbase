@@ -14,6 +14,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/resmap"
+	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -50,6 +51,9 @@ type settings struct {
 	// BotAuth signs the session's requests with Web Bot Auth (OpenBase
 	// extension, off by default).
 	BotAuth json.RawMessage
+	// SafeActions is an OpenBase extension: hold state-changing requests
+	// for a decision (docs/safe-actions.md). Off by default.
+	SafeActions *contract.SafeActions
 }
 type createRequest struct {
 	ProjectID             *string
@@ -169,6 +173,9 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	}
 	if in.Observe, err = observeParams(b); err != nil {
 		return in, err
+	}
+	if in.Observe.SafeActions, err = safeaction.Normalize(b.SafeActions); err != nil {
+		return in, bad(err.Error())
 	}
 	return in, nil
 }

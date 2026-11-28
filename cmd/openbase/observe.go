@@ -43,6 +43,7 @@ A resource map holds stored responses a session can be answered from
 type observeFlags struct {
 	mapID, mapMode             string
 	wireTiming, stats, botAuth bool
+	safeActions                string
 }
 
 func (o *observeFlags) register(f *flag.FlagSet) {
@@ -51,6 +52,7 @@ func (o *observeFlags) register(f *flag.FlagSet) {
 	f.BoolVar(&o.wireTiming, "wire-timing", false, "record per-phase network timing (openbase explain-slow)")
 	f.BoolVar(&o.stats, "stats", false, "record the session stats timeline")
 	f.BoolVar(&o.botAuth, "bot-auth", false, "sign requests with the project's Web Bot Auth key (openbase botauth)")
+	f.StringVar(&o.safeActions, "safe-actions", "", "hold (wait for openbase actions approve or reject) or block state-changing requests")
 }
 
 // settings returns the browserSettings fields the flags ask for.
@@ -78,6 +80,13 @@ func (o *observeFlags) settings() (map[string]any, error) {
 	}
 	if o.botAuth {
 		bs["botAuth"] = map[string]any{"enabled": true}
+	}
+	switch o.safeActions {
+	case "", "off":
+	case "hold", "block":
+		bs["safeActions"] = map[string]any{"mode": o.safeActions}
+	default:
+		return nil, errors.New("--safe-actions must be hold, block or off")
 	}
 	return bs, nil
 }

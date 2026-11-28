@@ -139,6 +139,7 @@ var projectPurge = []purgeStep{
 	{"cdp_logs", inSessions, ""},
 	{"navigation_violations", inSessions, ""},
 	{"navigation_violation_drops", inSessions, ""},
+	{"safe_actions", inSessions, ""},
 	{"replay_pages", inSessions, "segments || mp4_blob"},
 	{"session_clients", inSessions, ""},
 	{"session_labels", inSessions + " OR " + under("labels", "label_id"), ""},

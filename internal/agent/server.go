@@ -156,6 +156,14 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(contract.AgentActivity{IdleMS: s.idleMS()})
 		return
 	}
+	if p := r.URL.EscapedPath(); p == contract.AgentPathActions || strings.HasPrefix(p, contract.AgentPathActions+"/") {
+		if h := s.safeHold(); h != nil {
+			h.serve(w, r, p)
+		} else {
+			wsrelay.HTTPError(w, http.StatusNotFound, "Safe-action mode is off for this session")
+		}
+		return
+	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
 		return
 	}
@@ -326,4 +334,11 @@ func prepareBrowser(ctx context.Context, viewport contract.Viewport) (*browserVe
 	// Set the content area in CSS pixels; browser decorations differ across releases.
 	err = call(ctx, conn, 2, "Browser.setContentsSize", map[string]any{"windowId": window.WindowID, "width": viewport.Width, "height": viewport.Height}, nil)
 	return &v, err
+}
+
+func (s *api) safeHold() *safeHold {
+	if s.state == nil {
+		return nil
+	}
+	return s.state.safe.Load()
 }

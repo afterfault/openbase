@@ -106,7 +106,7 @@ func TestBotAuthInterceptor(t *testing.T) {
 	defer cancel()
 	sign := testSigner(t, false, "a.test", "mapped.test", "evil.test")
 	if err := applyInterception(withNavHooks(ctx, navHooks{report: (&sink{}).add}), f.url, policy(contract.NavigationRules{BlockedDomains: []string{"evil.test"}}),
-		mapPin(t, resmap.ModePassthrough, "https://mapped.test/"), sign); err != nil {
+		mapPin(t, resmap.ModePassthrough, "https://mapped.test/"), sign, nil); err != nil {
 		t.Fatal(err)
 	}
 	attachPage(t, f)
@@ -162,7 +162,7 @@ func TestBotAuthPausesOnlyScope(t *testing.T) {
 			f := newFakeCDP(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			if err := applyInterception(ctx, f.url, nil, nil, tc.sign); err != nil {
+			if err := applyInterception(ctx, f.url, nil, nil, tc.sign, nil); err != nil {
 				t.Fatal(err)
 			}
 			c := f.wait("", "Fetch.enable")

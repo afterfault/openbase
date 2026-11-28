@@ -92,7 +92,14 @@ func (m *cdpMux) call(ctx context.Context, session, method string, params any, o
 	}
 	b, err := json.Marshal(msg)
 	if err == nil {
-		err = m.conn.Write(ctx, websocket.MessageText, b)
+		err = ctx.Err()
+	}
+	if err == nil {
+		// ctx bounds the wait for the reply, not the write: coder/websocket
+		// closes the whole connection when a write's context ends, which
+		// would end every other caller's session with it. The connection's
+		// own context (its read loop) still stops a stuck write.
+		err = m.conn.Write(context.WithoutCancel(ctx), websocket.MessageText, b)
 	}
 	if err != nil {
 		m.mu.Lock()

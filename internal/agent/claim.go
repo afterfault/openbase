@@ -121,6 +121,10 @@ func (s *api) rebind(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if st := s.state; st != nil {
+		// A fork's held requests are copies of the parent's. Releasing one
+		// would send the request a second time, so the fork fails them all
+		// and starts with no records.
+		st.safe.Load().reset()
 		old := st.who()
 		ident := identity{ID: req.SessionID, Token: req.Token, UsageURL: req.UsageURL, ViolationsURL: req.ViolationsURL}
 		if ident.UsageURL == "" {

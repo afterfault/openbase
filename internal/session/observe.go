@@ -32,6 +32,10 @@ func (s *Service) observeLaunch(r store.Session, cfg *contract.SessionConfig) {
 		o.ResourceMap = m
 	}
 	cfg.Observe = o
+	if sa := r.Observe.SafeActions; sa != nil {
+		c := *sa
+		cfg.SafeActions = &c
+	}
 }
 
 // retain removes observability data, downloads and CDP logs of sessions that

@@ -64,12 +64,13 @@ func (s *Store) Expire(ctx context.Context, cutoff time.Time, limit int) ([]stri
 		logs AS (DELETE FROM cdp_logs WHERE session_id IN (SELECT id FROM done) RETURNING 1),
 		navs AS (DELETE FROM navigation_violations WHERE session_id IN (SELECT id FROM done) RETURNING 1),
 		navd AS (DELETE FROM navigation_violation_drops WHERE session_id IN (SELECT id FROM done) RETURNING 1),
+		acts AS (DELETE FROM safe_actions WHERE session_id IN (SELECT id FROM done) RETURNING 1),
 		reps AS (DELETE FROM replay_pages WHERE session_id IN (SELECT id FROM done) RETURNING segments, mp4_blob),
 		arts AS (DELETE FROM mcp_artifacts a WHERE a.session_id IN (SELECT id FROM done)
 			AND NOT EXISTS (SELECT FROM visual_baselines b WHERE b.artifact_id=a.id) RETURNING a.id)
 		SELECT blob_id FROM chunks UNION ALL SELECT blob_id FROM files UNION ALL SELECT id FROM arts
 		UNION ALL SELECT unnest(segments) FROM reps UNION ALL SELECT mp4_blob FROM reps
-		UNION ALL SELECT NULL WHERE (SELECT count(*) FROM logs) + (SELECT count(*) FROM navs) + (SELECT count(*) FROM navd) < 0`, cutoff, limit)
+		UNION ALL SELECT NULL WHERE (SELECT count(*) FROM logs) + (SELECT count(*) FROM navs) + (SELECT count(*) FROM navd) + (SELECT count(*) FROM acts) < 0`, cutoff, limit)
 	if err != nil {
 		return nil, 0, err
 	}

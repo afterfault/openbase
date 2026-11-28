@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -316,6 +317,10 @@ type fakeCDP struct {
 	conn   *websocket.Conn
 	ready  chan struct{}
 	failOn map[string]string
+	// dials counts connections; the first is conn, the rest (the
+	// safe-action click watcher's) are extra.
+	dials int
+	extra []*websocket.Conn
 }
 
 type cdpCall struct {
@@ -327,14 +332,24 @@ type cdpCall struct {
 func newFakeCDP(t *testing.T) *fakeCDP {
 	f := &fakeCDP{t: t, ready: make(chan struct{}), failOn: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.dials++
+		first := f.dials == 1
+		f.mu.Unlock()
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
 		f.mu.Lock()
-		f.conn = c
+		if first {
+			f.conn = c
+		} else {
+			f.extra = append(f.extra, c)
+		}
 		f.mu.Unlock()
-		close(f.ready)
+		if first {
+			close(f.ready)
+		}
 		for {
 			_, b, err := c.Read(context.Background())
 			if err != nil {
@@ -352,6 +367,9 @@ func newFakeCDP(t *testing.T) *fakeCDP {
 			msg := f.failOn[m.SessionID+" "+m.Method]
 			f.mu.Unlock()
 			reply := map[string]any{"id": m.ID, "result": map[string]any{}}
+			if m.Method == "Target.attachToTarget" {
+				reply["result"] = map[string]any{"sessionId": "W-" + fmt.Sprint(m.Params["targetId"])}
+			}
 			if msg != "" {
 				reply = map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": msg}}
 			}
@@ -378,6 +396,30 @@ func (f *fakeCDP) send(session, method string, params any) {
 	c := f.conn
 	f.mu.Unlock()
 	_ = c.Write(context.Background(), websocket.MessageText, b)
+}
+
+// sendExtra sends an event on the n-th extra connection (the click
+// watcher's is the first).
+func (f *fakeCDP) sendExtra(n int, session, method string, params any) {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.mu.Lock()
+		var c *websocket.Conn
+		if len(f.extra) > n {
+			c = f.extra[n]
+		}
+		f.mu.Unlock()
+		if c != nil {
+			b, _ := json.Marshal(map[string]any{"method": method, "params": params, "sessionId": session})
+			_ = c.Write(context.Background(), websocket.MessageText, b)
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatal("no extra connection")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (f *fakeCDP) count() int {

@@ -88,8 +88,10 @@ unsigned instead, so signing never rewrites it.
 
 Signing happens inside the session's sandbox, where Chromium's requests are
 paused through the CDP Fetch domain. That is the same interception point the
-navigation policy and resource maps use, and it runs after them: a request
-the policy refuses is never signed. Requests to hosts outside the scope are
+navigation policy, resource maps and [safe-action holds](safe-actions.md)
+use, and it runs after them: a request the policy refuses is never signed,
+and a held request is signed only when it is approved, as it leaves, so its
+signature is fresh however long it waited. Requests to hosts outside the scope are
 not paused at all. Signed headers never follow a redirect: each hop is signed
 only if its own host is in scope, and for its own authority.
 

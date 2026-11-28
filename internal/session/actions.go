@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+// Safe-action errors.
+var (
+	// ErrSafeActionsOff means the session was not created with safe-action mode.
+	ErrSafeActionsOff = errors.New("safe-action mode is off for this session")
+	// ErrActionDecided means the action already has its one decision.
+	ErrActionDecided = errors.New("the action is already decided")
+)
+
+// Safe-action webhook events.
+const (
+	EventActionHeld    = "session.action.held"
+	EventActionDecided = "session.action.decided"
+)
+
+// Actions returns a running session's safe-action records from its agent,
+// which holds them: oldest first, only status when it is not "". wait > 0
+// long-polls up to wait seconds (at most 60) for a change.
+func (s *Service) Actions(ctx context.Context, r store.Session, status string, wait int) ([]contract.Action, error) {
+	if r.Observe.SafeActions == nil {
+		return nil, ErrSafeActionsOff
+	}
+	if r.Status != store.Running || r.AgentURL == "" {
+		return nil, contract.ErrNotRunning
+	}
+	q := url.Values{}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if wait > 0 {
+		q.Set("wait", strconv.Itoa(min(wait, 60)))
+	}
+	resp, err := s.agentRequest(ctx, r, http.MethodGet, contract.AgentPathActions+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("agent actions returned HTTP %d", resp.StatusCode)
+	}
+	var list contract.ActionList
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&list); err != nil {
+		return nil, err
+	}
+	return list.Actions, nil
+}
+
+// DecideAction sends a decision to the agent holding the action. The agent
+// makes exactly one decision per action; a later one gets ErrActionDecided
+// with the record as decided.
+func (s *Service) DecideAction(ctx context.Context, r store.Session, id string, d contract.ActionDecision) (contract.Action, error) {
+	var rec contract.Action
+	if r.Observe.SafeActions == nil {
+		return rec, ErrSafeActionsOff
+	}
+	if r.Status != store.Running || r.AgentURL == "" {
+		return rec, contract.ErrNotRunning
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		return rec, err
+	}
+	resp, err := s.agentRequest(ctx, r, http.MethodPost, contract.AgentPathActions+"/"+url.PathEscape(id), bytes.NewReader(body))
+	if err != nil {
+		return rec, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusConflict:
+	case http.StatusNotFound:
+		return rec, contract.ErrNotFound
+	default:
+		return rec, fmt.Errorf("agent decision returned HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rec); err != nil {
+		return rec, err
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return rec, ErrActionDecided
+	}
+	return rec, nil
+}
+
+// ActionStored emits the webhooks for one stored safe-action record: held
+// when it first appears pending, decided when it first leaves pending.
+func (s *Service) ActionStored(project, before, after string, a contract.Action) {
+	data := map[string]any{"sessionId": a.SessionID, "action": a}
+	switch {
+	case before == "" && after == contract.ActionPending:
+		s.emit(project, EventActionHeld, data)
+	case after != contract.ActionPending && after != before && (before == "" || before == contract.ActionPending):
+		s.emit(project, EventActionDecided, data)
+	}
+}
+
+// holdCloseGrace is how long after a session ends its agent's last
+// safe-action reports may still land before the control plane closes what
+// is left pending.
+const holdCloseGrace = 30 * time.Second
+
+// closeEndedHolds closes the holds sessions left pending when they ended,
+// however they ended (released, failed, lost with their replica), and sends
+// each one's decided webhook. The agent cannot be relied on for this: it
+// may be gone with its reports still queued.
+func (s *Service) closeEndedHolds(ctx context.Context) {
+	closed, err := s.db.CloseEndedSafeActions(ctx, holdCloseGrace, 200)
+	for _, c := range closed {
+		s.ActionStored(c.Project, contract.ActionPending, c.Action.Status, c.Action)
+	}
+	if err != nil && ctx.Err() == nil {
+		s.logger.Warn("closing ended sessions' safe actions will retry")
+	}
+}

@@ -30,6 +30,10 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		// The signer is loaded and its interceptor attached before Chromium
 		// is reported ready, so no in-scope request leaves unsigned.
 		return "bot_auth"
+	case cfg.SafeActions != nil:
+		// The hold is attached with the interceptor before Chromium is
+		// reported ready, so no state-changing request escapes it.
+		return "safe_actions"
 	case len(cfg.CACertificates) > 0:
 		return "ca_certificates"
 	case launch.UserAgent != cfg.UserAgent, launch.Locale != cfg.Locale, launch.Timezone != cfg.Timezone:

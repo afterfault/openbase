@@ -98,6 +98,7 @@ func New(d Deps) *Server {
 		SupportedProtocolVersions: protocolVersions,
 	})
 	s.sessionTools()
+	s.actionTools()
 	s.pageTools()
 	s.devTools()
 	s.runTools()

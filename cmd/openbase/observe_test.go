@@ -34,7 +34,13 @@ func TestObserveFlags(t *testing.T) {
 	if bs, err := parse("--resource-map-mode", "record"); err != nil || bs["resourceMap"].(map[string]any)["mode"] != "record" {
 		t.Fatalf("record = %v, %v", bs, err)
 	}
-	for _, args := range [][]string{{"--resource-map-mode", "record", "--resource-map", "m1"}, {"--resource-map-mode", "passthrough"}, {"--resource-map", "m1", "--resource-map-mode", "bogus"}} {
+	if bs, err := parse("--safe-actions", "hold"); err != nil || bs["safeActions"].(map[string]any)["mode"] != "hold" {
+		t.Fatalf("safe actions = %v, %v", bs, err)
+	}
+	if bs, err := parse("--safe-actions", "off"); err != nil || len(bs) != 0 {
+		t.Fatalf("safe actions off = %v, %v", bs, err)
+	}
+	for _, args := range [][]string{{"--resource-map-mode", "record", "--resource-map", "m1"}, {"--resource-map-mode", "passthrough"}, {"--resource-map", "m1", "--resource-map-mode", "bogus"}, {"--safe-actions", "allow"}} {
 		if _, err := parse(args...); err == nil {
 			t.Errorf("%v accepted", args)
 		}
