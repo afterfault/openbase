@@ -253,8 +253,11 @@ dashboard to the session on one address (`.github/verify/serve.py`), and runs
 [`.github/verify/dogfood.yml`](../.github/verify/dogfood.yml): the fixture
 form refuses an empty email and confirms a real one, the dashboard refuses a
 wrong admin key, and the admin key signs in and lists the projects. The proof
-is posted on the pull request. The same job lints the workflow and the action
-with actionlint and zizmor.
+is posted on the pull request. The job is non-blocking: it builds the server
+and browser images on a shared runner, so how long it takes depends on that
+build and the runner's load more than on the check, which itself takes a few
+seconds. A separate job lints the workflow and the action with actionlint and
+zizmor.
 
 The CLI's behaviour above is covered by `internal/verify` unit tests (parser,
 origin rules, masking, the proof scan, the comment) and by
