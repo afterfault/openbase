@@ -13,7 +13,7 @@
 --   idle_paused / idle_resumed   idleTimeoutSec froze / thawed the sandbox
 --   session_stopped       the session ended (at = ended_at)
 --   proxy_bytes_upstream       bytes carried by the session's upstream proxy
---   proxy_bytes_saved_by_diet  bytes responses declared that the diet cut off
+--   proxy_bytes_saved_by_diet  upstream bytes the diet kept from being fetched (lower bound)
 -- Byte rows are deltas of the agent's running counters.
 CREATE TABLE usage_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
