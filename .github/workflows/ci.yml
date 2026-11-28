@@ -262,6 +262,19 @@ jobs:
           if [ -f "$RUNNER_TEMP/page-$TAG.pid" ]; then kill "$(cat "$RUNNER_TEMP/page-$TAG.pid")" || true; fi
           "$RUNNER_TEMP/openbase-$TAG" down --name "$STACK" --volumes || true
           rm -rf "$OPENBASE_HOME" "$RUNNER_TEMP/openbase-$TAG" "$RUNNER_TEMP/up-$TAG.txt" "$RUNNER_TEMP/page-$TAG".*
+      - name: Follow docs/agents/SETUP.md on a clean Ubuntu container
+        env:
+          AGENT_SETUP_TEST_TAG: ${{ env.TAG }}
+        run: |
+          # After the examples' stack is down, so only one stack runs at a time.
+          set -- $(python3 -c 'import socket
+          s = [socket.socket() for _ in range(3)]
+          for x in s: x.bind(("127.0.0.1", 0))
+          print(*[x.getsockname()[1] for x in s])')
+          TMPDIR="$RUNNER_TEMP" timeout 900 scripts/agent-setup-test.sh "$1" "$2" "$3" openbase/openbase:$TAG openbase/browser:$TAG
+      - name: Remove the images
+        if: always()
+        run: |
           docker image rm -f openbase/browser:$TAG openbase/openbase:$TAG openbase/functions:$TAG || true
 
   installer:

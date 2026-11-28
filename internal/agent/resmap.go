@@ -190,8 +190,8 @@ func (p *pinned) answer(ctx context.Context, mux *cdpMux, session string, v paus
 	e, body, ok := p.match.Match(v.Request.Method, raw, requestBody(v))
 	if ok && p.floor != nil {
 		if kind, rule, allowed := p.floor(raw); !allowed {
-			_ = mux.call(ctx, session, "Fetch.failRequest", map[string]any{"requestId": v.RequestID, "errorReason": "BlockedByClient"}, nil)
 			report(contract.NavigationViolation{At: time.Now().UTC(), Kind: kind, Source: contract.SourceProxy, Target: reportURL(raw), Rule: rule})
+			_ = mux.call(ctx, session, "Fetch.failRequest", map[string]any{"requestId": v.RequestID, "errorReason": "BlockedByClient"}, nil)
 			p.missed.Add(1)
 			p.event("blocked", v, 0)
 			return true

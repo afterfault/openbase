@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "openbase": {
+      "command": "/usr/local/bin/openbase",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

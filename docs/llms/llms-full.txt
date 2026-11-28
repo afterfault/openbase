@@ -1,0 +1,781 @@
+# OpenBase
+
+> Browsers for agents that work inside your users' logged-in accounts: one isolated Chromium per session, saved logins, session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
+
+OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion. Pre-release, Apache 2.0. Source: https://github.com/afterfault/openbase
+
+Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
+
+## Setup
+
+- [Agent setup](https://github.com/afterfault/openbase/blob/main/docs/agents/SETUP.md): install, start, connect and verify as exact commands, with a troubleshooting table of real error messages
+- [Quickstart](https://github.com/afterfault/openbase/blob/main/docs/quickstart.md): the same for people, with SDK snippets for Playwright, Puppeteer, Python and Stagehand
+
+## Using it
+
+- [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
+- [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
+- [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
+
+## Optional
+
+- [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
+- [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
+- [Configuration](https://github.com/afterfault/openbase/blob/main/docs/configuration.md): every OPENBASE_ setting
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/agents/SETUP.md
+
+# Set up OpenBase (for agents)
+
+Exact steps for an agent (or a person) to go from nothing to a working browser
+session that the agent's own tool can use. Run the `sh` blocks in order; each
+one says what it should print. A test runs this file as written on a clean
+Ubuntu container on every change ([`scripts/agent-setup-test.sh`](../../scripts/agent-setup-test.sh)).
+
+Machine-readable versions: `/llms.txt` and `/llms-full.txt` on any running
+OpenBase server, also in the repository under [`docs/llms/`](../llms/).
+
+## 1. Check the prerequisites
+
+OpenBase runs on Docker. You need Docker with the Compose v2 plugin, and curl.
+
+```sh
+docker info --format '{{.ServerVersion}}'
+docker compose version
+curl --version | head -n 1
+```
+
+Each line prints a version. If `docker info` fails, see the troubleshooting
+table below.
+
+## 2. Install the CLI
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+openbase version
+```
+
+The installer checks the archive's SHA-256 checksum. As root it installs to
+`/usr/local/bin`, otherwise to `~/.local/bin` (the `export` line covers that
+case; add it to your shell profile to keep it). The last line prints a version
+such as `v0.4.0`.
+
+## 3. Start OpenBase
+
+```sh
+openbase up
+```
+
+The first run pulls the images, so it can take a few minutes. It ends with the
+API URL, the dashboard URL and `export` lines for the API key. The CLI saves
+the key on this machine, so the next steps need no environment variables.
+Port 8080 (API) and 2525 (test inbox) must be free; otherwise pass
+`--port N --smtp-port M`.
+
+## 4. Save a login (optional, needs a person)
+
+<!-- agent-setup-test: skip -->
+```sh
+openbase login https://github.com/login
+```
+
+Opens a live view of a browser session; a person signs in and presses Done. The
+cookies are saved as a context that later sessions can start with. Agents
+skip this step unless a person is there.
+
+## 5. Connect your agent tool
+
+Pick the tool the agent runs in:
+
+| CLIENT | Tool |
+|---|---|
+| `claude-code` | Claude Code |
+| `codex` | Codex CLI |
+| `cursor` | Cursor |
+| `gemini-cli` | Gemini CLI |
+| `antigravity` | Antigravity |
+| `windsurf` | Windsurf |
+| `vscode` | VS Code (Copilot agent mode) |
+| `cline` | Cline |
+| `roo` | Roo Code |
+| `zed` | Zed |
+
+```sh
+CLIENT=claude-code
+openbase connect "$CLIENT"
+```
+
+It prints `Connected <tool> (user scope): wrote <path>`. The command adds one
+`openbase` entry to the tool's own config file: it keeps every other server
+and setting, backs the old file up next to it, and writes no API key (the
+entry runs `openbase mcp`, which reads the key `openbase up` saved). Running
+it again prints `already connected`.
+
+Variants:
+
+- `openbase connect "$CLIENT" --dry-run` shows the change as a diff and writes nothing.
+  It never prints an API key (keys show as `<OPENBASE_API_KEY>`), so its
+  output is safe to read back; do not print key files or `env` yourself.
+- `openbase connect "$CLIENT" --project` writes the project's file (such as
+  `.mcp.json` or `.cursor/mcp.json`) in the current directory instead.
+- `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
+  of the file still holds an API key, it names the backup;
+  `--remove --delete-backups` deletes those backups.
+- `openbase connect --print generic` prints a standard `mcpServers` entry for
+  any other MCP client.
+- `openbase connect --list` shows every client and the file it uses.
+
+## 6. Verify
+
+```sh
+openbase connect --check "$CLIENT"
+curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
+```
+
+`--check` reads the tool's config file, starts the server exactly as the tool
+would, lists its tools, and opens and releases one browser session. It
+ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+`curl` line prints `# OpenBase` (use your `--port` if you changed it).
+
+Then start a new session of your tool (or reload its MCP servers); it now has
+the OpenBase tools, such as `session_create`, `navigate`, `screenshot` and
+`session_release`.
+
+## Troubleshooting
+
+| Error (exact text) | Cause | Fix |
+|---|---|---|
+| `docker is installed but not running` | Docker is stopped | Start Docker Desktop or OrbStack, run `colima start`, or `sudo systemctl start docker` |
+| `docker is installed but this user may not use it (permission denied on the Docker socket)` | the user is not in the `docker` group | `sudo usermod -aG docker "$USER"`, then log in again |
+| `openbase up needs Docker Compose v2 (the docker compose plugin)` | the Compose plugin is missing | install `docker-compose-plugin` (or Docker Desktop) |
+| `port 8080 on 127.0.0.1 is in use; pass --port and --smtp-port to pick free ones` | another program uses the port | `openbase up --port 19080 --smtp-port 19025` |
+| `openbase: command not found` | `~/.local/bin` is not on PATH | `export PATH="$HOME/.local/bin:$PATH"` |
+| `OPENBASE_API_KEY is required (or run openbase up, which saves a key for this machine)` | no saved key and none in the environment | run `openbase up`, or export `OPENBASE_URL` and `OPENBASE_API_KEY` for a remote server |
+| `cannot reach OpenBase at http://127.0.0.1:8080 (start it with openbase up)` | the server is not running | `openbase up` |
+| `OpenBase at ... refused the API key (401)` | the key is wrong or was deleted | `openbase up` again, or export the right `OPENBASE_API_KEY` |
+| `unknown client "..."` | a client name that is not in the table | use a name from step 5, or `openbase connect --print generic` |
+| `... has no project configuration; connect it without --project` | Windsurf and Cline read only a user file | drop `--project` |
+| `the API key comes from OPENBASE_API_KEY, so it would have to be written into the project file` | `--project` with a key only in the environment | run `openbase up` so a key is saved, or connect without `--project` |
+| `<path>: not valid JSON at line N, column M: ...; nothing was changed` | the tool's config file is broken | fix that line (the file is left as it was), then run connect again |
+| `<path> has no "openbase" server under "mcpServers"; run openbase connect <client> first` | `--check` before `connect` | run step 5 |
+| `check failed: could not start the MCP server` | the `openbase` binary in the config moved | run `openbase connect "$CLIENT"` again to rewrite its path |
+| Gemini CLI: `MCP servers are configured but disabled because this folder is untrusted.` | Gemini CLI starts no MCP servers in an untrusted folder | trust the folder in Gemini CLI (`/permissions`), then restart it |
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/quickstart.md
+
+# Quickstart
+
+Install the CLI, start OpenBase with Docker, sign in to a site once, and point
+your agent at it. Only the base URL and API key differ from the same code
+against Browserbase.
+
+[![An SDK script drives a session while the dashboard shows it live](media/demos/hero.png)](media/demos/hero.mp4)
+
+**Measured: 10.0 s from install to the first running session** on a warm
+machine: Linux, Docker Engine, both images already pulled, and the release
+served from localhost, so no download is in that time. Install 0.6 s,
+`openbase up` 8.2 s, first `POST /v1/sessions` 1.1 s. Running `openbase up`
+again on a running stack took 1.8 s. The first start on a new machine also
+pulls the server and browser images, which takes a minute or two depending on
+the network. How it was measured: [below](#how-the-time-was-measured).
+
+## 1. Install
+
+macOS and Linux (amd64, arm64):
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+```
+
+The script is a release asset, so it comes from the same release as the
+binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
+later), checks it against the release's `SHA256SUMS` (it refuses to install
+on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
+otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
+must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
+repository is public, releases also carry a build provenance attestation:
+`gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
+(`openbase_windows_<arch>.zip`) are on the release page; Homebrew:
+[packaging/homebrew](../packaging/homebrew/README.md).
+
+## 2. Start OpenBase
+
+You need Docker: Docker Desktop, OrbStack or colima on macOS, Docker Engine with
+Compose v2 on Linux.
+
+```sh
+openbase up
+```
+
+`up` starts the control plane and Postgres with Docker Compose, pulls the
+browser image, waits until the API answers, creates a project API key and
+prints:
+
+```text
+OpenBase is running (openbase, ready in 8.2 s).
+
+  API URL     http://127.0.0.1:8080
+  API key     ob_...
+  Dashboard   http://127.0.0.1:8080/dashboard/
+  Admin key   ...  (dashboard sign-in)
+
+The CLI saved this key; for SDKs and agents export it:
+
+  export OPENBASE_API_KEY=ob_...
+  export BROWSERBASE_API_KEY=ob_... BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+Run the export lines (or `eval "$(openbase up | grep '^  export')"`). The CLI
+saves the URL and key in `~/.openbase/credentials.json` (mode 0600), so other
+`openbase` commands need no flags. `up` is idempotent: run again, it reuses the
+running stack and the same key.
+
+`up` records the CLI version in the stack's `stack.json`. After you upgrade
+the CLI, the next `up` moves the stack to the new release's compose file and
+images (images you chose with `--image` or `--browser-image` are kept); a CLI
+older than the stack refuses and says how to upgrade.
+
+`openbase down` stops the stack and keeps its data (contexts, recordings, keys);
+`openbase down --volumes` deletes it too. `--port`, `--image`,
+`--browser-image` and `--name` (a second, separate stack) are optional. If
+Docker is missing, not running or not reachable, `up` says which and how to fix
+it before it changes anything.
+
+## 3. Sign in to a site once
+
+Agents often need a logged-in browser. Sign in yourself, once:
+
+```sh
+openbase login https://github.com/login
+```
+
+This opens a session on a persistent context and a live-view link in your
+browser. Sign in there, press **Done**, and the CLI saves the context and
+prints the snippet that reuses it:
+
+```js
+const session = await bb.sessions.create({
+  browserSettings: { context: { id: "<context id>", persist: true } },
+});
+```
+
+`--context NAME` names the profile (default: the site's host); running `login`
+again with the same name reuses it. The context is saved only after you press
+**Done**: if `login` is interrupted (Ctrl+C, the link expires, an error), the
+session ends without saving and a context you saved before keeps its old
+profile. Context names are unique within a project. `openbase contexts list` and
+`openbase contexts delete <id|name>` manage them.
+
+**Experimental:** `--import-from chrome --domain example.com` copies that
+domain's cookies (and its subdomains', nothing else) from your local Chrome
+profile instead of signing in by hand. It decrypts them with the OS key store
+(Keychain, DPAPI or libsecret), shows which cookies it found (names, never
+values), asks before writing them into the context, and never logs values.
+Partitioned cookies (set for one embedding site) are left out. The server
+stores the context encrypted with a key derived from its `OPENBASE_SECRET_KEY`
+(`openbase up` keeps it in the stack's data volume), so whoever holds that
+secret and the data can read the cookies. The import needs an `https://`
+OpenBase URL, or a server on the same machine, because the values travel to it.
+Chrome 127 and later on Windows encrypt cookies with an app-bound key that other
+programs cannot read; the import then stops and says to sign in in the live view
+instead.
+
+## 4. Point your agent at it
+
+Runnable examples for LangGraph, CrewAI, the OpenAI Agents SDK, Anthropic tool
+use, browser-use, Stagehand, Playwright, Puppeteer and MCP (Claude Code,
+Cursor) are in [examples/](../examples/README.md); run them from a clone of this
+repository (`git clone https://github.com/afterfault/openbase`). Each one
+changes only the base URL, and CI runs all of them against `openbase up` with a
+scripted model and a locally served page, so none needs an LLM key.
+
+### Plain SDK code
+
+#### Browserbase Node SDK with Playwright
+
+```js
+import Browserbase from "@browserbasehq/sdk";
+import { chromium } from "playwright-core";
+
+const bb = new Browserbase({
+  apiKey: process.env.BROWSERBASE_API_KEY,
+  baseURL: process.env.BROWSERBASE_BASE_URL,
+});
+const session = await bb.sessions.create();
+const browser = await chromium.connectOverCDP(session.connectUrl);
+const page = browser.contexts()[0].pages()[0];
+await page.goto("https://example.com");
+console.log(await page.title());
+await browser.close();
+await bb.sessions.update(session.id, { status: "REQUEST_RELEASE" });
+```
+
+#### Puppeteer
+
+Replace the Playwright lines with:
+
+```js
+import puppeteer from "puppeteer-core";
+
+const browser = await puppeteer.connect({ browserWSEndpoint: session.connectUrl });
+const [page] = await browser.pages();
+await page.goto("https://example.com");
+console.log(await page.title());
+await browser.disconnect();
+```
+
+#### Browserbase Python SDK
+
+```python
+import os
+from browserbase import Browserbase
+from playwright.sync_api import sync_playwright
+
+bb = Browserbase(api_key=os.environ["BROWSERBASE_API_KEY"], base_url=os.environ["BROWSERBASE_BASE_URL"])
+session = bb.sessions.create()
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(session.connect_url)
+    page = browser.contexts[0].pages[0]
+    page.goto("https://example.com")
+    print(page.title())
+    browser.close()
+bb.sessions.update(session.id, status="REQUEST_RELEASE")
+```
+
+The Python SDK also reads `BROWSERBASE_BASE_URL` from the environment, so
+`Browserbase(api_key=...)` works once the variable is set.
+
+#### Stagehand 4
+
+Stagehand 4 passes its base URL explicitly; Stagehand 3 reads
+`BROWSERBASE_BASE_URL` from the environment instead.
+
+```js
+import { browserbase, Stagehand } from "@browserbasehq/stagehand";
+
+const browser = await browserbase.launch({
+  apiKey: process.env.BROWSERBASE_API_KEY,
+  baseUrl: process.env.BROWSERBASE_BASE_URL,
+});
+const stagehand = await Stagehand.create({
+  browser,
+  // act(), extract() and observe() call your own model provider:
+  // model: { modelName: "openai/gpt-...", apiKey: process.env.OPENAI_API_KEY },
+});
+const [page] = await browser.context.pages();
+await page.goto("https://example.com");
+console.log(await page.title());
+await browser.close();
+```
+
+Browserbase routes Stagehand's model calls through its own Model Gateway, which
+an OpenBase key cannot use, so give Stagehand your own model key (see
+[DECISIONS](DECISIONS.md)). Launching, attaching and page control need no model.
+
+## Where the connect URL must point
+
+Clients connect to the `connectUrl` returned by `POST /v1/sessions`. It is built
+from `OPENBASE_CONNECT_URL` (default: `OPENBASE_PUBLIC_URL` with `ws`/`wss`).
+Set it to the address your clients use: `ws://127.0.0.1:8080` on the host
+itself, or your reverse proxy's `wss://` address in production.
+
+Stagehand's extension, which runs inside the session's browser, connects to the
+same URL. The session agent answers it inside the container (see
+[ARCHITECTURE](ARCHITECTURE.md#connecting)), so this works for loopback
+addresses and for any host name, `ws` or `wss`. The one shape it cannot serve is
+a non-loopback IP literal such as `ws://10.0.0.5:8080`; use a host name instead.
+
+## Run with Docker Compose directly
+
+Without the CLI, download the compose bundle from the latest release:
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/openbase-compose.tar.gz | tar -xz
+cd openbase
+cp .env.example .env
+docker compose up -d --wait
+docker compose exec openbase cat /var/lib/openbase/admin-key
+```
+
+Sign in to <http://127.0.0.1:8080/dashboard/> with the admin key, open the
+`default` project and create an API key under **API keys**, or with the CLI in
+the container:
+
+```sh
+project=$(docker compose exec -T openbase openbase projects create --name first)
+export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
+export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+To build from source instead, run `make image` in a clone, set
+`OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `deploy/compose/.env` and run
+`docker compose up -d --build --wait` there.
+
+## How the time was measured
+
+On 2026-11-25, on a Linux host (Docker Engine, Compose v2) with both images
+already present, one script timed each step with `date +%s.%N`:
+
+1. `scripts/install.sh` from a release served on localhost (archive and
+   checksum file as the release workflow builds them): 0.6 s. A real install
+   adds the download of a few megabytes from GitHub.
+2. `openbase up` until it printed the key: 8.2 s.
+3. `POST /v1/sessions` with that key until the session was `RUNNING`: 1.1 s.
+
+A second `openbase up` took 1.8 s and kept the key. `openbase down` then
+`openbase up` kept the data (the earlier session was still readable), and
+`openbase down --volumes` left no containers or volumes.
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/mcp.md
+
+# MCP server for coding agents
+
+OpenBase serves the [Model Context Protocol](https://modelcontextprotocol.io) so coding agents (Claude Code, Claude Desktop, Cursor, Codex and any other MCP client) can open real Chromium sessions to see, test and prove the web UIs they build.
+
+- **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API.
+- **stdio** through `openbase mcp`, a small bridge that forwards a local stdio client to a server's `/mcp`. Use it for clients that only launch MCP servers as commands.
+
+[![A coding agent checks a local dev server through OpenBase MCP](media/demos/mcp-coding-agent.png)](media/demos/mcp-coding-agent.mp4)
+
+*A scripted coding agent: `openbase tunnel`, `check_page`, `visual_compare`, `record_flow` and a graded run ([MP4](media/demos/mcp-coding-agent.mp4)). Tool output (real results, laid out for these pages): [check_page](media/demos/check-page.png), [visual diff](media/demos/visual-diff.png). Also: [runs and verdicts](media/demos/runs-verdict.png), [the `record_flow` MP4 as the agent received it](media/demos/record-flow.mp4), [human handoff](media/demos/human-handoff.mp4) and [its page](media/demos/handoff.png).*
+
+Every MCP connection keeps a *current session* (set by `session_create` or `session_use`); every tool also takes an explicit `sessionId`, and page tools take a `tab` (default: the active tab).
+
+## Connect a client
+
+On the machine where the tool runs, one command adds OpenBase to its config:
+
+```sh
+openbase connect claude-code        # or codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect --check claude-code
+```
+
+`openbase connect` merges one `openbase` entry into the tool's own file and
+keeps every other server and setting (and, in JSON files with comments, the
+comments). It
+backs the file up first (`<file>.openbase-backup-<UTC time>`), refuses a file
+it cannot parse rather than rewrite it, and running it again changes nothing.
+On an existing entry it changes only the keys it owns (`command`, `args`,
+`env`, the URL and headers, `type`) and keeps yours, such as `disabled`,
+`autoApprove`, timeouts or Codex `tools` tables. In project scope it does not
+follow a symlink out of the project.
+By default the entry runs `openbase mcp` (stdio), which reads the key
+`openbase up` saved, so no key is written to the file; with only
+`OPENBASE_URL`/`OPENBASE_API_KEY` in the environment, the user file gets an
+`env` block and is written with mode 0600.
+
+| Flag | Effect |
+|---|---|
+| `--dry-run` | print the change as a unified diff; write nothing. API keys show as `<OPENBASE_API_KEY>` |
+| `--project` (`--dir DIR`) | write the project file in the current directory (or DIR) instead of the user file |
+| `--remove` | take the entry out again (backed up the same way); names any backups that still hold an API key |
+| `--delete-backups` | with `--remove`: delete this file's backups that hold an API key |
+| `--name NAME` | entry name, default `openbase` |
+| `--transport http` | point the entry at `/mcp` with the key in a header (user scope only) |
+| `--command PATH` | the `openbase` binary to run, default this one |
+| `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
+| `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
+| `--list` | every client and the files it uses on this machine |
+
+### Where each tool keeps its config
+
+Taken from each tool's documentation on 2026-11-26 (the linked page).
+`~` is your home directory; `<VS Code user>` is `%APPDATA%\Code\User` on
+Windows, `~/Library/Application Support/Code/User` on macOS and
+`~/.config/Code/User` on Linux.
+
+| CLIENT | User file | Project file | Key | Docs |
+|---|---|---|---|---|
+| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) | `.mcp.json` | `mcpServers` | [code.claude.com](https://code.claude.com/docs/en/mcp) |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [developers.openai.com](https://developers.openai.com/codex/mcp) |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` | [antigravity.google](https://antigravity.google/docs/mcp) |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [cursor.com](https://cursor.com/docs/context/mcp) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [docs.windsurf.com](https://docs.windsurf.com/plugins/cascade/mcp) |
+| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.vscode/mcp.json` | `mcpServers` (user), `servers` (project) | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| `gemini-cli` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [gemini-cli docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
+| `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
+| `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
+| `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
+
+### By hand
+
+To write a config yourself, or for a remote server, create a project key first (`openbase keys create --project ID --name agent`, or the admin API). In the examples, `https://openbase.example.com` is your server and `OB_KEY` the key.
+
+### Claude Code
+
+```sh
+claude mcp add --transport http openbase https://openbase.example.com/mcp --header "Authorization: Bearer $OB_KEY"
+```
+
+Or with the stdio bridge (also tunnels your dev server on port 3000):
+
+```sh
+claude mcp add openbase --env OPENBASE_URL=https://openbase.example.com --env OPENBASE_API_KEY=$OB_KEY -- openbase mcp --tunnel 3000
+```
+
+### Claude Desktop
+
+`claude_desktop_config.json` (Settings, Developer, Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "openbase": {
+      "command": "openbase",
+      "args": ["mcp"],
+      "env": { "OPENBASE_URL": "https://openbase.example.com", "OPENBASE_API_KEY": "<key>" }
+    }
+  }
+}
+```
+
+### Cursor
+
+`~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
+
+```json
+{
+  "mcpServers": {
+    "openbase": {
+      "url": "https://openbase.example.com/mcp",
+      "headers": { "Authorization": "Bearer <key>" }
+    }
+  }
+}
+```
+
+### Codex
+
+`~/.codex/config.toml`:
+
+```toml
+[mcp_servers.openbase]
+command = "openbase"
+args = ["mcp"]
+env = { OPENBASE_URL = "https://openbase.example.com", OPENBASE_API_KEY = "<key>" }
+```
+
+Codex's Streamable HTTP support works too: `url = "https://openbase.example.com/mcp"` with `bearer_token_env_var = "OPENBASE_API_KEY"`.
+
+## Testing a local dev server
+
+Sessions run on the OpenBase server, so `localhost` in a session is the session itself. Run a reverse tunnel on the machine with the dev server:
+
+```sh
+OPENBASE_URL=https://openbase.example.com OPENBASE_API_KEY=$OB_KEY openbase tunnel 3000
+```
+
+Then the agent calls `tunnels_list` and `tunnel_attach`, and opens `http://localhost:3000` in the session. The tunnel carries HTTP and WebSockets (hot reload works), only for sessions of the same project it was attached to. `openbase tunnel 3000 --session ID` attaches it to one session at once; `openbase mcp --tunnel 3000` runs the bridge and the tunnel together. Ports below 1024 and 9222/9223 are refused.
+
+Only the API key that opened a tunnel can attach it to sessions; other keys of the project see it in `tunnels_list` but get 403 from `tunnel_attach`. Open it with `openbase tunnel 3000 --share` to let every key of the project attach it. Once attached, any page loaded in that session can reach your app on `localhost:3000`, including pages from other sites the agent visits, so attach tunnels only to sessions you control and stop the tunnel when you are done.
+
+## Tools
+
+Results are short text meant for a model: one line per item, ids first, actionable errors ("the session is not running ...; create a new one with session_create"). Images come back as MCP image content.
+
+| Group | Tools |
+| --- | --- |
+| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, any other `POST /v1/sessions` field in `options`), `sessions_list`, `session_use`, `session_info`, `session_release`, `live_view`, `replay` |
+| Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
+| Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
+| Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
+| Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info` |
+| People and mail | `handoff`, `wait_for_human`, `inbox_create`, `inbox_messages` |
+| Tunnels | `tunnels_list`, `tunnel_attach` |
+| Diagnosing | `explain_slow` (where a session's or step's time went: network by phase and host, main thread, browser, OpenBase overhead, with stall, burst, slow-TTFB and slow-DNS flags), `crash_reports` (see [observability.md](observability.md#crash-reports)) |
+
+`snapshot` with `compact: true` (experimental, off unless asked for) returns a flatter view of the same tree: landmarks as `== main ==` lines, headings as `#`, interactive elements as `[e42] button Add to cart` (the same refs), the text of each block (paragraph, list item, cell and so on) as one quoted line, decorative images left out, and long link lists cut after 8 with a count and the `ref` of the list to expand. Page text is always a quoted string, so it cannot pass for an element, heading or section line. Text is never shortened except by `maxChars`; where that cuts a text line, the line ends with the `ref` to snapshot for the rest. It is roughly a third of the size of the full snapshot on content pages; [benchmarks](benchmarks.md#speed) has the token counts.
+
+Element tools take `ref` (from `snapshot`) or a CSS `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots.
+
+### evaluate
+
+`evaluate` runs arbitrary JavaScript in the page, so it is off by default. An operator turns it on per project:
+
+```sh
+curl -X PUT https://openbase.example.com/v1/x/admin/projects/$PROJECT/mcp \
+  -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" -H "Content-Type: application/json" -d '{"evaluate":true}'
+```
+
+The setting governs what the MCP surface lets an agent run. With it off, `evaluate` is refused, `javascript:` URLs are refused by every tool that opens a URL (`navigate`, `tabs open`, `record_flow`, `check_page`, `visual_*`, `perf_trace`), and `session_create` does not return the CDP connect URL (it still returns the live view). Direct CDP through the REST API is a separate capability: anyone holding the project's API key can get a session's connect URL from `POST /v1/sessions` and run any script over it, whatever this setting says.
+
+### Visual regression
+
+`visual_baseline_save name=main label=home url=... viewports=[desktop,mobile]` stores PNGs as shots `home@desktop` and `home@mobile` in the set `main`, replacing only those shots. `visual_compare name=main label=home` captures the page again at the same viewports and compares pixel by pixel: a pixel differs when any channel differs by more than `tolerance` (default 8); a shot fails when more than `maxDiffRatio` of its pixels differ (default 0.001) or its size changed. Failing shots return a diff image (unchanged pixels greyed, changes in red) and a link to it. Replacing a shot deletes its old image. Saves to the same set are serialized, so concurrent saves of different labels all land.
+
+### Human handoff
+
+`handoff message="Log in with your SSO account, then press Done"` returns a link that expires (default 15 minutes, at most 24 hours). It opens a page with the message, the live view of the session (with mouse and keyboard unless `allowInput=false`) and a Done button with an optional note. `wait_for_human handoffId=...` blocks until Done (sending MCP progress notifications every 10 seconds) or its timeout (default 10 minutes, at most an hour), and returns the note. Pressing Done ends the link, and so does its expiry: live views already open through it are closed with WebSocket code 4001 within about a second. The link carries a random secret; only its SHA-256 is stored.
+
+### Test inbox
+
+With `OPENBASE_INBOX_SMTP_ADDR` set (compose maps it to 127.0.0.1:2525), `inbox_create` returns a fresh address under `OPENBASE_INBOX_DOMAIN`. Point the app under test's SMTP at the listener; `inbox_messages inbox=<address> waitSeconds=30` returns each message's sender, subject, text and links, newest first. Storage is capped: an inbox keeps its newest 200 messages and a project its newest 100 MiB of mail, evicting the oldest first, and inboxes (with their mail) are deleted when they expire: after 24 hours by default, at most 7 days. One SMTP connection may name at most 100 recipients (`452` after that) and deliver at most 32 MiB in total (`552`). See [configuration](configuration.md).
+
+### Artifacts
+
+Screenshots, diffs, recordings, GIFs and HAR files are stored in the blob store and returned as links `/v1/x/artifacts/{id}?expires=...&token=...`. The token is an HMAC of the artifact id and the expiry, so a link works without an API key for 24 hours (for example in a PR description) and cannot be turned into another artifact's link or extended. Afterwards, or with an API key instead of a token, only the owning project can read it. Add `download=1` for an attachment.
+
+HAR files are redacted before they are stored: credential headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-CSRF-Token` and any header named like a token, secret, session or auth value), sensitive query parameters in URLs, `Location` and `Referer` (`code`, `access_token`, `token`, `signature`, `X-Amz-*` and anything named like a key, secret or password), URL user info, and secret-named fields of form and JSON request bodies. Other request bodies that mention a credential are dropped whole.
+
+## Eval runs
+
+Every tool call on a connection is recorded as a step of an eval run (see [spec/runs.md](../spec/runs.md)): tool name, redacted input (anything named like a password, secret, token or file content is replaced by its length), a short output, timing, error and, after page-changing tools, a small JPEG of the page. Values typed by `type`, `fill` and `record_flow` into password inputs or fields that look secret (by type, autocomplete, name, id, label or placeholder) are stored as `[N chars]` wherever they appear in the step. Signing keys, handoff, artifact and grader tokens, and OAuth or cloud-storage signatures in URLs are stored as `[redacted]`. `extract` shows password field values as `[hidden]`. The run starts with the first call (task "MCP session from <client>") or explicitly with `run_start task=... model=...`; `run_end status=passed score=1` ends it and returns the grader URL an external grader posts verdicts to. The dashboard shows the run's steps next to the session replay; `GET /v1/x/runs/{id}/export` returns JSONL. When the connection closes, its run ends as `completed`. Runs nobody ended are swept to `aborted` with the outcome `abandoned: no activity` at startup and every 10 minutes: MCP runs idle for 2 hours (the connection idles out after one, so the server restarted), API runs idle for 24 hours. The grader URL accepts verdicts until 30 days after the run ends; after that it returns 403 and verdicts need an API key.
+
+## Protocol notes
+
+- The server negotiates MCP 2025-11-25, 2025-06-18 or 2025-03-26. Those keep a session per connection (`Mcp-Session-Id`), which holds the current browser session and the eval run. MCP sessions are bound to the project of the key that created them, and expire after an hour idle.
+- Long tool calls (`wait_for_human`, `inbox_messages` with a wait, `record_flow`) answer over SSE; the server lifts its 2 minute request read limit for `/mcp`.
+- Requests larger than 24 MiB are refused.
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/compatibility.md
+
+# Works with everything you already use
+
+You reach OpenBase the way you already reach a browser: as an MCP server inside
+a coding agent, from an agent framework, over the Chrome DevTools Protocol, or
+through the Browserbase API and SDKs by changing the base URL.
+This page lists every surface and the test that proves it. A row is "works"
+only when a test that exercises it passes; everything else says "not yet".
+
+Where the proof is a CI job, it runs on every pull request in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+
+- **conformance**: `make conformance`, the [conformance suite](../conformance/README.md)
+  against a fresh local stack.
+- **integration**: `make test-integration` (Postgres, Docker and Chromium).
+- **examples**: [`examples/smoke.sh`](../examples/smoke.sh) against `openbase up`,
+  every framework driven by a scripted stand-in model, so no LLM key is used;
+  then [`scripts/agent-setup-test.sh`](../scripts/agent-setup-test.sh), which
+  follows [agents/SETUP.md](agents/SETUP.md) on a clean Ubuntu container.
+- **go**: lint and unit tests.
+
+## APIs and protocols
+
+| Surface | Status | Proof |
+|---|---|---|
+| Browserbase API v1 and its Node (`@browserbasehq/sdk` 2.28.0) and Python SDKs: change the base URL | works; endpoint coverage in [spec/COVERAGE.md](../spec/COVERAGE.md) | conformance: every case in [What the cases assert](../conformance/README.md#what-the-cases-assert), including "Official Python SDK creates, retrieves and releases using base_url"; integration: `TestControlPlane`; examples: `langgraph`, `crewai`, `openai-agents`, `anthropic` and `browser-use` create their sessions with the Python SDK |
+| Raw REST with no SDK | works | examples: `cdp` ([cdp.ts](../examples/node/cdp.ts)) creates and releases its session with plain `fetch` |
+| Raw CDP over WebSocket | works | integration: `TestBrowserGateway/raw_CDP_extensions_and_sandbox`, `TestBrowserGateway/64_MiB_CDP_message`; examples: `cdp`; conformance: "Legacy CDP WebSocket upgrade authenticates by API key and session ID" |
+| Playwright (`connectOverCDP`, `playwright-core` 1.58.2) | works | conformance: "Playwright navigates and debug plus CDP logs describe the navigation"; examples: `playwright`; integration: `TestBrowserGateway/Playwright_and_Puppeteer` |
+| Puppeteer (`puppeteer-core` 24.37.5) | works | conformance: "Puppeteer navigates and a client disconnect completes a non-keepAlive session"; examples: `puppeteer` |
+| MCP over stdio (`openbase mcp`) | works | integration: `TestMCP/stdio_bridge`, `TestConnect`; examples: `mcp` (stdio bridge with the key `openbase up` saved) |
+| MCP over Streamable HTTP (`/mcp`) | works | integration: `TestMCP` (every tool), `TestConnect/streamable_http`; examples: `mcp` (the Claude Code and Cursor configs) |
+| `/llms.txt`, `/llms-full.txt` | works | go: `TestLLMSFullIsCurrent` in `docs/llms`; examples: the agent setup test fetches `/llms.txt` from the stack |
+| Captcha solving, fingerprint `os`, `verified`, ad blocking | refused with `400` by design: OpenBase does no bot evasion | [spec/COVERAGE.md](../spec/COVERAGE.md) |
+| Your own proxies (`proxies` on a session, or `OPENBASE_PROXY_POOL`) | works | [spec/COVERAGE.md](../spec/COVERAGE.md) |
+
+## Agent frameworks
+
+| Framework | Status | Proof |
+|---|---|---|
+| Stagehand 4 (`@browserbasehq/stagehand` 4.4.0) | works (browser path; model calls are yours) | conformance: "Stagehand 4 browserbase.launch and model-free Stagehand.create, pages and title"; examples: `stagehand` |
+| browser-use | works | examples: `browser-use` |
+| LangGraph | works | examples: `langgraph` |
+| CrewAI | works | examples: `crewai` |
+| OpenAI Agents SDK (function tools) | works | examples: `openai-agents` |
+| OpenAI Chat Completions or Responses function calling without the Agents SDK | not yet (no test; the same tool code works, but nothing checks it) | none |
+| Anthropic tool use (Messages API) | works | examples: `anthropic` |
+
+## Coding agents and IDEs (`openbase connect`)
+
+`openbase connect CLIENT` writes OpenBase's MCP server into the tool's own
+config file ([agents/SETUP.md](agents/SETUP.md), [mcp.md](mcp.md#connect-a-client)).
+Every client below has golden-file, merge, idempotence, removal and
+malformed-file tests in [`internal/connect`](../internal/connect) (go job),
+and `TestConnect` (integration job) writes each config and then opens and
+releases a real session through it the way the tool would start it.
+
+| Client | Status | Extra proof |
+|---|---|---|
+| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below) |
+| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it |
+| Gemini CLI | works | `scripts/connect-e2e.sh`: `gemini mcp list` lists and connects it |
+| Cursor | works (config) | the agent setup test (examples job) connects Cursor and runs `openbase connect --check cursor`; Cursor itself is not launched in CI |
+| Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
+| Any other MCP client | `openbase connect --print generic` | prints the standard `mcpServers` entry |
+
+`scripts/connect-e2e.sh` needs the three CLIs installed, so it is not part of
+CI. Its last run is recorded in the pull request that added it.
+
+## CLI and runtimes
+
+| Surface | Status | Proof |
+|---|---|---|
+| `openbase` CLI (`up`, `down`, `login`, `connect`, `mcp`, `term`, ...) | works | integration: `TestOnboard`, `TestConnect`, `TestTerminalClient`; examples: every run starts with `openbase up` |
+| Installer (`install.sh`) | works on Ubuntu, Debian and Alpine | installer job: `scripts/install-test.sh` |
+| Docker runtime (one host, `openbase up` or Compose) | works | integration and examples jobs run on it; measured in [benchmarks.md](benchmarks.md#speed) |
+| Kubernetes runtime (Helm chart, operator) | partly proven | go job: `internal/runtime/kubernetes` unit tests (hardened Pods, NetworkPolicy, watch, node loss); kubernetes job: chart lint and template, CRD check. The kind end-to-end workflow ([k8s-e2e.yml](../.github/workflows/k8s-e2e.yml)) exists but has **not yet passed in CI**; the numbers in [benchmarks.md](benchmarks.md#kubernetes) come from runs by hand |
+| Modal runtime | works, not in CI | go job: `internal/runtime/modal` unit tests; the real-Modal tests in `internal/runtime/modal/integration_test.go` need a Modal token, so CI skips them; the measured runs are in [benchmarks.md](benchmarks.md#modal) |
+
+Picking between them: [choosing-a-runtime.md](choosing-a-runtime.md).
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md
+
+# Choosing a runtime
+
+OpenBase runs each browser session in its own sandbox. Where that sandbox runs
+is the runtime, chosen with `OPENBASE_RUNTIME`. The API, SDKs, CDP, MCP and
+`openbase connect` are the same on all three, so you can start on one and
+move later.
+
+| | Docker | Kubernetes | Modal |
+|---|---|---|---|
+| Best for | the fastest single sessions, one machine | your own cluster, many sessions, your network rules | bursts of many sessions, checkpoint and fork |
+| Start a session | warm pool claim **40 ms** p50 ([Modal comparison](benchmarks.md#modal)); warm-pool claim to first CDP reply 46.8 ms p50, 69.1 ms p95 ([Speed](benchmarks.md#against-main)); cold create about 0.85-1.1 s p50 | warm claim **58 ms** p50 (runc), 74 ms (gVisor); cold 1.6 s (runc), 3.1 s (gVisor) ([Kubernetes](benchmarks.md#create-latency-cold-vs-warm)) | create **2.15 s** p50 (best case: fast parallel resolver), 4.73 s through a slow host resolver ([Modal](benchmarks.md#modal)) |
+| Many at once | limited by the machine | limited by the cluster | **90 of 90** sessions answering CDP within 6.5 s (best case: fast parallel resolver), 35.5 s through the host resolver ([Burst of 90](benchmarks.md#burst-of-90)) |
+| Cost | your machine | your cluster | **about \$0.11 of Modal compute per browser-hour** at 2 CPUs and 2 GiB, billed by Modal per second while it runs ([Cost](benchmarks.md#cost)) |
+| Checkpoint and fork | no | no | experimental: fork 20 sessions from one checkpoint, all answering CDP by 3.67 s (best case: fast parallel resolver) ([Checkpoint, restore and fork](benchmarks.md#checkpoint-restore-and-fork-experimental)) |
+| Isolation | hardened container per session | hardened Pod per session, optionally gVisor, NetworkPolicy | one Modal sandbox per session |
+| Set up | `openbase up` | Helm chart or operator ([kubernetes.md](kubernetes.md)) | a Modal token and `openbase modal image` ([runtimes/modal.md](runtimes/modal.md)) |
+| Tested in CI | yes, every change | unit tests and chart checks; the kind end-to-end run has not passed in CI yet ([compatibility.md](compatibility.md#cli-and-runtimes)) | unit tests; real-Modal tests need a token and run by hand |
+
+All numbers come from [benchmarks.md](benchmarks.md), measured on a shared
+8-core VPS; read them as comparisons between rows, not as guarantees. "Best
+case" rows are labelled the way benchmarks.md labels them.
+
+## By use case
+
+**Agent CI with deterministic runs.** Use **Docker**. Each test run gets a
+fresh browser in about a second, or from the warm pool in tens of
+milliseconds, on the same machine as your CI job, with no network hop to a
+provider. Pin the pages the agent sees with a resource map
+([deterministic runs](deterministic-runs.md)), so the same run gives the same
+result even when the live site changes. The examples job in this repository does exactly this with
+`openbase up`.
+
+**Burst scraping and QA.** Use **Modal** when you need dozens of browsers for a
+few minutes and do not want to keep machines for the peak: 90 sessions started
+together all answered within 6.5 s in the best case, and Modal bills about \$0.11
+per browser-hour only while they run. Use **Kubernetes** instead when the pages
+must be reached from inside your network or the data must stay in your
+cluster.
+
+**Forked exploration.** Use **Modal** with snapshots on
+(`OPENBASE_MODAL_SNAPSHOTS=true`): bring one session to an interesting state,
+checkpoint it, and fork up to 50 copies that keep its pages, cookies and page
+state, so an agent can try many next steps from the same point. This is
+experimental; see [runtimes/modal.md](runtimes/modal.md#experimental-checkpoint-and-fork).
+
+**Long-lived logged-in sessions.** Any runtime. Sign in once with
+`openbase login URL` to save a context, then start sessions with that
+context (and `keepAlive` when the agent comes back later). On **Docker** and
+**Kubernetes** the sessions and saved logins stay on your machines and in your
+Postgres; on **Kubernetes** you also get node-loss handling and replicas. Modal
+sandboxes run on Modal's infrastructure, so keep accounts there to the ones
+you are allowed to move off your network.
