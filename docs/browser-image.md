@@ -149,6 +149,67 @@ screenshots and visual checks differ. Use it for reading and extraction, not
 for flows that depend on layout. The gain is measured in
 [benchmarks](benchmarks.md#speed).
 
+## Bandwidth diet
+
+`browserSettings.diet` (an OpenBase extension) is `"off"` (the default),
+`"agent"` or `"strict"`. It works in the agent's loopback egress proxy, so
+it covers every context, worker and service worker without CDP, and it leaves
+Chromium's HTTP cache on.
+
+- **How it sees HTTPS.** At start the agent makes an ECDSA P-256 CA in
+  memory and adds its SPKI hash to `--ignore-certificate-errors-spki-list`;
+  the key is never written or sent anywhere, and no trust store is changed.
+  The image's managed policy sets `CommandLineFlagSecurityWarningsEnabled`
+  to false, so headful Chromium shows no "unsupported flag" bar for the
+  pin; that bar would take height from the page and break the viewport.
+  With a diet on, the proxy completes the origin's TLS handshake first,
+  verifying it against the image's CA bundle plus
+  `proxySettings.caCertificates` (or not, with `ignoreCertificateErrors`),
+  then answers Chromium with a leaf for the same host signed by that CA,
+  offering the protocol the origin chose (HTTP/2 or HTTP/1.1). WebSockets
+  pass through. With the diet off, nothing is intercepted.
+- **Hosts it never intercepts.** Origins see Go's TLS and HTTP/2 client
+  instead of Chromium's, and OpenBase does not imitate Chromium's handshake.
+  Instead, bot-check and captcha services (Cloudflare challenges, DataDome,
+  PerimeterX, hCaptcha, Arkose, reCAPTCHA) are relayed untouched, and an
+  intercepted page that answers 403, 429 or 503 teaches the agent its host:
+  the page is answered with a redirect to itself on a closed connection, so
+  Chromium fetches it again over a tunnel the proxy relays untouched, with its
+  own handshake. A host is redirected once; a site that refuses everyone gets
+  its refusal back. The diet does not apply on relayed hosts; their bytes are
+  still counted, and `diet.passthrough` counts the relayed tunnels.
+- **What `agent` blocks.** Prefetches and prerenders (`Sec-Purpose`);
+  third-party requests to ad networks and to analytics vendors' tracker
+  hostnames (never a whole vendor domain, so a vendor's own app and login
+  pages work, and never login or SSO hosts such as `connect.facebook.net`);
+  web fonts, video, audio and text tracks (by `Sec-Fetch-Dest`, then
+  `Content-Type`), and images larger than 256 KiB: by `Content-Length`, or
+  cut after 256 KiB when the length is not given. A request is third-party
+  when `Sec-Fetch-Site` says `cross-site`, or, without that header, when its
+  `Referer` is on another registrable domain. Only GET loads of images,
+  media, tracks and fonts are ever cut by type or size: documents, scripts,
+  `fetch`/XHR and POST responses are passed whole. `strict` also blocks every image
+  and web manifest. A blocked request gets `403` with
+  `X-OpenBase-Diet: <reason>`.
+- **Counting.** Every byte the proxy sends to or receives from the network is
+  counted at its dial (TLS included), next to `proxyBytes` for upstream
+  proxies. The agent reports both, with blocked requests per reason and the
+  upstream bytes of cut responses that were never fetched, every 10 seconds
+  and at the end. That figure is the `Content-Length` beyond the 256 KiB an
+  origin may send per stream before the proxy reads (its HTTP/2 receive
+  window), so it is a lower bound: bytes already in flight are counted as
+  carried, and a request blocked before it was sent saves an unknown amount;
+  `GET /v1/x/sessions/{id}/bandwidth` returns them.
+- **Upstream proxies.** A diet works through `proxies`; the upstream sees the
+  same CONNECTs as without one.
+- **Costs.** On hosts it intercepts, origins see Go's TLS and HTTP/2
+  fingerprint, and some bot defences still challenge it (see the benchmark's
+  breakage row); an origin certificate error is a
+  failed handshake in the page, not Chromium's interstitial; TLS client
+  certificates are not supported. Pages lose web fonts, video and large
+  images, so use it for reading and extraction. Measured savings:
+  [benchmarks](benchmarks.md#bandwidth-diet).
+
 ## Headless-shell image (experimental)
 
 `images/browser/Dockerfile.headless-shell` builds the same image with

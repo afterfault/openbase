@@ -68,12 +68,12 @@ func TestCheckViolation(t *testing.T) {
 }
 
 func TestAllowedDomainsCanonical(t *testing.T) {
-	e, err := egressParams(config.Config{}, nil, []string{"*.MÜNCHEN.de.", " Example.COM "}, false, nil)
+	e, err := egressParams(config.Config{}, nil, []string{"*.MÜNCHEN.de.", " Example.COM "}, false, nil, "")
 	if err != nil || e.AllowedDomains[0] != "xn--mnchen-3ya.de" || e.AllowedDomains[1] != "example.com" {
 		t.Fatalf("%+v %v", e, err)
 	}
 	for _, d := range []string{"a/b", "a b", "a@b", "[::1]", "", "a%2eb"} {
-		if _, err := egressParams(config.Config{}, nil, []string{d}, false, nil); err == nil {
+		if _, err := egressParams(config.Config{}, nil, []string{d}, false, nil, ""); err == nil {
 			t.Errorf("accepted %q", d)
 		}
 	}

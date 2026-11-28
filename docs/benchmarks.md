@@ -405,6 +405,62 @@ The suite found these, and they were fixed at the root:
 
 Suite: OpenBase went from 27/34 to 34/34. The product failures were the download cases and WebGL. The other early failures were bugs in the cases (an upload above the 100 MiB default limit, the popup, proxy-auth and emulation checks), fixed before the final run.
 
+## Bandwidth diet
+
+What `browserSettings.diet: "agent"` saves on real pages (core track,
+Sprint 1). One cold load per URL per mode, each in a fresh session (2 GiB,
+1280x800), diet `off` and `agent` loaded side by side. Each load waits for
+the load event (at most 30 s), then 5 s more. Counted: every byte the
+session's egress proxy sent to or received from the network, TLS included, as
+reported by the agent at the end of the session
+(`GET /v1/x/sessions/{id}/bandwidth`). The list is 50 well-known public pages
+(`bench/diet/urls.txt`), fetched once per mode per run with no logins, only
+where robots.txt allows it. Summary per run:
+`bun bench/diet/analyze.ts <rows>`. Reproduce:
+`OPENBASE_DIET_BENCH=rows.jsonl OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev go test -tags integration -run '^TestDietBench$' -timeout 70m ./cmd/openbase`.
+
+Three runs back to back on host `vps-do-blr1` (8 vCPU, shared), commit
+17bde88 (tracker hostnames, third-party only; challenged hosts relayed
+untouched), image `sha256:a4c35aafb07a`. Raw rows (each has host, commit and
+image digest): [run 1](../bench/diet/runs/2026-11-28-vps-do-blr1-run1.jsonl),
+[run 2](../bench/diet/runs/2026-11-28-vps-do-blr1-run2.jsonl),
+[run 3](../bench/diet/runs/2026-11-28-vps-do-blr1-run3.jsonl).
+
+| | Run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- |
+| Loaded in both modes (of 46 that load without a diet) | 44 | 44 | 44 |
+| Aggregate reduction, all pairs | 46.8% | 46.3% | 48.4% |
+| Aggregate without nasa.gov (the heaviest page, 38 MB off) | 42.1% | 41.6% | 42.6% |
+| Aggregate without the three heaviest (nasa, cnn, wired) | 34.4% | 34.5% | 38.1% |
+| Per-URL reduction p25 / median / p75 | 14.4 / 36.0 / 45.8% | 16.5 / 36.1 / 48.0% | 18.8 / 36.5 / 48.4% |
+| Broken by the diet | 2: microsoft.com (navigation timeout), economist.com (challenge) | 3: microsoft.com, ikea.com (challenge), nytimes.com (55% of the text) | 4: ikea.com, economist.com, microsoft.com (empty page), nytimes.com (55% of the text) |
+
+The two "without" rows use the 43 pages that paired in all three runs; pooled over the runs (mean bytes per page) the
+aggregate is 47.3%, 42.1% without nasa.gov, and the median 36.1%.
+
+- **The 45% target is met only in aggregate, and only because of one page.**
+  nasa.gov's video and images are a seventh of all bytes; without it no run
+  reaches 45%, and the median page saves about 36%. Pages heavy with video,
+  web fonts and ads save the most (nasa, spiegel, cnn: over 70%); text pages
+  with small images (Wikipedia, GitHub, docs) save almost nothing, as nothing
+  on them is blocked. G3 is therefore **partial** on bytes as well as breakage.
+- **Breakage is not zero.** Relaying hosts that challenge the interceptor
+  fixed apnews and forbes and, in one run of three, ikea; economist and ikea
+  still get a Cloudflare challenge in two of three runs, microsoft.com does
+  not finish loading with the diet in any run, and nytimes.com rendered about
+  half its text in two runs. Broken pages are left out of the byte sums. This
+  is why the diet is opt-in.
+- Saved bytes (`diet.abortedBytes`) are upstream bytes the diet kept from
+  being fetched (a lower bound), not the declared sizes of cut responses.
+- Through a real upstream proxy (5 URLs x 2 modes, run 1), the session's
+  `proxyBytes` equals `egressBytes` and is 0.999 to 1.002 of what the proxy
+  itself carried.
+- The HTTP cache stays on with the diet: `TestDiet` loads a page twice and
+  checks the origin saw no second request for cacheable files.
+- The first run (2026-11-27, commit 226b5b6, before pass-through:
+  [rows](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)) measured 47.1% in
+  aggregate, median 34.9%, with 5 of 46 pages broken.
+
 ## Reproduce
 
 ```sh

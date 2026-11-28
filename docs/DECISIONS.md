@@ -100,6 +100,57 @@ only author so far, so it can relicense; the plain-words guide is
 - Revisit if a client-only CLI is split out, if a first-party SDK is published,
   or if the CLA or commercial terms change.
 
+## 2026-11-26: Core infra sprints: no node daemon yet, diet by TLS interception in the agent (core)
+
+- **No separate node-agent daemon for now.** The spec's node agent (warm
+  pool, cgroup limits, reaper, pause, CoW attach) maps onto the existing
+  runtime layer: drivers in `internal/runtime` gain optional interfaces
+  (`Pauser`, `ProfileAttacher`) the way `Checkpointer` was added, the
+  per-sandbox watchdog runs in `openbase-agent`, and the per-node sweep
+  stays in the leader. A gRPC/mTLS daemon becomes necessary only for several
+  plain-Docker hosts under one control plane or host-privileged work the
+  Docker API cannot do; that is decided in Sprint 5. Kubernetes already gives
+  multi-node through the kubelet and the operator.
+- **CDP `Fetch` interception keeps Chromium's HTTP cache.** Measured on
+  Chromium 156: request-stage, typed and response-stage `Fetch.enable` all
+  served the second load's subresources from disk cache; only
+  `Network.setCacheDisabled`, which Playwright's `page.route()` sends,
+  re-downloads them (`bench/diet/fetch-cache.jsonl`). Existing interception
+  (navigation policies, resource maps, `blockResources`) therefore stays.
+- **The bandwidth diet lives in the agent's proxy and intercepts TLS only
+  when a session asks for it.** A CONNECT proxy sees only host names, which
+  cannot tell a font or a video from a script on the same host. A session with
+  `browserSettings.diet` `agent` or `strict` gets interception by a CA
+  that the agent creates in memory and Chromium trusts by SPKI pin
+  (`--ignore-certificate-errors-spki-list`); no trust store changes, and the
+  key never leaves the agent. The default `off` intercepts nothing, so
+  certificate behaviour matches Browserbase. The gate's 45% is measured on
+  bytes on the wire at the proxy's dial, per cold page load, diet off against
+  agent. Revisit if Chromium stops honouring the SPKI flag or a site class
+  breaks under interception that a domain-only diet would not.
+- **Interception shows Go's TLS and HTTP/2 fingerprint to origins.** The
+  proxy is a Go client, so a dieted session no longer looks like Chromium on
+  the wire. That is why the diet is opt-in and off by default, and documented
+  as a cost. Measured in the first Sprint 1 bench: 5 of 46 public pages that
+  loaded without a diet showed a bot challenge with it.
+- **2026-11-28: pass challenged hosts through instead of imitating
+  Chromium.** No TLS fingerprint mimicry (uTLS or similar): it is an arms race
+  with bot defences and makes OpenBase look like something it is not. Instead
+  bot-check and captcha hosts are never intercepted, and a host whose page
+  refuses the interceptor (403, 429, 503) is relayed untouched for the rest of
+  the session, losing the diet there. Measured over three runs: 2 to 4 of 46
+  pages still break with the diet (benchmarks), so the diet stays opt-in.
+- **2026-11-28: the ad list blocks tracker hostnames, third-party only.**
+  Analytics vendors are listed by their tracker hosts, not their whole domain,
+  and a request is blocked only when it is third-party, so a vendor's own app
+  and login pages and SSO hosts keep working. Only navigational loads of
+  images, media, tracks and fonts are cut; `fetch`, XHR and POST responses
+  never are, since a page's code cannot recover from a cut one.
+- **No warm-pool bypass for the diet.** The CA's pin is on Chromium's command
+  line in every sandbox, and the diet is set with the rest of the egress
+  rules at claim, so a pooled browser serves a diet session unchanged.
+- Full gap map and sprint plan: [roadmap/core-sprints.md](roadmap/core-sprints.md).
+
 ## 2026-11-26: Modal as a session runtime, with an experimental checkpoint and fork (modal)
 
 Browsers that scale past one host without running a cluster: `OPENBASE_RUNTIME=modal`

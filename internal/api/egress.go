@@ -16,11 +16,18 @@ import (
 )
 
 // egressParams reads proxies, browserSettings.allowedDomains,
-// browserSettings.ignoreCertificateErrors and the effective navigation
-// policy. It returns nil when none is set.
-func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, ignoreCerts bool, nav *contract.NavigationPolicy) (*contract.Egress, error) {
+// browserSettings.ignoreCertificateErrors, browserSettings.diet and the
+// effective navigation policy. It returns nil when none is set.
+func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, ignoreCerts bool, nav *contract.NavigationPolicy, diet string) (*contract.Egress, error) {
 	e := &contract.Egress{IgnoreCertificateErrors: ignoreCerts, Navigation: nav}
 	set := ignoreCerts || nav != nil
+	switch diet {
+	case "", "off":
+	case "agent", "strict":
+		e.Diet, set = diet, true
+	default:
+		return nil, bad("browserSettings.diet must be off, agent or strict")
+	}
 	if len(domains) > 0 {
 		if len(domains) > 100 {
 			return nil, bad("browserSettings.allowedDomains accepts at most 100 domains")
@@ -50,7 +57,7 @@ func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, 
 		if nav != nil {
 			return nil, bad("navigation policies need the egress proxy, which this server disables")
 		}
-		return nil, bad("proxies, allowedDomains and ignoreCertificateErrors need the egress proxy, which this server disables")
+		return nil, bad("proxies, allowedDomains, ignoreCertificateErrors and diet need the egress proxy, which this server disables")
 	}
 	return e, nil
 }

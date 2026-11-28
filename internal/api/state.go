@@ -465,13 +465,34 @@ func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var v struct {
-		ProxyBytes int64 `json:"proxyBytes"`
+		ProxyBytes  int64 `json:"proxyBytes"`
+		EgressBytes int64 `json:"egressBytes"`
+		Diet        *struct {
+			Mode         string           `json:"mode"`
+			Blocked      map[string]int64 `json:"blocked"`
+			AbortedBytes int64            `json:"abortedBytes"`
+			Passthrough  int64            `json:"passthrough"`
+		} `json:"diet"`
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&v) != nil || v.ProxyBytes < 0 {
+	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&v) != nil || v.ProxyBytes < 0 || v.EgressBytes < 0 {
 		fail(w, bad("invalid usage report"))
 		return
 	}
-	if err := a.db.SetProxyBytes(r.Context(), id, v.ProxyBytes); err != nil {
+	var diet []byte
+	if d := v.Diet; d != nil {
+		if len(d.Mode) > 16 || len(d.Blocked) > 32 || d.AbortedBytes < 0 || d.Passthrough < 0 {
+			fail(w, bad("invalid usage report"))
+			return
+		}
+		for k, n := range d.Blocked {
+			if len(k) > 32 || n < 0 {
+				fail(w, bad("invalid usage report"))
+				return
+			}
+		}
+		diet, _ = json.Marshal(d)
+	}
+	if err := a.db.SetUsage(r.Context(), id, v.ProxyBytes, v.EgressBytes, diet); err != nil {
 		fail(w, err)
 		return
 	}

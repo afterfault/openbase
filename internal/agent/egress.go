@@ -47,10 +47,21 @@ type route struct {
 // upstream proxies apply to pages, workers and extensions alike.
 type egress struct {
 	// rules is replaced whole by configure; each connection reads it once.
-	rules  atomic.Pointer[egressRules]
-	bytes  atomic.Int64
-	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
-	dialer net.Dialer
+	rules atomic.Pointer[egressRules]
+	bytes atomic.Int64
+	// all counts every byte the session sends and receives on the wire,
+	// direct or through upstream proxies, TLS included.
+	all atomic.Int64
+	// mitm intercepts TLS for sessions on a bandwidth diet; dietStats
+	// counts what the diet refused.
+	mitm      *mitm
+	dietStats dietStats
+	// learned holds hosts that answered an intercepted page with a
+	// challenge or failed the interceptor's handshake; their tunnels are
+	// relayed untouched from then on, for the life of the sandbox.
+	learned sync.Map // host -> struct{}
+	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
+	dialer  net.Dialer
 	// loopback reports whether a developer tunnel listens on a loopback port
 	// (tunnel.go). Nil allows none.
 	loopback func(port int) bool
@@ -82,6 +93,12 @@ type egressRules struct {
 	nav     *navpolicy.Policy
 	policy  *contract.NavigationPolicy
 	filter  *navpolicy.CDPFilter
+	// diet is the session's bandwidth diet ("", agent or strict); insecure
+	// mirrors ignoreCertificateErrors for origins behind the interceptor.
+	diet     string
+	insecure bool
+	// plain relays plain-http requests for diet sessions.
+	plain *http.Transport
 }
 
 func newEgress(cfg *contract.Egress) (*egress, error) {
@@ -108,9 +125,19 @@ func (e *egress) configure(cfg *contract.Egress) error {
 	if err != nil {
 		return err
 	}
+	if rules.diet != "" {
+		rules.plain = &http.Transport{
+			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return e.dialWith(ctx, rules, addr, false)
+			},
+			DisableCompression: true, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second,
+		}
+	}
 	e.liveMu.Lock()
 	defer e.liveMu.Unlock()
-	e.rules.Store(rules)
+	if old := e.rules.Swap(rules); old != nil && old.plain != nil {
+		old.plain.CloseIdleConnections()
+	}
 	for c := range e.live {
 		if c.rules != rules {
 			c.close()
@@ -162,6 +189,12 @@ func compileRules(cfg *contract.Egress) (*egressRules, error) {
 		return nil, err
 	}
 	e.nav, e.policy = nav, cfg.Navigation
+	switch cfg.Diet {
+	case "", dietAgent, dietStrict:
+		e.diet, e.insecure = cfg.Diet, cfg.IgnoreCertificateErrors
+	default:
+		return nil, fmt.Errorf("invalid bandwidth diet %q", cfg.Diet)
+	}
 	if e.filter, err = navpolicy.NewCDPFilter(cfg.Navigation); err != nil {
 		return nil, err
 	}
@@ -374,7 +407,10 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 		if errors.Is(err, errDenied) {
 			e.refused(contract.ViolationPrivateNetwork, addr, "")
 		}
-		return c, err
+		if err != nil {
+			return nil, err
+		}
+		return &counted{Conn: c, all: &e.all}, nil
 	}
 	c, err := e.dialUpstream(ctx, r)
 	if errors.Is(err, errDenied) {
@@ -383,7 +419,7 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 	if err != nil {
 		return nil, err
 	}
-	c = &counted{Conn: c, n: &e.bytes}
+	c = &counted{Conn: c, n: &e.bytes, all: &e.all}
 	if r.upstream.Scheme == "socks5" {
 		err = socksConnect(c, r.upstream.User, addr)
 	} else {
@@ -520,20 +556,40 @@ func socksConnect(c net.Conn, user *url.Userinfo, addr string) error {
 	return err
 }
 
+// counted adds the bytes a connection carries to n (upstream proxy bytes,
+// when set) and all (every egress byte).
 type counted struct {
 	net.Conn
-	n *atomic.Int64
+	n, all *atomic.Int64
+}
+
+func (c *counted) add(n int) {
+	if c.n != nil {
+		c.n.Add(int64(n))
+	}
+	if c.all != nil {
+		c.all.Add(int64(n))
+	}
 }
 
 func (c *counted) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.n.Add(int64(n))
+	c.add(n)
 	return n, err
 }
 func (c *counted) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.n.Add(int64(n))
+	c.add(n)
 	return n, err
+}
+
+// CloseWrite half-closes the connection underneath, so splice can end a
+// direction as it did before counting wrapped it.
+func (c *counted) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 type buffered struct {
@@ -578,6 +634,10 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.refuse(w, errDenied)
 			return
 		}
+	}
+	if rules := e.rules.Load(); rules.diet != "" && rules.plain != nil && r.Header.Get("Upgrade") == "" {
+		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain, nil)
+		return
 	}
 	upstream, rules, err := e.dial(r.Context(), hostPort(r.URL), false)
 	if err != nil {
@@ -646,7 +706,28 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+	if rules.diet != "" && e.mitm != nil {
+		if !e.passThrough(r.Host) {
+			e.intercept(client, buf.Reader, upstream, r.Host, rules)
+			return
+		}
+		e.dietStats.passed.Add(1)
+	}
 	splice(client, upstream, buf.Reader)
+}
+
+// passThrough reports whether a diet session's tunnel to addr is relayed
+// untouched instead of intercepted.
+func (e *egress) passThrough(addr string) bool {
+	host, err := navpolicy.Host(hostOnly(addr))
+	if err != nil {
+		return false
+	}
+	if passHost(host) {
+		return true
+	}
+	_, ok := e.learned.Load(host)
+	return ok
 }
 
 func splice(client, upstream net.Conn, pending io.Reader) {
@@ -687,7 +768,16 @@ func startEgress(ctx context.Context, cfg contract.SessionConfig, e *egress, log
 			bypass += ";" + hostPort(u)
 		}
 	}
-	flags := []string{"--proxy-server=http://" + ln.Addr().String(), "--proxy-bypass-list=" + bypass}
+	if e.mitm == nil {
+		// Every proxied browser trusts the interceptor's CA from launch, so a
+		// pooled browser can serve a diet session it is claimed for.
+		if e.mitm, err = newMITM(e, cfg.CACertificates); err != nil {
+			return nil, err
+		}
+		e.mitm.run(ctx)
+	}
+	flags := []string{"--proxy-server=http://" + ln.Addr().String(), "--proxy-bypass-list=" + bypass,
+		"--ignore-certificate-errors-spki-list=" + e.mitm.pin}
 	if cfg.Egress.IgnoreCertificateErrors {
 		flags = append(flags, "--ignore-certificate-errors")
 	}

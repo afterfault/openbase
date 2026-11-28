@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package agent
+
+import (
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/afterfault/openbase/internal/navpolicy"
+)
+
+// Bandwidth diet modes (browserSettings.diet). Off, the default, changes
+// nothing: the proxy relays TLS untouched.
+const (
+	dietAgent  = "agent"
+	dietStrict = "strict"
+)
+
+// dietImageCap is the largest image the agent diet lets through. Images
+// above it are hero and gallery pictures; agents read the DOM, and the
+// element keeps its place on the page without the bytes.
+const dietImageCap = 256 << 10
+
+// dietStreamWindow is the most body an origin can have sent for one
+// response before the diet cuts it: the per-stream HTTP/2 receive window
+// the interceptor grants (Go's default is 4 MiB). On HTTP/1.1, closing the
+// connection stops the transfer; the same allowance is assumed.
+const dietStreamWindow = 256 << 10
+
+// dietStats counts what the diet refused, by reason, and the upstream bytes
+// the diet kept from being fetched.
+type dietStats struct {
+	mu      sync.Mutex
+	blocked map[string]int64
+	// aborted is a lower bound of upstream bytes not fetched: for each cut
+	// response, its declared length minus what may already have arrived
+	// (notFetched). Refused requests and undeclared lengths add nothing.
+	aborted atomic.Int64
+	// passed counts tunnels relayed untouched although a diet is on
+	// (passHosts, and hosts learned to challenge the interceptor).
+	passed atomic.Int64
+}
+
+// notFetched is the part of a cut response that the origin cannot have
+// sent yet: its declared length past dietStreamWindow.
+func notFetched(resp *http.Response) int64 {
+	return max(0, resp.ContentLength-dietStreamWindow)
+}
+
+func (s *dietStats) block(reason string, saved int64) {
+	s.mu.Lock()
+	if s.blocked == nil {
+		s.blocked = map[string]int64{}
+	}
+	s.blocked[reason]++
+	s.mu.Unlock()
+	if saved > 0 {
+		s.aborted.Add(saved)
+	}
+}
+
+func (s *dietStats) snapshot() (map[string]int64, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int64, len(s.blocked))
+	for k, v := range s.blocked {
+		out[k] = v
+	}
+	return out, s.aborted.Load()
+}
+
+var fontExt = map[string]bool{".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true}
+var mediaExt = map[string]bool{".mp4": true, ".webm": true, ".m4v": true, ".mov": true, ".mp3": true, ".m4a": true, ".ogg": true, ".oga": true, ".ogv": true, ".wav": true, ".flac": true, ".m4s": true}
+
+// fetchDest is the request's Sec-Fetch-Dest, or a guess from the Accept
+// header and file extension when Chromium sent none (plain http is not a
+// secure context, so it gets no Sec-Fetch headers).
+func fetchDest(r *http.Request) string {
+	if d := r.Header.Get("Sec-Fetch-Dest"); d != "" {
+		return d
+	}
+	ext := strings.ToLower(path.Ext(r.URL.Path))
+	switch accept := r.Header.Get("Accept"); {
+	case fontExt[ext]:
+		return "font"
+	case mediaExt[ext]:
+		return "video"
+	case strings.HasPrefix(accept, "image/"):
+		return "image"
+	case strings.HasPrefix(accept, "text/html"):
+		return "document"
+	}
+	return ""
+}
+
+// thirdParty reports whether a request goes to another site than the one
+// that made it: Sec-Fetch-Site, or on plain http (no Sec-Fetch headers)
+// the Referer's registrable domain against host's. A request that shows
+// neither counts as third-party.
+func thirdParty(r *http.Request, host string) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "same-site", "none":
+		return false
+	case "cross-site":
+		return true
+	}
+	ref, err := url.Parse(r.Header.Get("Referer"))
+	if err != nil || ref.Host == "" {
+		return true
+	}
+	from, err := navpolicy.Host(ref.Hostname())
+	if err != nil {
+		return true
+	}
+	a, errA := publicsuffix.EffectiveTLDPlusOne(from)
+	b, errB := publicsuffix.EffectiveTLDPlusOne(host)
+	return errA != nil || errB != nil || a != b
+}
+
+// dietRequest names the reason a request is refused before it leaves the
+// sandbox, or returns "". Speculative fetches (prefetch, prerender) are
+// refused first; Chromium fetches the page again if it is really visited.
+// Otherwise top-level documents are never refused: the page the agent
+// asked for always loads. Ad hosts are refused only as third parties, so a
+// vendor's own app (its dashboard calling its API) keeps working. Script
+// requests (fetch, XHR: dest "empty") are refused only as ads.
+func dietRequest(mode string, r *http.Request, host string) string {
+	if strings.Contains(r.Header.Get("Sec-Purpose"), "prefetch") || strings.Contains(r.Header.Get("Purpose"), "prefetch") {
+		return "prefetch"
+	}
+	dest := fetchDest(r)
+	if dest == "document" {
+		return ""
+	}
+	if adHost(host) && thirdParty(r, host) {
+		return "ads"
+	}
+	switch dest {
+	case "font":
+		return "font"
+	case "video", "audio", "track":
+		return "media"
+	}
+	// No Sec-Fetch-Dest (plain http): the extension shows a font.
+	if dest == "" && r.Header.Get("Sec-Fetch-Dest") == "" && fontExt[strings.ToLower(path.Ext(r.URL.Path))] {
+		return "font"
+	}
+	if mode == dietStrict {
+		switch dest {
+		case "image":
+			return "image"
+		case "manifest":
+			return "manifest"
+		}
+	}
+	return ""
+}
+
+// cuttable reports whether a response to r may be cut at all: only what
+// an element loads by GET (an image, media, a font). Documents and script
+// requests (fetch, XHR, POST) always get their whole answer: the app
+// reads those.
+func cuttable(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch fetchDest(r) {
+	case "image", "video", "audio", "track", "font":
+		return true
+	}
+	return false
+}
+
+// dietResponse names the reason a response is cut at its headers, or "".
+// It catches what the request did not show: fonts and media whose URL
+// hides them, and large images.
+func dietResponse(mode string, r *http.Request, resp *http.Response) string {
+	if !cuttable(r) || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	switch {
+	case strings.HasPrefix(ct, "video/"), strings.HasPrefix(ct, "audio/"), ct == "application/vnd.apple.mpegurl", ct == "application/x-mpegurl", ct == "application/dash+xml":
+		return "media"
+	case strings.HasPrefix(ct, "font/"), strings.HasPrefix(ct, "application/font-"), strings.HasPrefix(ct, "application/x-font-"):
+		return "font"
+	case strings.HasPrefix(ct, "image/") && mode == dietStrict:
+		return "image"
+	case strings.HasPrefix(ct, "image/") && resp.ContentLength > dietImageCap:
+		return "large-image"
+	}
+	return ""
+}
+
+// errDietCap ends an image body of unknown length once it passes the cap.
+var errDietCap = errors.New("image is larger than the bandwidth diet allows")
+
+// cappedBody fails the read that takes an image past dietImageCap, for
+// responses that did not declare their length.
+type cappedBody struct {
+	io.ReadCloser
+	read  int64
+	over  bool
+	stats *dietStats
+}
+
+func (c *cappedBody) Read(p []byte) (int, error) {
+	if c.over {
+		return 0, errDietCap
+	}
+	n, err := c.ReadCloser.Read(p)
+	c.read += int64(n)
+	if c.read > dietImageCap {
+		c.over = true
+		c.stats.block("large-image", 0)
+		return 0, errDietCap
+	}
+	return n, err
+}
+
+// dietBlocked answers a refused request the way the page sees it.
+func dietBlocked(w http.ResponseWriter, reason string) {
+	w.Header().Set("X-OpenBase-Diet", reason)
+	http.Error(w, "Blocked by the OpenBase bandwidth diet", http.StatusForbidden)
+}

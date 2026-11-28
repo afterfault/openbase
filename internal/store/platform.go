@@ -174,9 +174,29 @@ func (s *Store) Query(ctx context.Context, project, status string, matches []Met
 	return s.querySessions(ctx, where, args...)
 }
 
-// SetProxyBytes records a live or just-ended session's cumulative upstream
-// proxy bytes. Counters only grow.
-func (s *Store) SetProxyBytes(ctx context.Context, session string, n int64) error {
-	_, err := s.db.Exec(ctx, "UPDATE sessions SET proxy_bytes=greatest(proxy_bytes,$2) WHERE id=$1", session, n)
+// SetUsage records a live or just-ended session's cumulative bandwidth:
+// upstream proxy bytes, every egress byte, and the diet's counters (JSON,
+// nil to keep the stored value). Byte counters only grow.
+func (s *Store) SetUsage(ctx context.Context, session string, proxy, egress int64, diet []byte) error {
+	_, err := s.db.Exec(ctx, `UPDATE sessions SET proxy_bytes=greatest(proxy_bytes,$2), egress_bytes=greatest(egress_bytes,$3),
+		diet_stats=coalesce($4::jsonb, diet_stats) WHERE id=$1`, session, proxy, egress, diet)
 	return err
+}
+
+// Bandwidth is a session's bandwidth as its agent last reported it.
+type Bandwidth struct {
+	EgressBytes int64           `json:"egressBytes"`
+	ProxyBytes  int64           `json:"proxyBytes"`
+	Diet        json.RawMessage `json:"diet"`
+}
+
+// SessionBandwidth reads what SetUsage stored.
+func (s *Store) SessionBandwidth(ctx context.Context, session string) (Bandwidth, error) {
+	var b Bandwidth
+	var diet []byte
+	err := s.db.QueryRow(ctx, "SELECT egress_bytes, proxy_bytes, diet_stats FROM sessions WHERE id=$1", session).Scan(&b.EgressBytes, &b.ProxyBytes, &diet)
+	if diet != nil {
+		b.Diet = diet
+	}
+	return b, err
 }

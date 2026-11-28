@@ -327,6 +327,9 @@ type Egress struct {
 	Navigation *NavigationPolicy `json:"navigation,omitempty"`
 	// ViolationsURL receives the destinations the session was refused.
 	ViolationsURL string `json:"violationsUrl,omitempty"`
+	// Diet is the session's bandwidth diet (browserSettings.diet): "" for
+	// off, "agent" or "strict". A diet makes the proxy terminate TLS.
+	Diet string `json:"diet,omitempty"`
 }
 
 // ProxyRoute sends hosts matching DomainPattern (a regular expression matched
