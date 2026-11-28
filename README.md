@@ -80,6 +80,11 @@ log above is [`docs/demo/boot.txt`](docs/demo/boot.txt), recorded on an 8-vCPU
 Linux VM ([details](docs/demo/README.md)); [`docs/demos.md`](docs/demos.md#boot-log-openbase-demo)
 explains each step.
 
+To prove a pull request works before anyone reads the code, `openbase verify`
+runs a short YAML check in a session and writes screenshots, timings, console
+errors, failed requests and a claims manifest; the GitHub Action posts them on
+the pull request ([docs/verify.md](docs/verify.md)).
+
 ## Why OpenBase
 
 - **Drop-in compatible.** The Browserbase Node and Python SDKs, Stagehand,
