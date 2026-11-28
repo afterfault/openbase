@@ -469,14 +469,38 @@ func (a *API) alive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec, err := a.db.Lookup(r.Context(), id)
-	switch {
-	case errors.Is(err, contract.ErrNotFound) || err == nil && !rec.Live():
-		write(w, http.StatusGone, map[string]string{"status": "ended"})
-	case err != nil:
+	if err != nil && !errors.Is(err, contract.ErrNotFound) {
 		fail(w, err)
-	default:
-		write(w, 200, map[string]string{"status": "live"})
+		return
 	}
+	switch status := heartbeatStatus(rec, err, time.Now()); status {
+	case "live", "ending":
+		write(w, 200, map[string]string{"status": status})
+	default:
+		write(w, http.StatusGone, map[string]string{"status": status})
+	}
+}
+
+// endGrace is how long after a session ends its sandbox's heartbeat is
+// still answered: the owner thaws it, saves its context and downloads
+// (session saveState, at most 2 minutes) and removes it (8 s) after the
+// session is marked ended. Answering "gone" sooner would make the agent
+// stop the browser in the middle of that save.
+const endGrace = 3 * time.Minute
+
+// heartbeatStatus is a sandbox heartbeat's answer for its session's row:
+// "live", "ending" (ended within endGrace: keep running, the owner removes
+// the sandbox) or "ended" (410: the agent stops the sandbox).
+func heartbeatStatus(rec store.Session, err error, now time.Time) string {
+	switch {
+	case err != nil:
+		return "ended"
+	case rec.Live():
+		return "live"
+	case rec.EndedAt != nil && now.Sub(*rec.EndedAt) < endGrace:
+		return "ending"
+	}
+	return "ended"
 }
 
 func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {

@@ -79,9 +79,12 @@ type SessionWaker interface {
 
 // PauseAware is a Gateway that is told when idle sleep pauses and resumes a
 // session, so it does not count an unanswered ping to a frozen agent as a
-// failed connection, and wakes the session on client traffic.
+// failed connection, and wakes the session on client traffic. since is when
+// the owner decided to pause (zero for a resume): a gateway that relayed a
+// client message after it wakes the session, since that message may not
+// have reached the agent before the sandbox froze.
 type PauseAware interface {
-	SetPaused(sessionID string, paused bool)
+	SetPaused(sessionID string, paused bool, since time.Time)
 }
 
 // CDPLogEntry is one CDP command and its response, the unit behind

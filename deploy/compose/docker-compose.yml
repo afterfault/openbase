@@ -11,13 +11,23 @@ services:
       - |
         POSTGRES_PASSWORD=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
         export POSTGRES_PASSWORD
+        # openbase owns the schema and runs migrations; the control plane
+        # connects as openbase_app, which may append to the usage ledger but
+        # not rewrite it. Created once the server answers, on new and
+        # existing volumes alike.
+        (
+          q() { psql -h /var/run/postgresql -U openbase -d openbase -qtAc "$$1" 2>/dev/null; }
+          until q "SELECT 1 FROM pg_roles WHERE rolname = 'openbase_app'" | grep -q 1; do
+            q "CREATE ROLE openbase_app LOGIN" >/dev/null || sleep 1
+          done
+        ) &
         exec docker-entrypoint.sh postgres -c listen_addresses=''
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgsocket:/var/run/postgresql
     networks: [backend]
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "openbase", "-d", "openbase"]
+      test: ["CMD-SHELL", "psql -h /var/run/postgresql -U openbase -d openbase -qtAc \"SELECT 1 FROM pg_roles WHERE rolname = 'openbase_app'\" | grep -q 1"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -36,7 +46,8 @@ services:
       OPENBASE_LISTEN_ADDR: 0.0.0.0:8080
       OPENBASE_INTERNAL_LISTEN_ADDR: 0.0.0.0:8081
       OPENBASE_INTERNAL_URL: http://openbase:8081
-      OPENBASE_DATABASE_URL: postgres:///openbase?user=openbase&host=/var/run/postgresql
+      OPENBASE_DATABASE_URL: postgres:///openbase?user=openbase_app&host=/var/run/postgresql
+      OPENBASE_DATABASE_MIGRATE_URL: postgres:///openbase?user=openbase&host=/var/run/postgresql
       OPENBASE_PUBLIC_URL: ${OPENBASE_PUBLIC_URL:-http://127.0.0.1:${OPENBASE_PORT:-8080}}
       OPENBASE_CONNECT_URL: ${OPENBASE_CONNECT_URL:-}
       OPENBASE_LIVE_ALLOWED_ORIGINS: ${OPENBASE_LIVE_ALLOWED_ORIGINS:-}

@@ -141,6 +141,13 @@ func Database() (string, error) {
 	return s, nil
 }
 
+// MigrateDatabase is the optional DSN of the role that owns the schema
+// (OPENBASE_DATABASE_MIGRATE_URL). When set, migrations run as it and the
+// role of OPENBASE_DATABASE_URL gets only the privileges it needs, which
+// makes the usage ledger append-only for the control plane by privilege
+// rather than only by trigger.
+func MigrateDatabase() string { return setting("DATABASE_MIGRATE_URL", "") }
+
 // Concurrency returns the limit used when creating a project.
 func Concurrency() (int, error) {
 	n, err := strconv.Atoi(setting("DEFAULT_CONCURRENCY", "25"))

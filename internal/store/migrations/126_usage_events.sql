@@ -2,8 +2,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 
 -- Append-only metering ledger (no billing here). Rows are only ever
--- inserted: a trigger refuses UPDATE, DELETE and TRUNCATE, so neither a bug
--- nor a hand-run statement can rewrite what was metered.
+-- inserted: a trigger refuses UPDATE, DELETE and TRUNCATE, so a bug or a
+-- stray statement cannot rewrite what was metered. The table's owner (or a
+-- superuser) can still drop the triggers; with OPENBASE_DATABASE_MIGRATE_URL
+-- the control plane runs as a separate role that may only SELECT and INSERT
+-- here (store.GrantApp), which it cannot undo.
 --   session_claimed       the session's browser became usable (at = running_at)
 --   active_heartbeat_1s   quantity whole seconds of running, unpaused time,
 --                         covering [period_start, period_end)

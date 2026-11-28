@@ -109,8 +109,10 @@ func testIdleSleep(t *testing.T, f *stack) {
 	cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
 	_ = conn.CloseNow()
 	f.release(t, f.key, b.ID)
-	if code := alive(signer.AgentToken(b.ID), b.ID); code != 410 {
-		t.Fatalf("ended session heartbeat: %d", code)
+	// Just ended: still answered, so the agent keeps running while the
+	// owner saves state and removes the sandbox (410 comes after endGrace).
+	if code := alive(signer.AgentToken(b.ID), b.ID); code != 200 {
+		t.Fatalf("just-ended session heartbeat: %d", code)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -138,5 +140,50 @@ func testIdleSleep(t *testing.T, f *stack) {
 	}
 	if count[store.UsageClaimed] != 1 || count[store.UsageStopped] != 1 || count[store.UsagePaused] != 3 || count[store.UsageResumed] != 3 || active < 20 {
 		t.Fatalf("ledger %v, %d active seconds", count, active)
+	}
+}
+
+// testIdleSave: a persisting session that slept past the heartbeat interval
+// and then ends keeps its context. The thaw makes the agent's watchdog
+// heartbeat at once, while the owner exports the profile; that heartbeat
+// must not stop the browser.
+func testIdleSave(t *testing.T, f *stack) {
+	var made struct{ ID string }
+	f.json(t.Context(), "POST", "/v1/contexts", f.key, `{}`).expect(t, 201, &made)
+	b := f.create(t, f.key, `{"keepAlive":true,"idleTimeoutSec":10,"browserSettings":{"context":{"id":"`+made.ID+`","persist":true}}}`)
+	container := "openbase-session-" + b.ID
+	conn := dial(t, b.ConnectURL)
+	expires := float64(time.Now().Add(24 * time.Hour).Unix())
+	cdp(t, conn, "Storage.setCookies", map[string]any{"cookies": []map[string]any{{"name": "kept", "value": "after-sleep", "domain": "save.test", "path": "/", "expires": expires}}}, "", nil)
+	_ = conn.CloseNow()
+	deadline := time.Now().Add(25 * time.Second)
+	for command(t, "inspect", "-f", "{{.State.Paused}}", container) != "true" {
+		if time.Now().After(deadline) {
+			t.Fatal("session did not sleep")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	// Asleep longer than the agent's 30 s heartbeat interval.
+	time.Sleep(35 * time.Second)
+	f.release(t, f.key, b.ID)
+	deadline = time.Now().Add(time.Minute)
+	for {
+		var row *contextRow
+		rows := f.contexts(t, f.key, "")
+		for i := range rows {
+			if rows[i].ID == made.ID {
+				row = &rows[i]
+			}
+		}
+		if row != nil && row.Saved && !row.InUse {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("context not saved and unlocked after the session ended: %+v", row)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if got := browserCookies(t, f, made.ID); got["save.test/kept"] != "after-sleep" {
+		t.Fatalf("cookie lost when the session ended asleep: %v", got)
 	}
 }

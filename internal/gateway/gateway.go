@@ -59,7 +59,16 @@ type pauseState struct {
 	paused   atomic.Bool
 	gen      atomic.Uint64
 	lastWake atomic.Int64
+	// lastClient is when this replica last relayed a client message to the
+	// session (UnixNano).
+	lastClient atomic.Int64
 }
+
+// pauseSkew allows for clock skew between this replica and the session's
+// owner when a pause is compared with lastClient. It is far below the
+// shortest idleTimeoutSec (10 s), so the message the session went quiet
+// after never wakes it.
+const pauseSkew = time.Second
 
 func (g *Gateway) pauseOf(id string) *pauseState {
 	g.mu.Lock()
@@ -73,12 +82,28 @@ func (g *Gateway) pauseOf(id string) *pauseState {
 }
 
 // SetPaused implements contract.PauseAware.
-func (g *Gateway) SetPaused(id string, paused bool) {
+func (g *Gateway) SetPaused(id string, paused bool, since time.Time) {
 	p := g.pauseOf(id)
 	if paused {
 		p.gen.Add(1)
 	}
 	p.paused.Store(paused)
+	// A message relayed here after the owner decided to pause may still be
+	// on its way to the agent, which then freezes without seeing it. Paired
+	// with clientMessage (it records, then reads paused; this stores paused,
+	// then reads the record), one of the two always wakes the session.
+	if paused && !since.IsZero() && p.lastClient.Load() > since.Add(-pauseSkew).UnixNano() {
+		g.wake(id, p)
+	}
+}
+
+// clientMessage records a client message relayed to the session and wakes
+// the session if it is paused.
+func (g *Gateway) clientMessage(id string, p *pauseState) {
+	p.lastClient.Store(time.Now().UnixNano())
+	if p.paused.Load() {
+		g.wake(id, p)
+	}
 }
 
 // wake asks the control plane to resume a paused session, at most every

@@ -225,6 +225,13 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 				return err
 			}
 		}
+		if !s.adoptPaused(r, i) {
+			// Still frozen: the next adoption tries again.
+			s.mu.Lock()
+			s.reclaim = true
+			s.mu.Unlock()
+			continue
+		}
 		s.logger.Info("session adopted", "session_id", r.ID, "replica", s.replica)
 		s.attach(r, i, false)
 	}

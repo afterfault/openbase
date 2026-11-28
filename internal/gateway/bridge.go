@@ -29,9 +29,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 	// agent's socket, where it waits, and wakes the session.
 	fromClientActivity := func() {
 		c.touch()
-		if pause.paused.Load() {
-			g.wake(session, pause)
-		}
+		g.clientMessage(session, pause)
 	}
 	workers.Go(func() {
 		var source bool

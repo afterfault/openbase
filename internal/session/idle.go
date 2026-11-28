@@ -93,13 +93,13 @@ func (s *Service) idleCheck(l *live, r store.Session, i runtime.Instance, d *idl
 	// message that arrives while the sandbox freezes is not lost: it waits
 	// in the socket and thaws the sandbox. One that arrived since the first
 	// look cancels the pause.
-	s.announcePause(r.ID, true)
+	s.announcePause(r.ID, true, now)
 	if quiet, ok = s.quiet(l, r, i, d); !ok || quiet < d.timeout {
-		s.announcePause(r.ID, false)
+		s.announcePause(r.ID, false, time.Time{})
 		return now.Add(time.Second)
 	}
 	if !s.pauseSandbox(l, r.ID, i.ID) {
-		s.announcePause(r.ID, false)
+		s.announcePause(r.ID, false, time.Time{})
 		return now.Add(d.timeout)
 	}
 	return now.Add(d.timeout)
@@ -126,11 +126,13 @@ func (s *Service) pauseSandbox(l *live, id, container string) bool {
 	defer cancel()
 	if err := p.Pause(ctx, container); err != nil {
 		s.logger.Warn("idle sleep could not pause the sandbox", "session_id", id, "error", err.Error())
+		// A pause that timed out or failed midway may still have frozen it.
+		s.unfreeze(p, id, container)
 		return false
 	}
 	done, err := s.db.Pause(ctx, id, s.replica)
 	if err != nil || !done {
-		_ = p.Resume(context.WithoutCancel(ctx), container)
+		s.unfreeze(p, id, container)
 		return false
 	}
 	s.mu.Lock()
@@ -138,6 +140,34 @@ func (s *Service) pauseSandbox(l *live, id, container string) bool {
 	s.mu.Unlock()
 	s.logger.Info("session paused after idleTimeoutSec", "session_id", id)
 	return true
+}
+
+// unfreeze thaws a sandbox whose pause was not recorded, on a fresh deadline:
+// the pause's own may be what ran out.
+func (s *Service) unfreeze(p runtime.Pauser, id, container string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 10*time.Second)
+	defer cancel()
+	if err := p.Resume(ctx, container); err != nil {
+		s.logger.Warn("sandbox frozen by an unrecorded pause could not be thawed", "session_id", id, "error", err.Error())
+		return false
+	}
+	return true
+}
+
+// adoptPaused reconciles an adopted session's sandbox with the store: one
+// frozen by a pause its last owner never recorded (it failed or the replica
+// died between the two) is thawed, because the store meters it as running
+// and no client message would wake it. False: it is still frozen.
+func (s *Service) adoptPaused(r store.Session, i runtime.Instance) bool {
+	if !i.Paused || r.PausedAt != nil {
+		return true
+	}
+	p, ok := s.rt.(runtime.Pauser)
+	if !ok {
+		return false
+	}
+	s.logger.Info("thawing a sandbox frozen by an unrecorded pause", "session_id", r.ID)
+	return s.unfreeze(p, r.ID, i.ID)
 }
 
 // resumeSandbox thaws the sandbox, then records the resume. The ledger's
@@ -162,7 +192,7 @@ func (s *Service) resumeSandbox(l *live, id, container string) bool {
 	s.mu.Lock()
 	l.paused = false
 	s.mu.Unlock()
-	s.announcePause(id, false)
+	s.announcePause(id, false, time.Time{})
 	s.logger.Info("session resumed", "session_id", id)
 	return true
 }
@@ -184,21 +214,25 @@ func (s *Service) thaw(l *live, container string) {
 }
 
 // announcePause tells this replica's gateway and the others' whether the
-// session is paused. A sequence number in the notification lets a replica
-// drop one that arrives after a newer one.
-func (s *Service) announcePause(id string, paused bool) {
+// session is paused, and for a pause since when (contract.PauseAware). A
+// sequence number in the notification lets a replica drop one that arrives
+// after a newer one.
+func (s *Service) announcePause(id string, paused bool, since time.Time) {
 	seq := time.Now().UnixNano()
-	s.applyPause(id, paused, seq)
-	state := "0"
+	s.applyPause(id, paused, seq, since)
+	state, at := "0", int64(0)
 	if paused {
 		state = "1"
 	}
+	if !since.IsZero() {
+		at = since.UnixNano()
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel()
-	_ = s.db.Notify(ctx, "pause:"+id+":"+state+":"+strconv.FormatInt(seq, 10))
+	_ = s.db.Notify(ctx, "pause:"+id+":"+state+":"+strconv.FormatInt(seq, 10)+":"+strconv.FormatInt(at, 10))
 }
 
-func (s *Service) applyPause(id string, paused bool, seq int64) {
+func (s *Service) applyPause(id string, paused bool, seq int64, since time.Time) {
 	s.mu.Lock()
 	if seq <= s.pauseSeq[id] {
 		s.mu.Unlock()
@@ -207,21 +241,32 @@ func (s *Service) applyPause(id string, paused bool, seq int64) {
 	s.pauseSeq[id] = seq
 	s.mu.Unlock()
 	if g, ok := s.gateway.(contract.PauseAware); ok {
-		g.SetPaused(id, paused)
+		g.SetPaused(id, paused, since)
 	}
 }
 
-// pauseSignal handles "pause:<id>:<0|1>:<seq>" from any replica.
+// pauseSignal handles "pause:<id>:<0|1>:<seq>[:<since>]" from any replica
+// (since, in UnixNano, is absent from a replica older than it; 0: none).
 func (s *Service) pauseSignal(rest string) {
 	f := strings.Split(rest, ":")
-	if len(f) != 3 || (f[1] != "0" && f[1] != "1") {
+	if len(f) != 3 && len(f) != 4 || (f[1] != "0" && f[1] != "1") {
 		return
 	}
 	seq, err := strconv.ParseInt(f[2], 10, 64)
 	if err != nil {
 		return
 	}
-	s.applyPause(f[0], f[1] == "1", seq)
+	var since time.Time
+	if len(f) == 4 {
+		at, err := strconv.ParseInt(f[3], 10, 64)
+		if err != nil || at < 0 {
+			return
+		}
+		if at > 0 {
+			since = time.Unix(0, at)
+		}
+	}
+	s.applyPause(f[0], f[1] == "1", seq, since)
 }
 
 // WakeSession resumes a session idle sleep paused (contract.SessionWaker).

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
@@ -105,6 +106,19 @@ func newStackOn(t *testing.T, network string) *stack {
 	}
 	t.Chdir(root)
 	db, dsn := storetest.Postgres(t)
+	// The control plane runs as a role that does not own the schema, as
+	// compose sets it up, so every test also checks it needs nothing more
+	// than store.GrantApp gives it.
+	appDSN := strings.Replace(dsn, "postgres://postgres@", "postgres://openbase_app@", 1)
+	if admin, err := pgx.Connect(t.Context(), dsn); err != nil {
+		t.Fatal(err)
+	} else {
+		_, err = admin.Exec(t.Context(), "CREATE ROLE openbase_app LOGIN")
+		_ = admin.Close(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	lc := net.ListenConfig{}
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -124,7 +138,7 @@ func newStackOn(t *testing.T, network string) *stack {
 	for k, v := range map[string]string{
 		"OPENBASE_LISTEN_ADDR": addr, "OPENBASE_PUBLIC_URL": f.base, "OPENBASE_CONNECT_URL": "",
 		"OPENBASE_INTERNAL_LISTEN_ADDR": "", "OPENBASE_INTERNAL_URL": "", "OPENBASE_SESSION_NETWORK": f.network,
-		"OPENBASE_DATABASE_URL": dsn, "OPENBASE_BOOTSTRAP_API_KEY": f.key, "OPENBASE_SECRET_KEY": f.secret, "OPENBASE_BROWSER_IMAGE": image,
+		"OPENBASE_DATABASE_URL": appDSN, "OPENBASE_DATABASE_MIGRATE_URL": dsn, "OPENBASE_BOOTSTRAP_API_KEY": f.key, "OPENBASE_SECRET_KEY": f.secret, "OPENBASE_BROWSER_IMAGE": image,
 		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": "2", "OPENBASE_DISCONNECT_GRACE": "800ms",
 		"OPENBASE_SESSION_MEMORY": envOr("OPENBASE_TEST_SESSION_MEMORY", "384m"), "OPENBASE_SESSION_SHM": "128m", "OPENBASE_SESSION_START_TIMEOUT": "30s",
 		"OPENBASE_LIVE_ALLOWED_ORIGINS": liveEmbedOrigin,
@@ -429,6 +443,7 @@ func TestControlPlane(t *testing.T) {
 	t.Run("disconnect reconnect and gateway logs", func(t *testing.T) { testDisconnect(t, f) })
 	t.Run("browser and container failures", func(t *testing.T) { testFailures(t, f) })
 	t.Run("idle sleep, usage ledger and watchdog", func(t *testing.T) { testIdleSleep(t, f) })
+	t.Run("a persisting session ended asleep keeps its context", func(t *testing.T) { testIdleSave(t, f) })
 	t.Run("restart reattaches and reconciles", func(t *testing.T) {
 		b := f.create(t, f.key, `{"keepAlive":true}`)
 		lost := f.create(t, f.key, "{}")

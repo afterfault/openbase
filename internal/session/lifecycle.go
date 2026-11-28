@@ -145,7 +145,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 	if l.paused {
 		// Adopted while paused: this replica's gateway and the others learn
 		// it from here.
-		s.announcePause(r.ID, true)
+		s.announcePause(r.ID, true, time.Time{})
 	}
 	for l.ctx.Err() == nil {
 		now := time.Now()
