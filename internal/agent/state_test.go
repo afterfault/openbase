@@ -13,7 +13,9 @@ import (
 
 func TestProfileRoundTrip(t *testing.T) {
 	src := t.TempDir()
-	files := map[string]string{"Default/Cookies": "cookies", "Default/Local Storage/leveldb/000003.log": "ls", "Local State": "{}"}
+	files := map[string]string{"Default/Cookies": "cookies", "Default/Local Storage/leveldb/000003.log": "ls", "Local State": "{}",
+		"Default/Network/Cookies": "net-cookies", "Default/IndexedDB/https_a.test_0.indexeddb.leveldb/LOG.old": "idb",
+		"Default/Login Data": "logins", "Default/Preferences": "{}"}
 	for name, body := range files {
 		p := filepath.Join(src, filepath.FromSlash(name))
 		_ = os.MkdirAll(filepath.Dir(p), 0700)
@@ -21,7 +23,10 @@ func TestProfileRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, skipped := range []string{"Default/Cache/data_0", "Default/Code Cache/js/x", "Default/GPUCache/y"} {
+	for _, skipped := range []string{"Default/Cache/data_0", "Default/Code Cache/js/x", "Default/GPUCache/y",
+		// Not on the keep-list: component downloads and shader caches.
+		"WidevineCdm/4.10/manifest.json", "OptimizationGuidePredictionModels/1/model.tflite", "GrShaderCache/data_0",
+		"Default/Feature Engagement Tracker/db", "Default/Shortcuts", "Variations"} {
 		p := filepath.Join(src, filepath.FromSlash(skipped))
 		_ = os.MkdirAll(filepath.Dir(p), 0700)
 		_ = os.WriteFile(p, []byte("cache"), 0600)
@@ -41,7 +46,8 @@ func TestProfileRoundTrip(t *testing.T) {
 			t.Errorf("%s not restored: %v", name, err)
 		}
 	}
-	for _, gone := range []string{"Default/Cache", "Default/Code Cache", "Default/GPUCache", "SingletonLock"} {
+	for _, gone := range []string{"Default/Cache", "Default/Code Cache", "Default/GPUCache", "SingletonLock",
+		"WidevineCdm", "OptimizationGuidePredictionModels", "GrShaderCache", "Default/Feature Engagement Tracker", "Default/Shortcuts", "Variations"} {
 		if _, err := os.Lstat(filepath.Join(dst, filepath.FromSlash(gone))); err == nil {
 			t.Errorf("%s should not be saved", gone)
 		}

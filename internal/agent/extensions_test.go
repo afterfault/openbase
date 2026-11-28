@@ -118,11 +118,18 @@ func TestConfigAndChildEnvironment(t *testing.T) {
 	for _, tc := range []string{"null", "{", "{}", `{"viewport":{"width":1,"height":-1}}`,
 		`{"viewport":{"width":100,"height":100},"timezone":"missing/timezone"}`,
 		`{"viewport":{"width":100,"height":100},"userAgent":"line\r\nheader"}`,
-		`{"viewport":{"width":100,"height":100},"startTimeoutMs":-1}`} {
+		`{"viewport":{"width":100,"height":100},"startTimeoutMs":-1}`,
+		`{"viewport":{"width":100,"height":100},"context":{}}`} {
 		t.Setenv(contract.EnvSessionConfig, tc)
 		if _, err := config.ReadAgent(nil); err == nil {
 			t.Fatalf("accepted invalid config %q", tc)
 		}
+	}
+	// A context with only a cookie checkpoint (its session was killed
+	// before it ever saved) is valid.
+	t.Setenv(contract.EnvSessionConfig, `{"viewport":{"width":100,"height":100},"context":{"cookiesUrl":"http://control.test:8080/c"}}`)
+	if _, err := config.ReadAgent(nil); err != nil {
+		t.Fatalf("cookie-only context refused: %v", err)
 	}
 	t.Setenv(contract.EnvSessionConfig, `{"viewport":{"width":1280,"height":720},"futureField":true}`)
 	cfg, err := config.ReadAgent(nil)

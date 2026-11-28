@@ -18,6 +18,7 @@ func (a *API) checkpointRoutes() map[string]endpoint {
 		"GET /v1/x/checkpoints/{id}":          a.getCheckpoint,
 		"DELETE /v1/x/checkpoints/{id}":       a.deleteCheckpoint,
 		"POST /v1/x/checkpoints/{id}/fork":    a.fork,
+		"POST /v1/sessions/{id}/fork":         a.forkLive,
 	}
 }
 

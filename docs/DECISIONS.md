@@ -563,3 +563,10 @@ configured public URL, not the Host header, so DNS rebinding cannot pass it.
 - **`--check` proves what the tool will do.** It reads the entry back from the file, starts the same command with the same environment (or connects to the same URL with the same headers), lists tools and opens and releases a session, so a wrong path or key shows up before the user restarts the tool.
 - **llms.txt is embedded, llms-full.txt generated.** `docs/llms/` is a Go package so the server binary carries both files and serves them without a key at `/llms.txt` and `/llms-full.txt`; a unit test rebuilds llms-full.txt from llms.txt and five docs and fails when the committed copy differs.
 - **SETUP.md is tested as written.** `scripts/agent-setup-test.sh` runs its `sh` blocks in a clean Ubuntu container with three documented text substitutions (local release, stack name and ports, client), so the document cannot drift from the commands that work.
+
+## 2026-11-28: core Sprint 3 (state store, live fork)
+
+- **Saved contexts keep a list, not skip one.** A profile save takes only the files Chromium needs to come back logged in (cookies, site storage, logins, preferences, history, tabs). New Chromium directories stay out until named, so saved contexts cannot silently grow.
+- **Cookies are checkpointed every second, not flushed on events.** Chromium commits cookies on a 30 s timer and has no flush a session can count on before a kill. The agent reads the jar over CDP each second and uploads it only when it changed; the control plane seals it and the next session applies it over the profile. A clean save supersedes it.
+- **The context writer lock is a lease.** One minute, renewed by the owning replica's heartbeat. A lapsed lease frees the context and fences the old holder out of checkpoints and saves.
+- **Live fork copies state over CDP, not a profile clone.** The source keeps running and its cookies, tabs and storage are written into warm sandboxes, which meets fork(10) < 1.5 s without a reflink volume. A full-profile CoW clone stays open with the reflink work.
