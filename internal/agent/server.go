@@ -135,6 +135,7 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 401, "Unauthorized")
 		return
 	}
+	w.Header().Set(contract.AgentCapabilitiesHeader, strings.Join(contract.AgentCapabilities, ","))
 	if r.URL.EscapedPath() == contract.AgentPathClaim {
 		s.claim(w, r)
 		return
@@ -196,7 +197,7 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(contract.AgentInfo{SessionID: id, AgentVersion: version.Version,
-			BrowserVersion: v.Browser, UserAgent: v.UserAgent, Pages: list})
+			BrowserVersion: v.Browser, UserAgent: v.UserAgent, Pages: list, Capabilities: contract.AgentCapabilities})
 	case contract.AgentPathBrowserCDP:
 		s.proxy(w, r, v.Endpoint, nil)
 	default:

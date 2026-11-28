@@ -202,6 +202,18 @@ func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.S
 		_, _ = s.db.DeleteWarm(rm, w.ID)
 		return runtime.Instance{}, err
 	}
+	if l.Config.Egress != nil && l.Config.Egress.Exit != "" {
+		// Adopt only an agent that carries the exit: an older pooled image
+		// would accept the claim and ignore it. Without it the session
+		// starts cold, where the start's own check refuses it.
+		h, err := s.agentGet(ctx, runtime.WarmIdentity(w.ID), w.AgentURL, contract.AgentPathHealth, nil)
+		if err != nil {
+			return fail(err)
+		}
+		if missing := missingCapability(h, []string{contract.AgentCapabilityExit}); missing != "" {
+			return fail(fmt.Errorf("pooled agent does not support %s", missing))
+		}
+	}
 	body, err := json.Marshal(contract.ClaimRequest{SessionID: r.ID, Token: l.Token, Config: l.Config})
 	if err != nil {
 		return fail(err)

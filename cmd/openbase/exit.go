@@ -31,7 +31,7 @@ const exitUsage = `usage: openbase exit create NAME [--max-connections N] [--max
        openbase exit pairing-code NAME
        openbase exit delete NAME
        openbase exit pair CODE [--url URL] [--ca FILE]
-       openbase exit run [--max-connections N] [--max-bytes-per-sec N]
+       openbase exit run [--max-connections N] [--max-bytes-per-sec N] [--ipv6-home-prefix N]
        openbase exit install | uninstall | status | pause | resume | unpair
 
 A home exit lets sessions browse from this machine's internet connection.
@@ -257,6 +257,7 @@ func exitRun(ctx context.Context, args []string, out io.Writer) error {
 	service := f.Bool("service", false, "run as the installed service")
 	logFile := f.String("log", "", "write output to FILE")
 	home := f.String("home", "", "OPENBASE_HOME")
+	v6Home := f.Int("ipv6-home-prefix", 0, "length of the IPv6 block refused as this home's network (32-64; default 56)")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 {
 		return errors.New(exitUsage)
 	}
@@ -284,7 +285,7 @@ func exitRun(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	opts := exit.ClientOptions{Config: cfg, Out: out, PauseFile: pause, StatusFile: status}
+	opts := exit.ClientOptions{Config: cfg, Out: out, PauseFile: pause, StatusFile: status, IPv6HomePrefix: *v6Home}
 	if *conns > 0 {
 		opts.MaxConnections = *conns
 	}

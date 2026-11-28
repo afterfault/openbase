@@ -37,6 +37,10 @@ type Config struct {
 	Credential string   `json:"credential"`
 	Pins       []string `json:"pins,omitempty"`
 	CAFile     string   `json:"caFile,omitempty"`
+	// IPv6HomePrefix is the length of the IPv6 block around the machine's
+	// own global addresses refused as its home network; 0 means
+	// DefaultIPv6HomePrefix.
+	IPv6HomePrefix int `json:"ipv6HomePrefix,omitempty"`
 }
 
 // Dir is where the exit keeps its configuration, pause flag and status:
@@ -81,11 +85,22 @@ func SaveConfig(c Config) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
+	// The folder first, so the file is never readable by others, even for
+	// the moment before its own permissions are set.
+	if err := ownerOnly(filepath.Dir(p), true); err != nil {
+		return fmt.Errorf("exit: cannot make %s private: %w", filepath.Dir(p), err)
+	}
 	b, err := json.MarshalIndent(c, "", "  ") // #nosec G117 -- this is the user's 0600 credential file
 	if err != nil {
 		return err
 	}
-	return safefile.WriteSecret(p, append(b, '\n'))
+	if err := safefile.WriteSecret(p, append(b, '\n')); err != nil {
+		return err
+	}
+	if err := ownerOnly(p, false); err != nil {
+		return fmt.Errorf("exit: cannot make %s private: %w", p, err)
+	}
+	return nil
 }
 
 // Pair redeems a pairing code with the control plane at base and returns the
@@ -152,6 +167,8 @@ type ClientOptions struct {
 	MaxBytesPerSec int64
 	// Ports the exit carries; DefaultPorts when empty.
 	Ports []int
+	// IPv6HomePrefix overrides Config.IPv6HomePrefix when not 0.
+	IPv6HomePrefix int
 	// PauseFile pauses the exit while it exists; StatusFile receives the
 	// exit's state and per-session usage every few seconds. Empty: unused.
 	PauseFile, StatusFile string
@@ -161,6 +178,9 @@ type ClientOptions struct {
 	Lookup    func(ctx context.Context, host string) ([]netip.Addr, error)
 	Allow     []netip.Prefix
 	LocalAddr net.Addr
+	// Tests only: what the control plane answers to whoami over network
+	// ("tcp4" or "tcp6").
+	Whoami func(ctx context.Context, network string) (string, error)
 }
 
 // Reconnect backoff; tunable in tests.
@@ -172,6 +192,11 @@ var (
 const (
 	dialTimeout = 15 * time.Second
 	stableAfter = 30 * time.Second
+	// The exit asks for its public addresses when it connects and then every
+	// publicRefresh; a stream waits at most learnWait for the first answer.
+	whoamiTimeout = 5 * time.Second
+	learnWait     = 7 * time.Second
+	publicRefresh = 5 * time.Minute
 )
 
 type errFatal struct{ err error }
@@ -194,15 +219,21 @@ type Status struct {
 }
 
 type client struct {
-	opts   ClientOptions
-	base   *url.URL
-	http   *http.Client
-	guard  *guard
-	bucket *bucket
-	outMu  sync.Mutex
+	opts    ClientOptions
+	base    *url.URL
+	http    *http.Client
+	whoHTTP map[string]*http.Client // by network, for whoami
+	guard   *guard
+	bucket  *bucket
+	outMu   sync.Mutex
 
-	active atomic.Int64
-	paused atomic.Bool // locally, by PauseFile
+	active  atomic.Int64
+	paused  atomic.Bool // locally, by PauseFile
+	v4Known atomic.Bool
+
+	cutMu     sync.Mutex
+	cut       context.Context // ends the streams opened before a pause
+	cutCancel context.CancelFunc
 
 	mu          sync.Mutex
 	online      bool
@@ -278,11 +309,98 @@ func newClient(opts ClientOptions) (*client, error) {
 	if err != nil {
 		return nil, err
 	}
+	v6 := cfg.IPv6HomePrefix
+	if opts.IPv6HomePrefix != 0 {
+		v6 = opts.IPv6HomePrefix
+	}
+	if v6 != 0 {
+		if v6 < 32 || v6 > 64 {
+			return nil, errors.New("exit: the IPv6 home prefix must be from 32 to 64")
+		}
+		g.v6Home = v6
+	}
 	if opts.Out == nil {
 		opts.Out = io.Discard
 	}
-	return &client{opts: opts, base: base, http: pinnedClient(roots, cfg.Pins, nil), guard: g, bucket: newBucket(opts.MaxBytesPerSec),
-		usage: map[string]*usageEntry{}}, nil
+	c := &client{opts: opts, base: base, http: pinnedClient(roots, cfg.Pins, nil), guard: g, bucket: newBucket(opts.MaxBytesPerSec),
+		whoHTTP: map[string]*http.Client{"tcp4": pinnedClientOver(roots, cfg.Pins, nil, "tcp4"), "tcp6": pinnedClientOver(roots, cfg.Pins, nil, "tcp6")},
+		usage:   map[string]*usageEntry{}}
+	c.cut, c.cutCancel = context.WithCancel(context.Background())
+	return c, nil
+}
+
+// carrying is the context of the streams opened now: cutStreams ends it.
+func (c *client) carrying() context.Context {
+	c.cutMu.Lock()
+	defer c.cutMu.Unlock()
+	return c.cut
+}
+
+// cutStreams closes every open stream: a pause stops the traffic already
+// flowing, not only new connections.
+func (c *client) cutStreams() {
+	c.cutMu.Lock()
+	defer c.cutMu.Unlock()
+	c.cutCancel()
+	c.cut, c.cutCancel = context.WithCancel(context.Background())
+}
+
+// whoami asks the control plane which address a request over network
+// ("tcp4" or "tcp6") comes from.
+func (c *client) whoami(ctx context.Context, network string) (string, error) {
+	if c.opts.Whoami != nil {
+		return c.opts.Whoami(ctx, network)
+	}
+	ctx, cancel := context.WithTimeout(ctx, whoamiTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base.String()+"/v1/x/exits/whoami", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.opts.Config.Credential)
+	resp, err := c.whoHTTP[network].Do(req) //nolint:gosec // G704: the paired control plane
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close() //nolint:errcheck // read below
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.New(errorMessage(resp.StatusCode, b))
+	}
+	var w Whoami
+	if json.Unmarshal(b, &w) != nil {
+		return "", errors.New("invalid answer")
+	}
+	if _, err := netip.ParseAddr(w.Address); err != nil {
+		return "", errors.New("invalid answer")
+	}
+	return w.Address, nil
+}
+
+// learnPublic asks the control plane for the home's public address over
+// IPv4 and over IPv6, so the guard refuses both whichever one the control
+// channel uses (a dual-stack home), and whatever a proxy in front of the
+// control plane does to the channel's own address.
+func (c *client) learnPublic(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, network := range []string{"tcp4", "tcp6"} {
+		wg.Go(func() {
+			addr, err := c.whoami(ctx, network)
+			if err != nil {
+				if network == "tcp4" && !c.v4Known.Load() && ctx.Err() == nil {
+					c.printf("Warning: could not learn this machine's public IPv4 address from the control plane (%v). "+
+						"The exit refuses the addresses it knows, but your router's own IPv4 address may stay reachable through it; "+
+						"check that the control plane is reachable over IPv4", err)
+				}
+				return
+			}
+			if network == "tcp4" {
+				c.v4Known.Store(true)
+			}
+			c.guard.learned(network, addr)
+		})
+	}
+	wg.Wait()
 }
 
 func (c *client) printf(format string, args ...any) {
@@ -374,6 +492,23 @@ func (c *client) session(ctx context.Context) error {
 	defer cancel()
 	streams.Go(func() { c.ping(ctx, conn, cancel) })
 	streams.Go(func() { c.reportPause(ctx, conn) })
+	// Streams wait for the first answer: until then the router's own
+	// address may not be known.
+	learned := make(chan struct{})
+	streams.Go(func() {
+		c.learnPublic(ctx)
+		close(learned)
+		t := time.NewTicker(publicRefresh)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.learnPublic(ctx)
+			}
+		}
+	})
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -396,16 +531,20 @@ func (c *client) session(ctx context.Context) error {
 			c.setOnline(true, m.Address)
 			c.printf("Home exit %q online: sessions that choose it browse from this machine (the control plane sees it as %s)", m.Name, m.Address)
 			if m.Paused != nil && *m.Paused {
+				c.cutStreams()
 				c.printf("It is paused in the dashboard: it carries nothing until resumed there")
 			}
 		case "settings":
 			c.applySettings(m)
+			if m.Paused != nil && *m.Paused {
+				c.cutStreams()
+			}
 			if m.Paused != nil {
 				c.printf("Dashboard settings changed: paused %v, at most %d connections", *m.Paused, c.connCap())
 			}
 		case "open":
 			if m.Stream != 0 {
-				streams.Go(func() { c.stream(ctx, conn, m) })
+				streams.Go(func() { c.stream(ctx, conn, m, learned) })
 			}
 		}
 	}
@@ -439,7 +578,8 @@ func (c *client) watchPause(ctx context.Context) {
 		now := err == nil
 		if c.paused.Swap(now) != now {
 			if now {
-				c.printf("Paused on this machine: new connections are refused (openbase exit resume to carry traffic again)")
+				c.cutStreams()
+				c.printf("Paused on this machine: open connections are closed and new ones refused (openbase exit resume to carry traffic again)")
 			} else {
 				c.printf("Resumed on this machine")
 			}
@@ -504,7 +644,8 @@ func (c *client) usageFor(sessionID string) (*usageEntry, bool) {
 
 // stream carries one session connection: check and dial the destination,
 // then open the data WebSocket and copy bytes both ways.
-func (c *client) stream(ctx context.Context, ctrl *websocket.Conn, m control) {
+func (c *client) stream(ctx context.Context, ctrl *websocket.Conn, m control, learned <-chan struct{}) {
+	cut := c.carrying()
 	u, first := c.usageFor(m.SessionID)
 	if first {
 		c.printf("Session %s started using this exit", m.SessionID)
@@ -526,6 +667,21 @@ func (c *client) stream(ctx context.Context, ctrl *websocket.Conn, m control) {
 	if c.paused.Load() {
 		refuse(errRefused{reason: reasonPaused})
 		return
+	}
+	select {
+	case <-learned:
+	default:
+		t := time.NewTimer(learnWait)
+		select {
+		case <-learned:
+			t.Stop()
+		case <-t.C:
+			refuse(errRefused{reason: reasonStarting})
+			return
+		case <-ctx.Done():
+			t.Stop()
+			return
+		}
 	}
 	if n := c.active.Add(1); n > int64(c.connCap()) {
 		c.active.Add(-1)
@@ -549,7 +705,7 @@ func (c *client) stream(ctx context.Context, ctrl *websocket.Conn, m control) {
 	u.conns.Add(1)
 	u.active.Add(1)
 	defer u.active.Add(-1)
-	c.bridge(ctx, remote, ws, u)
+	c.bridge(ctx, cut, remote, ws, u)
 }
 
 // meter waits on the bucket and counts what passes.
@@ -576,7 +732,15 @@ func (m meter) Read(p []byte) (int, error) {
 // bridge copies bytes between the destination and the data WebSocket until
 // either ends; EOF and a normal close map onto each other, so the last bytes
 // always arrive.
-func (c *client) bridge(ctx context.Context, remote net.Conn, ws *websocket.Conn, u *usageEntry) {
+func (c *client) bridge(ctx, cut context.Context, remote net.Conn, ws *websocket.Conn, u *usageEntry) {
+	// A pause (cut) or the end of the control channel (ctx) closes both
+	// sides at once.
+	end := func() {
+		_ = remote.Close()
+		_ = ws.CloseNow()
+	}
+	defer context.AfterFunc(cut, end)()
+	defer context.AfterFunc(ctx, end)()
 	nc := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	var wg sync.WaitGroup
 	wg.Go(func() {

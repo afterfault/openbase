@@ -42,6 +42,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -68,7 +69,8 @@ const (
 	dataReadLimit  = 1 << 20
 	maxUsageRows   = 200
 	maxTargetLen   = 270
-	pairFailures   = 20 // failed pairing attempts per address per minute
+	pairFailures   = 20   // failed attempts with one pairing code per minute
+	maxFailEntries = 4096 // pairing codes whose failures are counted at once
 	defaultConns   = 64
 	defaultBytesPS = 4 << 20
 
@@ -120,6 +122,14 @@ type Options struct {
 	// the project; it returns contract.ErrUnauthorized.
 	Authenticate func(r *http.Request) (projectID string, err error)
 	Logger       *slog.Logger
+	// TrustedProxies are the reverse proxies in front of the control plane
+	// (OPENBASE_TRUSTED_PROXIES). A request from one of them is taken to come
+	// from the address it names in ClientIPHeader; from anywhere else that
+	// header is ignored.
+	TrustedProxies []netip.Prefix
+	// ClientIPHeader is the header the trusted proxies set
+	// (OPENBASE_TRUSTED_PROXY_HEADER), X-Forwarded-For when empty.
+	ClientIPHeader string
 }
 
 // Info describes one exit.
@@ -161,6 +171,8 @@ type Registry struct {
 	sessions     Sessions
 	authenticate func(*http.Request) (string, error)
 	log          *slog.Logger
+	trusted      []netip.Prefix
+	ipHeader     string
 
 	// Tunable in tests.
 	pairTimeout  time.Duration
@@ -175,7 +187,9 @@ type Registry struct {
 	closed bool
 	live   map[string]*live                  // by exit id
 	usage  map[string]map[string]*usageEntry // exit id -> session id
-	fails  map[string]*failures              // pairing failures by address
+
+	failMu sync.Mutex
+	fails  map[[sha256.Size]byte]*failures // pairing failures by code digest
 }
 
 // live is one connected exit. Fields after ctrl are guarded by Registry.mu.
@@ -190,10 +204,14 @@ type live struct {
 	bucket            *bucket
 
 	pausedLocal bool
-	maxConns    int
-	streams     map[uint64]*stream // waiting for the exit's data WebSocket
-	active      int
-	next        uint64
+	// cut ends the relays of the streams opened before a pause; it is
+	// replaced once used.
+	cut       context.Context
+	cutCancel context.CancelFunc
+	maxConns  int
+	streams   map[uint64]*stream // waiting for the exit's data WebSocket
+	active    int
+	next      uint64
 }
 
 type stream struct {
@@ -244,9 +262,14 @@ func NewRegistry(opts Options) *Registry {
 		log = slog.New(slog.DiscardHandler)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	header := http.CanonicalHeaderKey(strings.TrimSpace(opts.ClientIPHeader))
+	if header == "" {
+		header = "X-Forwarded-For"
+	}
 	return &Registry{db: opts.Store, sessions: opts.Sessions, authenticate: opts.Authenticate, log: log,
+		trusted: opts.TrustedProxies, ipHeader: header,
 		pairTimeout: pairTimeout, pingInterval: pingInterval, now: time.Now,
-		ctx: ctx, cancel: cancel, live: map[string]*live{}, usage: map[string]map[string]*usageEntry{}, fails: map[string]*failures{}}
+		ctx: ctx, cancel: cancel, live: map[string]*live{}, usage: map[string]map[string]*usageEntry{}, fails: map[[sha256.Size]byte]*failures{}}
 }
 
 // Close disconnects every exit and waits for the goroutines it owns.
@@ -271,6 +294,7 @@ func (r *Registry) Public() http.Handler {
 	m.HandleFunc("POST /v1/x/exits/{id}/pairing-code", r.secured(r.servePairingCode))
 	m.HandleFunc("POST /v1/x/exits/pair", r.servePair)
 	m.HandleFunc("GET /v1/x/exits/connect", r.serveConnect)
+	m.HandleFunc("GET /v1/x/exits/whoami", r.serveWhoami)
 	m.HandleFunc("GET /v1/x/exits/{id}/streams/{stream}", r.serveStream)
 	m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "resource not found") })
 	return m
@@ -436,6 +460,12 @@ func (r *Registry) serveUpdate(w http.ResponseWriter, req *http.Request, project
 	l := r.live[e.ID]
 	if l != nil {
 		l.maxConns = e.MaxConnections
+		if e.Paused {
+			// A pause stops the traffic already flowing too: an HTTP/2
+			// connection or a WebSocket would otherwise carry new requests
+			// for as long as it stays open.
+			l.cutStreams()
+		}
 	}
 	r.mu.Unlock()
 	if l != nil {
@@ -499,6 +529,13 @@ func (r *Registry) remove(l *live) {
 	l.cancel()
 }
 
+// cutStreams ends the relays of every stream opened so far. Call with
+// Registry.mu held.
+func (l *live) cutStreams() {
+	l.cutCancel()
+	l.cut, l.cutCancel = context.WithCancel(l.ctx)
+}
+
 // pairing codes: 12 characters from Crockford's base32 (60 bits), shown as
 // XXXX-XXXX-XXXX. Only the digest is stored.
 const codeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -542,43 +579,52 @@ type PairResponse struct {
 	Credential string `json:"credential"`
 }
 
-// allowPairAttempt limits failed pairing attempts per address.
-func (r *Registry) allowPairAttempt(addr string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	f := r.fails[addr]
-	now := r.now()
-	if f == nil || now.After(f.reset) {
+// allowPairAttempt limits failed attempts per pairing code. Guessing a code
+// is not practical (60 bits, 10 minutes, single use), so the limit is
+// there to stop a client retrying one wrong code in a loop. It is not kept
+// per source address: behind a reverse proxy every client shares one, and
+// one client's guesses would lock out everyone's pairing. The table has a
+// fixed size and its own lock, so a flood of codes neither grows it nor
+// slows the exits' streams.
+func (r *Registry) allowPairAttempt(code [sha256.Size]byte) bool {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	f := r.fails[code]
+	if f == nil || r.now().After(f.reset) {
 		return true
 	}
 	return f.n < pairFailures
 }
 
-func (r *Registry) pairFailed(addr string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *Registry) pairFailed(code [sha256.Size]byte) {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
 	now := r.now()
-	if len(r.fails) > 10000 {
-		for k, f := range r.fails {
-			if now.After(f.reset) {
-				delete(r.fails, k)
+	f := r.fails[code]
+	if f == nil || now.After(f.reset) {
+		if f == nil && len(r.fails) >= maxFailEntries {
+			// Full: drop the expired entries, or else the one that expires
+			// first (bounded work, at most maxFailEntries).
+			var first [sha256.Size]byte
+			var at time.Time
+			for k, v := range r.fails {
+				if now.After(v.reset) {
+					delete(r.fails, k)
+				} else if at.IsZero() || v.reset.Before(at) {
+					first, at = k, v.reset
+				}
+			}
+			if len(r.fails) >= maxFailEntries {
+				delete(r.fails, first)
 			}
 		}
-	}
-	f := r.fails[addr]
-	if f == nil || now.After(f.reset) {
 		f = &failures{reset: now.Add(time.Minute)}
-		r.fails[addr] = f
+		r.fails[code] = f
 	}
 	f.n++
 }
 
 func (r *Registry) servePair(w http.ResponseWriter, req *http.Request) {
-	addr := remoteIP(req)
-	if !r.allowPairAttempt(addr) {
-		fail(w, http.StatusTooManyRequests, "too many pairing attempts; wait a minute")
-		return
-	}
 	var b struct {
 		Code string `json:"code"`
 	}
@@ -586,19 +632,23 @@ func (r *Registry) servePair(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	code := normalizeCode(b.Code)
+	digest := sha256.Sum256([]byte(code))
+	if !r.allowPairAttempt(digest) {
+		fail(w, http.StatusTooManyRequests, "too many attempts with this pairing code; wait a minute")
+		return
+	}
 	if len(code) != 12 {
-		r.pairFailed(addr)
+		r.pairFailed(digest)
 		fail(w, http.StatusUnauthorized, "the pairing code is not valid or has expired")
 		return
 	}
-	digest := sha256.Sum256([]byte(code))
 	var raw [32]byte
 	_, _ = rand.Read(raw[:])
 	cred := CredentialPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
 	credDigest := sha256.Sum256([]byte(cred))
 	e, err := r.db.RedeemExitPairing(req.Context(), digest[:], credDigest[:], r.now())
 	if errors.Is(err, contract.ErrNotFound) {
-		r.pairFailed(addr)
+		r.pairFailed(digest)
 		fail(w, http.StatusUnauthorized, "the pairing code is not valid or has expired")
 		return
 	}
@@ -651,8 +701,9 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request) {
 	conn.SetReadLimit(64 << 10)
 	defer conn.CloseNow() //nolint:errcheck // teardown
 	ctx, cancel := context.WithCancel(r.ctx)
-	l := &live{id: e.ID, project: e.ProjectID, name: e.Name, cred: digest, addr: remoteIP(req), connected: r.now().UTC(),
+	l := &live{id: e.ID, project: e.ProjectID, name: e.Name, cred: digest, addr: r.clientIP(req), connected: r.now().UTC(),
 		ctx: ctx, cancel: cancel, ctrl: conn, bucket: newBucket(e.MaxBytesPerSec), maxConns: e.MaxConnections, streams: map[uint64]*stream{}}
+	l.cut, l.cutCancel = context.WithCancel(ctx)
 	r.mu.Lock()
 	old := r.live[e.ID]
 	r.live[e.ID] = l
@@ -669,6 +720,25 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request) {
 	}
 	<-ctx.Done()
 	r.log.Info("home exit offline", "exitId", e.ID, "projectId", e.ProjectID)
+}
+
+// Whoami is the answer to GET /v1/x/exits/whoami: the address the control
+// plane sees the exit's request come from.
+type Whoami struct {
+	Address string `json:"address"`
+}
+
+// serveWhoami tells an exit the address its request came from. The exit
+// asks once over IPv4 and once over IPv6, so it learns both of its home's
+// public addresses and refuses them, whichever one its control channel
+// happens to use.
+func (r *Registry) serveWhoami(w http.ResponseWriter, req *http.Request) {
+	if _, _, ok := r.exitOf(req); !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		fail(w, http.StatusUnauthorized, "the exit credential was not accepted; pair the exit again")
+		return
+	}
+	writeJSON(w, http.StatusOK, Whoami{Address: r.clientIP(req)})
 }
 
 func (r *Registry) track(fn func()) bool {
@@ -716,6 +786,9 @@ func (r *Registry) readControl(l *live) {
 		case "state":
 			if m.Paused != nil {
 				r.mu.Lock()
+				if *m.Paused && !l.pausedLocal {
+					l.cutStreams()
+				}
 				l.pausedLocal = *m.Paused
 				r.mu.Unlock()
 			}
@@ -828,7 +901,7 @@ func (r *Registry) serveAgent(w http.ResponseWriter, req *http.Request) {
 		fail(w, http.StatusServiceUnavailable, fmt.Sprintf("home exit %q is paused", name))
 		return
 	}
-	l, s, secret, msg := r.openStream(e)
+	l, s, cut, secret, msg := r.openStream(e)
 	if msg != "" {
 		fail(w, http.StatusServiceUnavailable, fmt.Sprintf("home exit %q %s", name, msg))
 		return
@@ -873,7 +946,7 @@ func (r *Registry) serveAgent(w http.ResponseWriter, req *http.Request) {
 	u.conns.Add(1)
 	u.active.Add(1)
 	defer u.active.Add(-1)
-	relay(l.ctx, l.bucket, agent, res.conn, &u.sent, &u.received, func() { u.last.Store(r.now().UnixNano()) })
+	relay(cut, l.bucket, agent, res.conn, &u.sent, &u.received, func() { u.last.Store(r.now().UnixNano()) })
 }
 
 // refusalText is the session-facing reason an exit gave.
@@ -894,12 +967,14 @@ func refusalText(res result) string {
 		return "the exit's connection cap is reached"
 	case reasonInvalid:
 		return "invalid destination"
+	case reasonStarting:
+		return "the exit is still starting; try again in a few seconds"
 	default:
 		return "the destination did not accept the connection"
 	}
 }
 
-func (r *Registry) openStream(e store.Exit) (*live, *stream, string, string) {
+func (r *Registry) openStream(e store.Exit) (*live, *stream, context.Context, string, string) {
 	var raw [32]byte
 	_, _ = rand.Read(raw[:])
 	secret := base64.RawURLEncoding.EncodeToString(raw[:])
@@ -907,23 +982,23 @@ func (r *Registry) openStream(e store.Exit) (*live, *stream, string, string) {
 	defer r.mu.Unlock()
 	l := r.live[e.ID]
 	if l == nil || l.ctx.Err() != nil {
-		return nil, nil, "", "is offline"
+		return nil, nil, nil, "", "is offline"
 	}
 	if subtle.ConstantTimeCompare(l.cred[:], e.CredentialDigest) != 1 {
 		// Paired again since this machine connected; it is being cut off.
-		return nil, nil, "", "is offline"
+		return nil, nil, nil, "", "is offline"
 	}
 	if l.pausedLocal {
-		return nil, nil, "", "is paused on its machine"
+		return nil, nil, nil, "", "is paused on its machine"
 	}
 	if l.active >= min(e.MaxConnections, maxStreams) {
-		return nil, nil, "", "has reached its connection cap"
+		return nil, nil, nil, "", "has reached its connection cap"
 	}
 	l.next++
 	s := &stream{id: l.next, hash: sha256.Sum256([]byte(secret)), res: make(chan result, 1), done: make(chan struct{})}
 	l.streams[s.id] = s
 	l.active++
-	return l, s, secret, ""
+	return l, s, l.cut, secret, ""
 }
 
 func (r *Registry) expire(l *live, s *stream) bool {
@@ -1033,6 +1108,63 @@ func remoteIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// clientIP is the address a request came from: its peer, or, when the peer
+// is a trusted proxy, the last address in the proxy header that is not one
+// of the trusted proxies (the one the nearest trusted proxy saw). Entries a
+// client wrote itself sit to the left of that and are ignored.
+func (r *Registry) clientIP(req *http.Request) string {
+	peer := remoteIP(req)
+	if !r.isTrusted(peer) {
+		return peer
+	}
+	values := req.Header.Values(r.ipHeader)
+	var hops []string
+	for _, v := range values {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	client := peer
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip, ok := parseHop(hops[i])
+		if !ok {
+			// Malformed: nothing to its left can be trusted either.
+			break
+		}
+		client = ip.String()
+		if !r.isTrusted(client) {
+			break
+		}
+	}
+	return client
+}
+
+func (r *Registry) isTrusted(s string) bool {
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, p := range r.trusted {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseHop reads one proxy header entry: an address, optionally with a
+// port, IPv6 optionally in brackets.
+func parseHop(s string) (netip.Addr, bool) {
+	s = strings.TrimSpace(s)
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
+	if err != nil || ip.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return ip.Unmap(), true
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

@@ -637,10 +637,14 @@ func TestExitPauseAndCaps(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// The machine reports its pause on its next tick.
 	var info Info
-	h.api(http.MethodGet, "/v1/x/exits/"+cfg.ExitID, "p1", nil, &info)
-	if !info.PausedOnMachine {
-		t.Fatalf("info %+v", info)
+	deadline = time.Now().Add(5 * time.Second)
+	for h.api(http.MethodGet, "/v1/x/exits/"+cfg.ExitID, "p1", nil, &info); !info.PausedOnMachine; h.api(http.MethodGet, "/v1/x/exits/"+cfg.ExitID, "p1", nil, &info) {
+		if time.Now().After(deadline) {
+			t.Fatalf("info %+v", info)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

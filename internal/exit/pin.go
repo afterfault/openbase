@@ -4,6 +4,7 @@
 package exit
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -80,6 +81,13 @@ func rootPool(caFile string) (*x509.CertPool, error) {
 // pins (pairing), seen receives the chain's keys instead. Redirects are not
 // followed, so the credential never goes anywhere else.
 func pinnedClient(roots *x509.CertPool, pins []string, seen func([]string)) *http.Client {
+	return pinnedClientOver(roots, pins, seen, "tcp")
+}
+
+// pinnedClientOver is pinnedClient over one network: "tcp4" or "tcp6" force
+// the address family and skip any HTTP proxy, so the control plane sees the
+// machine's own address of that family; "tcp" is the usual dial.
+func pinnedClientOver(roots *x509.CertPool, pins []string, seen func([]string), network string) *http.Client {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			var keys []string
@@ -101,8 +109,15 @@ func pinnedClient(roots *x509.CertPool, pins []string, seen func([]string)) *htt
 			}
 			return errPinMismatch
 		}}
-	tr := &http.Transport{TLSClientConfig: cfg, Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: false,
-		DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	proxy := http.ProxyFromEnvironment
+	if network != "tcp" {
+		proxy = nil
+	}
+	tr := &http.Transport{TLSClientConfig: cfg, Proxy: proxy, ForceAttemptHTTP2: false,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, network, addr)
+		},
 		TLSHandshakeTimeout: 15 * time.Second, MaxIdleConnsPerHost: 4, IdleConnTimeout: 60 * time.Second}
 	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }

@@ -51,23 +51,29 @@ func (s *Service) ResolveAPIKey(ctx context.Context, key, id string) (contract.S
 	return s.target(s.db.Get(ctx, p.ID, id))
 }
 func (s *Service) agent(ctx context.Context, id, base, path string, dst any) error {
+	_, err := s.agentGet(ctx, id, base, path, dst)
+	return err
+}
+
+// agentGet is agent that also returns the response's headers.
+func (s *Service) agentGet(ctx context.Context, id, base, path string, dst any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.signer.AgentToken(id))
 	resp, err := s.http.Do(req) // #nosec G704 -- address comes from trusted Docker IPAM, redirects disabled.
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New("agent is unavailable")
+		return nil, errors.New("agent is unavailable")
 	}
 	if dst != nil {
-		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst)
+		return resp.Header, json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // Info gets current page targets from a running session's own agent.

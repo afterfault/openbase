@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -179,6 +180,33 @@ type AgentInfo struct {
 	BrowserVersion string       `json:"browserVersion"`
 	UserAgent      string       `json:"userAgent"`
 	Pages          []PageTarget `json:"pages"`
+	// Capabilities are the agent's AgentCapabilities.
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// AgentCapabilitiesHeader is set by the agent on every authenticated
+// response, health checks and claims included: the comma-separated session
+// settings it enforces beyond those every agent version does. A control
+// plane refuses to start a session that needs one its agent does not list,
+// rather than let an older session image silently ignore the setting.
+const AgentCapabilitiesHeader = "OpenBase-Agent-Capabilities"
+
+// AgentCapabilityExit is the capability of carrying egress.exit (a home exit).
+const AgentCapabilityExit = "exit"
+
+// AgentCapabilities is what this version of the agent supports.
+var AgentCapabilities = []string{AgentCapabilityExit}
+
+// HasCapability reports whether an agent response lists capability c.
+func HasCapability(h http.Header, c string) bool {
+	for _, v := range h.Values(AgentCapabilitiesHeader) {
+		for _, s := range strings.Split(v, ",") {
+			if strings.TrimSpace(s) == c {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // AgentActivity is how long no client has connected or sent a CDP message,
@@ -375,6 +403,27 @@ type Egress struct {
 	// connection of the session; the server's own address is never used, so
 	// when the exit cannot carry a connection it fails. Empty: no exit.
 	Exit string `json:"exit,omitempty"`
+}
+
+// UnmarshalJSON decodes egress settings. For a home exit session it refuses
+// fields it does not know: a setting this agent would silently drop could
+// send traffic somewhere the session did not choose.
+func (e *Egress) UnmarshalJSON(b []byte) error {
+	type plain Egress
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	if p.Exit != "" {
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.DisallowUnknownFields()
+		var strict plain
+		if err := d.Decode(&strict); err != nil {
+			return fmt.Errorf("home exit session egress settings: %w", err)
+		}
+	}
+	*e = Egress(p)
+	return nil
 }
 
 // ProxyRoute sends hosts matching DomainPattern (a regular expression matched

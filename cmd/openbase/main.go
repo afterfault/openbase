@@ -240,7 +240,8 @@ func serve(ctx context.Context) error {
 	public.Handle("/v1/x/tunnels", tunnels.Public())
 	public.Handle("/v1/x/tunnels/", tunnels.Public())
 	internal.Handle("/internal/v1/sessions/{sessionId}/tunnels/{tunnelId}", tunnels.Internal())
-	exits := exit.NewRegistry(exit.Options{Store: db, Sessions: svc, Authenticate: projectOf, Logger: logger})
+	exits := exit.NewRegistry(exit.Options{Store: db, Sessions: svc, Authenticate: projectOf, Logger: logger,
+		TrustedProxies: cfg.TrustedProxies, ClientIPHeader: cfg.TrustedProxyHeader})
 	defer exits.Close()
 	public.Handle("/v1/x/exits", exits.Public())
 	public.Handle("/v1/x/exits/", exits.Public())

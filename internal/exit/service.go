@@ -6,6 +6,7 @@ package exit
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -142,7 +143,7 @@ func taskFile(x string) []byte {
 	b := make([]byte, 2, 2+2*len(u))
 	b[0], b[1] = 0xff, 0xfe
 	for _, c := range u {
-		b = append(b, byte(c), byte(c>>8))
+		b = binary.LittleEndian.AppendUint16(b, c)
 	}
 	return b
 }

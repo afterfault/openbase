@@ -79,11 +79,31 @@ that chose it, and nothing else. It is not an open proxy:
   itself and refuses private and LAN ranges (`10/8`, `172.16/12`,
   `192.168/16`, `100.64/10`, IPv6 unique local), loopback and its own
   `localhost`, link-local and cloud metadata addresses (`169.254.169.254`),
-  multicast, the subnets of its own network interfaces, and its own public
-  address (which reaches the router). If any address a name resolves to is
+  multicast, the subnets of its own network interfaces, its home's IPv6
+  network, and its home's public addresses (which reach the router). If any
+  address a name resolves to is
   refused, the name is refused. The address is checked again at the moment of
   connecting, so a name that changes its answer between the check and the
   connection (DNS rebinding) is refused too.
+- **Your router stays out of reach.** Hairpin NAT turns a connection to a
+  home's own public address into one to the router, its admin page and its
+  port forwards. So the exit learns its public addresses for itself: when it
+  connects, and every few minutes after, it asks the control plane which
+  address it sees, once over IPv4 and once over IPv6, and refuses both, and
+  the address its control connection comes from. Until the first answer
+  arrives (a few seconds after connecting) it carries nothing. If the
+  control plane cannot be reached over IPv4, the exit prints a warning.
+  When a reverse proxy or load balancer sits in front of the control plane,
+  set `OPENBASE_TRUSTED_PROXIES` (see [configuration.md](configuration.md))
+  so the control plane reports the home's address and not the proxy's.
+- **The whole home IPv6 network.** A home is usually given a block of IPv6
+  networks (a /56, split into /64s for the main, guest and IoT networks),
+  and its devices have public IPv6 addresses. Around each of the machine's
+  own public IPv6 addresses, and its home's public IPv6 address, the exit
+  refuses the /64 and the enclosing /56, whatever the interface reports (a
+  DHCPv6 address shows as a single /128). If your provider gives a /48 or a
+  /60, set it with `openbase exit run --ipv6-home-prefix 48`, or
+  `"ipv6HomePrefix": 48` in the exit's `exit.json` (from 32 to 64).
 - **Only web ports:** 80 and 443.
 - **Only the browser.** Developer tunnels (`openbase tunnel`) and the
   control plane's own traffic do not use the exit.
@@ -125,8 +145,9 @@ To stop carrying traffic for a while:
   the dashboard's **Pause** button;
 - on the home machine: `openbase exit pause` and `openbase exit resume`.
 
-Either pause refuses every new connection, with the reason shown to the
-session.
+Either pause closes the connections already open (an HTTP/2 connection or a
+WebSocket would otherwise keep carrying requests) and refuses every new one,
+with the reason shown to the session.
 
 ## Revoking
 
@@ -155,6 +176,24 @@ credential and service.
   sees API keys, and a session cannot address anything on the home network.
 - **Names, not addresses.** The session's proxy sends names to the exit
   unresolved, so the home machine's resolver answers them.
+- **The credential file.** `exit.json` holds the exit's credential. It is
+  readable by its owner only: mode 0600 in a 0700 folder on Linux and macOS,
+  and on Windows an explicit access list that grants the current user alone
+  and inherits nothing from the parent folder.
+- **Pairing attempts.** A pairing code takes at most 20 wrong attempts a
+  minute. The limit is counted per code, not per address, so clients behind
+  one proxy or one NAT do not lock each other out.
+- **Session images.** A session that chooses an exit starts only on a
+  session image that carries exits: the agent lists its capabilities in an
+  `OpenBase-Agent-Capabilities` header, and a create on an older image, or
+  a warm sandbox from one, is refused with
+  `this server's session image does not support home exits` instead of
+  browsing from the server's address. That agent also refuses egress
+  settings it does not understand for an exit session.
+- **Forks.** A live fork (`POST /v1/sessions/{id}/fork`) uses the same
+  exit as its source. A session with an exit cannot be checkpointed, so it
+  has no checkpoint forks: a fork restored from a checkpoint is given new
+  settings after the restore, and nothing would keep it on the exit.
 
 ## API
 

@@ -42,6 +42,11 @@ type Config struct {
 	// lists CIDR ranges sessions may reach despite the private-range deny.
 	ProxyPool, EgressAllow []string
 	EgressDisabled         bool
+	// TrustedProxies are the reverse proxies in front of the control plane
+	// whose TrustedProxyHeader names the client's address
+	// (OPENBASE_TRUSTED_PROXIES, OPENBASE_TRUSTED_PROXY_HEADER).
+	TrustedProxies     []netip.Prefix
+	TrustedProxyHeader string
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
 	// BotAuthDirectoryProject is the project whose Web Bot Auth key directory
@@ -423,6 +428,19 @@ func list(name string) []string {
 	return out
 }
 
+func validHeader(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		ok := r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func egressSettings(c *Config) error {
 	switch setting("EGRESS_PROXY", "on") {
 	case "on":
@@ -437,6 +455,21 @@ func egressSettings(c *Config) error {
 			return fmt.Errorf("OPENBASE_EGRESS_ALLOW: %q is not a CIDR range", s)
 		}
 		c.EgressAllow = append(c.EgressAllow, p.Masked().String())
+	}
+	for _, s := range list("TRUSTED_PROXIES") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			a, aerr := netip.ParseAddr(s)
+			if aerr != nil {
+				return fmt.Errorf("OPENBASE_TRUSTED_PROXIES: %q is not an address or CIDR range", s)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	c.TrustedProxyHeader = setting("TRUSTED_PROXY_HEADER", "X-Forwarded-For")
+	if !validHeader(c.TrustedProxyHeader) {
+		return errors.New("OPENBASE_TRUSTED_PROXY_HEADER must be a header name, such as X-Forwarded-For or X-Real-IP")
 	}
 	for _, s := range list("PROXY_POOL") {
 		u, err := url.Parse(s)

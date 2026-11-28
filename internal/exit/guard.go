@@ -27,6 +27,7 @@ const (
 	reasonPaused      = "paused"
 	reasonCap         = "cap"
 	reasonInvalid     = "invalid"
+	reasonStarting    = "starting"
 )
 
 // errRefused carries a refusal reason.
@@ -43,11 +44,19 @@ func (e errRefused) Error() string {
 // otherwise: the web.
 var DefaultPorts = []int{80, 443}
 
+// DefaultIPv6HomePrefix is the length of the IPv6 block an exit treats as
+// its own home network: a home is usually delegated a /56 (some ISPs give a
+// /48 or a /60), split into /64s for the LAN, the guest and the IoT networks.
+const DefaultIPv6HomePrefix = 56
+
 // guard decides which destinations the exit's machine connects to. It never
 // reaches private, LAN, link-local, loopback or metadata addresses, nor any
-// address of the machine's own interfaces or their subnets, nor the public
-// address the control plane saw the exit connect from (a home router's own
-// WAN address). Names are resolved here and every answer is checked: a name
+// address of the machine's own interfaces or their subnets, nor its home's
+// whole delegated IPv6 block, nor the home's own public addresses (a home
+// router's WAN address, which hairpin NAT turns into its admin page and its
+// port forwards): the one the control plane saw the exit connect from, and
+// the IPv4 and IPv6 ones the exit asks the control plane for separately
+// (learnPublic). Names are resolved here and every answer is checked: a name
 // with any refused answer is refused whole, and the connection goes to a
 // checked address, which the dialer's Control hook checks once more at
 // connect time, so DNS rebinding cannot slip a private address in between.
@@ -58,8 +67,12 @@ type guard struct {
 	local  net.Addr // tests only: source address of outgoing connections
 	ifaces func() ([]net.Addr, error)
 
+	// v6Home is the length of the IPv6 block around each of the machine's
+	// global IPv6 addresses that is refused as the home network.
+	v6Home int
+
 	mu      sync.Mutex
-	public  netip.Addr
+	public  map[string]netip.Addr // by source: "control", "tcp4", "tcp6"
 	own     []netip.Prefix
 	ownAt   time.Time
 	ownLife time.Duration
@@ -69,7 +82,8 @@ func newGuard(ports []int, allow []netip.Prefix, lookup func(context.Context, st
 	if len(ports) == 0 {
 		ports = DefaultPorts
 	}
-	g := &guard{ports: map[int]bool{}, allow: allow, lookup: lookup, local: local, ifaces: net.InterfaceAddrs, ownLife: 30 * time.Second}
+	g := &guard{ports: map[int]bool{}, allow: allow, lookup: lookup, local: local, ifaces: net.InterfaceAddrs, ownLife: 30 * time.Second,
+		v6Home: DefaultIPv6HomePrefix, public: map[string]netip.Addr{}}
 	for _, p := range ports {
 		if p < 1 || p > 65535 {
 			return nil, fmt.Errorf("exit: port %d is not a TCP port", p)
@@ -85,14 +99,39 @@ func newGuard(ports []int, allow []netip.Prefix, lookup func(context.Context, st
 }
 
 // setPublic records the address the control plane saw this exit connect from.
-func (g *guard) setPublic(s string) {
+func (g *guard) setPublic(s string) { g.learned("control", s) }
+
+// learned records one of the home's public addresses, by where it was
+// learned: "control" (the control channel's address) or the network the
+// exit asked over ("tcp4", "tcp6"). A newer answer from the same source
+// replaces the older one.
+func (g *guard) learned(source, s string) {
 	ip, err := netip.ParseAddr(s)
 	if err != nil {
 		return
 	}
 	g.mu.Lock()
-	g.public = ip.Unmap()
+	g.public[source] = ip.Unmap()
 	g.mu.Unlock()
+}
+
+// homeBlocks returns the prefixes refused around an own global IPv6
+// address: its /64 (the LAN it is on, whatever the interface mask says: a
+// DHCPv6 address is reported as a /128) and the home's delegated block (the
+// sibling /64s of the guest and IoT networks).
+func (g *guard) homeBlocks(ip netip.Addr) []netip.Prefix {
+	if !ip.Is6() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, bits := range []int{64, g.v6Home} {
+		if bits > 0 && bits <= 64 {
+			if p, err := ip.Prefix(bits); err == nil {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // ownPrefixes returns the machine's interface subnets, refreshed now and
@@ -123,6 +162,7 @@ func (g *guard) ownPrefixes() []netip.Prefix {
 				own = append(own, p)
 			}
 			own = append(own, netip.PrefixFrom(ip, ip.BitLen()))
+			own = append(own, g.homeBlocks(ip)...)
 		}
 	}
 	g.own, g.ownAt = own, time.Now()
@@ -154,10 +194,16 @@ func (g *guard) denied(ip netip.Addr) string {
 		}
 	}
 	g.mu.Lock()
-	public := g.public
-	g.mu.Unlock()
-	if public.IsValid() && public == ip {
-		return reasonPrivate
+	defer g.mu.Unlock()
+	for _, public := range g.public {
+		if public == ip {
+			return reasonPrivate
+		}
+		for _, p := range g.homeBlocks(public) {
+			if p.Contains(ip) {
+				return reasonPrivate
+			}
+		}
 	}
 	return ""
 }

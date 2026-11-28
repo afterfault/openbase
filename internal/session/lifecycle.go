@@ -140,6 +140,20 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		l.sandbox = i.ID
 		s.mu.Unlock()
 	}
+	// Settings an older agent would ignore rather than refuse: such a
+	// session needs its agent to say it carries them before it starts.
+	var needs []string
+	if r.Status == store.Pending {
+		e, err := s.openEgress(r)
+		if err != nil {
+			s.logger.Warn("session egress settings unreadable", "session_id", r.ID, "error", err.Error())
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "could not read the session's egress settings", nil})
+			return
+		}
+		if e.Exit != "" {
+			needs = append(needs, contract.AgentCapabilityExit)
+		}
+	}
 	nextInspect := time.Now()
 	var sleep *idle
 	if l.paused {
@@ -210,11 +224,18 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			}
 			s.mu.Unlock()
 			asked := time.Now()
-			err := s.agent(poll, r.ID, i.AgentURL, contract.AgentPathHealth+"?wait=1", nil)
+			h, err := s.agentGet(poll, r.ID, i.AgentURL, contract.AgentPathHealth+"?wait=1", nil)
 			s.mu.Lock()
 			l.cancelStart = nil
 			s.mu.Unlock()
 			cancel()
+			if err == nil {
+				if missing := missingCapability(h, needs); missing != "" {
+					s.logger.Warn("session image lacks a capability the session needs", "session_id", r.ID, "capability", missing)
+					s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, capabilityRefusal(missing), nil})
+					return
+				}
+			}
 			if err == nil {
 				write, cancel := context.WithTimeout(l.ctx, 3*time.Second)
 				updated, e := s.db.Ready(write, r.ID, i.AgentURL)
