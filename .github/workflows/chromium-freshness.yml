@@ -13,6 +13,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # One run per pull request (or per branch or tag), and only pull request
+  # runs are cancelled by a newer push: main, release, scheduled and manual
+  # runs always finish (docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+
 jobs:
   freshness:
     name: Chromium within one major of Chrome stable
@@ -22,7 +29,9 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Compare the pinned Chromium with Chrome stable
         id: check
         run: scripts/chromium-freshness.sh

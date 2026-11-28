@@ -12,8 +12,11 @@ on:
 permissions: {}
 
 concurrency:
-  group: verify-${{ github.ref }}
-  cancel-in-progress: true
+  # One run per pull request (or per branch or tag), and only pull request
+  # runs are cancelled by a newer push: main, release, scheduled and manual
+  # runs always finish (docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 
 env:
   GOTOOLCHAIN: auto

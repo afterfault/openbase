@@ -22,7 +22,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: k8s-e2e
+  # Every run uses the same kind cluster name (OPENBASE_K8S_CLUSTER), so runs
+  # are serialised repo-wide, and none is ever cancelled (docs/guardrails.md).
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 # On self-hosted runners (private repository) setup-go's own cache is off:
@@ -49,7 +51,9 @@ jobs:
       OPENBASE_K8S_INSTALL: ${{ inputs.install || 'helm' }}
       OPENBASE_K8S_KEEP: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Keep Go's caches on the runner host
         if: github.event.repository.private
         run: |
@@ -59,17 +63,17 @@ jobs:
           else
             echo "no Go cache directory on this runner host; Go uses its defaults"
           fi
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: ${{ !github.event.repository.private }}
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.3.2
       - name: Create the reference cluster
@@ -86,7 +90,7 @@ jobs:
         run: scripts/k8s-e2e.sh
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: k8s-conformance-results
           path: conformance/.results/
