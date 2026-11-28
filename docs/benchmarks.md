@@ -473,8 +473,19 @@ pool of 2, 384 MiB per session. 50 sequential sessions, 3 s apart so the pool is
 | create (`POST /v1/sessions` returns RUNNING) | 57.4 | 84.9 | 106.4 |
 | first CDP (create, dial through the gateway, one `Browser.getVersion`) | 65.5 | 97.8 | 124.3 |
 
-Without the gap the same run is not a warm-claim measurement: two creates in a row drain the pool of 2, so
-every third session started cold (1.2 to 1.9 s) and the p95 was 1.70 s.
+The under-200 ms figure assumes the pool is not empty when the create arrives. Back to back, with no gap, the
+same 50 creates on commit 2731376 drain the pool, and with no pool (the default: `OPENBASE_WARM_POOL_SIZE`
+unset) every create starts a container. Rows: [burst, pool of 2](../bench/core/runs/warm-claim-burst-pool2.jsonl),
+[burst, no pool](../bench/core/runs/warm-claim-burst-nopool.jsonl).
+
+| ms, p50 / p95 / max | create | first CDP | creates over 500 ms |
+| --- | --- | --- | --- |
+| Pool of 2, 3 s apart (above) | 57 / 85 / 106 | 66 / 98 / 124 | 0 of 50 |
+| Pool of 2, back to back | 37 / 1342 / 1363 | 44 / 1363 / 1396 | 16 of 50 |
+| No pool (default), back to back | 915 / 996 / 1080 | 935 / 1030 / 1088 | 50 of 50 |
+
+So a warm claim is under 200 ms only while the pool holds a sandbox: a client creating faster than the pool
+refills (about one every 1 to 1.4 s per slot here) gets a cold start, about 0.9 to 1.4 s, for the excess.
 
 ```sh
 make image BROWSER_IMAGE=openbase/browser:core-s2
