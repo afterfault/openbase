@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # scripts/ci-host-prep.sh sweep reads the status of earlier runs
 
 concurrency:
   # Pull request runs share one group per pull request, and a newer push
@@ -160,7 +161,11 @@ jobs:
       # Runner hosts are recreated from a plain image (the burst runners each
       # night), so each job brings the host tools it needs; see the script.
       - name: Prepare host tools
-        run: scripts/ci-host-prep.sh ffmpeg buildx searxng
+        env:
+          # The sweep asks GitHub whether the runs that left resources behind
+          # have completed (actions: read).
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep ffmpeg buildx searxng
       - name: Build browser image
         run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
       - name: Integration tests
@@ -200,7 +205,11 @@ jobs:
           node-version: 22
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Prepare host tools
-        run: scripts/ci-host-prep.sh buildx compose
+        env:
+          # The sweep asks GitHub whether the runs that left resources behind
+          # have completed (actions: read).
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep buildx compose
       - name: Run conformance against a local stack
         env:
           # Unique per run and per re-run attempt: the Compose project, the
@@ -261,7 +270,11 @@ jobs:
           node-version: 22
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Prepare host tools
-        run: scripts/ci-host-prep.sh buildx
+        env:
+          # The sweep asks GitHub whether the runs that left resources behind
+          # have completed (actions: read).
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep buildx
       - name: Build images and the CLI
         run: |
           echo "OPENBASE_HOME=$RUNNER_TEMP/openbase-home-$TAG" >> "$GITHUB_ENV"
@@ -387,7 +400,11 @@ jobs:
         working-directory: bench
         run: bun install --frozen-lockfile && bun run check && bun run test
       - name: Prepare host tools
-        run: scripts/ci-host-prep.sh buildx compose
+        env:
+          # The sweep asks GitHub whether the runs that left resources behind
+          # have completed (actions: read).
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep buildx compose
       - name: Start an OpenBase stack with the fixture server
         run: bench/scripts/stack.sh up
       - name: Deterministic suite (light subset, one retry per case)

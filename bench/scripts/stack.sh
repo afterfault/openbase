@@ -48,6 +48,17 @@ down() {
   if [[ -f "$state/.env" ]]; then
     "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || printf 'bench-stack: compose teardown failed\n' >&2
   fi
+  # Then by the project's label, without the state file: a run cancelled while
+  # up was starting may have no .env yet, or compose may still have created
+  # containers after the teardown above (CI run 46121373479 left its stack
+  # holding 127.0.0.1:18190 that way).
+  local label="label=com.docker.compose.project=$project" ids
+  ids="$(docker ps -aq --filter "$label" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then docker rm -f $ids >/dev/null 2>&1 || true; fi
+  ids="$(docker volume ls -q --filter "$label" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then docker volume rm -f $ids >/dev/null 2>&1 || true; fi
+  ids="$(docker network ls -q --filter "$label" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then docker network rm $ids >/dev/null 2>&1 || true; fi
   # Session containers belong to the control plane; remove any left on our network.
   local left
   left="$(docker ps -aq --filter "label=openbase.network=$network" 2>/dev/null || true)"

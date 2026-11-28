@@ -184,6 +184,19 @@ nolintlint refuses a `//nolint` without a reason or without a linter name, and
     on the runner host (`/tmp/openbase-k8s-e2e.lock`, up to an hour) before
     creating the cluster and releases it in its last step.
 
+**Cleanup on cancellation.** Every job that starts Docker resources removes
+them in a step with `if: always()`, which also runs when the run is cancelled,
+the job times out or an earlier step fails or times out. `bench/scripts/stack.sh
+down` removes the Compose project by its label as well as with `compose down`,
+so a stack whose `up` was cancelled half way (no state file yet, or containers
+compose created after the teardown) still goes. As a backstop, the Docker jobs
+in `ci.yml` run `scripts/ci-host-prep.sh sweep` first: it removes
+`openbase-*ci-<run id>*` Compose projects and `openbase-sessions-*` networks
+whose run GitHub reports as completed. It never touches other names or the
+current run, and keeps everything when it cannot read a run's status.
+`CI_SWEEP_DRY_RUN=1` prints what it would remove; `scripts/cihostprep` tests
+it against stub `docker` and `gh` commands.
+
 ## Not done yet
 
 - `openbase connect` writes a client's config through `EvalSymlinks` and then
