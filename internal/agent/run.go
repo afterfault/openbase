@@ -336,8 +336,18 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if eg := cfg.Browser.Egress; eg != nil {
 		navigation = eg.Navigation
 	}
-	if navigation != nil || pin != nil {
-		if err := applyInterception(withNavHooks(ctx, st.navHooks()), ready.Endpoint, navigation, pin); err != nil {
+	// The signer has its first key before the interceptor starts, so no
+	// request in its scope leaves unsigned.
+	sign, err := newBotSigner(startup, st, cfg.Browser.BotAuth)
+	if err != nil {
+		logger.Error("bot auth signing could not start", "error", err.Error())
+		return contract.AgentExitBrowserStart
+	}
+	if sign != nil {
+		go sign.run(ctx)
+	}
+	if navigation != nil || pin != nil || sign != nil {
+		if err := applyInterception(withNavHooks(ctx, st.navHooks()), ready.Endpoint, navigation, pin, sign); err != nil {
 			logger.Error("navigation policy could not be applied")
 			return contract.AgentExitBrowserStart
 		}

@@ -26,6 +26,10 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		// The map is loaded and its interceptor attached before Chromium is
 		// reported ready, so no request escapes it.
 		return "resource_map"
+	case cfg.BotAuth != nil:
+		// The signer is loaded and its interceptor attached before Chromium
+		// is reported ready, so no in-scope request leaves unsigned.
+		return "bot_auth"
 	case len(cfg.CACertificates) > 0:
 		return "ca_certificates"
 	case launch.UserAgent != cfg.UserAgent, launch.Locale != cfg.Locale, launch.Timezone != cfg.Timezone:

@@ -68,7 +68,7 @@ func TestMapInterceptsOnBrowserSession(t *testing.T) {
 	f := newFakeCDP(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := applyInterception(ctx, f.url, nil, mapPin(t, resmap.ModeStrict, "https://a.test/")); err != nil {
+	if err := applyInterception(ctx, f.url, nil, mapPin(t, resmap.ModeStrict, "https://a.test/"), nil); err != nil {
 		t.Fatal(err)
 	}
 	c := f.wait("", "Fetch.enable")
@@ -88,7 +88,7 @@ func TestMapAnswerDomainPolicy(t *testing.T) {
 			s := &sink{}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			if err := applyInterception(withNavHooks(ctx, navHooks{report: s.add}), f.url, policy(rules), mapPin(t, resmap.ModeStrict, "https://evil.test/login")); err != nil {
+			if err := applyInterception(withNavHooks(ctx, navHooks{report: s.add}), f.url, policy(rules), mapPin(t, resmap.ModeStrict, "https://evil.test/login"), nil); err != nil {
 				t.Fatal(err)
 			}
 			attachPage(t, f)
@@ -131,7 +131,7 @@ func TestMapAnswerEgressFloor(t *testing.T) {
 	defer cancel()
 	pin := mapPin(t, resmap.ModeStrict, "http://192.168.1.1/router", "https://a.test/")
 	pin.floor = open.mapFloor
-	if err := applyInterception(withNavHooks(ctx, navHooks{report: s.add}), f.url, nil, pin); err != nil {
+	if err := applyInterception(withNavHooks(ctx, navHooks{report: s.add}), f.url, nil, pin, nil); err != nil {
 		t.Fatal(err)
 	}
 	attachPage(t, f)
@@ -275,7 +275,7 @@ func startRecord(t *testing.T, f *streamCDP, pin *pinned) chan error {
 	lost := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := applyInterception(withNavHooks(ctx, navHooks{lost: func(err error) { lost <- err }}), f.url, nil, pin); err != nil {
+	if err := applyInterception(withNavHooks(ctx, navHooks{lost: func(err error) { lost <- err }}), f.url, nil, pin, nil); err != nil {
 		t.Fatal(err)
 	}
 	<-f.ready

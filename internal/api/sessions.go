@@ -41,6 +41,10 @@ type settings struct {
 	}
 	WireTiming    bool
 	StatsTimeline bool
+
+	// BotAuth signs the session's requests with Web Bot Auth (OpenBase
+	// extension, off by default).
+	BotAuth json.RawMessage
 }
 type createRequest struct {
 	ProjectID             *string
@@ -253,6 +257,9 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 	if err != nil {
 		return err
 	}
+	if in.BotAuth, err = a.botAuthParams(r.Context(), p.ID, v.BrowserSettings.BotAuth); err != nil {
+		return err
+	}
 	in.IdempotencyKey = key
 	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	record, err := a.service.Create(r.Context(), in)
@@ -401,6 +408,9 @@ func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) err
 	}
 	if v.Observe != (store.ObserveOptions{}) {
 		out["observe"] = v.Observe
+	}
+	if v.BotAuth != nil {
+		out["botAuth"] = v.BotAuth
 	}
 	write(w, 200, out)
 	return nil

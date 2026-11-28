@@ -365,6 +365,29 @@ Six sessions open at once on the same page, then each container's memory as `doc
 
 These are whole containers (Chromium, the virtual display and the agent) on a small page, so they read higher than the PSS figures in [Memory and scale](#memory-and-scale), which split shared pages between sessions. Heavier pages need more; the session memory limit (`OPENBASE_SESSION_MEMORY`) caps each one.
 
+## Web Bot Auth
+
+Measured by `TestBotAuthBench` (`cmd/openbase/botauth_bench_integration_test.go`) at commit `7731f70` on 2026-11-26, on the same shared 8-vCPU host (other projects' containers running), with `openbase/browser:botauth` (Chromium 156). Two local sites stand in for the signed host (in the allowlist) and another host (not in it). Each serves a no-store page with 40 no-store subresources, and a no-store page whose 40 subresources are `Cache-Control: max-age=3600`. The sites are plain `http` on IP literals, which the test lets sessions sign with `OPENBASE_BOTAUTH_INSECURE_HTTP`; the pause and signing path is the same as for `https`. Rerun with:
+
+```sh
+OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev OPENBASE_BOTAUTH_BENCH=/tmp/botauth-bench.json OPENBASE_BOTAUTH_BENCH_ROUNDS=8 \
+  go test -count=1 -tags integration -run 'TestBotAuthBench$' ./cmd/openbase/
+```
+
+Eight rounds, each opening one session per mode in turn so host drift hits all modes alike. Each session loads each host's page 15 times (navigation to the load event), so every cell is 120 loads. Cache hits count the cacheable subresources that a second load of the cached page did not fetch from the site again, out of 40.
+
+| `botAuth` | signed host p50 | p95 | other host p50 | p95 | cache hits, signed host | cache hits, other host |
+| --- | --- | --- | --- | --- | --- | --- |
+| off | 176 ms | 271 ms | 174 ms | 214 ms | 40 / 40 | 40 / 40 |
+| allowlist (default) | 220 ms | 303 ms | 208 ms | 280 ms | 40 / 40 | 40 / 40 |
+| `scope: "all"` | 219 ms | 353 ms | 216 ms | 264 ms | 40 / 40 | 40 / 40 |
+
+- **The HTTP cache is unaffected.** Every mode, host and round had 40 of 40 cache hits. Signed requests carry their signature as request headers only, and the Fetch patterns never pause the cached responses.
+- **Signing a page costs about 44 ms on a 41-request load at p50, about 1 ms per request.** Compare the signed host with an allowlist (220 ms) against off (176 ms).
+- **Unsigned hosts are not free either: about 34 ms (19%) on a 41-request load.** An allowlist never pauses or signs their requests, yet their loads still slowed from 174 ms to 208 ms. Our reading: once `Fetch.enable` is on, Chromium routes every request through the DevTools interceptor and only then matches the patterns. That is the cost the in-sandbox egress proxy is meant to remove. The test measures it but does not isolate it.
+- **`scope: "all"` adds little more on these pages.** Most of the cost is the interception itself, not pausing more hosts. Pages with many third-party requests pay about 1 ms more per request.
+- A 3-round run on the same commit gave the same picture: off 179/171 ms, allowlist 252/214 ms, all 229/228 ms (signed/other p50), and 40/40 cache hits everywhere.
+
 ## Before and after
 
 The suite found these, and they were fixed at the root:

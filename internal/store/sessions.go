@@ -43,7 +43,9 @@ type CreateParams struct {
 	// BlockResources lists resource types Chromium blocks in this session.
 	BlockResources []string
 	// Observe holds the opt-in observability settings.
-	Observe  ObserveOptions
+	Observe ObserveOptions
+	// BotAuth signs the session's requests with Web Bot Auth; nil does not.
+	BotAuth  *BotAuthOptions
 	Viewport contract.Viewport
 	Metadata json.RawMessage
 	Labels   []string
@@ -93,13 +95,14 @@ type Session struct {
 	RecordSession           bool                   `json:"-"`
 	// Owner is the control-plane replica running the lifecycle; StartPath
 	// says how the sandbox was obtained (cold, warm or cold:<reason>).
-	Owner            string         `json:"-"`
-	ReleaseRequested bool           `json:"-"`
-	StartPath        string         `json:"-"`
-	FunctionBridge   bool           `json:"-"`
-	SoftwareWebGL    bool           `json:"-"`
-	BlockResources   []string       `json:"-"`
-	Observe          ObserveOptions `json:"-"`
+	Owner            string          `json:"-"`
+	ReleaseRequested bool            `json:"-"`
+	StartPath        string          `json:"-"`
+	FunctionBridge   bool            `json:"-"`
+	SoftwareWebGL    bool            `json:"-"`
+	BlockResources   []string        `json:"-"`
+	Observe          ObserveOptions  `json:"-"`
+	BotAuth          *BotAuthOptions `json:"-"`
 	// CrashReportID is the session's newest crash report, "" without one.
 	CrashReportID string `json:"-"`
 }
@@ -118,11 +121,11 @@ func (s Session) Original() Session {
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
 	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources,
-	observe_options,coalesce(crash_report_id,'')`
+	observe_options,coalesce(crash_report_id,''),bot_auth`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -200,10 +203,10 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options)
-			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth)
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)

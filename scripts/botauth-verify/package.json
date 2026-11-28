@@ -1,0 +1,10 @@
+{
+  "name": "openbase-botauth-verify",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "http-message-sig": "0.3.0",
+    "web-bot-auth": "0.2.0"
+  }
+}

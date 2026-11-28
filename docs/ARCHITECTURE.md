@@ -91,6 +91,18 @@ Observability extras run in the agent too, each off unless the session asks for 
 - **Stats timeline.** A one-second sampler reads the sandbox's cgroup (memory, CPU),
   `Performance.getMetrics` and the target count onto one monotonic clock with a wall
   anchor.
+- **Web Bot Auth signing.** With `browserSettings.botAuth`, the agent downloads the
+  project's current Ed25519 key from `GET /internal/v1/sessions/{id}/botauth-key` with its
+  own token before Chromium takes its first client, keeps it in memory and refetches it
+  every 10 s, so rotation and revocation reach running sessions; a key not confirmed in
+  the last 15 s does not sign. Only `https` requests are signed. It signs on the same
+  `Fetch.requestPaused` as the navigation policy and resource maps, last: a request the
+  policy refuses or a map answers is never signed, and the rest continue with
+  `Signature-Agent`, `Signature-Input` and `Signature` added to the original headers.
+  Interception patterns name only the scope's hosts unless another feature needs every
+  request. The signing code is a pure package (`internal/botauth`) that takes the request's
+  components, so another hook can call it. The control plane serves each project's
+  signed key directory publicly. See [web-bot-auth.md](web-bot-auth.md).
 - **Crash reports.** The recorder watches `Target.targetCrashed`, the agent watches
   Chromium's exit and the cgroup's `oom_kill` count, and a ring of the last 50 CDP
   method names (names only) goes with each report to
@@ -249,7 +261,7 @@ the session's. Each session records how its sandbox was obtained in
 `startPath`: `warm`, `cold` (warm pools off) or `cold:<reason>`, where
 the reason is the setting that ruled out the first pool (`extension`,
 `context`, `ca_certificates`, `fingerprint`, `viewport`, `headless`, `software_webgl`,
-`egress_settings`, `self_connect`), `pool_empty` (no ready browser) or
+`egress_settings`, `self_connect`, `bot_auth`), `pool_empty` (no ready browser) or
 `claim_failed` (the claim failed; the session starts cold).
 
 ## Storage
@@ -257,7 +269,8 @@ the reason is the setting that ruled out the first pool (`extension`,
 Postgres is required and is the system of record. Blob storage holds anything
 large or binary: extension archives, context profiles (encrypted at rest),
 uploads, downloads, recordings, observability streams and resource-map archives (tar.gz,
-one per map, rows in `resource_maps`). Crash reports are rows (`crash_reports`), trimmed to
+one per map, rows in `resource_maps`). Web Bot Auth keys are rows (`botauth_keys`): the
+public key and the private seed sealed with a per-project key derived from `OPENBASE_SECRET_KEY`. Crash reports are rows (`crash_reports`), trimmed to
 the newest `OPENBASE_CRASH_REPORTS_KEEP` per project. The `fs` driver suits single-node installs and replicas
 sharing one volume; the `s3` driver works with AWS S3, MinIO and other compatible stores.
 

@@ -41,8 +41,8 @@ A resource map holds stored responses a session can be answered from
 
 // observeFlags parses the observability flags a session-creating command takes.
 type observeFlags struct {
-	mapID, mapMode    string
-	wireTiming, stats bool
+	mapID, mapMode             string
+	wireTiming, stats, botAuth bool
 }
 
 func (o *observeFlags) register(f *flag.FlagSet) {
@@ -50,6 +50,7 @@ func (o *observeFlags) register(f *flag.FlagSet) {
 	f.StringVar(&o.mapMode, "resource-map-mode", "", "strict (default with --resource-map), passthrough, or record (capture a new map)")
 	f.BoolVar(&o.wireTiming, "wire-timing", false, "record per-phase network timing (openbase explain-slow)")
 	f.BoolVar(&o.stats, "stats", false, "record the session stats timeline")
+	f.BoolVar(&o.botAuth, "bot-auth", false, "sign requests with the project's Web Bot Auth key (openbase botauth)")
 }
 
 // settings returns the browserSettings fields the flags ask for.
@@ -74,6 +75,9 @@ func (o *observeFlags) settings() (map[string]any, error) {
 	}
 	if o.stats {
 		bs["statsTimeline"] = true
+	}
+	if o.botAuth {
+		bs["botAuth"] = map[string]any{"enabled": true}
 	}
 	return bs, nil
 }

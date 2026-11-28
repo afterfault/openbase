@@ -94,6 +94,10 @@ explains each step.
 - **Isolated by default.** One sandbox per session: hardened containers or Pods,
   optionally under gVisor, with Firecracker on the roadmap. Kubernetes installs
   use the Helm chart or the operator; see [docs/kubernetes.md](docs/kubernetes.md).
+- **Also identifies agents honestly with Web Bot Auth.** Sessions can sign their
+  requests (HTTP Message Signatures) so sites and CDNs such as Cloudflare can verify
+  the agent and choose to let it in. No fingerprint spoofing, no CAPTCHA solving;
+  see [docs/web-bot-auth.md](docs/web-bot-auth.md).
 
 ## See it working
 

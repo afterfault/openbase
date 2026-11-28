@@ -20,12 +20,12 @@ func TestObserveFlags(t *testing.T) {
 		}
 		return o.settings()
 	}
-	bs, err := parse("--resource-map", "m1", "--wire-timing", "--stats")
+	bs, err := parse("--resource-map", "m1", "--wire-timing", "--stats", "--bot-auth")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rm, _ := bs["resourceMap"].(map[string]any)
-	if rm["id"] != "m1" || rm["mode"] != "strict" || bs["wireTiming"] != true || bs["statsTimeline"] != true {
+	if rm["id"] != "m1" || rm["mode"] != "strict" || bs["wireTiming"] != true || bs["statsTimeline"] != true || bs["botAuth"].(map[string]any)["enabled"] != true {
 		t.Fatalf("settings = %v", bs)
 	}
 	if bs, err := parse(); err != nil || len(bs) != 0 {

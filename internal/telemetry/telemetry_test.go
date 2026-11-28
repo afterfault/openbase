@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -609,14 +610,62 @@ func histogramCount(t *testing.T, rm metricdata.ResourceMetrics, name, key, valu
 	return n
 }
 
-// assertNoSessionIDs enforces the low-cardinality rule on every metric.
+// assertNoSessionIDs enforces the low-cardinality rule on every metric: no
+// attribute names a session, a raw path, the request's host or its port
+// (40000 and up in these tests). It checks attributes only, since values and
+// timestamps can contain any digits.
 func assertNoSessionIDs(t *testing.T, rm metricdata.ResourceMetrics) {
 	t.Helper()
-	b, err := json.Marshal(rm.ScopeMetrics)
-	if err != nil {
-		t.Fatal(err)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			for _, set := range metricAttributeSets(m.Data) {
+				for _, kv := range set.ToSlice() {
+					k, v := string(kv.Key), kv.Value.String()
+					if k == AttrSessionID || strings.Contains(v, "attacker-") || strings.Contains(v, "s-chain") || strings.Contains(v, "/v1/sessions/one") || strings.HasPrefix(v, "4000") {
+						t.Fatalf("metric %s carries %s=%q, a session ID, raw path, host or port", m.Name, k, v)
+					}
+				}
+			}
+		}
 	}
-	if bytes.Contains(b, []byte("attacker-")) || bytes.Contains(b, []byte("4000")) || bytes.Contains(b, []byte("s-chain")) || bytes.Contains(b, []byte(AttrSessionID)) || bytes.Contains(b, []byte("/v1/sessions/one")) {
-		t.Fatal("a metric carries a session ID or raw path")
+}
+
+// metricAttributeSets returns the attribute set of every data point.
+func metricAttributeSets(data metricdata.Aggregation) []attribute.Set {
+	var sets []attribute.Set
+	switch d := data.(type) {
+	case metricdata.Sum[int64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.Sum[float64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.Gauge[int64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.Gauge[float64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.Histogram[int64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.Histogram[float64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.ExponentialHistogram[int64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
+	case metricdata.ExponentialHistogram[float64]:
+		for _, dp := range d.DataPoints {
+			sets = append(sets, dp.Attributes)
+		}
 	}
+	return sets
 }
