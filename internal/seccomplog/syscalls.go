@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Code generated from golang.org/x/sys/unix zsysnum_linux_{amd64,arm64}.go; DO NOT EDIT.
 
 package seccomplog

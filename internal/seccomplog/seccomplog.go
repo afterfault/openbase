@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package seccomplog turns the kernel's seccomp audit records (type 1326,
 // written for filters loaded with SECCOMP_FILTER_FLAG_LOG) into sandbox
 // denials naming the container, process and system call.

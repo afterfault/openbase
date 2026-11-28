@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Once a project's deletion has started (a project_deletions row exists),
 -- nothing may add rows to it: not a session (Admit checks this too), not an
 -- API key, context or any other record. A write that read the project before
