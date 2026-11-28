@@ -14,8 +14,17 @@ concurrency:
 
 # Private repositories run on the project's self-hosted runner; once the
 # repository is public, jobs move to GitHub-hosted runners automatically.
+# On self-hosted runners (private repository) setup-go's own cache is off:
+# restoring its multi-GB archive took about 20 minutes per job and then failed.
+# A runner host that has OPENBASE_CI_GO_CACHE, writable by the runner's user and
+# used by this repository only, keeps Go's module and build caches there between
+# jobs (CONTRIBUTING.md, "CI on the self-hosted runner"); the step before each
+# setup-go sets GOMODCACHE and GOCACHE only then, so a runner host without it
+# uses Go's defaults. On GitHub-hosted runners the step is skipped and setup-go
+# caches as usual.
 env:
   GOTOOLCHAIN: auto
+  OPENBASE_CI_GO_CACHE: /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
 
 jobs:
   go:
@@ -23,10 +32,19 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - name: gofmt
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
       - name: License headers and boundaries
@@ -42,10 +60,19 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - uses: azure/setup-helm@v4
         with:
           version: v4.3.2
@@ -68,24 +95,48 @@ jobs:
     name: Integration tests (Postgres, Docker, Chromium)
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    env:
+      OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Runner hosts are recreated from a plain image (the burst runners each
+      # night), so the job brings what the tests need: ffmpeg for recordings
+      # and the pinned SearXNG image, which the tests inspect before use.
+      - name: Prepare host tools
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            if [ "$(id -u)" = 0 ]; then apt=apt-get; else apt="sudo -n apt-get"; fi
+            if ! { $apt update -q && DEBIAN_FRONTEND=noninteractive $apt install -y --no-install-recommends ffmpeg; }; then
+              echo "::error::ffmpeg is missing and could not be installed with $apt; the recording tests need it"
+              exit 1
+            fi
+          fi
+          ffmpeg -version | head -1
+          docker image inspect "$OPENBASE_TEST_SEARXNG_IMAGE" >/dev/null 2>&1 || docker pull "$OPENBASE_TEST_SEARXNG_IMAGE"
       - name: Build browser image
         run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
       - name: Integration tests
         env:
           OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
-          OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
         run: make test-integration
       - name: Remove CI image
         if: always()
@@ -97,10 +148,19 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
@@ -131,10 +191,19 @@ jobs:
       STACK: ci-examples-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
@@ -194,10 +263,19 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ !github.event.repository.private }}
       - name: Install script against a locally served release
         env:
           INSTALL_TEST_TAG: ci-${{ github.run_id }}
