@@ -1,6 +1,7 @@
 name: Release
 
-# Pushing a tag like v0.1.0 publishes both images to GHCR and creates a
+# Pushing a tag like v0.1.0 publishes the server, browser and functions images
+# to GHCR (their digests go in images.txt) and creates a
 # GitHub release with the compose bundle, the Helm chart, the operator
 # manifests, the CLI for macOS, Linux and Windows (amd64 and arm64), the
 # rendered Homebrew formula and scripts/install.sh. One SHA256SUMS covers every
@@ -28,6 +29,8 @@ jobs:
   images:
     name: Publish images
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    outputs:
+      digests: ${{ steps.digests.outputs.list }}
     permissions:
       contents: read
       packages: write
@@ -49,12 +52,16 @@ jobs:
           owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
           echo "server=ghcr.io/$owner/openbase" >> "$GITHUB_OUTPUT"
           echo "browser=ghcr.io/$owner/openbase-browser" >> "$GITHUB_OUTPUT"
+          echo "functions=ghcr.io/$owner/openbase-functions" >> "$GITHUB_OUTPUT"
       - name: Browser image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: images/browser/Dockerfile
           push: true
+          # A plain manifest, not an index with a provenance entry, so Docker on
+          # other platforms can still pull these amd64-only images.
+          provenance: false
           tags: |
             ${{ steps.names.outputs.browser }}:${{ github.ref_name }}
             ${{ steps.names.outputs.browser }}:latest
@@ -64,10 +71,43 @@ jobs:
           context: .
           file: images/server/Dockerfile
           push: true
+          # A plain manifest, not an index with a provenance entry, so Docker on
+          # other platforms can still pull these amd64-only images.
+          provenance: false
           build-args: VERSION=${{ github.ref_name }}
           tags: |
             ${{ steps.names.outputs.server }}:${{ github.ref_name }}
             ${{ steps.names.outputs.server }}:latest
+      - name: Functions image
+        # The compose bundle pins OPENBASE_FUNCTION_IMAGE to this release's tag.
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: images/functions/Dockerfile
+          push: true
+          # A plain manifest, not an index with a provenance entry, so Docker on
+          # other platforms can still pull these amd64-only images.
+          provenance: false
+          tags: |
+            ${{ steps.names.outputs.functions }}:${{ github.ref_name }}
+            ${{ steps.names.outputs.functions }}:latest
+      - name: Image digests
+        # Written to images.txt in the release, so users can pin by digest.
+        id: digests
+        env:
+          SERVER: ${{ steps.names.outputs.server }}
+          BROWSER: ${{ steps.names.outputs.browser }}
+          FUNCTIONS: ${{ steps.names.outputs.functions }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          list=""
+          for image in "$SERVER" "$BROWSER" "$FUNCTIONS"; do
+            digest=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            case "$digest" in sha256:*) ;; *) echo "no digest for $image:$TAG" >&2; exit 1 ;; esac
+            list="$list$image:$TAG@$digest "
+          done
+          echo "list=$list" >> "$GITHUB_OUTPUT"
 
   cli:
     name: CLI binaries
@@ -170,6 +210,8 @@ jobs:
         run: |
           mkdir -p dist/openbase
           cp deploy/compose/docker-compose.yml dist/openbase/
+          # The optional search profile mounts ./searxng.
+          cp -r deploy/compose/searxng dist/openbase/
           cp deploy/compose/.env.example dist/openbase/.env.example
           sed -i "s|:latest}|:$RELEASE_TAG}|g" dist/openbase/docker-compose.yml
           sed -i "/^    build:/,/^      dockerfile:/d" dist/openbase/docker-compose.yml
@@ -196,9 +238,13 @@ jobs:
           name: cli
           path: dist/cli
       - name: Collect assets and SHA256SUMS
+        env:
+          DIGESTS: ${{ needs.images.outputs.digests }}
         run: |
           set -eu
           mkdir -p dist/release
+          for ref in $DIGESTS; do echo "$ref"; done > dist/release/images.txt
+          [ "$(wc -l < dist/release/images.txt)" -eq 3 ] || { echo "expected 3 image digests, got: $DIGESTS" >&2; exit 1; }
           cp dist/openbase-compose.tar.gz dist/openbase-operator.yaml dist/openbase-operator-crd.yaml \
             dist/openbase-operator-admission-policy.yaml dist/openbase-*.tgz dist/cli/openbase_* dist/cli/openbase.rb \
             scripts/install.sh dist/release/
@@ -214,4 +260,12 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$RELEASE_TAG" dist/release/* --generate-notes --verify-tag
+        run: |
+          set -eu
+          # Hand-written notes when docs/releases/<tag>.md exists, else GitHub's.
+          notes="docs/releases/$RELEASE_TAG.md"
+          if [ -f "$notes" ]; then
+            gh release create "$RELEASE_TAG" dist/release/* --notes-file "$notes" --verify-tag
+          else
+            gh release create "$RELEASE_TAG" dist/release/* --generate-notes --verify-tag
+          fi

@@ -25,9 +25,9 @@ stop before anything they cannot take back.
   logs and, when asked, a recording with MP4 downloads. For MCP agents, every
   tool call is stored as a step with redacted input, output, timing and a
   screenshot, and exported as JSONL.
-- **Safe-action mode (coming).** Stops the agent before it buys, sends or
+- **Safe-action mode.** Stops the agent before it buys, sends or
   deletes, and asks a person first.
-- **Web Bot Auth (coming).** Agents sign their requests, so the sites they
+- **Web Bot Auth.** Agents sign their requests, so the sites they
   visit can verify which agent is acting.
 - **Isolation and your own infrastructure.** One sandbox per session (a
   hardened container or Pod, optionally under gVisor), on your laptop or one
@@ -37,7 +37,7 @@ stop before anything they cannot take back.
 ## What OpenBase does not do
 
 No fingerprint spoofing, no CAPTCHA solving, no bot evasion. OpenBase
-identifies agents honestly (Web Bot Auth, coming) and works with your own
+identifies agents honestly (Web Bot Auth) and works with your own
 proxies.
 
 ## Works with everything you already use
