@@ -178,7 +178,7 @@ connections never reach the gateway and do not count as clients.
 
 A context saved at the end of a session is a sealed tar of the profile's
 keep-list: cookies (`Default/Cookies` on Linux, `Default/Network` elsewhere)
-and the session cookies the agent saves beside the profile, network state
+and the session cookies the agent saves at the profile root (`openbase-session-cookies.json`), network state
 (HSTS, network hints, trust tokens), site storage (Local and Session Storage,
 IndexedDB, WebStorage, Service Worker, File System), saved logins and form
 data, preferences, history and the open tabs, plus `Local State`. Anything else (component downloads, models, shader and
