@@ -146,9 +146,14 @@ func (s *api) awaited() bool {
 }
 
 // idleMS is how long no client has been active: 0 while a command is
-// outstanding, else the time since a client last connected or sent one.
+// outstanding or a held request awaits a decision (a frozen sandbox could
+// not take the decision or run its timeout), else the time since a client
+// last connected or sent one.
 func (s *api) idleMS() int64 {
 	if s.awaited() {
+		return 0
+	}
+	if h := s.safeHold(); h != nil && h.book.Pending() > 0 {
 		return 0
 	}
 	return max(time.Since(time.Unix(0, s.lastCDP.Load())).Milliseconds(), 0)

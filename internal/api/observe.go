@@ -39,6 +39,7 @@ func (a *API) observeRoutes(m *http.ServeMux) {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	a.observeExtraRoutes(m)
+	a.actionRoutes(m)
 	m.HandleFunc("GET /live/{id}", a.liveViewer)
 	m.HandleFunc("GET /live/{id}/pages", a.livePages)
 	m.HandleFunc("GET /live/{id}/ws", a.liveSocket)
@@ -249,7 +250,7 @@ func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: 'self'; connect-src 'self'")
 	_, _ = w.Write(viewerHTML)
 }
 

@@ -359,8 +359,19 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if sign != nil {
 		go sign.run(ctx)
 	}
-	if navigation != nil || pin != nil || sign != nil {
-		if err := applyInterception(withNavHooks(ctx, st.navHooks()), ready.Endpoint, navigation, pin, sign); err != nil {
+	// Safe-action mode holds state-changing requests in the same
+	// interceptor, after the policy and the resource map and before signing.
+	safe, err := newSafeHold(ctx, st, cfg.Browser.SafeActions)
+	if err != nil {
+		logger.Error("safe-action settings are invalid", "error", err.Error())
+		return contract.AgentExitBrowserStart
+	}
+	if safe != nil {
+		st.safe.Store(safe)
+		go safe.run(ctx)
+	}
+	if navigation != nil || pin != nil || sign != nil || safe != nil {
+		if err := applyInterception(withNavHooks(ctx, st.navHooks()), ready.Endpoint, navigation, pin, sign, safe); err != nil {
 			logger.Error("navigation policy could not be applied")
 			return contract.AgentExitBrowserStart
 		}

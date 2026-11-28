@@ -20,6 +20,8 @@ The response carries `secret` (`whsec_...`) once; store it. `GET` never returns 
 | `recording.ready` | its replay is encoded | `sessionId`, `pages` |
 | `functions.builds.running` / `.completed` / `.failed` | build state changes | the build |
 | `functions.invocations.pending` / `.running` / `.completed` / `.failed` | invocation state changes | the invocation |
+| `session.action.held` | a safe-action session holds a request ([safe-actions.md](safe-actions.md)) | `sessionId`, `action` (the record, without the screenshot) |
+| `session.action.decided` | a held request is approved, rejected or times out | `sessionId`, `action` |
 | `run.completed` | an agent run (`/v1/x/runs`, MCP) reaches a final status, including the idle sweep's `aborted` | `runId`, `sessionId`, `source`, `status`, `outcome`, `score`, `stepCount`, `startedAt`, `endedAt` |
 
 `function.invocation.completed` is accepted as an alias of

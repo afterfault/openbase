@@ -245,6 +245,9 @@ type SessionConfig struct {
 	Observe *Observe `json:"observe,omitempty"`
 	// BotAuth signs outgoing requests with Web Bot Auth. Nil signs nothing.
 	BotAuth *BotAuth `json:"botAuth,omitempty"`
+	// SafeActions holds state-changing requests for a decision
+	// (docs/safe-actions.md). Nil holds nothing.
+	SafeActions *SafeActions `json:"safeActions,omitempty"`
 	// StartTimeoutMS bounds how long the agent waits for Chromium to become
 	// ready: the control plane's OPENBASE_SESSION_START_TIMEOUT, so slow
 	// runtimes such as gVisor get the time the control plane allows. Zero

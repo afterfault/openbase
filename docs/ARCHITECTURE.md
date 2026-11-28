@@ -103,6 +103,15 @@ Observability extras run in the agent too, each off unless the session asks for 
   request. The signing code is a pure package (`internal/botauth`) that takes the request's
   components, so another hook can call it. The control plane serves each project's
   signed key directory publicly. See [web-bot-auth.md](web-bot-auth.md).
+- **Safe-action mode.** When a session asks for it, the same CDP interceptor that
+  enforces navigation policies and answers resource maps pauses state-changing requests
+  (by default every method but GET, HEAD and OPTIONS, plus rules) and holds them until
+  a decision arrives through the control plane, or a timeout rejects them. The order on
+  each paused request is: navigation policy, resource map, safe-action hold, outgoing
+  headers hook (`navigator.outgoing`), continue. The hold state machine
+  (`internal/safeaction`, `Book`) knows nothing of CDP, so a future proxy hook can
+  drive it too. Records go to the control plane's `safe_actions` table and out as
+  webhooks. See [safe-actions.md](safe-actions.md).
 - **Crash reports.** The recorder watches `Target.targetCrashed`, the agent watches
   Chromium's exit and the cgroup's `oom_kill` count, and a ring of the last 50 CDP
   method names (names only) goes with each report to

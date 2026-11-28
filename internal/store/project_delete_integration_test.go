@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -152,6 +153,10 @@ func TestProjectDeletion(t *testing.T) {
 		if _, err := s.SetBotAuthSettings(ctx, project, store.BotAuthSettings{SignatureAgent: "https://agent.test", Format: "cloudflare"}); err != nil {
 			t.Fatal(err)
 		}
+		now := time.Now()
+		if _, _, err := s.PutSafeAction(ctx, sess.ID, contract.Action{ID: "act_0123456789ab", Status: contract.ActionPending, Method: "POST", URL: "https://shop.test/checkout", CreatedAt: now, UpdatedAt: now}, []byte{0xFF, 0xD8}, 10); err != nil {
+			t.Fatal(err)
+		}
 		return sess.ID, blobs
 	}
 	live, want := seed(id)
@@ -252,6 +257,9 @@ func TestProjectDeletion(t *testing.T) {
 	}
 	if _, err := s.Authenticate(ctx, auth.Digest("kept-key")); err != nil {
 		t.Fatalf("other project's key: %v", err)
+	}
+	if acts, err := s.SafeActions(ctx, keptSession, ""); err != nil || len(acts) != 1 {
+		t.Fatalf("other project's safe actions: %v %v", acts, err)
 	}
 	d, err = s.FinishProjectDeletion(ctx, id)
 	if err != nil || d.FinishedAt == nil || d.PurgedAt == nil || d.RemovedRows == 0 {

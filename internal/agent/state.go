@@ -78,6 +78,8 @@ type state struct {
 	began          atomic.Int64
 	browserVersion atomic.Pointer[string]
 	oomBase        atomic.Int64
+	// safe holds state-changing requests in safe-action mode; nil otherwise.
+	safe atomic.Pointer[safeHold]
 }
 
 type stamp struct {
@@ -487,7 +489,7 @@ func (s *api) serveState(w http.ResponseWriter, r *http.Request, path string) bo
 	case path == contract.AgentPathFlushDownloads:
 		if r.Method != http.MethodPost {
 			wsrelay.HTTPError(w, 405, "POST required")
-		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context()), st.flushRecorder(r.Context()), st.violations.flush(r.Context())); err != nil {
+		} else if err := errors.Join(st.collect(r.Context()), st.sendUsage(r.Context()), st.flushRecorder(r.Context()), st.violations.flush(r.Context()), st.safe.Load().flush(r.Context())); err != nil {
 			wsrelay.HTTPError(w, 502, "Some downloads were not collected")
 		} else {
 			w.WriteHeader(200)

@@ -19,6 +19,7 @@ import (
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/resmap"
+	"github.com/afterfault/openbase/internal/safeaction"
 )
 
 // navHooks connects applyNavigation to the session: where to report refused
@@ -53,9 +54,15 @@ var interceptTypes = map[string]bool{"page": true, "iframe": true, "worker": tru
 // navigation policy the proxy cannot see: URL paths of HTTPS requests and
 // downloads.
 type navigator struct {
-	policy    *navpolicy.Policy
-	pin       *pinned
-	sign      *botSigner
+	policy *navpolicy.Policy
+	pin    *pinned
+	sign   *botSigner
+	safe   *safeHold
+	// outgoing, when set, gives the request headers to send instead of the
+	// request's own, for every request about to continue to the network
+	// (held ones after approval included). Web Bot Auth signing is set here
+	// when the session signs. nil sends requests unchanged.
+	outgoing  func(session string, v pausedRequest) []map[string]string
 	block     bool
 	max       int64
 	hooks     navHooks
@@ -64,7 +71,12 @@ type navigator struct {
 	mu        sync.Mutex
 	downloads map[string]string // guid -> suggested file name
 	canceled  map[string]bool
+	targets   map[string]attached // CDP session -> what it is attached to
 }
+
+// attached is one auto-attached target: its type and the session it was
+// attached through ("" for the browser session).
+type attached struct{ kind, parent, target string }
 
 // applyNavigation enforces p on the browser at cdpEndpoint until ctx ends:
 // it auto-attaches to every target (pages, frames, workers, service workers),
@@ -74,23 +86,29 @@ type navigator struct {
 // the previous one, to apply a new policy. A nil p, or one with nothing for
 // the browser to enforce, connects nothing.
 func applyNavigation(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy) error {
-	return applyInterception(ctx, cdpEndpoint, p, nil, nil)
+	return applyInterception(ctx, cdpEndpoint, p, nil, nil, nil)
 }
 
-// applyInterception is applyNavigation with a resource map: the same Fetch
-// interceptor checks the policy first, then answers mapped requests from pin
-// (or records responses in record mode). One interceptor keeps the order of
-// the two fixed; two CDP clients pausing the same request would not. sign,
-// when set, signs the requests in its scope that continue to the network,
-// last, after the policy and the map.
-func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy, pin *pinned, sign *botSigner) error {
+// applyInterception is applyNavigation with a resource map, safe-action
+// holds and Web Bot Auth signing. The same Fetch interceptor decides every
+// request in one fixed order (see paused): navigation policy, resource map,
+// safe-action hold, outgoing headers (signing), continue. One interceptor
+// keeps that order fixed; two CDP clients pausing the same request would not.
+func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.NavigationPolicy, pin *pinned, sign *botSigner, safe *safeHold) error {
 	policy, err := navpolicy.Compile(p)
 	if err != nil {
 		return err
 	}
 	n := &navigator{policy: policy, pin: pin, sign: sign, block: p.BlockDownloads(), max: p.MaxDownloadBytes(), hooks: hooksFrom(ctx), ctx: ctx,
-		downloads: map[string]string{}, canceled: map[string]bool{}}
-	if !policy.URLRules() && !n.block && n.max == 0 && pin == nil && sign == nil {
+		downloads: map[string]string{}, canceled: map[string]bool{}, targets: map[string]attached{}, safe: safe}
+	if sign != nil {
+		// Signing is the outgoing hook: a request is signed as it leaves, so
+		// one held for approval gets a fresh signature when it is approved.
+		n.outgoing = func(_ string, v pausedRequest) []map[string]string {
+			return sign.headers(v.Request.URL, v.Request.Headers)
+		}
+	}
+	if !policy.URLRules() && !n.block && n.max == 0 && pin == nil && sign == nil && safe == nil {
 		return nil
 	}
 	conn, err := wsrelay.Dial(ctx, cdpEndpoint, "", nil)
@@ -116,7 +134,7 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 				return err
 			}
 		}
-		if policy.URLRules() || pin != nil || sign != nil {
+		if policy.URLRules() || pin != nil || sign != nil || safe != nil {
 			if err := n.mux.call(ctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil); err != nil {
 				return err
 			}
@@ -132,6 +150,7 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 		_ = conn.CloseNow()
 		return fmt.Errorf("navigation policy: %w", err)
 	}
+	safe.bind(n)
 	return nil
 }
 
@@ -146,7 +165,25 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 			WaitingForDebugger bool
 		}
 		if json.Unmarshal(params, &v) == nil {
+			n.mu.Lock()
+			n.targets[v.SessionID] = attached{kind: v.TargetInfo.Type, parent: session, target: v.TargetInfo.TargetID}
+			n.mu.Unlock()
 			go n.attach(v.SessionID, v.TargetInfo.TargetID, v.TargetInfo.Type, v.WaitingForDebugger)
+		}
+	case "Target.detachedFromTarget":
+		var v struct{ SessionID string }
+		if json.Unmarshal(params, &v) == nil {
+			n.mu.Lock()
+			delete(n.targets, v.SessionID)
+			n.mu.Unlock()
+			if n.safe != nil {
+				go n.safe.detached(v.SessionID)
+			}
+		}
+	case "Runtime.bindingCalled":
+		var v struct{ Name, Payload string }
+		if n.safe != nil && json.Unmarshal(params, &v) == nil && v.Name == safeBinding {
+			n.safe.saw(session, v.Payload)
 		}
 	case "Fetch.requestPaused":
 		var v pausedRequest
@@ -178,10 +215,21 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 // patterns are the Fetch stages the interceptor pauses requests at.
 func (n *navigator) patterns() []map[string]string {
 	var patterns []map[string]string
-	if n.policy.URLRules() || n.pin.serving() {
+	switch {
+	case n.policy.URLRules() || n.pin.serving():
 		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
-	} else {
-		// Signing alone pauses only the hosts it may sign for.
+	default:
+		// Otherwise pause only what a feature needs. Safe-action mode: the
+		// resource types that can carry a state change (images, fonts,
+		// stylesheets, scripts and media are GETs that never pause, so the
+		// HTTP cache keeps serving them; docs/safe-actions.md, "What is
+		// held"). Signing: the hosts it may sign for. Chromium pauses a
+		// request matching both once.
+		if n.safe != nil {
+			for _, typ := range safeaction.PausedTypes {
+				patterns = append(patterns, map[string]string{"urlPattern": "*", "resourceType": typ, "requestStage": "Request"})
+			}
+		}
 		patterns = append(patterns, n.sign.patterns()...)
 	}
 	if n.pin.recording() {
@@ -192,13 +240,23 @@ func (n *navigator) patterns() []map[string]string {
 
 func (n *navigator) attach(session, target, kind string, waiting bool) {
 	if interceptTypes[kind] {
-		if err := n.mux.call(n.ctx, session, "Fetch.enable", map[string]any{"patterns": n.patterns()}, nil); err != nil {
+		err := n.mux.call(n.ctx, session, "Fetch.enable", map[string]any{"patterns": n.patterns()}, nil)
+		if err != nil && kind == "worker" && strings.Contains(err.Error(), "wasn't found") {
+			// Chromium has no Fetch domain on dedicated workers: their
+			// requests pause at the parent page's session, which is
+			// intercepted already. Leaving the worker waiting would hang it.
+			err = nil
+		}
+		if err != nil {
 			// A target that refused interception must not run unchecked. One
 			// that already closed makes no requests, and closing fails then.
 			_ = n.mux.call(n.ctx, "", "Target.closeTarget", map[string]any{"targetId": target}, nil)
 			return
 		}
 		_ = n.mux.call(n.ctx, session, "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil)
+	}
+	if n.safe != nil && (kind == "page" || kind == "iframe") {
+		n.safe.watch(n, session)
 	}
 	if waiting {
 		_ = n.mux.call(n.ctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)
@@ -209,11 +267,12 @@ func (n *navigator) attach(session, target, kind string, waiting bool) {
 // A response-stage pause carries the response status or error.
 type pausedRequest struct {
 	RequestID string
+	FrameID   string
 	Request   struct {
 		URL, Method     string
+		Headers         map[string]string
 		HasPostData     bool
 		PostDataEntries []struct{ Bytes string }
-		Headers         map[string]string
 	}
 	ResourceType        string
 	ResponseStatusCode  int
@@ -222,6 +281,13 @@ type pausedRequest struct {
 	ResponseHeaders     []resmap.Header
 }
 
+// paused decides one paused request. The order is fixed and tested:
+//
+//  1. navigation policy: a refused URL fails and is reported, never held;
+//  2. resource map: a mapped request is answered and never reaches the site,
+//     so there is nothing to hold; strict mode fails unmapped ones;
+//  3. safe-action hold: state-changing requests wait for a decision;
+//  4. outgoing headers (n.outgoing), then continue (n.proceed).
 func (n *navigator) paused(session string, v pausedRequest) {
 	id, raw := v.RequestID, v.Request.URL
 	if v.ResponseStatusCode != 0 || v.ResponseErrorReason != "" {
@@ -244,17 +310,53 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	if n.pin.serving() && n.pin.answer(n.ctx, n.mux, session, v, n.hooks.report) {
 		return
 	}
-	// Only a request that leaves for the network is signed. The headers
-	// replace the request's own, so they carry them too; a redirect's next
-	// hop is paused, checked and signed again on its own.
-	if headers := n.sign.headers(raw, v.Request.Headers); headers != nil {
-		if n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id, "headers": headers}, nil) == nil {
-			return
-		}
-		// Chromium refused the headers: the request goes as it was, unsigned,
-		// rather than staying paused.
+	// A held request continues, and is signed, only once approved.
+	if n.safe != nil && n.safe.intercept(session, v) {
+		return
 	}
-	_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
+	_ = n.proceed(session, v)
+}
+
+// proceed sends a request on to the network, with the headers the outgoing
+// hook gives when one is set. It is the only way a request-stage pause
+// continues unanswered.
+func (n *navigator) proceed(session string, v pausedRequest) error {
+	if n.outgoing != nil {
+		if h := n.outgoing(session, v); h != nil {
+			if n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID, "headers": h}, nil) == nil {
+				return nil
+			}
+			// Chromium refused the headers: the request goes as it was
+			// (unsigned) rather than staying paused.
+		}
+	}
+	return n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID}, nil)
+}
+
+// targetOf is the target id of an attached session, "" when unknown.
+func (n *navigator) targetOf(session string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.targets[session].target
+}
+
+// pageSession is the session of the page that owns session (itself when it
+// is a page), "" when there is none: the browser session, or a service or
+// shared worker.
+func (n *navigator) pageSession(session string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for range 8 {
+		t, ok := n.targets[session]
+		if !ok {
+			return ""
+		}
+		if t.kind == "page" {
+			return session
+		}
+		session = t.parent
+	}
+	return ""
 }
 
 func (n *navigator) cancel(guid, rule string) {
@@ -286,6 +388,9 @@ func (st *state) currentCDPFilter() *navpolicy.CDPFilter {
 	}
 	if st != nil && st.downloads != "" {
 		f = f.WithDownloadDir(st.downloads)
+	}
+	if st != nil && st.safe.Load() != nil {
+		f = f.WithSafeActions()
 	}
 	return f
 }

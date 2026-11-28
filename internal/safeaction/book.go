@@ -1,0 +1,297 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package safeaction
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+)
+
+// RecordLimit is how many records a Book keeps; the oldest decided go first.
+const RecordLimit = 1000
+
+// Decision errors.
+var (
+	ErrUnknown = errors.New("unknown action")
+	ErrDecided = errors.New("action already decided")
+)
+
+// Release ends one held request. Whatever paused the request implements it:
+// the agent's CDP Fetch interceptor today, an egress proxy hook later.
+// Continue sends the request on unmodified; Fail fails it as blocked by the
+// client. A Book calls exactly one of them, once, per held request.
+type Release interface {
+	Continue() error
+	Fail() error
+}
+
+// Book is the hold state machine of safe-action mode, independent of how
+// requests are paused: it keeps the records, gives each held request
+// exactly one decision (an API call, the timeout, a closed page or a
+// reset) and reports every change.
+type Book struct {
+	policy  *Policy
+	now     func() time.Time
+	report  func(contract.ActionReport)
+	mu      sync.Mutex
+	actions map[string]*entry
+	order   []string
+	pending int
+	// changed is closed and replaced whenever a record changes, for
+	// long-polling readers.
+	changed chan struct{}
+}
+
+type entry struct {
+	rec     contract.Action
+	owner   string
+	release Release
+	timer   *time.Timer
+}
+
+// NewBook returns an empty book for policy p. report receives every new or
+// changed record, in order, and must not block.
+func NewBook(p *Policy, now func() time.Time, report func(contract.ActionReport)) *Book {
+	return &Book{policy: p, now: now, report: report, actions: map[string]*entry{}, changed: make(chan struct{})}
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return "act_" + hex.EncodeToString(b)
+}
+
+// Hold records a request the policy did not allow, described by rec (its
+// ID, status and times are set here). owner names what paused it, for
+// Detach. A Block verdict, or a request past MaxPending, is failed at once;
+// any other waits for Decide, the policy timeout, Detach or Reset. Hold
+// returns the record as stored.
+func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Release) contract.Action {
+	now := b.now().UTC()
+	rec.ID, rec.Status, rec.CreatedAt, rec.UpdatedAt = newID(), contract.ActionPending, now, now
+	rec.Summary = Summary(rec)
+	e := &entry{rec: rec, owner: owner, release: r}
+	b.mu.Lock()
+	switch {
+	case verdict == Block:
+		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome = contract.ActionBlocked, "policy", "refused"
+		e.rec.DecidedAt = &now
+	case b.pending >= MaxPending:
+		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, "policy", "refused", "too many pending actions"
+		e.rec.DecidedAt = &now
+	default:
+		exp := now.Add(b.policy.Timeout)
+		e.rec.ExpiresAt = &exp
+		b.pending++
+		id := e.rec.ID
+		e.timer = time.AfterFunc(b.policy.Timeout, func() {
+			d := contract.ActionDecision{Decision: "reject", By: "timeout", Reason: "no decision within " + b.policy.Timeout.String()}
+			if b.policy.OnTimeout == Allow {
+				d.Decision = "approve"
+			}
+			_, _ = b.Decide(id, d)
+		})
+	}
+	b.store(e)
+	out := e.rec
+	b.mu.Unlock()
+	if out.Status != contract.ActionPending {
+		_ = r.Fail()
+	}
+	b.report(contract.ActionReport{Action: out})
+	return out
+}
+
+// store keeps e, dropping the oldest decided records past the limit. b.mu is held.
+func (b *Book) store(e *entry) {
+	b.actions[e.rec.ID] = e
+	b.order = append(b.order, e.rec.ID)
+	for i := 0; len(b.order) > RecordLimit && i < len(b.order); {
+		if b.actions[b.order[i]].rec.Status == contract.ActionPending {
+			i++
+			continue
+		}
+		delete(b.actions, b.order[i])
+		b.order = append(b.order[:i], b.order[i+1:]...)
+	}
+	b.notify()
+}
+
+// notify wakes long-polling readers. b.mu is held.
+func (b *Book) notify() {
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+// Describe adds what the page could tell about a held request. A decision
+// may already have been made; the details are added either way.
+func (b *Book) Describe(id, element, frameURL, pageURL string, shot []byte) {
+	b.mu.Lock()
+	e, ok := b.actions[id]
+	if !ok {
+		b.mu.Unlock()
+		return
+	}
+	e.rec.Element, e.rec.FrameURL, e.rec.PageURL = element, URL(frameURL), URL(pageURL)
+	e.rec.Summary = Summary(e.rec)
+	e.rec.HasScreenshot = shot != nil
+	e.rec.UpdatedAt = b.now().UTC()
+	rec := e.rec
+	b.notify()
+	b.mu.Unlock()
+	b.report(contract.ActionReport{Action: rec, Screenshot: shot})
+}
+
+// Decide makes the one decision a pending action gets. Only the call that
+// moves it out of pending releases the request; every later call gets
+// ErrDecided with the record as it stands.
+func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, error) {
+	var approve bool
+	switch d.Decision {
+	case "approve":
+		approve = true
+	case "reject":
+	default:
+		return contract.Action{}, errors.New("decision must be approve or reject")
+	}
+	b.mu.Lock()
+	e, ok := b.actions[id]
+	if !ok {
+		b.mu.Unlock()
+		return contract.Action{}, ErrUnknown
+	}
+	if e.rec.Status != contract.ActionPending {
+		rec := e.rec
+		b.mu.Unlock()
+		return rec, ErrDecided
+	}
+	now := b.now().UTC()
+	e.rec.Status, e.rec.DecidedBy, e.rec.Reason, e.rec.DecidedAt, e.rec.UpdatedAt = contract.ActionRejected, clip(d.By, 64), clip(d.Reason, 500), &now, now
+	if approve {
+		e.rec.Status = contract.ActionApproved
+	}
+	b.pending--
+	if e.timer != nil {
+		e.timer.Stop()
+	}
+	b.mu.Unlock()
+	var err error
+	if approve {
+		err = e.release.Continue()
+	} else {
+		err = e.release.Fail()
+	}
+	b.mu.Lock()
+	switch {
+	case err != nil:
+		e.rec.Outcome = "gone"
+	case approve:
+		e.rec.Outcome = "sent"
+	default:
+		e.rec.Outcome = "refused"
+	}
+	e.rec.UpdatedAt = b.now().UTC()
+	rec := e.rec
+	b.notify()
+	b.mu.Unlock()
+	b.report(contract.ActionReport{Action: rec})
+	return rec, nil
+}
+
+// Detach marks the pending actions of owner gone: whatever paused them
+// dropped them (a closed page), so nothing is released.
+func (b *Book) Detach(owner string) {
+	var gone []contract.Action
+	b.mu.Lock()
+	now := b.now().UTC()
+	for _, id := range b.order {
+		e := b.actions[id]
+		if e.owner != owner || e.rec.Status != contract.ActionPending {
+			continue
+		}
+		e.rec.Status, e.rec.Outcome, e.rec.DecidedBy, e.rec.Reason = contract.ActionGone, "gone", "browser", "the page closed before a decision"
+		e.rec.DecidedAt, e.rec.UpdatedAt = &now, now
+		if e.timer != nil {
+			e.timer.Stop()
+		}
+		b.pending--
+		gone = append(gone, e.rec)
+	}
+	if len(gone) > 0 {
+		b.notify()
+	}
+	b.mu.Unlock()
+	for _, rec := range gone {
+		b.report(contract.ActionReport{Action: rec})
+	}
+}
+
+// RejectAll rejects every pending action.
+func (b *Book) RejectAll(by, reason string) {
+	b.mu.Lock()
+	var ids []string
+	for _, id := range b.order {
+		if b.actions[id].rec.Status == contract.ActionPending {
+			ids = append(ids, id)
+		}
+	}
+	b.mu.Unlock()
+	for _, id := range ids {
+		_, _ = b.Decide(id, contract.ActionDecision{Decision: "reject", By: by, Reason: reason})
+	}
+}
+
+// Reset fails every pending request without a report and forgets all
+// records.
+func (b *Book) Reset() {
+	b.mu.Lock()
+	var held []*entry
+	for _, id := range b.order {
+		if e := b.actions[id]; e.rec.Status == contract.ActionPending {
+			if e.timer != nil {
+				e.timer.Stop()
+			}
+			held = append(held, e)
+		}
+	}
+	b.actions, b.order, b.pending = map[string]*entry{}, nil, 0
+	b.notify()
+	b.mu.Unlock()
+	for _, e := range held {
+		_ = e.release.Fail()
+	}
+}
+
+// List returns the records, oldest first, only those with status when it
+// is not "".
+func (b *Book) List(status string) []contract.Action {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]contract.Action, 0, len(b.order))
+	for _, id := range b.order {
+		if r := b.actions[id].rec; status == "" || r.Status == status {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Pending is how many held requests await a decision.
+func (b *Book) Pending() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pending
+}
+
+// Changed is closed at the next change to any record.
+func (b *Book) Changed() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.changed
+}
