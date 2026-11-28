@@ -72,6 +72,7 @@ var (
 	block   = commentStyle{open: "/* ", close: " */"}
 	markup  = commentStyle{open: "<!-- ", close: " -->"}
 	helm    = commentStyle{open: "{{/* ", close: " */}}"}
+	tla     = commentStyle{open: `\* `}
 )
 
 // Coverage says whether a file must carry a header.
@@ -97,6 +98,7 @@ var styleByExt = map[string]commentStyle{
 	".css": block, ".scss": block, ".less": block,
 	".html": markup, ".htm": markup,
 	".tpl": helm,
+	".tla": tla, ".cfg": tla, // TLA+ specs and their TLC model configs
 }
 
 // exemptExt are file types that take no header.

@@ -121,10 +121,6 @@ func (s *api) rebind(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if st := s.state; st != nil {
-		// A fork's held requests are copies of the parent's. Releasing one
-		// would send the request a second time, so the fork fails them all
-		// and starts with no records.
-		st.safe.Load().reset()
 		old := st.who()
 		ident := identity{ID: req.SessionID, Token: req.Token, UsageURL: req.UsageURL, ViolationsURL: req.ViolationsURL}
 		if ident.UsageURL == "" {
@@ -133,7 +129,12 @@ func (s *api) rebind(w http.ResponseWriter, r *http.Request) {
 		if ident.ViolationsURL == "" {
 			ident.ViolationsURL = old.ViolationsURL
 		}
-		st.setIdentity(ident)
+		// A fork's held requests are copies of the parent's. Releasing one
+		// would send the request a second time, so the fork fails them all,
+		// starts with no records and lifts the parent's checkpoint seal.
+		// The identity changes in the same step, so no record of either
+		// session is reported as the other.
+		st.safe.Load().resetAs(func() { st.setIdentity(ident) })
 		if st.tunnels != nil {
 			st.tunnels.retarget(req.SessionID, req.Token)
 		}

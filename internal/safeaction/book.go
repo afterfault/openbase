@@ -43,6 +43,17 @@ type Book struct {
 	actions map[string]*entry
 	order   []string
 	pending int
+	// sealed refuses every new hold (rejected as sealBy, with sealReason)
+	// until Unseal or Lift. While a checkpoint seals the book, the records
+	// of new holds are kept in back instead of reported: in a fork that has
+	// not rebound yet they would go to the parent session. Unseal (the
+	// checkpoint failed) reports them, Reset drops them.
+	sealed     bool
+	sealBy     string
+	sealReason string
+	back       []contract.ActionReport
+	// releasing counts decisions whose Continue or Fail has not returned.
+	releasing int
 	// changed is closed and replaced whenever a record changes, for
 	// long-polling readers.
 	changed chan struct{}
@@ -82,6 +93,9 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 	case verdict == Block:
 		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome = contract.ActionBlocked, "policy", "refused"
 		e.rec.DecidedAt = &now
+	case b.sealed:
+		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, b.sealBy, "refused", b.sealReason
+		e.rec.DecidedAt = &now
 	case b.pending >= MaxPending:
 		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, "policy", "refused", "too many pending actions"
 		e.rec.DecidedAt = &now
@@ -103,11 +117,20 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 	}
 	b.store(e)
 	out := e.rec
+	hold := b.sealed && b.sealBy == SealCheckpoint
+	if hold {
+		if len(b.back) >= RecordLimit {
+			b.back = b.back[1:]
+		}
+		b.back = append(b.back, contract.ActionReport{Action: out})
+	}
 	b.mu.Unlock()
 	if out.Status != contract.ActionPending {
 		_ = r.Fail()
 	}
-	b.report(contract.ActionReport{Action: out})
+	if !hold {
+		b.report(contract.ActionReport{Action: out})
+	}
 	return out
 }
 
@@ -180,6 +203,7 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 		e.rec.Status = contract.ActionApproved
 	}
 	b.pending--
+	b.releasing++
 	if e.timer != nil {
 		e.timer.Stop()
 	}
@@ -203,7 +227,13 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 	rec := e.rec
 	b.notify()
 	b.mu.Unlock()
+	// The report is queued before the release stops counting, so a reader
+	// that sees Releasing() == 0 also sees the report (a checkpoint waits
+	// for both).
 	b.report(contract.ActionReport{Action: rec})
+	b.mu.Lock()
+	b.releasing--
+	b.mu.Unlock()
 	return rec, nil
 }
 
@@ -250,10 +280,51 @@ func (b *Book) RejectAll(by, reason string) {
 	}
 }
 
-// Reset fails every pending request without a report and forgets all
-// records.
+// SealCheckpoint is the decider of a checkpoint's seal.
+const SealCheckpoint = "checkpoint"
+
+// Seal rejects every pending action as by and refuses new holds the same
+// way until Unseal or Lift: nothing held now can be released later, by
+// any copy of the book.
+func (b *Book) Seal(by, reason string) {
+	b.mu.Lock()
+	b.sealed, b.sealBy, b.sealReason = true, clip(by, 64), clip(reason, 500)
+	b.mu.Unlock()
+	b.RejectAll(by, reason)
+}
+
+// Unseal lifts a checkpoint's seal (the checkpoint failed) and reports the
+// records it held back. It reports false, and changes nothing, when the
+// book is sealed by anything else: a session end's seal stays.
+func (b *Book) Unseal() bool {
+	b.mu.Lock()
+	if b.sealed && b.sealBy != SealCheckpoint {
+		b.mu.Unlock()
+		return false
+	}
+	b.mu.Unlock()
+	b.Lift()
+	return true
+}
+
+// Lift lifts any seal and reports the records held back under it.
+func (b *Book) Lift() {
+	b.mu.Lock()
+	b.sealed = false
+	back := b.back
+	b.back = nil
+	b.mu.Unlock()
+	for _, r := range back {
+		b.report(r)
+	}
+}
+
+// Reset fails every pending request without a report, forgets all records,
+// held back ones included, and keeps a seal: a fork lifts it once it is
+// rebound.
 func (b *Book) Reset() {
 	b.mu.Lock()
+	b.back = nil
 	var held []*entry
 	for _, id := range b.order {
 		if e := b.actions[id]; e.rec.Status == contract.ActionPending {
@@ -283,6 +354,14 @@ func (b *Book) List(status string) []contract.Action {
 		}
 	}
 	return out
+}
+
+// Releasing is how many decided requests are still being continued or
+// failed.
+func (b *Book) Releasing() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.releasing
 }
 
 // Pending is how many held requests await a decision.

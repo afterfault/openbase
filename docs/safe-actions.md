@@ -180,7 +180,7 @@ policies check it either way.
 | Timeout | As reject, or as approve with `onTimeout: approve`. | `rejected` or `approved`, `decidedBy: timeout` |
 | Block (mode or rule) | Fails at once. | `blocked` |
 | Page closed first | Nothing: the request was already gone. | `gone` |
-| Session ended first (closed, failed, lost, or its replica died) | Nothing: the browser is gone. | `rejected`, or `gone` with `onTimeout: approve` (the request can no longer be sent); `decidedBy: session_end`. The control plane closes these about 30 seconds after the session ends and sends `session.action.decided` once for each. |
+| Session ended first (closed, failed, lost, or its replica died) | The request fails, or nothing when the browser is already gone. | Before the end is recorded, the control plane seals the agent: every pending action is `rejected` (`decidedBy: session_end`) and new holds are refused, so no timer approves a request after the end. What an agent left pending because it could not be reached is closed by the control plane about 30 seconds after the session ends: `rejected`, or `gone` with `onTimeout: approve` (the request can no longer be sent), `decidedBy: session_end`. Either way `session.action.decided` is sent once for each. |
 
 A decision is made exactly once. The pending record moves to its final state under
 a lock, and only the call that moved it sends `Fetch.continueRequest` or
@@ -259,12 +259,88 @@ Records live in the agent while the session runs and are copied to the control
 plane (`POST /internal/v1/sessions/{id}/actions`, the session's token) when held and
 when decided, so the list and screenshots outlive the session and follow
 `OPENBASE_RETENTION_DAYS`. The copy is monotonic: a decided record is never set back to
-pending. Approve and reject go from the control plane to the agent
+pending. A record the control plane cannot take is sent again until it lands (one it
+refuses with a 4xx is dropped), and each goes to the session it was queued for, even
+when a fork rebinds in between. The queue lives in the agent's memory, so "until it
+lands" holds only while the sandbox runs: records still queued when the sandbox is
+lost or the agent crashes are lost with it, and the control plane then closes what it
+still has as pending about 30 seconds after the session ends. Approve and reject go from the control plane to the agent
 (`POST /v1/actions/{id}` on the agent API), which owns the paused request.
 
-A forked (checkpointed) sandbox inherits no pending actions: a rebind rejects every
-action still pending in the copy, so one approval can never release two copies of a
-request.
+A forked (checkpointed) sandbox inherits no pending actions. Before the snapshot the
+control plane seals the agent (`POST /v1/x/seal`): every pending action is rejected
+(`decidedBy: checkpoint`), new holds are refused, and the seal waits up to 5 seconds
+until no decision is still being released, approved requests have reached the browser
+stage (a fork would inherit their tickets), and every record is stored (the snapshot
+ends the source sandbox, and with it whatever the agent had not yet reported). If that
+does not happen, the checkpoint fails with `409` and the session goes on; a failed
+snapshot lifts the seal too. A Fetch continue or fail that Chromium does not answer
+within 10 seconds counts as `gone`, so a hung page cannot hold checkpoints off for ever.
+While the checkpoint's seal is on, the records of refused holds are kept back rather
+than reported: in a fork that has not rebound yet they would be filed under the
+parent. Lifting the seal after a failed checkpoint reports them; a fork drops them.
+The fork's rebind fails anything still in its copy, starts with no records, and only
+after its new identity is in place lifts the seal, so one approval can never release
+two copies of a request, no copied timer can release one, and nothing the fork does is
+filed under its parent. Lifting a seal (`{"sealed": false}`) works only on a
+checkpoint's seal: a session end's seal stays, and the call answers `409`.
+
+## What is formally checked
+
+`spec/tla/SafeAction.tla` is a TLA+ model of the hold protocol, checked with TLC in CI
+(the `tla-check` job; run `spec/tla/check.sh` locally). Each action names the Go
+function it models. Its actors: a page that sends requests (two, one of them seen only
+at the browser stage), the interceptor, approvers (the API and handoff page, and MCP with
+or without `mcpApprove`) whose answers can be lost, the timeout, a closed page, session
+end (clean or lost, replica death included), the control plane's sweep after its grace,
+the agent's report queue (sent in any order, failing, retried), the decided webhook,
+browser-stage tickets, a checkpoint (seal, failed checkpoint, a snapshot that ends the
+source) and its fork, whose own page makes requests before and after its rebind, and an
+agent crash.
+
+| Property | Meaning |
+|---|---|
+| `NoDoubleSend` | A held request is sent at most once, across a session and its fork. |
+| `NoSendWithoutApproval` | A held request is sent only after an approval (a person or `onTimeout: approve`). |
+| `NoSendAfterReject` | A rejected action's request is never sent. |
+| `NoSendAfterSessionEnd` | Nothing approves a request after its session has ended. |
+| `DecidedOnce` | Each action gets one decision, in every copy of the agent; a decided record names who decided, and a later decision gets the error. |
+| `WebhookOnce`, `WebhookEventually` | `session.action.decided` is sent once per stored action, and in the end it is sent. |
+| `NoCrossRelease` | A decision reaches only the session (and project) it was made for; a session's stored records are all made by its own copy of the agent (the source for the parent, the rebound fork for the fork), so none lands under the other. |
+| `RecordMatchesSent` | The request sent is the one the record describes (same digest), tickets with equal keys included. |
+| `StoredTrue` | A stored `rejected` or `gone` action was never sent. |
+| `EventuallyClosed` | Every stored action leaves pending. |
+| `BoundedAwake` | No hold stays pending in a running agent: its timer ends it. |
+
+The models: `SafeAction.cfg` (136,727 distinct states, with one agent crash and two
+projects), `SafeActionLive.cfg` (the liveness properties on a smaller model: one approver, one
+project, no crash; 21,918 states), `SafeActionReject.cfg` (`onTimeout: reject`, MCP may
+approve; 117,982), `SafeActionTickets.cfg` (two identical requests share a ticket key;
+25,088) and `SafeActionExpiry.cfg` (a ticket expires before its browser-stage pause;
+31,983). Measured: `check.sh` ran all twelve models (these five and the seven below) in
+45 seconds on an 8-core Linux server, with the JRE and TLC already downloaded.
+Each `Bug*.cfg` is the code before a fix and must still fail, which shows the model
+catches it:
+
+| Model | Bug TLC found | Fix |
+|---|---|---|
+| `BugForkTimer.cfg` | A checkpoint's fork copied a held request with its timer, and the timer released it in the fork; a fork's own hold, too, could be approved by its timer after the parent ended. | Seal before the snapshot. |
+| `BugEndTimer.cfg` | A timer approved a held request after the session ended. | Seal before the end is recorded. |
+| `BugDroppedReport.cfg` | A report that failed five times was dropped, and the sweep then closed a sent request as `gone`. | Retry it until it lands. |
+| `BugReportIdentity.cfg` | A report queued before a fork's rebind was posted as the fork. | Post as the session it was queued for. |
+| `BugCheckpointReports.cfg` | The seal answered with records still queued; the snapshot ended the source with them, and the sweep closed a sent request as `gone`. | The seal waits until every record is stored. |
+| `BugForkCopy.cfg` | Before its rebind, a fork's page made a request and its refused record was filed under the parent. | Hold such records back; the fork drops them. |
+
+`GapCrashRelease.cfg` must fail too: it is the documented gap in the table above, where
+a dropped agent connection lets Chromium continue held requests.
+
+Not covered: what Chromium does inside (the model trusts that a paused request stays
+paused until continued or failed, and pauses once per stage), exact CDP messages and
+their timing, HTTP and database failures beyond lost and repeated messages, record
+contents other than the digest, the 1,000-record and 100-pending limits, and more than
+two requests or one fork, and an agent crash in a fork before its rebind (it would
+restart with no seal and the parent's identity). A report delivered twice is not modelled as a step of its own:
+the store write is monotonic and idempotent, so a second copy changes nothing.
 
 ## Attack surface
 
@@ -283,7 +359,9 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
 | Image, stylesheet, script or prefetch GET to a held path | Held when a rule names it | `a_GET_hold_rule_covers_every_resource_type` |
 | Prefetch / prerender | Speculation rules off by policy; `<link rel=prefetch>` runs, GET only, not paused without a GET rule | `bypasses/prefetch` |
 | Method override (header or `_method`) | Classified as the stricter method, with a warning | `TestMethodOverride` (unit) |
-| Hold still pending when the session ends | Closed once by the control plane | `a_hold_left_at_session_end_is_closed_once`, `TestSafeActionsClosedAtSessionEnd` |
+| Hold still pending when the session ends | Rejected by the agent's seal first; closed once by the control plane if the agent is gone | `ending_the_session_rejects_its_holds_first`, `a_hold_left_at_session_end_is_closed_once`, `TestSafeActionsClosedAtSessionEnd`, `TestSafeSealRejectsAndRefuses` (unit) |
+| Timer or approval released in a checkpoint's fork | Sealed before the snapshot | `TestCheckpointSealsSafeActionsFirst`, `TestSafeCheckpointSealWaitsForApprovedRequests`, `TestSafeCheckpointSealWaitsForRelease` (unit) |
+| Records lost with the checkpointed source, or filed under the parent by its fork | The seal waits for every record; a sealed fork reports nothing as its parent | `TestSafeCheckpointSealWaitsForReports`, `TestSafeSealedForkReportsNothingAsItsParent`, `TestSafeUnsealReportsHeldBackAndKeepsSessionEnd` (unit) |
 | Client releases the agent's paused request over CDP | Refused | `bypasses/cdp_release` |
 | Client rewrites its own intercepted request | Refused by the CDP filter | `TestCDPFilterSafeActions` (unit) |
 | Double approve, approve racing timeout | One send, then 409 | `approve_is_idempotent`, `TestBookOneDecision`, `TestSafeHoldApproveOnce` (unit) |

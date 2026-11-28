@@ -319,23 +319,23 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	if n.safe != nil && n.safe.intercept(session, v) {
 		return
 	}
-	_ = n.proceed(session, v)
+	_ = n.proceed(n.ctx, session, v)
 }
 
 // proceed sends a request on to the network, with the headers the outgoing
 // hook gives when one is set. It is the only way a request-stage pause
 // continues unanswered.
-func (n *navigator) proceed(session string, v pausedRequest) error {
+func (n *navigator) proceed(ctx context.Context, session string, v pausedRequest) error {
 	if n.outgoing != nil {
 		if h := n.outgoing(session, v); h != nil {
-			if n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID, "headers": h}, nil) == nil {
+			if n.mux.call(ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID, "headers": h}, nil) == nil {
 				return nil
 			}
 			// Chromium refused the headers: the request goes as it was
 			// (unsigned) rather than staying paused.
 		}
 	}
-	return n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID}, nil)
+	return n.mux.call(ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID}, nil)
 }
 
 // targetOf is the target id of an attached session, "" when unknown.
