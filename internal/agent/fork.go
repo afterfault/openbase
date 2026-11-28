@@ -267,7 +267,7 @@ func (c *cdpConn) navigateAnswered(ctx context.Context, session, target string) 
 			}
 		case m.ID == id:
 			if m.Error != nil {
-				return errors.New("Chromium rejected Page.navigate")
+				return errors.New("chromium rejected Page.navigate")
 			}
 			var res struct {
 				ErrorText string `json:"errorText"`
