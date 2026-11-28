@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Independent Web Bot Auth verifier for OpenBase's integration tests. It
 // uses Cloudflare's web-bot-auth and http-message-sig packages, not
 // OpenBase's Go code, to check a key directory response and requests

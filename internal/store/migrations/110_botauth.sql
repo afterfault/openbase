@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Web Bot Auth: per-project Ed25519 signing keys, the project's signing
 -- settings, and each session's signing options.
 CREATE TABLE botauth_keys (

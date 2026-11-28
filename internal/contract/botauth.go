@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package contract
 
 // BotAuth signs a session's outgoing browser requests with Web Bot Auth

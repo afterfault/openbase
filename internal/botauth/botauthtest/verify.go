@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package botauthtest runs the independent Web Bot Auth verifier
 // (scripts/botauth-verify: Cloudflare's web-bot-auth and http-message-sig
 // packages under bun) from Go tests.

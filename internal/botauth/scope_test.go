@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package botauth
 
 import (
@@ -207,7 +210,7 @@ func ascii(s string) bool {
 }
 
 func FuzzScopeMatch(f *testing.F) {
-	for _, s := range []string{"https://shop.example/", "https://v1.api.example/", "http://[::1]/", "https://evil.example/?x", "https://SHOP.EXAMPLE.:1/"} {
+	for _, s := range []string{"https://shop.example/", "https://v1.api.example/", "http://[::1]/", "https://evil.example/?x", "https://SHOP.EXAMPLE.:1/", "http://0.api.example", "https://0.api.example"} {
 		f.Add(s)
 	}
 	s, err := NewScope(false, []string{"shop.example", "*.api.example"})
