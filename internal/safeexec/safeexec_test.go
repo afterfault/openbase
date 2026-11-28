@@ -32,11 +32,45 @@ func TestFixedNeverRunsFromTheCurrentDirectory(t *testing.T) {
 	}
 	t.Chdir(dir)
 	t.Setenv("PATH", ".")
-	if _, err := Fixed("git"); err == nil {
+	if p, err := Fixed("git"); err == nil && filepath.Dir(p.Path()) == dir {
 		t.Fatal("Fixed found ./git through a relative PATH entry")
+	}
+	if _, err := DevTool("go"); !errors.Is(err, exec.ErrDot) && !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("DevTool through relative PATH: %v", err)
 	}
 	if _, err := OptIn("git", "test"); !errors.Is(err, exec.ErrDot) {
 		t.Fatalf("OptIn bare name through relative PATH: %v", err)
+	}
+}
+
+// An absolute PATH entry in front (~/.local/bin, a project's bin folder)
+// must not choose the program Fixed runs: it reads only system folders.
+func TestFixedIgnoresPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs an executable shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\necho planted\n"), 0o700); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p, err := Fixed("git")
+	if err != nil {
+		t.Skipf("no git in the system folders: %v", err)
+	}
+	if filepath.Dir(p.Path()) == dir {
+		t.Fatalf("Fixed picked the PATH entry's git: %s", p.Path())
+	}
+	found := false
+	for _, d := range systemDirs() {
+		found = found || filepath.Dir(p.Path()) == d
+	}
+	if !found {
+		t.Fatalf("Fixed returned %s, outside %v", p.Path(), systemDirs())
+	}
+	// DevTool is the PATH lookup, for scripts and tests only.
+	if _, err := DevTool("git"); err == nil {
+		t.Fatal("DevTool accepted a name off its list")
 	}
 }
 

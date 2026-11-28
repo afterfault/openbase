@@ -12,6 +12,7 @@ package dockertest
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,13 +40,18 @@ func Classify(out string, err error) Outcome {
 		return Removed
 	}
 	switch o := strings.ToLower(out); {
-	case strings.Contains(o, "no such container"), strings.Contains(o, "no such network"), strings.Contains(o, "not found"):
+	// Only docker's own "already gone" forms: a bare "not found" is also a
+	// daemon 404 (an API version mismatch), which must not read as removed.
+	case strings.Contains(o, "no such container"), strings.Contains(o, "no such network"), networkNotFound.MatchString(o):
 		return Removed
 	case strings.Contains(o, "already in progress"), strings.Contains(o, "has active endpoints"):
 		return Retry
 	}
 	return Failed
 }
+
+// networkNotFound is docker's "network NAME not found".
+var networkNotFound = regexp.MustCompile(`(?m)\bnetwork [^\s]+ not found\b`)
 
 // Wait is how long a removal keeps retrying.
 const Wait = 2 * time.Minute
@@ -70,7 +76,7 @@ func RemoveNetworks(t testing.TB, names ...string) {
 
 func remove(t testing.TB, what string, args ...string) {
 	t.Helper()
-	docker, err := safeexec.Fixed("docker")
+	docker, err := safeexec.DevTool("docker")
 	if err != nil {
 		t.Errorf("remove %s: %v", what, err)
 		return

@@ -30,7 +30,19 @@ linters:
           msg: "bug class 5: write files with internal/safefile (WriteAtomic, WriteSecret for keys, Create, Root) so writes are atomic, exclusive where they must be, 0600 for secrets and never follow a symlink out of the root"
         - pattern: ^exec\.Command(Context)?$
           pkg: ^os/exec$
-          msg: "bug class 1: start programs with internal/safeexec (Fixed, Abs or OptIn) so a config file or a PATH entry cannot choose what runs"
+          msg: "bug class 1: start programs with internal/safeexec (Fixed for system tools, Abs, OptIn; DevTool only in scripts and test helpers) so a config file or a PATH entry cannot choose what runs"
+        - pattern: ^os\.StartProcess$
+          pkg: ^os$
+          msg: "bug class 1: start programs with internal/safeexec (Fixed for system tools, Abs, OptIn; DevTool only in scripts and test helpers) so a config file or a PATH entry cannot choose what runs"
+        - pattern: ^syscall\.(Exec|ForkExec|StartProcess)$
+          pkg: ^syscall$
+          msg: "bug class 1: start programs with internal/safeexec (Fixed for system tools, Abs, OptIn; DevTool only in scripts and test helpers) so a config file or a PATH entry cannot choose what runs"
+        - pattern: ^syscall\.(Open|Creat)$
+          pkg: ^syscall$
+          msg: "bug class 5: write files with internal/safefile (WriteAtomic, WriteSecret for keys, Create, Root) so writes are atomic, exclusive where they must be, 0600 for secrets and never follow a symlink out of the root"
+        - pattern: ^ioutil\.WriteFile$
+          pkg: ^io/ioutil$
+          msg: "bug class 5: write files with internal/safefile (WriteAtomic, WriteSecret for keys, Create, Root) so writes are atomic, exclusive where they must be, 0600 for secrets and never follow a symlink out of the root"
     nolintlint:
       require-explanation: true
       require-specific: true

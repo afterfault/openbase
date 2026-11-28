@@ -13,12 +13,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/term"
 )
 
@@ -192,5 +192,5 @@ func saveScreenshot(ctx context.Context, base, key, path, file string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(file, data, 0o600) // #nosec G703 -- the user names the file to write
+	return safefile.WriteAtomic(file, data, 0o600) // the screenshot file the user names
 }

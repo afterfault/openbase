@@ -14,11 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  # One run per pull request (or per branch or tag), and only pull request
-  # runs are cancelled by a newer push: main, release, scheduled and manual
-  # runs always finish (docs/guardrails.md).
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+  # Pull request runs share one group per pull request, and a newer push
+  # cancels the older run. Every other run (a push to main, a tag, a release,
+  # a schedule, a manual dispatch) gets a group of its own (github.run_id), so
+  # nothing cancels it or replaces it while it waits (docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   freshness:

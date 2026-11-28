@@ -29,7 +29,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -69,7 +71,31 @@ func WriteAtomic(path string, data []byte, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// syncDir makes a rename in dir durable: without it a crash can lose the
+// rename on ext4 and XFS. Windows cannot sync a folder, and some file
+// systems refuse to (EINVAL); the rename itself is done either way.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir) //nolint:gosec // the folder just written to
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	if errors.Is(err, syscall.EINVAL) {
+		return nil
+	}
+	return err
 }
 
 // WriteSecret is WriteAtomic with SecretMode, for files that hold a secret.
@@ -170,7 +196,14 @@ func resolve(p string, depth int) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(dest) {
-			dest = filepath.Join(filepath.Dir(p), dest)
+			// The kernel reads a relative target from the link's real
+			// folder, so resolve that first: under a symlinked folder,
+			// ".." leaves from where the folder points, not from its name.
+			parent, err := resolve(filepath.Dir(p), depth+1)
+			if err != nil {
+				return "", err
+			}
+			dest = filepath.Join(parent, dest)
 		}
 		return resolve(dest, depth+1)
 	}

@@ -25,6 +25,10 @@ func TestClassify(t *testing.T) {
 		{"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", fail, Failed},
 		{"permission denied while trying to connect to the Docker daemon socket", fail, Failed},
 		{"", fail, Failed},
+		// A daemon 404 is not "already removed": it would hide a leak.
+		{"Error response from daemon: page not found", fail, Failed},
+		{"Error response from daemon: 404 page not found", fail, Failed},
+		{"Error: image not found", fail, Failed},
 	} {
 		if got := Classify(c.out, c.err); got != c.want {
 			t.Errorf("Classify(%q) = %v, want %v", c.out, got, c.want)

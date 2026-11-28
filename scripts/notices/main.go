@@ -191,7 +191,7 @@ func licenseFiles(dir string) ([]string, error) {
 func listDeps(ctx context.Context, pkgs []string, goos string) ([]module, string, []string, error) {
 	const format = `{{.ImportPath}}{{with .Module}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{"\t"}}{{.Main}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`
 	args := append([]string{"list", "-deps", "-f", format}, pkgs...)
-	goTool, err := safeexec.Fixed("go")
+	goTool, err := safeexec.DevTool("go")
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -230,7 +230,7 @@ func listDeps(ctx context.Context, pkgs []string, goos string) ([]module, string
 }
 
 func goEnv(ctx context.Context, key string) (string, error) {
-	goTool, err := safeexec.Fixed("go")
+	goTool, err := safeexec.DevTool("go")
 	if err != nil {
 		return "", err
 	}

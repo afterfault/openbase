@@ -74,7 +74,7 @@ func Dir() string {
 // Verify runs the verifier on in.
 func Verify(t testing.TB, in Input) Result {
 	t.Helper()
-	bun, err := safeexec.Fixed("bun")
+	bun, err := safeexec.DevTool("bun")
 	if err != nil {
 		t.Fatal("the Web Bot Auth verifier needs bun on PATH")
 	}

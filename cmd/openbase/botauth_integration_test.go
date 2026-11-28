@@ -167,6 +167,8 @@ func visit(t *testing.T, c *websocket.Conn, s, u string) string {
 func TestBotAuth(t *testing.T) {
 	network := "openbase-botauth-it-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=botauth", network)
+	// Registered before any setup that can fail, so the network never leaks.
+	t.Cleanup(func() { dockertest.RemoveNetworks(t, network) })
 	gwA := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
 	// A second bridge gives the host a second address, so the out-of-scope
 	// site is a different host, not just a different port.

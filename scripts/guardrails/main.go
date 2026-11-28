@@ -2,14 +2,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Command guardrails checks the rules golangci-lint cannot express (see
-// docs/guardrails.md). Today that is one rule, hostsuffix: a host compared
-// with strings.HasSuffix (or a ".example.com" suffix literal) matches
-// "evilexample.com", ignores case, a trailing dot and punycode, and was the
-// root of bug classes 3 and 7. Hosts are matched with internal/hostmatch
-// (Under, ParseRule, List). A call that is not about hosts after all is kept
-// with a comment on the same line or the line above:
+// docs/guardrails.md):
 //
-//	//guardrails:allow hostsuffix <why>
+//   - hostsuffix: a host compared with strings.HasSuffix, CutSuffix or
+//     TrimSuffix (or the bytes versions) matches "evilexample.com", ignores
+//     case, a trailing dot and punycode, and was the root of bug classes 3
+//     and 7. Hosts are matched with internal/hostmatch (Under, ParseRule,
+//     List). A call is flagged when an argument is named like a host
+//     (host, domain, origin, ...) or the suffix is a DNS suffix literal
+//     (".example.com"; on a host-named value also ".com"). Taking one of
+//     these functions as a value is flagged too, since its calls can no
+//     longer be checked.
+//   - execcmd: an exec.Cmd composite literal starts a program without
+//     internal/safeexec (bug class 1); forbidigo cannot see literals.
+//   - devtool: safeexec.DevTool finds a developer tool on PATH, so it is
+//     for repository scripts (scripts/) and test helper packages (a
+//     directory ending in "test") only, never shipped code.
+//
+// A finding that is not what the rule is about is kept with a comment, with
+// a reason, on the same line or the line above:
+//
+//	//guardrails:allow <rule> <why>
 //
 // Usage: go run ./scripts/guardrails [dir] (default: the current directory).
 package main
@@ -23,6 +36,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -45,9 +59,6 @@ func main() {
 	}
 }
 
-// exempt holds the package that implements host matching itself.
-var exempt = []string{"internal/hostmatch/"}
-
 func run(dir string, out io.Writer) (int, error) {
 	n := 0
 	// dir is the tree the developer asked to check; nothing here writes.
@@ -65,11 +76,6 @@ func run(dir string, out io.Writer) (int, error) {
 		}
 		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return nil
-		}
-		for _, e := range exempt {
-			if strings.HasPrefix(rel, e) {
-				return nil
-			}
 		}
 		src, err := os.ReadFile(p) //nolint:gosec // a source file under the checked tree
 		if err != nil {
@@ -97,82 +103,133 @@ var hostWord = regexp.MustCompile(`(?i)(host|domain|origin|authority|hostname|fq
 // suffixLit is a dot-led DNS suffix such as ".example.com" or ".localhost".
 var suffixLit = regexp.MustCompile(`^\.[a-z0-9-]+(\.[a-z0-9-]+)*\.?$`)
 
-// Check returns the problems in one file's source.
+// suffixFuncs are the strings and bytes functions that test or strip a suffix.
+var suffixFuncs = map[string]bool{"HasSuffix": true, "CutSuffix": true, "TrimSuffix": true}
+
+// Check returns the problems in one file's source; name is its slash path
+// relative to the repository root.
 func Check(name string, src []byte) ([]string, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
-	strs := ""
+	imports := map[string]string{} // local name -> import path
 	for _, im := range f.Imports {
-		if path, _ := strconv.Unquote(im.Path.Value); path == "strings" {
-			strs = "strings"
-			if im.Name != nil {
-				strs = im.Name.Name
-			}
+		p, _ := strconv.Unquote(im.Path.Value)
+		local := path.Base(p)
+		if im.Name != nil {
+			local = im.Name.Name
+		}
+		if local != "_" && local != "." {
+			imports[local] = p
 		}
 	}
-	if strs == "" || strs == "_" {
-		return nil, nil
-	}
-	allowed := map[int]bool{}
+	allowed := map[string]bool{} // "rule:line"
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
-			if rest, ok := strings.CutPrefix(c.Text, "//guardrails:allow hostsuffix"); ok && strings.TrimSpace(rest) != "" {
-				l := fset.Position(c.Slash).Line
-				allowed[l], allowed[l+1] = true, true
+			rest, ok := strings.CutPrefix(c.Text, "//guardrails:allow ")
+			if !ok {
+				continue
 			}
+			rule, why, _ := strings.Cut(strings.TrimSpace(rest), " ")
+			if strings.TrimSpace(why) == "" {
+				continue
+			}
+			l := fset.Position(c.Slash).Line
+			allowed[rule+":"+strconv.Itoa(l)], allowed[rule+":"+strconv.Itoa(l+1)] = true, true
 		}
 	}
 	var out []string
+	report := func(rule string, n ast.Node, msg string) {
+		pos := fset.Position(n.Pos())
+		if allowed[rule+":"+strconv.Itoa(pos.Line)] {
+			return
+		}
+		out = append(out, fmt.Sprintf("%s:%d:%d: %s: %s (or //guardrails:allow %s <why>)", name, pos.Line, pos.Column, rule, msg, rule))
+	}
+	// pkgFunc reports the import path and name of a pkg.Func selector.
+	pkgFunc := func(e ast.Expr) (string, string) {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return "", ""
+		}
+		id, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return "", ""
+		}
+		return imports[id.Name], sel.Sel.Name
+	}
+	checkHosts := !strings.HasPrefix(name, "internal/hostmatch/")
+	checkExec := !strings.HasPrefix(name, "internal/safeexec/")
+	devOK := strings.HasPrefix(name, "scripts/") || strings.HasSuffix(path.Dir(name), "test")
+	calls := map[ast.Expr]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) != 2 {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "HasSuffix" {
-			return true
-		}
-		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != strs {
-			return true
-		}
-		// A literal suffix is about hosts only when it is a DNS suffix
-		// (".example.com"); ":443" or "*" on a host is a port or wildcard
-		// check, not host matching.
-		if lit, ok := call.Args[1].(*ast.BasicLit); ok {
-			if !aboutHost(lit) {
+		switch v := n.(type) {
+		case *ast.CallExpr:
+			calls[v.Fun] = true
+			pkg, fn := pkgFunc(v.Fun)
+			if checkHosts && (pkg == "strings" || pkg == "bytes") && suffixFuncs[fn] && len(v.Args) == 2 && hostSuffix(v.Args[0], v.Args[1]) {
+				report("hostsuffix", v, pkg+"."+fn+" on a host; use hostmatch.Under or a hostmatch.List")
+			}
+			if !devOK && pkg == "github.com/afterfault/openbase/internal/safeexec" && fn == "DevTool" {
+				report("devtool", v, "safeexec.DevTool is for scripts/ and test helper packages; shipped code uses Fixed, Abs or OptIn")
+			}
+		case *ast.SelectorExpr:
+			if calls[v] {
 				return true
 			}
-		} else if !aboutHost(call.Args[0]) && !aboutHost(call.Args[1]) {
-			return true
+			if pkg, fn := pkgFunc(v); checkHosts && (pkg == "strings" || pkg == "bytes") && suffixFuncs[fn] {
+				report("hostsuffix", v, pkg+"."+fn+" taken as a value can no longer be checked; call it directly")
+			}
+		case *ast.CompositeLit:
+			if pkg, typ := pkgFunc(v.Type); checkExec && pkg == "os/exec" && typ == "Cmd" {
+				report("execcmd", v, "an exec.Cmd literal starts a program without internal/safeexec")
+			}
+		case *ast.UnaryExpr:
+			// &exec.Cmd{...} is reached through its CompositeLit.
 		}
-		pos := fset.Position(call.Pos())
-		if allowed[pos.Line] {
-			return true
-		}
-		out = append(out, fmt.Sprintf("%s:%d:%d: hostsuffix: strings.HasSuffix on a host; use hostmatch.Under or a hostmatch.List (or //guardrails:allow hostsuffix <why>)", name, pos.Line, pos.Column))
 		return true
 	})
 	return out, nil
 }
 
-// aboutHost reports whether e names a host: an identifier, field or call
-// whose name says so, or a dot-led DNS suffix literal.
-func aboutHost(e ast.Expr) bool {
+// hostSuffix reports whether a suffix test of subject against suffix is
+// about hosts. A literal suffix counts when it is a DNS suffix
+// (".example.com"), or any dot-led label (".com") on a value named like a
+// host; ":443", "*", "/" and file extensions on paths do not.
+func hostSuffix(subject, suffix ast.Expr) bool {
+	named := namedHost(subject)
+	if lit, ok := suffix.(*ast.BasicLit); ok {
+		s, err := strconv.Unquote(lit.Value)
+		if lit.Kind != token.STRING || err != nil || !suffixLit.MatchString(strings.ToLower(s)) {
+			return false
+		}
+		return named || !fileExt(s)
+	}
+	return named || namedHost(suffix) || dnsLiteral(suffix)
+}
+
+// namedHost reports whether e contains an identifier, field or call named
+// like a host.
+func namedHost(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		switch v := n.(type) {
-		case *ast.Ident:
-			if hostWord.MatchString(v.Name) {
+		if id, ok := n.(*ast.Ident); ok && hostWord.MatchString(id.Name) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// dnsLiteral reports whether e contains a DNS suffix literal (".corp.example").
+func dnsLiteral(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if v, ok := n.(*ast.BasicLit); ok && v.Kind == token.STRING {
+			if s, err := strconv.Unquote(v.Value); err == nil && suffixLit.MatchString(strings.ToLower(s)) && !fileExt(s) {
 				found = true
-			}
-		case *ast.BasicLit:
-			if v.Kind == token.STRING {
-				if s, err := strconv.Unquote(v.Value); err == nil && suffixLit.MatchString(strings.ToLower(s)) && strings.Count(s, ".") >= 1 && !fileExt(s) {
-					found = true
-				}
 			}
 		}
 		return !found

@@ -14,20 +14,21 @@ or CI check stops new code from doing it another way.
 
 | Bug class | What prevents it now | Enforced by |
 | --- | --- | --- |
-| Running a program a config file, a repository or `PATH` chose | `internal/safeexec` | forbidigo bans `exec.Command` and `exec.CommandContext` |
+| Running a program a config file, a repository or `PATH` chose | `internal/safeexec` | forbidigo bans `exec.Command`, `exec.CommandContext`, `os.StartProcess` and `syscall.Exec`; `scripts/guardrails` (rules `execcmd`, `devtool`) |
 | Two parsers disagreeing about a host (case, trailing dot, punycode, BOM, CRLF) | `internal/hostmatch`, fuzzed against `net/url` and `idna` | `scripts/guardrails` (rule `hostsuffix`) |
 | Allowlists that fail open or cover a public suffix | `hostmatch.List` and `hostmatch.ParseRule` | `scripts/guardrails`; allowlists use `ParseRule` |
 | Secrets printed in output, logs, errors or JSON | `internal/secret` | the type: a `secret.Value` only prints `[redacted]` |
-| Unsafe file writes (symlinks, races, loose modes) | `internal/safefile` | forbidigo bans `os.WriteFile`, `os.Create` and `os.OpenFile` |
+| Unsafe file writes (symlinks, races, loose modes) | `internal/safefile` | forbidigo bans `os.WriteFile`, `os.Create`, `os.OpenFile`, `ioutil.WriteFile` and `syscall.Open` |
 | Docker cleanup races failing tests | `internal/dockertest` | tests use it for every container and network removal |
-| Workflow mistakes (unpinned actions, persisted credentials, cancelled main runs) | pinned actions, a shared concurrency block | the `workflow-lint` job (actionlint and zizmor) |
+| Workflow mistakes (unpinned actions, persisted credentials, cancelled or replaced main runs) | pinned actions, per-run concurrency groups outside pull requests | the `workflow-lint` job (actionlint and zizmor) |
 
 ## Files: `internal/safefile`
 
 - `WriteAtomic(path, data, mode)` writes a temporary file in the same
   directory and renames it into place, so readers see the old file or the new
   one, never half of either. It replaces a symlink at `path` rather than
-  writing through it.
+  writing through it, and syncs the directory after the rename so the new
+  name survives a crash.
 - `WriteSecret(path, data)` is `WriteAtomic` at mode 0600, for anything that
   holds a key (credentials, the stack's settings, cookie stores, CA keys).
 - `Create` and `CreateFile` create a new file with `O_EXCL`: they fail if
@@ -35,7 +36,9 @@ or CI check stops new code from doing it another way.
 - `Backup` writes a timestamped copy next to a file, exclusively, so a planted
   link at the backup name cannot redirect it.
 - `Inside(root, path)` resolves symlinks, dangling ones included, and refuses a
-  path that leads outside `root`. `Root` (on `os.Root`) writes inside a
+  path that leads outside `root`. A dangling link's target is resolved from
+  its parent's real location, so a link under a symlinked directory
+  (`sub -> .`, `sub/dang -> ../victim`) is judged where it really points. `Root` (on `os.Root`) writes inside a
   directory without ever leaving it.
 - `RenameNew` renames without replacing an existing file
   (`RENAME_NOREPLACE` on Linux).
@@ -94,9 +97,15 @@ closed like every other.
 A `safeexec.Program` comes from one of three constructors, and only a
 Program runs:
 
-- `Fixed(name)`: a tool from a short, fixed list (git, go, docker, bun, the
-  OS URL openers, keychain tools), found on `PATH`. A relative `PATH` entry
-  (`.` or empty) is refused.
+- `Fixed(name)`: a system tool from a short, fixed list (git, the OS URL
+  openers, certutil, the keychain tools), looked up only in the system
+  directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`; on Windows `System32` and Git's `cmd`). `PATH` is never
+  read, so a planted binary earlier on it cannot be chosen.
+- `DevTool(name)`: a developer tool (bun, docker, go) found on `PATH`, with a
+  relative entry (`.` or empty) refused. `scripts/guardrails` (rule `devtool`)
+  allows it only in `scripts/` and test-support packages (`*test`), never in
+  code that ships.
 - `Abs(path)`: an absolute path the code owns (`/usr/bin/certutil`, the
   browser image's binaries).
 - `OptIn(command, why)`: a command the user chose on purpose, with the reason
@@ -110,7 +119,8 @@ passed as argv, never through a shell.
 ## Tests: `internal/dockertest`
 
 `RemoveContainers` and `RemoveNetworks` treat "No such container", "No
-such network" and "not found" as removed, and wait out "removal ... is already
+such network" and "network NAME not found" as removed (any other "not found",
+such as a missing image or a 404 from the daemon, is a failure), and wait out "removal ... is already
 in progress" and "has active endpoints". A container started with `--rm`, or
 one the control plane is reaping, is often going away when the test's cleanup
 removes it too; that used to fail the test.
@@ -121,13 +131,22 @@ removes it too; that used to fail the test.
 CI runs the same.
 
 - **forbidigo** bans `os.WriteFile`, `os.Create`, `os.OpenFile`,
-  `exec.Command` and `exec.CommandContext` outside `internal/safefile` and
-  `internal/safeexec`. Test files are exempt.
-- **scripts/guardrails** flags `strings.HasSuffix` when it compares a host:
-  an argument named like a host (`host`, `domain`, `origin`, `authority`)
-  with a non-literal suffix, or any dot-led DNS suffix literal
-  (`".example.com"`). Port and wildcard checks (`":443"`, `"*"`) and file
-  extensions pass. `internal/hostmatch` and test files are exempt.
+  `ioutil.WriteFile`, `syscall.Open`, `syscall.Creat`, `exec.Command`,
+  `exec.CommandContext`, `os.StartProcess` and `syscall.Exec`/`ForkExec`/
+  `StartProcess` outside `internal/safefile` and `internal/safeexec`. Test
+  files are exempt.
+- **scripts/guardrails** has three rules:
+  - `hostsuffix` flags `HasSuffix`, `CutSuffix` and `TrimSuffix` (from
+    `strings` or `bytes`, also when passed as a value) when they compare a
+    host: an argument named like a host (`host`, `domain`, `origin`,
+    `authority`) with a non-literal suffix or a one-label suffix such as
+    `".com"`, or any dot-led DNS suffix literal (`".example.com"`). Port and
+    wildcard checks (`":443"`, `"*"`) and file extensions on file names
+    pass. `internal/hostmatch` is exempt.
+  - `execcmd` flags an `exec.Cmd{}` literal outside `internal/safeexec`.
+  - `devtool` flags `safeexec.DevTool` outside `scripts/` and `*test`
+    packages.
+  Test files are exempt from all three.
 
 To keep one call that is safe, say why on the line:
 
@@ -150,12 +169,29 @@ nolintlint refuses a `//nolint` without a reason or without a linter name, and
   needs for pull requests from forks; it never checks out pull request code.
   Those triggers and its archived (pinned) action carry zizmor ignores with
   that reason.
-- Concurrency: `ci`, `cla`, `chromium-freshness` and `verify` group runs by
-  workflow and pull request (or ref) and cancel only pull request runs, so a
-  run on main, a release, a scheduled or a manual run always finishes. `cla`
-  groups comment runs by issue as well. `k8s-e2e` uses one group for the
-  whole workflow and never cancels, because every run uses the same kind
-  cluster name.
+- Concurrency. GitHub keeps one pending run per group and cancels an older
+  pending run when a newer one queues, whatever `cancel-in-progress` says, so
+  only runs that may replace each other share a group:
+  - `ci`, `verify` and `chromium-freshness`: pull request runs share one group
+    per pull request, and a newer push cancels the older run. Every other run
+    (a push to main, a tag, a release, a schedule, a manual dispatch) gets a
+    group of its own (`github.run_id`), so nothing cancels or replaces it.
+  - `cla`: the group is set on the job, so a skipped comment run joins none.
+    `pull_request_target` runs share one group per pull request and cancel
+    older ones; each signing or recheck comment run gets its own group.
+  - `k8s-e2e`: every run gets its own group and none is cancelled. Runs use
+    the same kind cluster name and host ports, so the job waits for a lock
+    on the runner host (`/tmp/openbase-k8s-e2e.lock`, up to an hour) before
+    creating the cluster and releases it in its last step.
+
+## Not done yet
+
+- `openbase connect` writes a client's config through `EvalSymlinks` and then
+  `WriteAtomic`, on purpose: users keep those configs as symlinks into a
+  dotfiles repository, and connect should update the file they point at. It
+  is not yet on `os.Root`. The paths are the user's own config files,
+  not ones a repository chose, and `WriteAtomic` replaces rather than
+  follows a link at the final name.
 
 ## Adding to this
 

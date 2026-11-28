@@ -24,7 +24,7 @@ func Postgres(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	ctx := t.Context()
 	name := "openbase-a-pg-" + uuid.NewString()
-	docker, err := safeexec.Fixed("docker")
+	docker, err := safeexec.DevTool("docker")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -158,7 +158,9 @@ type runner struct {
 }
 
 func (r runner) cmd(ctx context.Context, args ...string) *exec.Cmd {
-	// r.docker came from Preflight (safeexec.OptIn); a zero Program runs nothing.
+	// r.docker came from Preflight: the docker the operator chose, or the
+	// one on their PATH (exec.LookPath), made absolute. A zero Program runs
+	// nothing.
 	prog, _ := safeexec.Abs(r.docker)
 	c := prog.Command(ctx, args...)
 	c.Dir = r.dir

@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/afterfault/openbase/internal/dockertest"
 	"github.com/afterfault/openbase/internal/verify"
 )
 
@@ -136,6 +137,8 @@ func isPNG(t *testing.T, p string) {
 func TestVerify(t *testing.T) {
 	network := "openbase-verify-it-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=verify", network)
+	// Registered before any setup that can fail, so the network never leaks.
+	t.Cleanup(func() { dockertest.RemoveNetworks(t, network) })
 	gw := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
 	site := verifySite(t, gw)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")

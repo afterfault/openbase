@@ -9,11 +9,12 @@ permissions:
   contents: read
 
 concurrency:
-  # One run per pull request (or per branch or tag), and only pull request
-  # runs are cancelled by a newer push: main, release, scheduled and manual
-  # runs always finish (docs/guardrails.md).
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+  # Pull request runs share one group per pull request, and a newer push
+  # cancels the older run. Every other run (a push to main, a tag, a release,
+  # a schedule, a manual dispatch) gets a group of its own (github.run_id), so
+  # nothing cancels it or replaces it while it waits (docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Private repositories run on the project's self-hosted runner; once the
 # repository is public, jobs move to GitHub-hosted runners automatically.
@@ -37,10 +38,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false

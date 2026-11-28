@@ -22,9 +22,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Every run uses the same kind cluster name (OPENBASE_K8S_CLUSTER), so runs
-  # are serialised repo-wide, and none is ever cancelled (docs/guardrails.md).
-  group: ${{ github.workflow }}
+  # Every run gets a group of its own (github.run_id), so no run cancels or
+  # replaces another, even a pending one. Runs share one kind cluster name and
+  # host ports, so the job serialises itself on the runner host with a lock
+  # instead (the "Wait for the kind cluster lock" step; docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 # On self-hosted runners (private repository) setup-go's own cache is off:
@@ -43,7 +45,8 @@ jobs:
   kind:
     name: kind conformance (${{ inputs.runtime_class || 'runc' }}, ${{ inputs.install || 'helm' }})
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    # Up to 60 minutes waiting for the cluster lock, then 15-25 to run.
+    timeout-minutes: 120
     env:
       OPENBASE_K8S_CLUSTER: openbase-k8s-ci
       OPENBASE_K8S_IMAGE_TAG: ci-${{ github.run_id }}
@@ -76,6 +79,23 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.3.2
+      - name: Wait for the kind cluster lock
+        # One kind cluster per runner host at a time: a holder process keeps
+        # the lock until the last step stops it (or its own 90 minutes end).
+        # On GitHub-hosted runners every job has its own machine.
+        run: |
+          lock=/tmp/openbase-k8s-e2e.lock
+          held="$RUNNER_TEMP/k8s-lock-held"
+          # Its output goes nowhere: the step ends only when its pipes close.
+          ( flock -w 3600 9 || exit 1; touch "$held"; exec sleep 5400 ) 9>"$lock" </dev/null >/dev/null 2>&1 &
+          echo "OPENBASE_K8S_LOCK_PID=$!" >> "$GITHUB_ENV"
+          for _ in $(seq 3600); do
+            [ -f "$held" ] && exit 0
+            kill -0 "$!" 2>/dev/null || { echo "::error::could not take $lock"; exit 1; }
+            sleep 1
+          done
+          echo "::error::timed out waiting for $lock"
+          exit 1
       - name: Create the reference cluster
         run: |
           echo "OPENBASE_K8S_STATE=$RUNNER_TEMP/k8s-reference" >> "$GITHUB_ENV"
@@ -100,3 +120,9 @@ jobs:
         run: |
           scripts/k8s-reference-cluster.sh down || true
           docker image rm -f openbase/browser:$OPENBASE_K8S_IMAGE_TAG openbase/openbase:$OPENBASE_K8S_IMAGE_TAG || true
+      - name: Release the kind cluster lock
+        if: always()
+        run: |
+          if [ -n "${OPENBASE_K8S_LOCK_PID:-}" ]; then
+            kill "$OPENBASE_K8S_LOCK_PID" 2>/dev/null || true
+          fi

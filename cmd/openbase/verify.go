@@ -184,7 +184,7 @@ func verifyComment(args []string, out io.Writer) error {
 	f.StringVar(&o.ID, "id", "", "identifies this check's comment")
 	f.StringVar(&o.ArtifactURL, "artifact-url", "", "where the proof folder can be downloaded")
 	f.Var(&links, "link", "NAME=URL: where one proof file can be opened")
-	f.StringVar(&file, "out", "", "write the comment here instead of stdout")
+	f.StringVar(&file, "out", "", "write the comment to this regular file (replaced atomically) instead of stdout")
 	pos, err := parseArgs(f, args)
 	if err != nil || len(pos) != 0 || o.ID == "" || (o.Dir == "") == (code == 0) {
 		return &exitError{verifyUsageOK, verifyUsage}
@@ -202,6 +202,11 @@ func verifyComment(args []string, out io.Writer) error {
 		return &exitError{verifyUsageOK, "openbase verify comment: " + err.Error()}
 	}
 	if file != "" {
+		// The file is replaced through a rename, so a device, a FIFO or a
+		// symlink there would be replaced rather than written to: refuse it.
+		if st, err := os.Lstat(file); err == nil && !st.Mode().IsRegular() {
+			return &exitError{verifyUsageOK, "openbase verify comment: --out " + file + " is not a regular file; leave out --out to write to stdout"}
+		}
 		return safefile.WriteAtomic(file, []byte(md), 0o644) // a PR comment, published
 	}
 	_, err = io.WriteString(out, md)
