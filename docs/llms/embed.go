@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package llms embeds the files the control plane serves at /llms.txt and
 // /llms-full.txt (see https://llmstxt.org). llms.txt is written by hand;
 // llms-full.txt is generated from it and the documents it lists by

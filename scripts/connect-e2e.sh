@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # End-to-end check of openbase connect with the real Claude Code, Codex and
 # Gemini CLIs: starts a stack with openbase up, connects each tool, asks the
 # tool itself to list (and, where it can, health-check) its MCP servers, opens

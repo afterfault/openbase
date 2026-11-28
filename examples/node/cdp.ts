@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: Apache-2.0
+
 // Raw REST and raw CDP on OpenBase: no SDK and no browser library. Creates a
 // session with one HTTP request, speaks the Chrome DevTools Protocol over the
 // session's WebSocket, and releases the session.

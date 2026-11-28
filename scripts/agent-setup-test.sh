@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Follows docs/agents/SETUP.md as written on a clean Ubuntu container: every
 # ```sh block in order (except those marked "agent-setup-test: skip"), as an
 # unprivileged user with only curl and ca-certificates installed, then checks
