@@ -64,9 +64,12 @@ func TestCloudflareVerifierAgrees(t *testing.T) {
 	k2, id2 := key(t)
 	k3, id3 := key(t)
 	dir := directory(t, "agent.test", now, k1, k2)
-	cf := botauth.Signer{Key: k1, KeyID: id1, Agent: agentURL, Format: botauth.FormatCloudflare}
-	ietf := botauth.Signer{Key: k2, KeyID: id2, Agent: agentURL, Format: botauth.FormatIETF}
-	stranger := botauth.Signer{Key: k3, KeyID: id3, Agent: agentURL, Format: botauth.FormatCloudflare}
+	// Every signer and the verifier share one clock reading, so a second
+	// ticking over mid-test cannot make a signature look future-dated.
+	at := func() time.Time { return now }
+	cf := botauth.Signer{Key: k1, KeyID: id1, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
+	ietf := botauth.Signer{Key: k2, KeyID: id2, Agent: agentURL, Format: botauth.FormatIETF, Now: at}
+	stranger := botauth.Signer{Key: k3, KeyID: id3, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
 	old := cf
 	old.Now = func() time.Time { return now.Add(-3 * time.Minute) }
 	future := cf
