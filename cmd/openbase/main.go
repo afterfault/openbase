@@ -42,6 +42,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := run(ctx, os.Args[1:], os.Stdout)
 	stop()
+	if errors.Is(err, errReported) {
+		os.Exit(1)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -49,7 +52,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | explain-slow SESSION_ID | resource-maps create|list|delete | version"
+	const usage = "usage: openbase up | down | login URL | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | explain-slow SESSION_ID | resource-maps create|list|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -83,6 +86,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return runTunnel(ctx, args[1:], out, usage)
 	case "functions":
 		return functionsCommand(ctx, args[1:], out, usage)
+	case "demo":
+		return demoCommand(ctx, args[1:], out)
 	case "explain-slow":
 		return explainCommand(ctx, args[1:], out)
 	case "resource-maps":
