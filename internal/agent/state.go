@@ -184,18 +184,20 @@ func untar(src io.Reader, dest string) error {
 // shader caches) are left out until they are named here. Everything else is
 // rebuilt on launch. Directories keep their contents, minus skipProfile.
 var (
-	keepTop     = set("Local State", "First Run", "Default")
+	keepTop     = set("Local State", "First Run", "Default", sessionCookies)
 	keepDefault = set(
-		// Cookies (Network/ since Chromium 96, the profile root before),
-		// HSTS, network hints and trust tokens.
-		"Network", "Cookies", "Cookies-journal",
+		// Cookies: the profile root on Linux (Chromium 156), Network/ on
+		// other platforms. Network state: HSTS, network hints, trust
+		// tokens, reporting and NEL.
+		"Network", "Cookies", "Cookies-journal", "TransportSecurity", "Network Persistent State",
+		"Trust Tokens", "Trust Tokens-journal", "Reporting and NEL", "Reporting and NEL-journal",
 		// Site storage.
 		"Local Storage", "Session Storage", "IndexedDB", "WebStorage", "Service Worker", "File System", "databases",
 		"shared_proto_db", "Local Extension Settings", "Sync Extension Settings", "Extension State",
 		// Settings, saved logins and form data, history and the open tabs.
 		"Preferences", "Secure Preferences", "Login Data", "Login Data-journal",
 		"Login Data For Account", "Login Data For Account-journal", "Web Data", "Web Data-journal",
-		"History", "History-journal", "Favicons", "Favicons-journal", "Sessions", "Bookmarks",
+		"History", "History-journal", "Favicons", "Favicons-journal", "Sessions", "Sessions_Encrypted", "Bookmarks",
 	)
 )
 

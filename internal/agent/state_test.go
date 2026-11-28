@@ -15,7 +15,7 @@ func TestProfileRoundTrip(t *testing.T) {
 	src := t.TempDir()
 	files := map[string]string{"Default/Cookies": "cookies", "Default/Local Storage/leveldb/000003.log": "ls", "Local State": "{}",
 		"Default/Network/Cookies": "net-cookies", "Default/IndexedDB/https_a.test_0.indexeddb.leveldb/LOG.old": "idb",
-		"Default/Login Data": "logins", "Default/Preferences": "{}"}
+		"Default/Login Data": "logins", "Default/Preferences": "{}", sessionCookies: "[]", "Default/TransportSecurity": "hsts"}
 	for name, body := range files {
 		p := filepath.Join(src, filepath.FromSlash(name))
 		_ = os.MkdirAll(filepath.Dir(p), 0700)

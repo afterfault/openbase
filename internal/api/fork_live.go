@@ -20,9 +20,9 @@ type liveForkResponse struct {
 }
 
 // forkLive starts up to session.MaxForks sessions that begin with a running
-// session's cookies, open tabs and their storage (Docker runtime). The
-// source keeps running. Forks take the source's browser settings and never
-// persist a context or record.
+// session's cookies and open tabs, with each tab's top-frame localStorage
+// and sessionStorage (Docker runtime). The source keeps running. Forks take
+// the source's settings (forkParams) and never persist a context or record.
 func (a *API) forkLive(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	var v forkRequest
 	if err := body(w, r, &v, true); err != nil {
@@ -49,9 +49,7 @@ func (a *API) forkLive(w http.ResponseWriter, r *http.Request, p store.Project) 
 	if err != nil {
 		return err
 	}
-	in.Viewport, in.KeepAlive, in.Region, in.SoftwareWebGL = src.Viewport, src.KeepAlive, src.Region, src.SoftwareWebGL
-	in.Timeout = int(src.ExpiresAt.Sub(src.CreatedAt).Seconds())
-	in.RecordSession = false
+	in = forkParams(src, in)
 	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	started, err := a.service.ForkLive(r.Context(), p.ID, id, n, in)
 	if len(started) == 0 {
@@ -66,4 +64,15 @@ func (a *API) forkLive(w http.ResponseWriter, r *http.Request, p store.Project) 
 	}
 	write(w, 201, out)
 	return nil
+}
+
+// forkParams gives a fork the source's browser and network settings (so its
+// cookies are not replayed from another IP or proxy). Fingerprint settings
+// and logSession are not stored per session, so a fork has the defaults.
+func forkParams(src store.Session, in store.CreateParams) store.CreateParams {
+	in.Viewport, in.KeepAlive, in.Region, in.SoftwareWebGL = src.Viewport, src.KeepAlive, src.Region, src.SoftwareWebGL
+	in.Timeout = int(src.ExpiresAt.Sub(src.CreatedAt).Seconds())
+	in.Egress, in.BlockResources, in.CACertificates, in.ExtensionID = src.Egress, src.BlockResources, src.CACertificates, src.ExtensionID
+	in.RecordSession, in.ContextID, in.ContextPersist = false, "", false
+	return in
 }

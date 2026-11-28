@@ -58,6 +58,12 @@ func saveSessionCookies(endpoint, profile string) error {
 			keep = append(keep, c)
 		}
 	}
+	return writeSessionCookies(profile, keep)
+}
+
+// writeSessionCookies stores session cookies in the profile, where the
+// keep-list saves them with the context.
+func writeSessionCookies(profile string, keep []cdpCookie) error {
 	b, err := json.Marshal(keep)
 	if err != nil {
 		return err

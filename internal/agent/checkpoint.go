@@ -145,6 +145,11 @@ func (st *state) restoreCookieJournal(ctx context.Context, endpoint, source stri
 		return errors.New("cookie checkpoint download failed")
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
+	if resp.StatusCode == http.StatusNotFound {
+		// Superseded by a clean save or replaced since launch: the profile
+		// is the newest state.
+		return nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("cookie checkpoint download returned HTTP %d", resp.StatusCode)
 	}

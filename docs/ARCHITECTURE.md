@@ -177,10 +177,11 @@ connections never reach the gateway and do not count as clients.
 ## Saved contexts: keep-list, cookie checkpoints, writer leases, live fork
 
 A context saved at the end of a session is a sealed tar of the profile's
-keep-list: the cookie and network state (`Default/Network`), site storage
-(Local and Session Storage, IndexedDB, WebStorage, Service Worker, File
-System), saved logins and form data, preferences, history and the open tabs,
-plus `Local State`. Anything else (component downloads, models, shader and
+keep-list: cookies (`Default/Cookies` on Linux, `Default/Network` elsewhere)
+and the session cookies the agent saves beside the profile, network state
+(HSTS, network hints, trust tokens), site storage (Local and Session Storage,
+IndexedDB, WebStorage, Service Worker, File System), saved logins and form
+data, preferences, history and the open tabs, plus `Local State`. Anything else (component downloads, models, shader and
 code caches) is left out until it is named in `keepTop`/`keepDefault`
 (`internal/agent/state.go`), so a new Chromium cannot silently grow saved
 contexts. Chromium also runs with `--disable-component-update`.
@@ -191,9 +192,10 @@ reads the cookie jar over CDP every second and, when it changed, uploads it
 (`PUT /internal/v1/sessions/{id}/cookies`); the control plane seals it
 (AES-256-GCM, its own derived key) and records it as the context's cookie
 checkpoint, newer than the profile. The next session with the context
-restores the profile, then replaces its cookies with the checkpoint; a
-session that cannot read a checkpoint it was told about fails to start rather
-than checkpoint older cookies over newer ones. A clean save supersedes the
+restores the profile, then replaces its cookies with the checkpoint. A
+checkpoint that is gone by then (superseded by a clean save) leaves the
+profile as the newest state; one that cannot be read fails the start rather
+than let the session checkpoint older cookies over newer ones. A clean save supersedes the
 checkpoint and deletes it. Sessions that save only what their client confirms
 (`openbase login`) never checkpoint. What is still lost: cookies set in about
 the last second before a kill, and storage other than cookies since the last
@@ -204,15 +206,23 @@ A persisting session holds its context's writer lock as a lease
 replica's heartbeat for every live session it owns. A checkpoint is accepted
 only from the lease holder while it runs; when a lease lapses (a replica died
 and nobody adopted its sessions), another session may take the context, and
-the old holder can no longer checkpoint or save over it.
+the old holder can no longer checkpoint or save over it. A lock with no lease
+(written by a replica from before migration 127) counts as held while its
+session is live, and a lock whose session ended in the last five minutes is
+kept for that session's final save, which releases it.
 
 `POST /v1/sessions/{id}/fork {count}` (Docker runtime, 1 to 50) starts
-sessions that begin with a running session's cookies, open tabs and their
-storage, while the source keeps running. The source's agent reads its state
+sessions that begin with a running session's cookies and open tabs, with each
+tab's top-frame localStorage and sessionStorage, while the source keeps
+running. IndexedDB, Cache Storage, service workers and iframe storage are not
+copied, so a site that keeps its login there is logged out in a fork. The source's agent reads its state
 over CDP; each fork is created like any session (from the warm pool when one
 matches) and its agent writes that state into its browser before the fork is
-reported running. Forks take the source's viewport, lifetime and region, never
-record and never persist a context. A source asleep under `idleTimeoutSec`
+reported running. Forks take the source's viewport, lifetime, region, proxies
+and egress settings, resource blocking, CA certificates and extension.
+Fingerprint settings (userAgent, locale, timezone) and `logSession` are not
+stored per session, so forks use the defaults. Forks never record and never
+persist a context. A source asleep under `idleTimeoutSec`
 answers 409. Answer: `201 {sourceId, sessions, failed, error}`.
 
 ## Idle sleep and the usage ledger

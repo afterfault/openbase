@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -172,6 +173,19 @@ func (s *Service) saveState(id string, end ending) {
 	if err != nil {
 		return
 	}
+	unlock := func() {
+		unlock, stop := context.WithTimeout(s.ctx, 5*time.Second)
+		defer stop()
+		if err := s.db.UnlockContexts(unlock, id); err != nil {
+			s.logger.Warn("context lock release will retry", "session_id", id)
+		}
+	}
+	saves := r.ContextID != "" && r.ContextPersist
+	if saves && (end.status == store.Failed || r.AgentURL == "") {
+		// Nothing will be saved: free the context before the download
+		// flush, which waits out a dead agent.
+		unlock()
+	}
 	if r.AgentURL != "" {
 		flush, stop := context.WithTimeout(ctx, 15*time.Second)
 		resp, err := s.agentRequest(flush, r, http.MethodPost, contract.AgentPathFlushDownloads, nil)
@@ -190,16 +204,10 @@ func (s *Service) saveState(id string, end ending) {
 			s.nudgeReplays()
 		}
 	}
-	if r.ContextID == "" || !r.ContextPersist {
+	if !saves {
 		return
 	}
-	defer func() {
-		unlock, stop := context.WithTimeout(s.ctx, 5*time.Second)
-		defer stop()
-		if err := s.db.UnlockContexts(unlock, id); err != nil {
-			s.logger.Warn("context lock release will retry", "session_id", id)
-		}
-	}()
+	defer unlock()
 	if end.status == store.Failed || r.AgentURL == "" {
 		s.logger.Info("context not saved because the session did not end cleanly", "session_id", id, "context_id", r.ContextID)
 		return
@@ -255,20 +263,30 @@ func (s *Service) OpenCookies(ctx context.Context, r store.Session) ([]byte, err
 	if r.ContextID == "" {
 		return nil, contract.ErrNotFound
 	}
-	id, err := s.db.ContextJournal(ctx, r.ContextID)
-	if err != nil {
-		return nil, err
-	}
-	if id == "" {
-		return nil, contract.ErrNotFound
-	}
 	key, err := s.cookiesKey()
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.blobs.Open(ctx, id)
-	if err != nil {
-		return nil, err
+	var f io.ReadCloser
+	// A checkpoint replaced or superseded between the two reads is gone
+	// from the blob store: read the pointer again once.
+	for range 2 {
+		id, err := s.db.ContextJournal(ctx, r.ContextID)
+		if err != nil {
+			return nil, err
+		}
+		if id == "" {
+			return nil, contract.ErrNotFound
+		}
+		if f, err = s.blobs.Open(ctx, id); err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if f == nil {
+		return nil, contract.ErrNotFound
 	}
 	defer func() { _ = f.Close() }()
 	plain, err := blob.Open(key, f)
@@ -288,6 +306,10 @@ var ErrCookieJar = errors.New("cookie checkpoint must be a JSON list of at most 
 // its context's writer lease. The jar comes from the sandbox, so it is
 // checked to be a bounded list of cookies before it is kept.
 func (s *Service) StoreCookies(ctx context.Context, r store.Session, jar []byte) error {
+	// The agent may give up waiting; a checkpoint whose row is written must
+	// not then have its blob removed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	if !validJar(jar) {
 		return ErrCookieJar
 	}

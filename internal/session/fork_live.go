@@ -22,9 +22,10 @@ import (
 	"github.com/afterfault/openbase/internal/store"
 )
 
-// Live fork (Docker): new sessions that start logged in as a running session
-// is, while it keeps running. The source's agent reads its cookie jar and
-// open tabs with their storage; each fork is created as any session (from
+// Live fork (Docker): new sessions that start with a running session's
+// cookies and open tabs, while it keeps running. The source's agent reads its
+// cookie jar, its tabs and each tab's top-frame localStorage and
+// sessionStorage (not IndexedDB, Cache Storage or iframe storage); each fork is created as any session (from
 // the warm pool when one matches) and its agent writes that state into its
 // browser before the fork is reported running. Forks never persist a
 // context: they are read-only copies.
@@ -66,8 +67,12 @@ func (s *Service) ForkLive(ctx context.Context, project, id string, n int, p sto
 			q := p
 			q.ID, q.IdempotencyKey = uuid.NewString(), ""
 			s.fork.seeds.Store(q.ID, seed)
+			// Only for a fork refused before its sandbox started; the start
+			// takes the seed itself.
 			defer s.fork.seeds.Delete(q.ID)
-			out[i], errs[i] = create(ctx, q)
+			// A caller that disconnects must not cut a cold start short of
+			// its seed: the fork would start blank and keep running.
+			out[i], errs[i] = create(context.WithoutCancel(ctx), q)
 		})
 	}
 	wg.Wait()

@@ -146,7 +146,9 @@ var errPoolEmpty = errors.New("warm pool is empty")
 // else a cold start. path records which, and why a pool was bypassed.
 func (s *Service) startSandbox(ctx context.Context, r store.Session, l runtime.Launch) (runtime.Instance, string, error) {
 	i, path, err := s.startOrClaim(ctx, r, l)
-	if seed, ok := s.fork.seeds.Load(r.ID); ok && err == nil {
+	// The seed leaves the map once the sandbox has it, not when Create
+	// returns.
+	if seed, ok := s.fork.seeds.LoadAndDelete(r.ID); ok && err == nil {
 		err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
 		path = "fork:" + path
 	}

@@ -29,6 +29,9 @@ func TestStateStore(t *testing.T) {
 	t.Run("node loss keeps every cookie written before it", func(t *testing.T) {
 		testKillKeepsCookies(t, f, true)
 	})
+	t.Run("a clean end keeps session cookies", func(t *testing.T) {
+		testCleanEndKeepsSessionCookies(t, f)
+	})
 	t.Run("fork 10 starts logged in", func(t *testing.T) {
 		testFork(t, f, 10)
 	})
@@ -60,23 +63,7 @@ func testKillKeepsCookies(t *testing.T, f *stack, node bool) {
 	if node {
 		f.start(t)
 	}
-	deadline := time.Now().Add(time.Minute)
-	for {
-		var row *contextRow
-		rows := f.contexts(t, f.key, "")
-		for i := range rows {
-			if rows[i].ID == made.ID {
-				row = &rows[i]
-			}
-		}
-		if row != nil && !row.InUse {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("context still locked after its sandbox was killed: %+v", row)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	waitUnlocked(t, f, made.ID)
 	got := browserCookies(t, f, made.ID)
 	var lost []string
 	for i := range n {
@@ -86,6 +73,50 @@ func testKillKeepsCookies(t *testing.T, f *stack, node bool) {
 	}
 	if len(lost) > 0 {
 		t.Fatalf("%d of %d cookies lost after SIGKILL: %v (have %v)", len(lost), n, lost, got)
+	}
+}
+
+// waitUnlocked waits until no session holds context id for writing.
+func waitUnlocked(t *testing.T, f *stack, id string) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		var row *contextRow
+		rows := f.contexts(t, f.key, "")
+		for i := range rows {
+			if rows[i].ID == id {
+				row = &rows[i]
+			}
+		}
+		if row != nil && !row.InUse {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("context still locked: %+v", row)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// testCleanEndKeepsSessionCookies: a session cookie (no expiry, which
+// Chromium never writes to its database) survives a clean end, as a
+// persistent one does.
+func testCleanEndKeepsSessionCookies(t *testing.T, f *stack) {
+	var made struct{ ID string }
+	f.json(t.Context(), "POST", "/v1/contexts", f.key, "{}").expect(t, 201, &made)
+	b := f.create(t, f.key, `{"keepAlive":true,"browserSettings":{"context":{"id":"`+made.ID+`","persist":true}}}`)
+	conn := dial(t, b.ConnectURL)
+	cdp(t, conn, "Storage.setCookies", map[string]any{"cookies": []map[string]any{
+		{"name": "sess", "value": "s1", "domain": "clean.test", "path": "/"},
+		{"name": "keep", "value": "k1", "domain": "clean.test", "path": "/", "expires": float64(time.Now().Add(24 * time.Hour).Unix())},
+	}}, "", nil)
+	_ = conn.CloseNow()
+	time.Sleep(2 * time.Second)
+	f.release(t, f.key, b.ID)
+	waitUnlocked(t, f, made.ID)
+	got := browserCookies(t, f, made.ID)
+	if got["clean.test/sess"] != "s1" || got["clean.test/keep"] != "k1" {
+		t.Fatalf("cookies after a clean end: %v", got)
 	}
 }
 

@@ -215,6 +215,13 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 			if _, err := s.db.FinishOwned(ctx, r.ID, s.replica, end.status, end.reason, end.detail); err != nil && !errors.Is(err, store.ErrNotOwner) {
 				return err
 			}
+			// Its sandbox is gone, so nothing will save the context: free it
+			// now rather than after the lock's save window.
+			if r.ContextPersist {
+				if err := s.db.UnlockContexts(ctx, r.ID); err != nil {
+					s.logger.Warn("context lock of a lost session left for the stale sweep", "session_id", r.ID)
+				}
+			}
 			telemetry.SessionEnded(ctx, r.ID, end.status, string(end.reason))
 			s.ended(r.ID)
 			if ok {
