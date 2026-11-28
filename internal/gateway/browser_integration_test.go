@@ -214,7 +214,11 @@ func TestBrowserGateway(t *testing.T) {
 		t.Logf("browser to client: %d bytes", n)
 		// CDP ignores extra fields. Send a large, valid command without allocating
 		// its full payload in the client or either relay.
-		out, err := root.c.Writer(ctx, websocket.MessageText)
+		// The gateway pings each connection every 30 s, and this client answers
+		// only while it reads. Under load the transfer above can outlast a ping on
+		// the idle root connection, so send the command on a fresh one.
+		big := dial(t, base+"/"+suffix)
+		out, err := big.Writer(ctx, websocket.MessageText)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +237,7 @@ func TestBrowserGateway(t *testing.T) {
 		if err = out.Close(); err != nil {
 			t.Fatal(err)
 		}
-		_, reply, err := root.c.Read(ctx)
+		_, reply, err := big.Read(ctx)
 		if err != nil || !bytes.Contains(reply, []byte(`"product":"Chrome/`)) {
 			t.Fatalf("large command was not acknowledged: %v", err)
 		}

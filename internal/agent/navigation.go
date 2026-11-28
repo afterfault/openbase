@@ -235,8 +235,9 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	// answer never reaches the proxy, which checks domains otherwise.
 	if n.policy != nil {
 		if d := n.policy.Check(raw); !d.Allowed() {
-			_ = n.mux.call(n.ctx, session, "Fetch.failRequest", map[string]any{"requestId": id, "errorReason": "BlockedByClient"}, nil)
+			// Report first, so the violation is recorded before the page sees the failure.
 			n.hooks.report(contract.NavigationViolation{At: time.Now().UTC(), Kind: d.Kind, Source: contract.SourceBrowser, Target: reportURL(raw), Rule: d.Rule})
+			_ = n.mux.call(n.ctx, session, "Fetch.failRequest", map[string]any{"requestId": id, "errorReason": "BlockedByClient"}, nil)
 			return
 		}
 	}
