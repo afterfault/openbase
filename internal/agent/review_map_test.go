@@ -55,6 +55,17 @@ func fetchAnswer(t *testing.T, f *fakeCDP, id string) string {
 	return ""
 }
 
+// waitViolations gives the interceptor time to report: it answers the
+// request before it reports the violation, so a test that sees the answer
+// can still be ahead of the report.
+func waitViolations(s *sink, n int) []contract.NavigationViolation {
+	deadline := time.Now().Add(5 * time.Second)
+	for len(s.list()) < n && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return s.list()
+}
+
 func attachPage(t *testing.T, f *fakeCDP) {
 	t.Helper()
 	f.wait("", "Target.setAutoAttach")
@@ -96,8 +107,8 @@ func TestMapAnswerDomainPolicy(t *testing.T) {
 			if got := fetchAnswer(t, f, "r1"); got != "Fetch.failRequest BlockedByClient" {
 				t.Errorf("a host the policy refuses was answered with %q", got)
 			}
-			if len(s.list()) != 1 {
-				t.Errorf("violations %+v", s.list())
+			if got := waitViolations(s, 1); len(got) != 1 {
+				t.Errorf("violations %+v", got)
 			}
 		})
 	}
