@@ -10,8 +10,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"image/png"
 	"io"
@@ -457,6 +459,13 @@ steps:
 		if res, err := verify.CheckProof(out, verify.Ed25519Verifier{Key: pub}); err != nil || !res.SignatureChecked {
 			t.Fatalf("signed proof: %+v %v", res, err)
 		}
+		keyFile := filepath.Join(t.TempDir(), "pub.b64")
+		if err := os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(pub)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(t.Context(), []string{"verify", "check-proof", out, "--public-key", keyFile}, &stdout); err != nil {
+			t.Fatalf("check-proof --public-key on a signed proof: %v", err)
+		}
 		mp := filepath.Join(out, "manifest.json")
 		mb, _ := os.ReadFile(mp)
 		forged := bytes.Replace(mb, []byte(`"result": "pass"`), []byte(`"result": "fail"`), 1)
@@ -471,6 +480,10 @@ steps:
 		}
 		if _, err := verify.CheckProof(out, verify.Ed25519Verifier{Key: pub}); !errors.Is(err, verify.ErrTampered) {
 			t.Fatalf("a changed manifest: %v", err)
+		}
+		err = run(t.Context(), []string{"verify", "check-proof", out, "--public-key", keyFile}, &stdout)
+		if !errors.As(err, &ee) || ee.code != verifyFailed || !strings.Contains(ee.msg, "signature does not match") {
+			t.Fatalf("check-proof --public-key on a changed manifest: want exit 1, got %v", err)
 		}
 	})
 
@@ -648,6 +661,27 @@ steps:
 		}
 		if msg := a.fail("verify_run", map[string]any{"check": "name: x\nsteps:\n  - goto: /\n", "url": site + "/", "sha": "HEAD"}); !strings.Contains(msg, "sha") {
 			t.Errorf("a bad sha: %s", msg)
+		}
+		if msg := a.fail("verify_run", map[string]any{"check": "name: x\nsteps:\n  - goto: /\n", "url": site + "/", "sha": sha, "parallel": 9}); !strings.Contains(msg, "between 1 and 8") {
+			t.Errorf("parallel 9: %s", msg)
+		}
+		var many strings.Builder
+		many.WriteString("name: x\nviewports: [desktop, tablet, mobile]\nmatrix:\n")
+		for i := range 11 {
+			fmt.Fprintf(&many, "  - {name: m%d, vars: {}}\n", i)
+		}
+		many.WriteString("steps:\n  - goto: /\n")
+		if msg := a.fail("verify_run", map[string]any{"check": many.String(), "url": site + "/", "sha": sha}); !strings.Contains(msg, "at most 30") {
+			t.Errorf("33 runs: %s", msg)
+		}
+
+		// With no url argument, each run's target is the check's url with
+		// its matrix entry filled in.
+		host := strings.TrimPrefix(site, "http://")
+		out, _ = a.call("verify_run", map[string]any{"sha": sha,
+			"check": "name: Filled\nurl: http://{{host}}/\nmatrix:\n  - {name: gw, vars: {host: \"" + host + "\"}}\nsteps:\n  - goto: /app?user=ada\n  - expect: {selector: li.item, count: 3}\n"})
+		if !strings.Contains(out, "verify passed: Filled") {
+			t.Fatalf("verify_run with a placeholder in url:\n%s", out)
 		}
 	})
 }

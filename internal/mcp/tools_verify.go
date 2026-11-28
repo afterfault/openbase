@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -27,10 +28,21 @@ type verifyRunIn struct {
 	SHA          string   `json:"sha" jsonschema:"the commit the proof is for (git rev-parse HEAD)"`
 	URL          string   `json:"url,omitempty" jsonschema:"the URL to check (default the check's url)"`
 	AllowOrigins []string `json:"allowOrigins,omitempty" jsonschema:"other origins goto may open"`
-	Parallel     int      `json:"parallel,omitempty" jsonschema:"the most sessions to run at once (default 4)"`
+	Parallel     int      `json:"parallel,omitempty" jsonschema:"the most sessions to run at once (default 4, at most 8)"`
 }
 
 var verifySHA = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// Limits on a verify_run, which runs inside the server: fewer sessions and
+// a smaller proof than the CLI allows, and one run per project at a time.
+const (
+	verifyRunParallel = 8
+	verifyRunCells    = 30
+	verifyRunProof    = 256 << 20
+)
+
+// verifyRunning holds the projects with a verify_run under way.
+var verifyRunning sync.Map
 
 // rawKey is the project API key the call's request presented. It is empty
 // for the operator's admin key acting as a project.
@@ -43,7 +55,7 @@ func (k *call) rawKey() secret.Secret {
 }
 
 func (s *Server) verifyTools() {
-	add(s, &sdk.Tool{Name: "verify_run", Description: "Run a verify check file (docs/verify.md) in fresh sessions and save the proof: screenshots, video.mp4, network.har, trace.json, steps, timings and a manifest holding every file's SHA-256. A check with viewports or a matrix runs each combination in its own session, in parallel. Returns each claim's result and a link to the proof as a .tar.gz; openbase verify check-proof checks it after unpacking."},
+	add(s, &sdk.Tool{Name: "verify_run", Description: "Run a verify check file (docs/verify.md) in fresh sessions and save the proof: screenshots, video.mp4, network.har, trace.json, steps, timings and a manifest holding every file's SHA-256. A check with viewports or a matrix runs each combination in its own session, in parallel. Returns each claim's result and a link to the proof as a .tar.gz. At most 30 sessions per call, 8 at once, one call per project at a time."},
 		func(ctx context.Context, k *call, in verifyRunIn) (result, error) {
 			key := k.rawKey()
 			if key.IsZero() {
@@ -59,19 +71,23 @@ func (s *Server) verifyTools() {
 			if err = serverSafe(c); err != nil {
 				return result{}, err
 			}
+			if n := c.Runs(); n > verifyRunCells {
+				return result{}, fmt.Errorf("the check runs %d sessions (viewports x matrix entries); verify_run runs at most %d, so split it or use openbase verify", n, verifyRunCells)
+			}
+			if in.Parallel < 0 || in.Parallel > verifyRunParallel {
+				return result{}, fmt.Errorf("parallel must be between 1 and %d", verifyRunParallel)
+			}
 			sha := strings.ToLower(in.SHA)
 			if !verifySHA.MatchString(sha) {
 				return result{}, errors.New("sha must be the commit the proof is for (git rev-parse HEAD)")
 			}
-			target := in.URL
-			if target == "" {
-				target = c.URL
-			}
-			if target == "" {
+			if in.URL == "" && c.URL == "" {
 				return result{}, errors.New("give url, or a url in the check")
 			}
-			o := verify.Options{Base: s.d.Config.PublicURL, Key: key, SHA: sha, Parallel: in.Parallel,
-				Checks: []verify.CheckInput{{Check: c, Path: "check.yml", Target: target}}}
+			// An empty target uses the check's url, with each matrix
+			// entry's placeholders filled.
+			o := verify.Options{Base: s.d.Config.PublicURL, Key: key, SHA: sha, Parallel: in.Parallel, MaxProofBytes: verifyRunProof,
+				Checks: []verify.CheckInput{{Check: c, Path: "check.yml", Target: in.URL}}}
 			if o.Parallel == 0 {
 				o.Parallel = 4
 			}
@@ -91,6 +107,11 @@ func (s *Server) verifyTools() {
 			if _, err = verify.Preflight(o); err != nil {
 				return result{}, err
 			}
+			project := k.c.project.ID
+			if _, busy := verifyRunning.LoadOrStore(project, true); busy {
+				return result{}, errors.New("a verify_run is already running for this project; wait for it to finish")
+			}
+			defer verifyRunning.Delete(project)
 			res, err := verify.Run(ctx, o)
 			if err != nil && !errors.Is(err, verify.ErrFailed) {
 				return result{}, err
@@ -99,7 +120,7 @@ func (s *Server) verifyTools() {
 			go func() { pw.CloseWithError(tarGz(pw, o.Out)) }()
 			// Stored as a trace artifact: the bundle is the run's trace,
 			// video, HAR and screenshots under one signed link.
-			art, err := s.saveArtifact(ctx, k.c.project.ID, res.SessionID, "trace", "proof-"+sha[:7]+".tar.gz", "application/gzip", pr)
+			art, err := s.saveArtifact(ctx, project, res.SessionID, "trace", "proof-"+sha[:7]+".tar.gz", "application/gzip", pr)
 			_ = pr.Close()
 			if err != nil {
 				return result{}, err
@@ -120,7 +141,7 @@ func (s *Server) verifyTools() {
 			for _, cell := range res.Cells {
 				fmt.Fprintf(&b, "run %s (%s): %s, session %s\n", cell.Name, cell.Viewport, cell.Result, cell.SessionID)
 			}
-			fmt.Fprintf(&b, "proof: %s\n(unpack it and run: openbase verify check-proof proof)", s.d.API.ArtifactURL(art.ID))
+			fmt.Fprintf(&b, "proof: %s\n(openbase verify check-proof checks that the unpacked files match its manifest)", s.d.API.ArtifactURL(art.ID))
 			return result{text: b.String()}, nil
 		})
 }

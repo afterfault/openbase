@@ -74,6 +74,8 @@ type Options struct {
 	// FFmpeg is the program that encodes video.mp4 (default: $OPENBASE_FFMPEG,
 	// else ffmpeg on PATH). Without one, the proof has no video.
 	FFmpeg string
+	// MaxProofBytes caps the proof's total size (default 1 GiB).
+	MaxProofBytes int64
 	// Signer signs manifest.json into manifest.sig.json; nil leaves it
 	// unsigned.
 	Signer Signer
@@ -292,14 +294,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	st.limit = o.MaxProofBytes
 	start := time.Now()
 	ran := start.UTC()
-	var forks []sessionInfo
-	if o.ForkFrom != "" {
-		if forks, err = forkSessions(ctx, o, s, len(cells)); err != nil {
-			return nil, err
-		}
-	}
 	flat := len(cells) == 1 && cells[0].name == ""
 	runners := make([]*runner, len(cells))
 	for i, c := range cells {
@@ -311,43 +308,50 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		if !flat {
 			x.dir = "cells/" + c.name + "/"
 		}
-		if forks != nil {
-			f := forks[i]
-			x.forked = &f
-		}
 		runners[i] = x
 	}
 	results := make([]*cellResult, len(cells))
 	errs := make([]error, len(cells))
 	sem := make(chan struct{}, o.Parallel)
+	// A cell that could not run fails the whole run, so the first one
+	// stops the rest.
+	cctx, stopCells := context.WithCancel(ctx)
+	defer stopCells()
 	var wg sync.WaitGroup
 	for i, x := range runners {
 		wg.Go(func() {
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
-				errs[i] = ctx.Err()
-				if x.forked != nil {
-					rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-					_ = x.release(rctx, x.forked.ID)
-					cancel()
-				}
+			case <-cctx.Done():
+				errs[i] = cctx.Err()
 				return
 			}
 			var once sync.Once
 			x.free = func() { once.Do(func() { <-sem }) }
 			defer x.free()
-			results[i], errs[i] = x.run(ctx)
+			if results[i], errs[i] = x.run(cctx); errs[i] != nil {
+				stopCells()
+			}
 		})
 	}
 	wg.Wait()
+	// A cancelled run could not run, whatever stage each cell had reached.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Report the cell that stopped the run, not one it cancelled.
+	cause := -1
 	for i, err := range errs {
-		if err != nil {
-			if !flat {
-				err = fmt.Errorf("%s: %w", cells[i].name, err)
-			}
-			return nil, err
+		if err != nil && (cause < 0 || errors.Is(errs[cause], context.Canceled) && !errors.Is(err, context.Canceled)) {
+			cause = i
 		}
+	}
+	if cause >= 0 {
+		err := errs[cause]
+		if !flat {
+			err = fmt.Errorf("%s: %w", cells[cause].name, err)
+		}
+		return nil, err
 	}
 
 	res := &Result{OK: true, Steps: []StepResult{}}
@@ -533,8 +537,14 @@ func (x *runner) run(ctx context.Context) (*cellResult, error) {
 	t0 := time.Now()
 	var sess sessionInfo
 	var err error
-	if x.forked != nil {
-		sess = *x.forked
+	if x.o.ForkFrom != "" {
+		// Forked here, in the cell's slot, so a run holds at most
+		// Parallel forks at once.
+		forks, err := forkSessions(ctx, x.o, x.s, 1)
+		if err != nil {
+			return nil, err
+		}
+		x.forked, sess = &forks[0], forks[0]
 	} else if sess, err = x.create(ctx); err != nil {
 		return nil, err
 	}

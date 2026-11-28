@@ -213,11 +213,7 @@ func (s *Server) Handler() http.Handler {
 		// The admin key acting as a project (X-OpenBase-Project) is not
 		// handed on: it would let a check act as every project.
 		if r.Header.Get("X-OpenBase-Project") == "" {
-			raw := r.Header.Get("X-BB-API-Key")
-			if raw == "" {
-				raw, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			}
-			if raw != "" {
+			if raw := api.PresentedKey(r); raw != "" {
 				ctx = context.WithValue(ctx, rawKeyKey{}, secret.New(raw))
 			}
 		}

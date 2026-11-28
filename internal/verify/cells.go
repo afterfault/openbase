@@ -127,6 +127,10 @@ func (c *Check) validateSetup() error {
 
 func (c *Check) cellCount() int { return max(len(c.Viewports), 1) * max(len(c.Matrix), 1) }
 
+// Runs is how many sessions the check runs: one per viewport and matrix
+// entry.
+func (c *Check) Runs() int { return c.cellCount() }
+
 // validate checks one expect step's combination of fields.
 func (e *Expect) validate() error {
 	switch {

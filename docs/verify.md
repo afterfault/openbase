@@ -139,11 +139,19 @@ and one `--parallel` limit. `--fork-from SESSION_ID` starts every run as a
 fork of a session you have running (signed in, on the right page, with
 whatever tabs it has), so a check doesn't repeat a slow sign-in; a check run
 this way leaves out `context` and `resourceMap`, since the fork keeps the
-session's own, and at most 50 forks are made.
+session's own. Each run forks when its turn comes, so at most `--parallel`
+forks exist at once, and a run makes at most 50.
 
 `openbase verify check-proof DIR` checks a proof folder against its
 manifest: every file listed with the SHA-256 the manifest records, and nothing
-else. A changed, missing or extra file exits 1, naming the file.
+else. A changed, missing or extra file exits 1, naming the file. That catches
+damage and a file edited on its own, but whoever can edit the files can
+rewrite the manifest's digests too. A signed proof closes that:
+`--public-key FILE` (an Ed25519 public key, PEM as `openssl pkey -pubout`
+writes it, or the 32 bytes in base64) also checks `manifest.sig.json`
+against the manifest's exact bytes, and exits 1 when the proof is unsigned or
+the signature doesn't match. Without the flag, a signed proof is reported as
+"signature not checked".
 
 | Exit | Meaning |
 | --- | --- |
@@ -176,7 +184,7 @@ All of these are checked before a session starts.
 | File | What it holds |
 | --- | --- |
 | `manifest.json` | The commit, when and where it ran, the command to run it again, each claim with `pass` or `fail` and the files that show it, what the run does not cover (`notShown`), the session ID and the recording link, each run (`cells`: its viewport, matrix entry, session and result) and the SHA-256 of every other file (`digests`). |
-| `manifest.sig.json` | When the run was given a signer: a signature over `manifest.json`'s exact bytes, which covers every file through the digests. Ed25519 is built in (`verify.Ed25519Signer`). |
+| `manifest.sig.json` | When the run was given a signer (`Options.Signer` of the Go package `internal/verify`; Ed25519 is built in as `Ed25519Signer`): a signature over `manifest.json`'s exact bytes, which covers every file through the digests. `check-proof --public-key` checks it. |
 | `NAME.png` | Each `screenshot` step, and `failure.png` when a step failed. |
 | `video.mp4` | The page as it changed, from the browser's screencast (needs `ffmpeg` where the check runs; without it the proof notes there is no video). |
 | `network.har` | Every request and response: URL (query values masked), status, timings, sizes and headers on the allowlist below. |
@@ -273,11 +281,13 @@ The [MCP server](mcp.md) has a `verify_run` tool: give it a check file's text
 `parallel`, and it runs the check like `openbase verify`, from the server,
 with the calling project's API key. It returns the verdict, each claim, each
 run with its session, and one link to the whole proof folder as a
-`.tar.gz`; unpack it and run `openbase verify check-proof proof` to check
-it. As the check runs on the server, steps that would read the caller's
-machine are refused: `script` steps, `fill` with `env`, and
-`storageState`. The pages it opens must be reachable from the server's
-sessions.
+`.tar.gz`, whose files `openbase verify check-proof` checks after unpacking.
+As the check runs on the OpenBase server, steps that would run programs or
+read files or environment variables there are refused: `script` steps,
+`fill` with `env`, and `storageState` (use `context` for a saved login).
+A call runs at most 30 sessions, 8 at once, with a proof of at most 256 MB,
+and a project runs one `verify_run` at a time. The pages it opens must be
+reachable from the server's sessions.
 
 ## GitHub Action
 
@@ -400,7 +410,7 @@ matrices, the HAR, manifest signatures) and by integration tests against a
 real stack: `cmd/openbase/verify_integration_test.go`
 runs a passing check, a failing check and a refused proof and inspects every
 file written, runs a matrix at two sizes, checks that a changed file or a
-forged manifest fails `check-proof`, that each new assertion fails when the
+forged manifest fails `check-proof --public-key`, that each new assertion fails when the
 page doesn't match, and covers saved logins, storage state, a strict resource
 map, forks and `verify_run`;
 `cmd/openbase/verify_flake_integration_test.go` reruns one check on a strict

@@ -159,10 +159,12 @@ func isMedia(b []byte) bool {
 // between the scan and the publish, because no folder it can reach is
 // published.
 type staging struct {
-	mu      sync.Mutex // cells of a run write at once
-	out     string
-	files   map[string][]byte
-	size    int64
+	mu    sync.Mutex // cells of a run write at once
+	out   string
+	files map[string][]byte
+	size  int64
+	// limit caps size (maxProofTotal when zero).
+	limit   int64
 	reasons []string
 	// clean is what the last scan passed: each file's bytes, and how many
 	// secrets the scrubber knew then. A later scan checks only what changed.
@@ -210,8 +212,12 @@ func (st *staging) write(name string, data []byte) error {
 	if len(st.files) >= maxProofFiles {
 		return fmt.Errorf("the proof holds more than %d files", maxProofFiles)
 	}
-	if st.size+int64(len(data)) > maxProofTotal {
-		return fmt.Errorf("the proof is over %d MB", maxProofTotal>>20)
+	limit := st.limit
+	if limit <= 0 {
+		limit = maxProofTotal
+	}
+	if st.size+int64(len(data)) > limit {
+		return fmt.Errorf("the proof is over %d MB", limit>>20)
 	}
 	st.files[name] = data
 	st.size += int64(len(data))
