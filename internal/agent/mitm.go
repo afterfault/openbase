@@ -273,8 +273,8 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 		},
 		ForceAttemptHTTP2: true, DisableCompression: true, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second,
 		// A small per-stream window bounds what keeps arriving after the
-		// diet cuts a response; Go's default is 4 MiB.
-		HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: 1 << 20, MaxReceiveBufferPerConnection: 4 << 20},
+		// diet cuts a response (dietStreamWindow); Go's default is 4 MiB.
+		HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: dietStreamWindow, MaxReceiveBufferPerConnection: 4 << 20},
 	}
 	defer conn.transport.CloseIdleConnections()
 	defer func() {
@@ -431,9 +431,9 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 				return errChallenged
 			}
 			if reason := dietResponse(rules.diet, resp.Request, resp); reason != "" {
-				return &dietCut{reason: reason, declared: resp.ContentLength}
+				return &dietCut{reason: reason, saved: notFetched(resp)}
 			}
-			if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "image/") && resp.ContentLength < 0 && fetchDest(resp.Request) != "document" {
+			if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "image/") && resp.ContentLength < 0 && cuttable(resp.Request) && fetchDest(resp.Request) == "image" {
 				resp.Body = &cappedBody{ReadCloser: resp.Body, stats: &e.dietStats}
 			}
 			return nil
@@ -452,7 +452,7 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 			}
 			var cut *dietCut
 			if errors.As(err, &cut) {
-				e.dietStats.block(cut.reason, cut.declared)
+				e.dietStats.block(cut.reason, cut.saved)
 				dietBlocked(w, cut.reason)
 				return
 			}
@@ -479,8 +479,8 @@ func (*egressRules) dietHost(_ *http.Request, addr string) string {
 
 // dietCut is the error ModifyResponse returns to cut a response.
 type dietCut struct {
-	reason   string
-	declared int64
+	reason string
+	saved  int64 // notFetched
 }
 
 func (c *dietCut) Error() string { return "bandwidth diet: " + c.reason }

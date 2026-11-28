@@ -6,25 +6,33 @@ package agent
 import "strings"
 
 // adHosts are advertising, analytics and tracking hosts the diet refuses
-// (with their subdomains) for everything but a top-level document. The list
-// is short on purpose: the big networks carry most of the bytes, and every
-// entry is a host whose loss leaves the page's own content in place.
+// (with their subdomains) when a page loads them as a third party, for
+// everything but a top-level document. Ad networks are listed by domain:
+// their domains only serve other sites. Analytics vendors whose domain is
+// also their product (a dashboard, an API customers call) are listed by
+// their tracker hostnames only. Hosts that also carry login or SSO code are
+// never listed: connect.facebook.net serves both the Facebook pixel and
+// Facebook Login's SDK, so it stays (TestDietNeverBlocksLogin).
 var adHosts = []string{
+	// Ad networks, exchanges and verification.
 	"doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
-	"googletagmanager.com", "google-analytics.com", "adservice.google.com", "pagead2.googlesyndication.com",
-	"imasdk.googleapis.com", "fundingchoicesmessages.google.com", "amazon-adsystem.com", "adsrvr.org", "adnxs.com",
-	"rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com", "criteo.com", "criteo.net",
-	"taboola.com", "outbrain.com", "teads.tv", "sharethrough.com", "33across.com", "smartadserver.com",
-	"yieldmo.com", "media.net", "bidswitch.net", "mathtag.com", "adform.net", "adsafeprotected.com",
-	"doubleverify.com", "moatads.com", "scorecardresearch.com", "quantserve.com", "quantcount.com",
-	"chartbeat.com", "chartbeat.net", "hotjar.com", "hotjar.io", "clarity.ms", "mixpanel.com",
-	"segment.io", "segment.com", "amplitude.com", "fullstory.com", "newrelic.com", "nr-data.net",
-	"bat.bing.com", "ads-twitter.com", "analytics.twitter.com", "connect.facebook.net", "ads.linkedin.com",
-	"snap.licdn.com", "analytics.tiktok.com", "krxd.net", "bluekai.com", "demdex.net", "omtrdc.net",
-	"everesttech.net", "rlcdn.com", "agkn.com", "adroll.com", "zemanta.com", "lijit.com", "sovrn.com",
-	"indexww.com", "contextweb.com", "3lift.com", "triplelift.com", "gumgum.com", "permutive.com",
-	"permutive.app", "id5-sync.com", "liveramp.com", "crwdcntrl.net", "tapad.com", "adlightning.com",
-	"confiant-integrations.net", "quantcast.com", "parsely.com", "parse.ly",
+	"adservice.google.com", "imasdk.googleapis.com", "fundingchoicesmessages.google.com", "amazon-adsystem.com",
+	"adsrvr.org", "adnxs.com", "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com",
+	"criteo.net", "static.criteo.com", "bidder.criteo.com", "taboola.com", "outbrain.com", "teads.tv",
+	"sharethrough.com", "33across.com", "smartadserver.com", "yieldmo.com", "media.net", "bidswitch.net",
+	"mathtag.com", "adform.net", "adsafeprotected.com", "doubleverify.com", "moatads.com", "adroll.com",
+	"zemanta.com", "lijit.com", "sovrn.com", "indexww.com", "contextweb.com", "3lift.com", "triplelift.com",
+	"gumgum.com", "id5-sync.com", "crwdcntrl.net", "tapad.com", "adlightning.com", "confiant-integrations.net",
+	"bat.bing.com", "ads-twitter.com", "ads.linkedin.com", "snap.licdn.com", "analytics.tiktok.com",
+	// Data brokers' sync and tag hosts.
+	"krxd.net", "bluekai.com", "demdex.net", "omtrdc.net", "everesttech.net", "rlcdn.com", "agkn.com",
+	"quantserve.com", "quantcount.com", "scorecardresearch.com",
+	// Analytics tags and collectors (tracker hostnames, not the vendors' apps).
+	"googletagmanager.com", "google-analytics.com", "clarity.ms", "nr-data.net", "js-agent.newrelic.com",
+	"static.hotjar.com", "script.hotjar.com", "vars.hotjar.com", "hotjar.io", "cdn.mxpnl.com", "api-js.mixpanel.com",
+	"cdn.segment.com", "api.segment.io", "cdn.amplitude.com", "api.amplitude.com", "api2.amplitude.com",
+	"edge.fullstory.com", "rs.fullstory.com", "static.chartbeat.com", "ping.chartbeat.net",
+	"cdn.parsely.com", "p1.parsely.com", "cdn.permutive.com", "api.permutive.com",
 }
 
 // passHosts are never intercepted: bot-check and captcha services that

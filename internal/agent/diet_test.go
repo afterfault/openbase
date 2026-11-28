@@ -142,10 +142,11 @@ func TestDietInterceptsAndClassifies(t *testing.T) {
 		status             int
 	}{
 		{"/font.woff2", "font", "font", 403},
-		{"/font.woff2", "empty", "font", 403}, // by extension
+		{"/font.woff2", "empty", "", 200}, // fetch(): the app reads it whole
 		{"/clip", "video", "media", 403},
-		{"/clip", "empty", "media", 403}, // by Content-Type, at the headers
+		{"/clip", "empty", "", 200}, // fetch() of media: never cut
 		{"/big.jpg", "image", "large-image", 403},
+		{"/big.jpg", "empty", "", 200},
 		{"/small.png", "image", "", 200},
 	} {
 		g := fetch(c, origin.URL+tc.path, tc.dest)
@@ -158,7 +159,9 @@ func TestDietInterceptsAndClassifies(t *testing.T) {
 		t.Errorf("undeclared large image passed whole: %+v", g)
 	}
 	blocked, aborted := e.dietStats.snapshot()
-	if blocked["font"] != 2 || blocked["media"] != 2 || blocked["large-image"] != 2 || aborted < 300<<10 {
+	// Saved: big.jpg's declared 300 KiB past the 256 KiB the origin may
+	// already have sent; the undeclared image adds nothing.
+	if blocked["font"] != 1 || blocked["media"] != 1 || blocked["large-image"] != 2 || aborted != (300-256)<<10 {
 		t.Errorf("stats %v aborted %d", blocked, aborted)
 	}
 	if e.all.Load() == 0 || e.bytes.Load() != 0 {
@@ -515,6 +518,141 @@ func TestPassHostSpellings(t *testing.T) {
 	} {
 		if passHost(host) != want {
 			t.Errorf("passHost(%q) = %v", host, !want)
+		}
+	}
+}
+
+// A vendor's own app calls hosts on the vendor's domain: same-site, so the
+// ad rule does not apply. As a third party, its tracker hostnames are still
+// refused; its app hostnames are not listed at all.
+func TestDietFirstPartyVendorApps(t *testing.T) {
+	for _, c := range []struct{ url, dest, site, ref, want string }{
+		{"https://api.mixpanel.com/api/2.0/x", "empty", "same-site", "", ""},
+		{"https://app.segment.com/api/x", "empty", "same-origin", "", ""},
+		{"https://api.newrelic.com/graphql", "empty", "same-site", "", ""},
+		{"https://app.amplitude.com/x", "empty", "same-origin", "", ""},
+		{"https://insights.hotjar.com/api/x", "empty", "same-origin", "", ""},
+		{"https://insights.hotjar.com/api/x", "empty", "cross-site", "", ""}, // the app, embedded elsewhere
+		{"https://api-js.mixpanel.com/track", "empty", "same-site", "", ""},  // the vendor's own dashboard tracking itself
+		{"https://ads.doubleclick.net/x.js", "script", "same-site", "", ""},
+		// Third parties: tracker hostnames are refused.
+		{"https://api-js.mixpanel.com/track", "empty", "cross-site", "", "ads"},
+		{"https://cdn.segment.com/analytics.js", "script", "cross-site", "", "ads"},
+		{"https://static.hotjar.com/c/hotjar.js", "script", "cross-site", "", "ads"},
+		{"https://bam.nr-data.net/1/x", "empty", "cross-site", "", "ads"},
+		{"https://ads.doubleclick.net/x.js", "script", "cross-site", "", "ads"},
+		// Plain http (no Sec-Fetch headers): the Referer's site decides.
+		{"http://ads.doubleclick.net/x.js", "", "", "http://www.doubleclick.net/", ""},
+		{"http://ads.doubleclick.net/x.js", "", "", "http://news.example/", "ads"},
+		{"http://ads.doubleclick.net/x.js", "", "", "", "ads"},
+		{"http://ads.doubleclick.net/x.js", "", "", "http://doubleclick.net.evil.test/", "ads"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, c.url, nil)
+		for k, v := range map[string]string{"Sec-Fetch-Dest": c.dest, "Sec-Fetch-Site": c.site, "Referer": c.ref} {
+			if v != "" {
+				r.Header.Set(k, v)
+			}
+		}
+		if got := dietRequest(dietAgent, r, r.URL.Hostname()); got != c.want {
+			t.Errorf("%s dest=%q site=%q ref=%q: %q, want %q", c.url, c.dest, c.site, c.ref, got, c.want)
+		}
+	}
+}
+
+// Login and SSO hosts load as third parties on every site that offers
+// "Log in with ...": the diet never refuses them.
+func TestDietNeverBlocksLogin(t *testing.T) {
+	for _, host := range []string{
+		"connect.facebook.net", "www.facebook.com", "accounts.google.com", "apis.google.com", "www.gstatic.com",
+		"ssl.gstatic.com", "www.google.com", "www.recaptcha.net", "appleid.apple.com", "appleid.cdn-apple.com",
+		"login.microsoftonline.com", "aadcdn.msauth.net", "alcdn.msauth.net", "login.live.com", "platform.linkedin.com",
+		"static.licdn.com", "www.linkedin.com", "api.twitter.com", "platform.twitter.com", "github.com", "cdn.auth0.com",
+		"js.stripe.com", "accounts.youtube.com", "www.paypal.com", "www.paypalobjects.com", "cdn.segment.io",
+	} {
+		for _, dest := range []string{"script", "empty", "iframe", "image"} {
+			r := httptest.NewRequest(http.MethodGet, "https://"+host+"/sdk.js", nil)
+			r.Header.Set("Sec-Fetch-Dest", dest)
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			if got := dietRequest(dietAgent, r, host); got != "" {
+				t.Errorf("%s (%s, cross-site): refused %q", host, dest, got)
+			}
+		}
+	}
+}
+
+// Responses to script requests (fetch, XHR) and to anything but GET are
+// never cut, whatever they carry: the app reads them.
+func TestDietNeverCutsScriptResponses(t *testing.T) {
+	for _, c := range []struct {
+		method, dest, ct string
+		n                int64
+		want             string
+	}{
+		{"POST", "empty", "image/png", 2 << 20, ""},
+		{"GET", "empty", "image/png", 2 << 20, ""},
+		{"GET", "empty", "video/mp4", 2 << 20, ""},
+		{"GET", "empty", "font/woff2", 1 << 10, ""},
+		{"GET", "empty", "application/vnd.apple.mpegurl", 1 << 10, ""},
+		{"POST", "image", "image/png", 2 << 20, ""},
+		{"HEAD", "image", "image/png", 2 << 20, ""},
+		{"GET", "iframe", "image/png", 2 << 20, ""},
+		{"GET", "image", "image/png", 2 << 20, "large-image"},
+		{"GET", "image", "image/png", 200 << 10, ""},
+		{"GET", "video", "video/mp4", 1 << 10, "media"},
+		{"GET", "font", "font/woff2", 1 << 10, "font"},
+	} {
+		r := httptest.NewRequest(c.method, "https://app.example/api/render", nil)
+		r.Header.Set("Sec-Fetch-Dest", c.dest)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.ct}}, ContentLength: c.n}
+		if got := dietResponse(dietAgent, r, resp); got != c.want {
+			t.Errorf("%s dest=%s %s %d: %q, want %q", c.method, c.dest, c.ct, c.n, got, c.want)
+		}
+	}
+}
+
+func savedOrigin(t *testing.T, h2 bool, n int) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<p>hi</p>") })
+	mux.HandleFunc("/hero.jpg", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+		_, _ = w.Write(make([]byte, n))
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = h2
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Bytes counted as saved were never fetched: saved plus what crossed the
+// wire for a cut image never exceeds the image, on HTTP/2 (where the
+// stream window lets part of it arrive) and HTTP/1.1.
+func TestDietSavedBytesWereNotFetched(t *testing.T) {
+	for _, n := range []int{600 << 10, 3 << 20} {
+		for _, h2 := range []bool{true, false} {
+			origin := savedOrigin(t, h2, n)
+			e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+			c := dietClient(proxy, pool)
+			if g := fetch(c, origin.URL+"/", "document"); g.status != 200 {
+				t.Fatalf("page: %+v", g)
+			}
+			time.Sleep(200 * time.Millisecond)
+			before := e.all.Load()
+			if g := fetch(c, origin.URL+"/hero.jpg", "image"); g.diet != "large-image" {
+				t.Fatalf("image not cut: %+v", g)
+			}
+			time.Sleep(700 * time.Millisecond)
+			wire := e.all.Load() - before
+			_, saved := e.dietStats.snapshot()
+			t.Logf("n=%d h2=%v saved=%d wire=%d", n, h2, saved, wire)
+			if saved != int64(n-dietStreamWindow) {
+				t.Errorf("n=%d h2=%v: saved %d, want %d", n, h2, saved, n-dietStreamWindow)
+			}
+			if saved+wire > int64(n)+16<<10 {
+				t.Errorf("n=%d h2=%v: %d counted as saved, but %d crossed the wire for that request", n, h2, saved, wire)
+			}
 		}
 	}
 }

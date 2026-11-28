@@ -8,10 +8,15 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/afterfault/openbase/internal/navpolicy"
 )
 
 // Bandwidth diet modes (browserSettings.diet). Off, the default, changes
@@ -26,26 +31,41 @@ const (
 // element keeps its place on the page without the bytes.
 const dietImageCap = 256 << 10
 
-// dietStats counts what the diet refused, by reason, and the bytes that
-// aborted responses declared but were not read.
+// dietStreamWindow is the most body an origin can have sent for one
+// response before the diet cuts it: the per-stream HTTP/2 receive window
+// the interceptor grants (Go's default is 4 MiB). On HTTP/1.1, closing the
+// connection stops the transfer; the same allowance is assumed.
+const dietStreamWindow = 256 << 10
+
+// dietStats counts what the diet refused, by reason, and the upstream bytes
+// the diet kept from being fetched.
 type dietStats struct {
 	mu      sync.Mutex
 	blocked map[string]int64
+	// aborted is a lower bound of upstream bytes not fetched: for each cut
+	// response, its declared length minus what may already have arrived
+	// (notFetched). Refused requests and undeclared lengths add nothing.
 	aborted atomic.Int64
 	// passed counts tunnels relayed untouched although a diet is on
 	// (passHosts, and hosts learned to challenge the interceptor).
 	passed atomic.Int64
 }
 
-func (s *dietStats) block(reason string, declared int64) {
+// notFetched is the part of a cut response that the origin cannot have
+// sent yet: its declared length past dietStreamWindow.
+func notFetched(resp *http.Response) int64 {
+	return max(0, resp.ContentLength-dietStreamWindow)
+}
+
+func (s *dietStats) block(reason string, saved int64) {
 	s.mu.Lock()
 	if s.blocked == nil {
 		s.blocked = map[string]int64{}
 	}
 	s.blocked[reason]++
 	s.mu.Unlock()
-	if declared > 0 {
-		s.aborted.Add(declared)
+	if saved > 0 {
+		s.aborted.Add(saved)
 	}
 }
 
@@ -83,11 +103,37 @@ func fetchDest(r *http.Request) string {
 	return ""
 }
 
+// thirdParty reports whether a request goes to another site than the one
+// that made it: Sec-Fetch-Site, or on plain http (no Sec-Fetch headers)
+// the Referer's registrable domain against host's. A request that shows
+// neither counts as third-party.
+func thirdParty(r *http.Request, host string) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "same-site", "none":
+		return false
+	case "cross-site":
+		return true
+	}
+	ref, err := url.Parse(r.Header.Get("Referer"))
+	if err != nil || ref.Host == "" {
+		return true
+	}
+	from, err := navpolicy.Host(ref.Hostname())
+	if err != nil {
+		return true
+	}
+	a, errA := publicsuffix.EffectiveTLDPlusOne(from)
+	b, errB := publicsuffix.EffectiveTLDPlusOne(host)
+	return errA != nil || errB != nil || a != b
+}
+
 // dietRequest names the reason a request is refused before it leaves the
 // sandbox, or returns "". Speculative fetches (prefetch, prerender) are
 // refused first; Chromium fetches the page again if it is really visited.
 // Otherwise top-level documents are never refused: the page the agent
-// asked for always loads.
+// asked for always loads. Ad hosts are refused only as third parties, so a
+// vendor's own app (its dashboard calling its API) keeps working. Script
+// requests (fetch, XHR: dest "empty") are refused only as ads.
 func dietRequest(mode string, r *http.Request, host string) string {
 	if strings.Contains(r.Header.Get("Sec-Purpose"), "prefetch") || strings.Contains(r.Header.Get("Purpose"), "prefetch") {
 		return "prefetch"
@@ -96,7 +142,7 @@ func dietRequest(mode string, r *http.Request, host string) string {
 	if dest == "document" {
 		return ""
 	}
-	if adHost(host) {
+	if adHost(host) && thirdParty(r, host) {
 		return "ads"
 	}
 	switch dest {
@@ -105,7 +151,8 @@ func dietRequest(mode string, r *http.Request, host string) string {
 	case "video", "audio", "track":
 		return "media"
 	}
-	if fontExt[strings.ToLower(path.Ext(r.URL.Path))] {
+	// No Sec-Fetch-Dest (plain http): the extension shows a font.
+	if dest == "" && r.Header.Get("Sec-Fetch-Dest") == "" && fontExt[strings.ToLower(path.Ext(r.URL.Path))] {
 		return "font"
 	}
 	if mode == dietStrict {
@@ -119,11 +166,26 @@ func dietRequest(mode string, r *http.Request, host string) string {
 	return ""
 }
 
+// cuttable reports whether a response to r may be cut at all: only what
+// an element loads by GET (an image, media, a font). Documents and script
+// requests (fetch, XHR, POST) always get their whole answer: the app
+// reads those.
+func cuttable(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch fetchDest(r) {
+	case "image", "video", "audio", "track", "font":
+		return true
+	}
+	return false
+}
+
 // dietResponse names the reason a response is cut at its headers, or "".
-// It catches what the request did not show: media fetched by script (HLS,
-// DASH), fonts without an extension, and large images.
+// It catches what the request did not show: fonts and media whose URL
+// hides them, and large images.
 func dietResponse(mode string, r *http.Request, resp *http.Response) string {
-	if fetchDest(r) == "document" || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !cuttable(r) || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ""
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
