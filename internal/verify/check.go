@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -218,6 +221,15 @@ func Parse(data []byte) (*Check, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the check file is not valid YAML or JSON: %w", err)
 	}
+	// encoding/json matches field names without regard to case, so Text
+	// would fill text, and a second key that differs only in case would
+	// silently replace the first. Every key must be exactly a field's name.
+	var generic any
+	if json.Unmarshal(js, &generic) == nil {
+		if err = exactKeys(generic, reflect.TypeFor[Check](), "check file"); err != nil {
+			return nil, err
+		}
+	}
 	dec := json.NewDecoder(bytes.NewReader(js))
 	dec.DisallowUnknownFields()
 	var c Check
@@ -231,6 +243,52 @@ func Parse(data []byte) (*Check, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+
+// exactKeys checks that every object key in v is exactly the JSON name of a
+// field of t, at every level.
+func exactKeys(v any, t reflect.Type, where string) error {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if reflect.PointerTo(t).Implements(jsonUnmarshaler) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		fields := map[string]reflect.Type{}
+		for f := range t.Fields() {
+			if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
+				fields[name] = f.Type
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			ft, ok := fields[k]
+			if !ok {
+				return fmt.Errorf("%s: unknown field %q (field names are case-sensitive)", where, k)
+			}
+			if err := exactKeys(m[k], ft, where+"."+k); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		a, ok := v.([]any)
+		if !ok {
+			return nil
+		}
+		for i, x := range a {
+			if err := exactKeys(x, t.Elem(), fmt.Sprintf("%s[%d]", where, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // moreDocuments reports a YAML document marker (--- or ...) after the start

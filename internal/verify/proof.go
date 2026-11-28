@@ -4,12 +4,17 @@
 package verify
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -76,10 +81,20 @@ var (
 	textExt  = regexp.MustCompile(`(?i)\.(json|ndjson|txt|log|har|md|csv|ya?ml|html?|xml|js|mjs|ts)$`)
 	imageExt = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp)$`)
 	videoExt = regexp.MustCompile(`(?i)\.(webm|mp4|mov)$`)
+	pngExt   = regexp.MustCompile(`(?i)\.png$`)
 )
 
-// maxProofFile caps one file in the proof folder.
-const maxProofFile = 200 << 20
+// Limits on the proof. It is held in memory until it is written.
+const (
+	maxProofFile  = 200 << 20
+	maxProofTotal = 1 << 30
+	maxProofFiles = 5000
+	// An archive under --confirm-unscanned is opened up to these limits;
+	// past them it is refused.
+	maxExpand       = 512 << 20
+	maxArchiveFiles = 10000
+	maxArchiveDepth = 3
+)
 
 // kind sorts a proof file: "text" is scanned for secrets, "media" is a
 // picture or video a reviewer looks at, and anything else is "unscanned"
@@ -111,87 +126,21 @@ func isMedia(b []byte) bool {
 	return (len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP") || (len(b) >= 8 && string(b[4:8]) == "ftyp")
 }
 
-// scan checks every file under dir: no symlinks or special files, nothing
-// over the size cap, no secret shape or known secret in a text file, and no
-// file the scan can't read unless confirmed. It returns the files' slash
-// paths, sorted.
-func scan(dir string, s *scrubber, confirmUnscanned bool) ([]string, error) {
-	var files, reasons []string
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	// Walk and read through the root, so a file swapped for a symlink
-	// mid-scan can't point the read outside the folder.
-	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		switch {
-		case d.Type()&fs.ModeSymlink != 0:
-			reasons = append(reasons, rel+" is a symbolic link")
-			return nil
-		case d.IsDir():
-			return nil
-		case !d.Type().IsRegular():
-			reasons = append(reasons, rel+" is not a regular file")
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if info.Size() > maxProofFile {
-			reasons = append(reasons, fmt.Sprintf("%s is over %d MB", rel, maxProofFile>>20))
-			return nil
-		}
-		data, err := root.ReadFile(rel)
-		if err != nil {
-			return err
-		}
-		files = append(files, rel)
-		switch kind(rel, data[:min(len(data), 512)]) {
-		case "media":
-		case "text":
-			if !utf8.Valid(data) {
-				reasons = append(reasons, rel+" is not UTF-8 text, so it can't be scanned")
-			} else if k := SecretsIn(string(data)); len(k) > 0 {
-				reasons = append(reasons, fmt.Sprintf("%s contains what looks like a %s", rel, strings.Join(k, ", ")))
-			} else if s.knownIn(string(data)) {
-				reasons = append(reasons, rel+" contains a value this run knows is secret (the API key, the session's signing key or a value typed from the environment)")
-			}
-		default:
-			if !confirmUnscanned {
-				reasons = append(reasons, rel+" is neither text nor a picture or video, so it can't be scanned for secrets (traces and archives can hold cookies); check it by hand and pass --confirm-unscanned")
-			} else if s.knownIn(string(data)) {
-				reasons = append(reasons, rel+" contains a value this run knows is secret")
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(reasons) > 0 {
-		return nil, &Refusal{Reasons: reasons}
-	}
-	slices.Sort(files)
-	return files, nil
-}
-
-// staging is the folder a run writes into before the scan; it becomes the
-// proof folder only when the scan passes.
+// staging holds the proof in memory until the scan passes. Nothing is
+// written under --out until commit, and commit writes the very bytes the
+// scan read: a script, or a process it left running, can't change a file
+// between the scan and the publish, because no folder it can reach is
+// published.
 type staging struct {
-	root *os.Root
-	dir  string
+	out     string
+	files   map[string][]byte
+	size    int64
+	reasons []string
 }
 
-// newStaging makes an empty folder next to out. out itself must not exist,
-// so a run never writes into, or through, something already there.
+// newStaging checks that out does not exist and that its parent can be
+// made. out must stay missing until commit, so a run never writes into, or
+// through, something already there.
 func newStaging(out string) (*staging, error) {
 	out = filepath.Clean(out)
 	if _, err := os.Lstat(out); err == nil {
@@ -199,42 +148,40 @@ func newStaging(out string) (*staging, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	parent := filepath.Dir(out)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(out), 0o750); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(parent, ".openbase-verify-")
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, err
-	}
-	return &staging{root: root, dir: dir}, nil
+	return &staging{out: out, files: map[string][]byte{}}, nil
 }
 
-// write creates name (a slash path inside the folder) and fails if it
-// exists. os.Root keeps the write inside the folder even through symlinks.
+// write adds name (a slash path inside the proof). A name is written once,
+// and never both as a file and as a folder.
 func (st *staging) write(name string, data []byte) error {
-	if !fs.ValidPath(name) || path.Clean(name) != name {
+	if !fs.ValidPath(name) || name == "." || path.Clean(name) != name {
 		return fmt.Errorf("bad proof file name %q", name)
 	}
-	if d := path.Dir(name); d != "." {
-		if err := st.root.MkdirAll(d, 0o750); err != nil {
-			return err
+	if _, ok := st.files[name]; ok {
+		return fmt.Errorf("%s is written twice", name)
+	}
+	for d := path.Dir(name); d != "."; d = path.Dir(d) {
+		if _, ok := st.files[d]; ok {
+			return fmt.Errorf("%s is a file, so it can't hold %s", d, name)
 		}
 	}
-	f, err := st.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
+	for k := range st.files {
+		if strings.HasPrefix(k, name+"/") {
+			return fmt.Errorf("%s is a folder", name)
+		}
 	}
-	if _, err = io.Copy(f, bytes.NewReader(data)); err != nil {
-		_ = f.Close()
-		return err
+	if len(st.files) >= maxProofFiles {
+		return fmt.Errorf("the proof holds more than %d files", maxProofFiles)
 	}
-	return f.Close()
+	if st.size+int64(len(data)) > maxProofTotal {
+		return fmt.Errorf("the proof is over %d MB", maxProofTotal>>20)
+	}
+	st.files[name] = data
+	st.size += int64(len(data))
+	return nil
 }
 
 // writeJSON writes v indented, after redacting every string in it.
@@ -254,12 +201,327 @@ func (st *staging) writeJSON(name string, v any, s *scrubber) error {
 	return st.write(name, append(out, '\n'))
 }
 
-// commit renames the staging folder to out, which must still not exist.
-func (st *staging) commit(out string) error {
-	if err := st.root.Close(); err != nil {
+// adopt reads the files under dir into the proof, under prefix, and returns
+// their names. Each file is read once, through an os.Root so a symlink can't
+// point the read outside dir; whatever happens to dir afterwards does not
+// reach the proof. Symbolic links and special files are refused.
+func (st *staging) adopt(dir, prefix string) ([]string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	var names []string
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		name := path.Join(prefix, rel)
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			st.reasons = append(st.reasons, name+" is a symbolic link")
+			return nil
+		case d.IsDir():
+			return nil
+		case !d.Type().IsRegular():
+			st.reasons = append(st.reasons, name+" is not a regular file")
+			return nil
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if info, err := f.Stat(); err != nil {
+			return err
+		} else if !info.Mode().IsRegular() {
+			st.reasons = append(st.reasons, name+" is not a regular file")
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxProofFile+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > maxProofFile {
+			st.reasons = append(st.reasons, fmt.Sprintf("%s is over %d MB", name, maxProofFile>>20))
+			return nil
+		}
+		if err := st.write(name, data); err != nil {
+			return err
+		}
+		names = append(names, name)
+		return nil
+	})
+	return names, err
+}
+
+// scan checks every file in the proof: no secret shape or known secret in
+// any file (text, media and, with confirmUnscanned, the rest, archives
+// opened), no file the scan can't read unless confirmed, and none of the
+// problems adopt found. It returns the file names, sorted.
+func (st *staging) scan(s *scrubber, confirmUnscanned bool) ([]string, error) {
+	reasons := slices.Clone(st.reasons)
+	names := slices.Sorted(maps.Keys(st.files))
+	for _, name := range names {
+		reasons = append(reasons, checkFile(name, st.files[name], s, confirmUnscanned)...)
+	}
+	if len(reasons) > 0 {
+		return nil, &Refusal{Reasons: reasons}
+	}
+	return names, nil
+}
+
+// scan checks the files in dir as a proof folder; tests use it.
+func scan(dir string, s *scrubber, confirmUnscanned bool) ([]string, error) {
+	st := &staging{files: map[string][]byte{}}
+	if _, err := st.adopt(dir, ""); err != nil {
+		return nil, err
+	}
+	return st.scan(s, confirmUnscanned)
+}
+
+// checkFile returns why one file can't go in the proof, if it can't.
+func checkFile(name string, data []byte, s *scrubber, confirmUnscanned bool) []string {
+	switch kind(name, data[:min(len(data), 512)]) {
+	case "text":
+		if !utf8.Valid(data) {
+			return []string{name + " is not UTF-8 text, so it can't be scanned"}
+		}
+		return secretReasons(name, data, s)
+	case "media":
+		if r := secretReasons(name, data, s); len(r) > 0 {
+			return r
+		}
+		if pngExt.MatchString(name) {
+			if p := pngProblem(data); p != "" {
+				return []string{name + " " + p}
+			}
+		}
+		if zipInside(data) {
+			return []string{name + " has an archive inside it"}
+		}
+		return nil
+	}
+	if !confirmUnscanned {
+		return []string{name + " is neither text nor a picture or video, so it can't be scanned for secrets (traces and archives can hold cookies); check it by hand and pass --confirm-unscanned"}
+	}
+	return inspect(name, data, s, 0, &budget{bytes: maxExpand, files: maxArchiveFiles})
+}
+
+// secretReasons looks for secret shapes and known secrets in data.
+func secretReasons(name string, data []byte, s *scrubber) []string {
+	text := string(data)
+	if k := SecretsIn(text); len(k) > 0 {
+		return []string{fmt.Sprintf("%s contains what looks like a %s", name, strings.Join(k, ", "))}
+	}
+	if s.knownIn(text) {
+		return []string{name + " contains a value this run knows is secret (the API key, the session's signing key or a value typed from the environment)"}
+	}
+	return nil
+}
+
+// pngProblem checks a PNG's chunks: the file must end with IEND, and it may
+// not hold compressed text chunks, which the scan can't read.
+func pngProblem(b []byte) string {
+	i := 8
+	for i+12 <= len(b) {
+		n := int(binary.BigEndian.Uint32(b[i:]))
+		typ := string(b[i+4 : i+8])
+		end := i + 12 + n
+		if n < 0 || end > len(b) || end < i {
+			return "is not a complete PNG"
+		}
+		switch typ {
+		case "IEND":
+			if end != len(b) {
+				return "has bytes after the end of the image"
+			}
+			return ""
+		case "zTXt", "iTXt":
+			return "holds compressed text chunks the scan can't read"
+		}
+		i = end
+	}
+	return "is not a complete PNG"
+}
+
+// zipInside reports a zip archive appended to a file, as a polyglot has.
+func zipInside(b []byte) bool {
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	return err == nil && len(zr.File) > 0
+}
+
+// budget bounds how much an archive may expand to.
+type budget struct {
+	bytes int64
+	files int
+}
+
+// otherCompression names compressed formats the scan can't open.
+func otherCompression(b []byte) string {
+	for _, f := range []struct {
+		magic, name string
+	}{
+		{"BZh", "bzip2"}, {"\xfd7zXZ\x00", "xz"}, {"\x28\xb5\x2f\xfd", "zstd"}, {"7z\xbc\xaf\x27\x1c", "7-Zip"},
+		{"Rar!\x1a\x07", "RAR"}, {"\x04\x22\x4d\x18", "LZ4"}, {"\x1f\x9d", "compress"}, {"LZIP", "lzip"},
+	} {
+		if bytes.HasPrefix(b, []byte(f.magic)) {
+			return f.name
+		}
+	}
+	return ""
+}
+
+// inspect checks a file the user confirmed: its bytes as they are, and,
+// when it is a zip, gzip or tar archive, every file inside it, nested up to
+// maxArchiveDepth. A format the scan can't open is refused.
+func inspect(name string, data []byte, s *scrubber, depth int, b *budget) []string {
+	if r := secretReasons(name, data, s); len(r) > 0 {
+		return r
+	}
+	refuse := func(why string) []string {
+		return []string{name + " " + why + ", so it is refused even with --confirm-unscanned"}
+	}
+	isZip := bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("PK\x05\x06")) || zipInside(data)
+	isGzip := bytes.HasPrefix(data, []byte{0x1f, 0x8b})
+	isTar := len(data) >= 262 && string(data[257:262]) == "ustar"
+	if !isZip && !isGzip && !isTar {
+		if f := otherCompression(data); f != "" {
+			return refuse("is compressed with " + f + ", which the scan can't open")
+		}
+		return nil
+	}
+	if depth >= maxArchiveDepth {
+		return refuse(fmt.Sprintf("nests archives more than %d deep", maxArchiveDepth))
+	}
+	read := func(r io.Reader) ([]byte, string) {
+		out, err := io.ReadAll(io.LimitReader(r, b.bytes+1))
+		if int64(len(out)) > b.bytes {
+			return nil, fmt.Sprintf("expands past %d MB", maxExpand>>20)
+		}
+		if err != nil {
+			return nil, "can't be read whole (" + err.Error() + ")"
+		}
+		b.bytes -= int64(len(out))
+		return out, ""
+	}
+	var reasons []string
+	entry := func(inner string, r io.Reader) bool {
+		b.files--
+		if b.files < 0 {
+			reasons = append(reasons, refuse(fmt.Sprintf("holds more than %d files", maxArchiveFiles))...)
+			return false
+		}
+		content, why := read(r)
+		if why != "" {
+			reasons = append(reasons, refuse(inner+" "+why)...)
+			return false
+		}
+		reasons = append(reasons, inspect(name+"!"+inner, content, s, depth+1, b)...)
+		return true
+	}
+	switch {
+	case isZip:
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return refuse("looks like a zip the scan can't open")
+		}
+		for _, f := range zr.File {
+			if f.Flags&1 != 0 {
+				return refuse("holds an encrypted file")
+			}
+			if strings.HasSuffix(f.Name, "/") {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return refuse("holds a file the scan can't open (" + err.Error() + ")")
+			}
+			ok := entry(f.Name, rc)
+			_ = rc.Close()
+			if !ok {
+				break
+			}
+		}
+	case isGzip:
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return refuse("looks like a gzip file the scan can't open")
+		}
+		entry("(gunzipped)", zr)
+	case isTar:
+		tr := tar.NewReader(bytes.NewReader(data))
+		for {
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return refuse("looks like a tar file the scan can't read")
+			}
+			if h.Typeflag != tar.TypeReg {
+				continue
+			}
+			if !entry(h.Name, tr) {
+				break
+			}
+		}
+	}
+	return reasons
+}
+
+// commit writes the proof into a new folder beside out, from the bytes in
+// memory, and renames it to out, which must still not exist.
+func (st *staging) commit() (err error) {
+	dir, err := os.MkdirTemp(filepath.Dir(st.out), ".openbase-verify-")
+	if err != nil {
 		return err
 	}
-	return renameNew(st.dir, out)
+	done := false
+	defer func() {
+		if !done {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.files)) {
+		if err = writeIn(root, name, st.files[name]); err != nil {
+			_ = root.Close()
+			return err
+		}
+	}
+	if err = root.Close(); err != nil {
+		return err
+	}
+	if err = renameNew(dir, st.out); err != nil {
+		return err
+	}
+	done = true
+	return nil
+}
+
+// writeIn creates name in root; it fails if the name exists.
+func writeIn(root *os.Root, name string, data []byte) error {
+	if d := path.Dir(name); d != "." {
+		if err := root.MkdirAll(d, 0o750); err != nil {
+			return err
+		}
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // renameChecked is the fallback where the system has no rename that refuses
@@ -269,10 +531,4 @@ func renameChecked(from, to string) error {
 		return fmt.Errorf("%s appeared while the check ran; the proof is not written", to)
 	}
 	return os.Rename(from, to)
-}
-
-// discard removes the staging folder.
-func (st *staging) discard() {
-	_ = st.root.Close()
-	_ = os.RemoveAll(st.dir)
 }

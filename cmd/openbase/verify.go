@@ -21,6 +21,7 @@ import (
 const verifyUsage = `usage: openbase verify CHECK_FILE [--url URL] [--out DIR] [--sha SHA] [--allow-origin ORIGIN]...
          [--env NAME]... [--allow-scripts] [--export-recording] [--confirm-unscanned] [--json]
        openbase verify comment --proof DIR --id ID [--artifact-url URL] [--link NAME=URL]... [--out FILE]
+       openbase verify comment --exit-code 2|3|4 --sha SHA --id ID [--out FILE]
 
 Runs a check file (YAML or JSON steps: goto, click, fill, expect, screenshot,
 wait, script) in an OpenBase browser session and writes a proof folder:
@@ -53,7 +54,8 @@ type stringList []string
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
-var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+// shaPattern matches what pr-proof accepts as a commit id.
+var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 func verifyCommand(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "comment" {
@@ -166,20 +168,28 @@ func verifyComment(args []string, out io.Writer) error {
 	f := cliFlags("verify comment")
 	var o verify.CommentOptions
 	var links stringList
-	var file string
+	var file, sha string
+	var code int
 	f.StringVar(&o.Dir, "proof", "", "proof folder")
+	f.IntVar(&code, "exit-code", 0, "the exit status of a run that wrote no proof (2, 3 or 4)")
+	f.StringVar(&sha, "sha", "", "with --exit-code: the commit the run was for")
 	f.StringVar(&o.ID, "id", "", "identifies this check's comment")
 	f.StringVar(&o.ArtifactURL, "artifact-url", "", "where the proof folder can be downloaded")
 	f.Var(&links, "link", "NAME=URL: where one proof file can be opened")
 	f.StringVar(&file, "out", "", "write the comment here instead of stdout")
 	pos, err := parseArgs(f, args)
-	if err != nil || len(pos) != 0 || o.Dir == "" || o.ID == "" {
+	if err != nil || len(pos) != 0 || o.ID == "" || (o.Dir == "") == (code == 0) {
 		return &exitError{verifyUsageOK, verifyUsage}
 	}
-	if o.Links, err = verify.ParseLinks(links); err != nil {
-		return &exitError{verifyUsageOK, err.Error()}
+	var md string
+	if code != 0 {
+		md, err = verify.NoProofComment(o.ID, strings.ToLower(sha), code)
+	} else {
+		if o.Links, err = verify.ParseLinks(links); err != nil {
+			return &exitError{verifyUsageOK, err.Error()}
+		}
+		md, err = verify.Comment(o)
 	}
-	md, err := verify.Comment(o)
 	if err != nil {
 		return &exitError{verifyUsageOK, "openbase verify comment: " + err.Error()}
 	}

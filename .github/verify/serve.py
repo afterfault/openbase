@@ -6,21 +6,26 @@
 
 /fixture/ is the fixture page (and its POST /fixture/api/signup), and
 /dashboard/ and /v1/ are passed through to the OpenBase API, which listens on
-127.0.0.1 only. CI only: it binds the session network's gateway address.
+127.0.0.1 only. CI only: it binds the session network's gateway address, and
+answers only clients in --allow (the session network's subnet), since other
+containers on the host can reach the gateway too.
 """
 
 import argparse
 import http.client
 import http.server
+import ipaddress
 import json
 import pathlib
 import urllib.parse
+
+MAX_BODY = 1 << 20
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade", "host", "content-length"}
 
 
-def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult):
+def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult, allow: ipaddress.IPv4Network):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -32,10 +37,26 @@ def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult):
             self.end_headers()
             self.wfile.write(body)
 
+        def length(self):
+            """The request body's length, or None after answering a bad one."""
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0:
+                self.send(400, b"bad Content-Length\n", "text/plain")
+                return None
+            if n > MAX_BODY:
+                self.send(413, b"request body too large\n", "text/plain")
+                return None
+            return n
+
         def fixture(self):
             path = urllib.parse.urlsplit(self.path).path
             if self.command == "POST" and path == "/fixture/api/signup":
-                n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                n = self.length()
+                if n is None:
+                    return None
                 try:
                     email = str(json.loads(self.rfile.read(n) or b"{}").get("email", ""))
                 except ValueError:
@@ -48,7 +69,9 @@ def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult):
             return self.send(404, b"not found\n", "text/plain")
 
         def proxy(self):
-            n = int(self.headers.get("Content-Length") or 0)
+            n = self.length()
+            if n is None:
+                return None
             body = self.rfile.read(n) if n else None
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
             conn = http.client.HTTPConnection(upstream.hostname, upstream.port, timeout=30)
@@ -67,6 +90,10 @@ def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult):
             self.wfile.write(data)
 
         def route(self):
+            if ipaddress.ip_address(self.client_address[0]) not in allow:
+                self.close_connection = True
+                print(f"denied {self.client_address[0]}", flush=True)
+                return self.send(403, b"forbidden\n", "text/plain")
             path = urllib.parse.urlsplit(self.path).path
             if path == "/fixture" or path.startswith("/fixture/"):
                 return self.fixture()
@@ -89,11 +116,13 @@ def main():
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--root", required=True)
     p.add_argument("--upstream", required=True)
+    p.add_argument("--allow", required=True, type=ipaddress.IPv4Network,
+                   help="the only clients answered, such as the session network's subnet")
     a = p.parse_args()
     up = urllib.parse.urlsplit(a.upstream)
     if up.scheme != "http" or up.hostname not in ("127.0.0.1", "localhost"):
         raise SystemExit("--upstream must be the local stack's http://127.0.0.1 URL")
-    srv = http.server.ThreadingHTTPServer((a.host, a.port), handler(pathlib.Path(a.root), up))
+    srv = http.server.ThreadingHTTPServer((a.host, a.port), handler(pathlib.Path(a.root), up, a.allow))
     srv.serve_forever()
 
 

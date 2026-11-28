@@ -252,8 +252,6 @@ func TestHeadersAllowlist(t *testing.T) {
 	}
 }
 
-var png1x1 = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
-
 func write(t *testing.T, dir, name string, data []byte) {
 	t.Helper()
 	p := filepath.Join(dir, filepath.FromSlash(name))
@@ -267,6 +265,7 @@ func write(t *testing.T, dir, name string, data []byte) {
 
 func TestScanRefuses(t *testing.T) {
 	s := newScrubber()
+	png1x1 := realPNG(t)
 	ok := func(t *testing.T) string {
 		dir := t.TempDir()
 		write(t, dir, "shot.png", png1x1)
@@ -308,13 +307,13 @@ func TestScanRefuses(t *testing.T) {
 		})
 	}
 	dir := ok(t)
-	write(t, dir, "trace.zip", []byte("PK\x03\x04binary"))
+	write(t, dir, "trace.bin", []byte{0, 1, 2, 3, 4})
 	if _, err := scan(dir, s, true); err != nil {
-		t.Fatalf("confirmed archive refused: %v", err)
+		t.Fatalf("confirmed binary file refused: %v", err)
 	}
-	write(t, dir, "trace2.zip", []byte("PK\x03\x04"+apiKey))
+	write(t, dir, "trace2.bin", []byte("\x00\x01"+apiKey))
 	if _, err := scan(dir, s, true); err == nil {
-		t.Fatal("a confirmed archive holding the API key was accepted")
+		t.Fatal("a confirmed file holding the API key was accepted")
 	}
 }
 
@@ -331,34 +330,36 @@ func TestStaging(t *testing.T) {
 	if err := st.write("a.json", []byte("{}")); err == nil {
 		t.Fatal("a second write to one name succeeded")
 	}
-	for _, bad := range []string{"../escape.txt", "/abs.txt", "a/../../b.txt", "./x.txt", ""} {
+	for _, bad := range []string{"../escape.txt", "/abs.txt", "a/../../b.txt", "./x.txt", "", ".", "a.json/x.txt"} {
 		if err := st.write(bad, []byte("x")); err == nil {
 			t.Errorf("wrote %q", bad)
 		}
 	}
-	outside := filepath.Join(parent, "outside")
-	if err := os.Mkdir(outside, 0o750); err != nil {
+	if err := st.write("d/x.txt", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(st.dir, "link")); err == nil {
-		_ = st.write("link/x.txt", []byte("x"))
-		if _, statErr := os.Stat(filepath.Join(outside, "x.txt")); statErr == nil {
-			t.Fatal("a write followed a symlink out of the folder")
-		}
-		_ = os.Remove(filepath.Join(st.dir, "link"))
+	if err := st.write("d", []byte("x")); err == nil {
+		t.Fatal("wrote a file over a folder")
+	}
+	// Nothing is on disk before commit.
+	if left, _ := os.ReadDir(parent); len(left) != 0 {
+		t.Fatalf("staging wrote %v before commit", left)
 	}
 	if err := os.Mkdir(out, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.commit(out); err == nil {
+	if err := st.commit(); err == nil {
 		t.Fatal("commit replaced a folder created meanwhile")
 	}
-	st.discard()
-	if _, err := os.Stat(st.dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("discard left the staging folder")
+	if left, _ := os.ReadDir(parent); len(left) != 1 {
+		t.Fatalf("a failed commit left %v", left)
 	}
 	if _, err := newStaging(out); err == nil {
 		t.Fatal("an existing proof folder was accepted")
+	}
+	outside := filepath.Join(parent, "outside")
+	if err := os.Mkdir(outside, 0o750); err != nil {
+		t.Fatal(err)
 	}
 	link := filepath.Join(parent, "proof-link")
 	if err := os.Symlink(outside, link); err == nil {
@@ -366,12 +367,45 @@ func TestStaging(t *testing.T) {
 			t.Fatal("a symlink as --out was accepted")
 		}
 	}
-	st2, err := newStaging(filepath.Join(parent, "new", "proof"))
+	out2 := filepath.Join(parent, "new", "proof")
+	st2, err := newStaging(out2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st2.commit(filepath.Join(parent, "new", "proof")); err != nil {
+	if err := st2.write("scripts/step-01/x.txt", []byte("hello")); err != nil {
 		t.Fatal(err)
+	}
+	if err := st2.commit(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out2, "scripts", "step-01", "x.txt")); err != nil || string(b) != "hello" {
+		t.Fatalf("committed %q %v", b, err)
+	}
+}
+
+// adopt reads a folder once; changing it afterwards changes nothing in the
+// proof, and links and special files are refused.
+func TestAdoptSnapshots(t *testing.T) {
+	work := t.TempDir()
+	write(t, work, "late.log", []byte("first"))
+	write(t, work, "sub/a.txt", []byte("a"))
+	st := &staging{files: map[string][]byte{}}
+	names, err := st.adopt(work, "scripts/step-02")
+	if err != nil || strings.Join(names, ",") != "scripts/step-02/late.log,scripts/step-02/sub/a.txt" {
+		t.Fatalf("%v %v", names, err)
+	}
+	write(t, work, "late.log", []byte("token ghp_"+strings.Repeat("Q", 36)))
+	if got := string(st.files["scripts/step-02/late.log"]); got != "first" {
+		t.Fatalf("the proof changed after adopt: %q", got)
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(work, "passwd.txt")); err == nil {
+		st2 := &staging{files: map[string][]byte{}}
+		if _, err := st2.adopt(work, "s"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st2.scan(newScrubber(), false); err == nil {
+			t.Fatal("a symlink was adopted")
+		}
 	}
 }
 
@@ -380,13 +414,12 @@ func TestWriteJSONRedacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.discard()
 	s := newScrubber()
 	v := map[string]any{"url": "ws://x/?signingKey=" + signingKey, apiKey: []any{"typed hunter2-typed"}}
 	if err := st.writeJSON("v.json", v, s); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(filepath.Join(st.dir, "v.json"))
+	b := st.files["v.json"]
 	if s.knownIn(string(b)) || len(SecretsIn(string(b))) > 0 || !json.Valid(b) {
 		t.Fatalf("written %s", b)
 	}
@@ -464,7 +497,7 @@ func TestKind(t *testing.T) {
 	for name, want := range map[string]string{"a.png": "media", "a.json": "text", "a.zip": "unscanned", "a.webm": "unscanned"} {
 		head := []byte("{}")
 		if strings.HasSuffix(name, ".png") {
-			head = png1x1
+			head = realPNG(t)
 		}
 		if got := kind(name, head); got != want {
 			t.Errorf("%s: %s, want %s", name, got, want)

@@ -62,6 +62,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          # The pull request's head commit, which the proof names, not the
+          # merge commit GitHub builds by default.
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
@@ -88,6 +91,7 @@ jobs:
           # Sessions reach the host only through the session network's
           # gateway; the second up adds that address to the egress allow list.
           gw=$(docker network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "openbase-sessions-$STACK")
+          subnet=$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "openbase-sessions-$STACK")
           OPENBASE_EGRESS_ALLOW="$gw/32" up "$1" "$2"
           key=$(sed -n 's/^  API key  *//p' "$RUNNER_TEMP/up-$TAG.txt")
           admin=$(sed -n 's/^  Admin key  *\([^ ]*\).*/\1/p' "$RUNNER_TEMP/up-$TAG.txt")
@@ -103,10 +107,13 @@ jobs:
             echo "SITE=http://$gw:$3"
             echo "SITE_HOST=$gw"
             echo "SITE_PORT=$3"
+            echo "SITE_ALLOW=$subnet"
           } >> "$GITHUB_ENV"
       - name: Serve the fixture and the dashboard to the session
         run: |
-          python3 .github/verify/serve.py --host "$SITE_HOST" --port "$SITE_PORT" \
+          # It listens on the session network's gateway, which other containers
+          # on the host can reach too; only this stack's sessions are answered.
+          python3 .github/verify/serve.py --host "$SITE_HOST" --port "$SITE_PORT" --allow "$SITE_ALLOW" \
             --root .github/verify/fixture --upstream "$OB_API_URL" > "$RUNNER_TEMP/site-$TAG.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/site-$TAG.pid"
           for _ in $(seq 50); do curl -fsS "$SITE/fixture/" > /dev/null && curl -fsS "$SITE/dashboard/" > /dev/null && exit 0; sleep 0.2; done

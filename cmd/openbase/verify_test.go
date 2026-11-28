@@ -62,6 +62,10 @@ func TestVerifyExitCodes(t *testing.T) {
 		"no url":                {append([]string{checkFile(t, "name: a\nsteps: [{goto: /}]")}, sha...), verifyUsageOK},
 		"server unreachable":    {append([]string{good, "--out", out}, sha...), verifyNoRun},
 		"comment without proof": {[]string{"comment", "--id", "x"}, verifyUsageOK},
+		"sha longer than 40":    {[]string{good, "--sha", strings.Repeat("ab", 32), "--out", out}, verifyUsageOK},
+		"no-proof comment, 1":   {[]string{"comment", "--id", "x", "--exit-code", "1", "--sha", "0123456"}, verifyUsageOK},
+		"no-proof, bad sha":     {[]string{"comment", "--id", "x", "--exit-code", "3", "--sha", "HEAD"}, verifyUsageOK},
+		"no-proof and --proof":  {[]string{"comment", "--id", "x", "--exit-code", "3", "--sha", "0123456", "--proof", "."}, verifyUsageOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, msg := verifyExit(t, tc.args...)
@@ -92,5 +96,17 @@ func TestVerifyExitCodes(t *testing.T) {
 	}
 	if code, msg := verifyExit(t, append([]string{good, "--out", out}, sha...)...); code != verifyNoRun || !strings.Contains(msg, "exists") {
 		t.Fatalf("existing --out: %d %s", code, msg)
+	}
+}
+
+// A run that wrote no proof still replaces the earlier comment, so a stale
+// "passed" never stays on the pull request.
+func TestVerifyCommentNoProof(t *testing.T) {
+	for _, code := range []string{"2", "3", "4"} {
+		c, md := verifyExit(t, "comment", "--id", "dogfood", "--exit-code", code, "--sha", "0123456789ABCDEF0123456789abcdef01234567")
+		if c != 0 || !strings.HasPrefix(md, "<!-- openbase-verify:dogfood -->\n") || !strings.Contains(md, "no proof (exit "+code+")") ||
+			!strings.Contains(md, "0123456789ab") || strings.Contains(md, "passed") {
+			t.Fatalf("exit %d:\n%s", c, md)
+		}
 	}
 }

@@ -5,6 +5,7 @@ package verify
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"regexp"
@@ -60,14 +61,15 @@ type scrubber struct {
 	known []string
 }
 
-// add marks v, and its URL- and JSON-escaped forms, as secret. Values under
-// four characters would mask ordinary text, so they are only masked where a
-// fill step typed them.
+// add marks v, and its URL-escaped, JSON-escaped and base64 forms, as
+// secret. Values under four characters would mask ordinary text, so they are
+// only masked where a fill step typed them.
 func (s *scrubber) add(v string) {
 	if len(v) < 4 {
 		return
 	}
-	for _, f := range append([]string{v, url.QueryEscape(v), url.PathEscape(v)}, jsonEscaped(v)...) {
+	forms := append([]string{v, url.QueryEscape(v), url.PathEscape(v)}, jsonEscaped(v)...)
+	for _, f := range append(forms, base64Forms(v)...) {
 		if !slices.Contains(s.known, f) {
 			s.known = append(s.known, f)
 		}
@@ -87,6 +89,53 @@ func jsonEscaped(v string) []string {
 	_ = enc.Encode(v)
 	plain := strings.TrimSuffix(buf.String(), "\n")
 	return []string{string(b[1 : len(b)-1]), plain[1 : len(plain)-1]}
+}
+
+// base64Forms is v in standard and URL-safe base64: whole, and the part of
+// its encoding that stays the same wherever v sits inside a longer encoded
+// value (such as user:password in a Basic auth header), for each of the
+// three ways v can line up with base64's 3-byte groups. Parts under eight
+// characters are left out, as they would match ordinary text.
+func base64Forms(v string) []string {
+	var out []string
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		out = append(out, enc.EncodeToString([]byte(v)))
+		raw := enc.WithPadding(base64.NoPadding)
+		for k := range 3 {
+			b := append(make([]byte, k), v...)
+			e := raw.EncodeToString(b)
+			// Characters from (8k+5)/6 on carry no bits of the k bytes
+			// before v; those up to 8*len(b)/6 carry none of what follows.
+			if start, end := (8*k+5)/6, 8*len(b)/6; end-start >= 8 {
+				out = append(out, e[start:end])
+			}
+		}
+	}
+	return out
+}
+
+// trimPartial drops the end of text when it is the start of a known secret,
+// so text cut at a length limit never ends with part of one.
+func (s *scrubber) trimPartial(text string) string {
+	for changed := true; changed; {
+		changed = false
+		for _, k := range s.known {
+			for n := min(len(k)-1, len(text)); n > 0; n-- {
+				if strings.HasSuffix(text, k[:n]) {
+					text, changed = text[:len(text)-n], true
+					break
+				}
+			}
+		}
+	}
+	return text
+}
+
+// cut redacts text, then shortens it to at most n bytes (plus "..."), on a
+// character boundary. Redacting first means a secret that crosses the limit
+// is masked whole instead of keeping its first characters.
+func (s *scrubber) cut(text string, n int) string {
+	return truncate(s.text(text), n)
 }
 
 // knownIn reports whether text holds a known secret.

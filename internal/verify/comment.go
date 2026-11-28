@@ -144,6 +144,33 @@ func Comment(o CommentOptions) (string, error) {
 	return b.String(), nil
 }
 
+var commitID = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// NoProofComment is the comment for a run that wrote no proof (exit 2, 3 or
+// 4). It replaces the comment an earlier run left, so the pull request never
+// shows an old result as the current one.
+func NoProofComment(id, sha string, code int) (string, error) {
+	if !commentID.MatchString(id) {
+		return "", errors.New("--id must be lower-case letters, digits, dots, dashes and underscores")
+	}
+	if !commitID.MatchString(sha) {
+		return "", errors.New("--sha must be a commit id")
+	}
+	why := map[int]string{
+		2: "did not start: the check file or the inputs are wrong",
+		3: "could not run: the OpenBase server, the session or the proof folder failed",
+		4: "wrote no proof: a file in it looked like it held a secret, so the proof was refused",
+	}[code]
+	if why == "" {
+		return "", errors.New("--exit-code must be 2, 3 or 4; other runs write a proof")
+	}
+	var b strings.Builder
+	b.WriteString(Marker(id) + "\n")
+	fmt.Fprintf(&b, "### OpenBase verify: no proof (exit %d)\n\n", code)
+	fmt.Fprintf(&b, "The check on `%s` %s. The job log says why. An earlier result shown here no longer applies.\n", short(sha), why)
+	return b.String(), nil
+}
+
 // ParseLinks reads name=url pairs.
 func ParseLinks(pairs []string) (map[string]string, error) {
 	out := map[string]string{}

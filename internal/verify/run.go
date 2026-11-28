@@ -20,10 +20,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrFailed is returned when a claim failed; the proof folder was written.
@@ -175,12 +177,6 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if x.st, err = newStaging(o.Out); err != nil {
 		return nil, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			x.st.discard()
-		}
-	}()
 
 	start := time.Now()
 	ran := start.UTC()
@@ -246,7 +242,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				err = fmt.Errorf("%w (timed out after %s)", err, limit)
 			}
-			sr.Result, sr.Error = "fail", x.s.text(oneLine(err.Error()))
+			sr.Result, sr.Error = "fail", oneLine(x.s.text(err.Error()))
 			stop = sr.Error
 			if ctx.Err() == nil {
 				fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
@@ -378,7 +374,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			return nil, err
 		}
 	}
-	files, err := scan(x.st.dir, x.s, o.ConfirmUnscanned)
+	files, err := x.st.scan(x.s, o.ConfirmUnscanned)
 	if err != nil {
 		return nil, err
 	}
@@ -388,13 +384,13 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if err := x.st.writeJSON("manifest.json", m, x.s); err != nil {
 		return nil, err
 	}
-	if _, err := scan(x.st.dir, x.s, o.ConfirmUnscanned); err != nil {
+	if _, err := x.st.scan(x.s, o.ConfirmUnscanned); err != nil {
 		return nil, err
 	}
-	if err := x.st.commit(o.Out); err != nil {
+	// The files are written from the bytes just scanned.
+	if err := x.st.commit(); err != nil {
 		return nil, err
 	}
-	committed = true
 	res.Proof = o.Out
 	res.Claims = claims
 	for i := range res.Claims {
@@ -445,12 +441,10 @@ func suffix(e string) string {
 	return ": " + e
 }
 
+// oneLine joins s onto one line and cuts it at 500 bytes. Redact before
+// calling it, so the cut can't keep the start of a secret.
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 500 {
-		s = s[:500] + "..."
-	}
-	return s
+	return truncate(strings.Join(strings.Fields(s), " "), 500)
 }
 
 // shellQuote quotes s for a POSIX shell when it needs it.
@@ -498,7 +492,7 @@ func (x *runner) create(ctx context.Context) (sessionInfo, error) {
 		return sessionInfo{}, err
 	}
 	if code != http.StatusCreated {
-		return sessionInfo{}, fmt.Errorf("creating a session: HTTP %d: %s", code, x.s.text(oneLine(body.Message)))
+		return sessionInfo{}, fmt.Errorf("creating a session: HTTP %d: %s", code, oneLine(x.s.text(body.Message)))
 	}
 	if body.Status != "RUNNING" || body.ConnectURL == "" {
 		return body.sessionInfo, fmt.Errorf("session %s is %s, want RUNNING with a connect URL", body.ID, body.Status)
@@ -608,7 +602,7 @@ func (x *runner) onEvent(e event) {
 	}
 	addConsole := func(c ConsoleError) {
 		if len(x.console) < maxEntries {
-			c.Text, c.URL = x.s.text(truncate(c.Text, 2000)), x.s.text(MaskURL(c.URL))
+			c.Text, c.URL = x.s.cut(c.Text, 2000), x.s.text(MaskURL(c.URL))
 			x.console = append(x.console, c)
 		}
 	}
@@ -746,9 +740,13 @@ func (s *stackTrace) top() (string, int) {
 	return s.CallFrames[0].URL, s.CallFrames[0].Line + 1
 }
 
+// truncate cuts s to at most n bytes, plus "...", on a character boundary.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "..."
 }
@@ -782,7 +780,7 @@ func (x *runner) step(ctx context.Context, i int, s Step) ([]string, error) {
 		} else {
 			v = x.o.Env[s.Fill.Env]
 		}
-		return nil, x.fill(ctx, s.Fill.Selector, v)
+		return nil, x.fill(ctx, s.Fill.Selector, v, s.Fill.Env != "")
 	case "expect":
 		return nil, x.expect(ctx, *s.Expect)
 	case "screenshot":
@@ -926,8 +924,9 @@ func (x *runner) click(ctx context.Context, selector string) error {
 
 // fill focuses the field, selects what it holds and types v over it, the
 // way a person does, so frameworks see real input events. Errors never
-// quote v: it may come from a secret.
-func (x *runner) fill(ctx context.Context, selector, v string) error {
+// quote v: it may come from a secret. A value from the environment (secret)
+// is typed only while the page is on an origin the run may open.
+func (x *runner) fill(ctx context.Context, selector, v string, secret bool) error {
 	if err := x.waitVisible(ctx, selector); err != nil {
 		return err
 	}
@@ -937,6 +936,11 @@ func (x *runner) fill(ctx context.Context, selector, v string) error {
 	}
 	if b, _ := ok.(bool); !b {
 		return fmt.Errorf("%s could not take the keyboard focus", selector)
+	}
+	if secret {
+		if err = x.onAllowedOrigin(ctx); err != nil {
+			return err
+		}
 	}
 	if v == "" {
 		if err = x.c.call(ctx, x.page, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Delete", "code": "Delete", "windowsVirtualKeyCode": 46}, nil); err != nil {
@@ -956,6 +960,27 @@ func (x *runner) fill(ctx context.Context, selector, v string) error {
 		return fmt.Errorf("typed into %s, but it holds something else afterwards", selector)
 	}
 	return nil
+}
+
+// onAllowedOrigin fails unless the page is on the target's origin or one
+// that --allow-origin names. goto checks the URL it opens, but a redirect, a
+// link or a script can take the page anywhere, so a fill step that types a
+// value from the environment checks again just before typing.
+func (x *runner) onAllowedOrigin(ctx context.Context) error {
+	v, err := x.eval(ctx, "location.href", false)
+	if err != nil {
+		return err
+	}
+	href, _ := v.(string)
+	u, err := url.Parse(href)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("the page is not on an http or https origin, so the value from the environment was not typed")
+	}
+	o := Origin(u)
+	if o == Origin(x.target) || slices.Contains(x.o.AllowOrigins, o) {
+		return nil
+	}
+	return fmt.Errorf("the page is on %s, which is not the target's origin or an --allow-origin, so the value from the environment was not typed", o)
 }
 
 func (x *runner) expect(ctx context.Context, e Expect) error {
@@ -997,14 +1022,30 @@ func (x *runner) nextFrame(ctx context.Context) error {
 // variable stay out, so a script can't send them anywhere.
 var scriptEnv = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SYSTEMROOT", "PLAYWRIGHT_BROWSERS_PATH", "NODE_PATH"}
 
+// maxScriptLog caps a script step's saved output.
+const maxScriptLog = 1 << 20
+
 // script runs a local program against the session. It gets the CDP URL, the
-// target and a folder in the proof for files it wants to attach; its output
-// becomes a log in the proof, redacted.
+// target and a folder of its own (OPENBASE_PROOF_DIR) for files it wants to
+// attach. When the program exits, everything left in its process group is
+// killed, and the folder's files and the program's output are read into the
+// proof once; the folder itself is never published, so a process that
+// outlives the step can't change what the scan saw.
 func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error) {
 	dir := fmt.Sprintf("scripts/step-%02d", i+1)
-	if err := x.st.root.MkdirAll(dir, 0o750); err != nil {
+	work, err := os.MkdirTemp("", "openbase-verify-script-")
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = os.RemoveAll(work) }()
+	logFile, err := os.CreateTemp("", "openbase-verify-log-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = logFile.Close()
+		_ = os.Remove(logFile.Name())
+	}()
 	cmd := exec.CommandContext(ctx, s.Run[0], s.Run[1:]...) // #nosec G204 -- runs only with --allow-scripts; argv, no shell
 	cmd.Dir = filepath.Dir(x.o.CheckPath)
 	for _, k := range scriptEnv {
@@ -1012,19 +1053,27 @@ func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error)
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
-	cmd.Env = append(cmd.Env, "OPENBASE_CDP_URL="+x.cdpURL, "OPENBASE_TARGET_URL="+x.target.String(),
-		"OPENBASE_PROOF_DIR="+filepath.Join(x.st.dir, filepath.FromSlash(dir)))
-	var out limited
-	out.max = 1 << 20
-	cmd.Stdout, cmd.Stderr = &out, &out
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	cmd.Env = append(cmd.Env, "OPENBASE_CDP_URL="+x.cdpURL, "OPENBASE_TARGET_URL="+x.target.String(), "OPENBASE_PROOF_DIR="+work)
+	// A file, not a pipe: the step ends when the program exits, even if a
+	// child it started still holds the output open.
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	ownGroup(cmd)
+	err = cmd.Run()
+	killGroup(cmd)
 	log := dir + ".log"
-	if werr := x.st.write(log, []byte(x.s.text(out.String()))); werr != nil {
+	out, rerr := x.readLog(logFile)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if werr := x.st.write(log, []byte(out)); werr != nil {
 		return nil, werr
 	}
 	files := []string{log}
-	_ = filepathWalk(x.st, dir, func(rel string) { files = append(files, rel) })
+	adopted, aerr := x.st.adopt(work, dir)
+	files = append(files, adopted...)
+	if aerr != nil {
+		return files, aerr
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -1035,47 +1084,19 @@ func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error)
 	return files, nil
 }
 
-// filepathWalk lists the regular files a script left in dir.
-func filepathWalk(st *staging, dir string, fn func(string)) error {
-	return filepath.WalkDir(filepath.Join(st.dir, filepath.FromSlash(dir)), func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(st.dir, p)
-		if err == nil {
-			fn(filepath.ToSlash(rel))
-		}
-		return nil
-	})
-}
-
-// limited keeps the first max bytes written to it.
-type limited struct {
-	mu  sync.Mutex
-	b   bytes.Buffer
-	max int
-	cut bool
-}
-
-func (l *limited) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if room := l.max - l.b.Len(); room > 0 {
-		l.b.Write(p[:min(len(p), room)])
+// readLog reads a script's output, redacted, up to maxScriptLog bytes. A cut
+// never ends with the start of a known secret.
+func (x *runner) readLog(f *os.File) (string, error) {
+	b, err := io.ReadAll(io.NewSectionReader(f, 0, maxScriptLog+1))
+	if err != nil {
+		return "", err
 	}
-	if l.b.Len() >= l.max {
-		l.cut = true
+	if len(b) <= maxScriptLog {
+		return x.s.text(string(b)), nil
 	}
-	return len(p), nil
-}
-
-func (l *limited) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.cut {
-		return l.b.String() + "\n[output cut at " + strconv.Itoa(l.max) + " bytes]\n"
-	}
-	return l.b.String()
+	text := truncate(string(b), maxScriptLog)
+	text = x.s.trimPartial(strings.TrimSuffix(text, "..."))
+	return x.s.text(text) + "\n[output cut at " + strconv.Itoa(maxScriptLog) + " bytes]\n", nil
 }
 
 // exportRecording saves the session's recorded events. They upload as the

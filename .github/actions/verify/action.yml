@@ -63,9 +63,13 @@ inputs:
     required: false
     default: ${{ github.token }}
   version:
-    description: openbase release to install (a tag such as v0.4.0, or latest). Ignored when openbase-bin is set
+    description: >-
+      openbase release to install: a tag such as v0.4.0 (or latest, which
+      follows new releases). Defaults to the release tag the action is used at
+      (uses: afterfault/openbase/.github/actions/verify@v0.4.0). Ignored when
+      openbase-bin is set
     required: false
-    default: latest
+    default: ""
   openbase-bin:
     description: Path to an openbase binary to use instead of installing one
     required: false
@@ -76,7 +80,10 @@ inputs:
     default: "true"
 outputs:
   exit-code:
-    description: "openbase verify's exit status: 0 passed, 1 a claim failed, 2 bad check or flags, 3 could not run, 4 proof refused"
+    description: >-
+      openbase verify's exit status: 0 passed, 1 a claim failed, 2 bad check or
+      flags, 3 could not run, 4 proof refused; or skipped, for a pull request
+      from a fork, which gets no secrets and so no API key
     value: ${{ steps.run.outputs.exit-code }}
   proof-dir:
     description: Folder the proof was written to
@@ -93,8 +100,19 @@ runs:
       env:
         OPENBASE_BIN: ${{ inputs.openbase-bin }}
         OPENBASE_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
+        if [ -z "$OPENBASE_BIN" ] && [ -z "$OPENBASE_VERSION" ]; then
+          # The binary matches the action's own release unless told otherwise.
+          if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            OPENBASE_VERSION=$ACTION_REF
+          else
+            echo "::error::set version (a release tag such as v0.4.0, or latest): the action is not used at a release tag, so it can't tell which openbase to install"
+            exit 1
+          fi
+        fi
+        export OPENBASE_VERSION
         if [ -n "$OPENBASE_BIN" ]; then
           [ -x "$OPENBASE_BIN" ] || { echo "::error::openbase-bin is not an executable"; exit 1; }
           bin=$(realpath "$OPENBASE_BIN")
@@ -121,8 +139,20 @@ runs:
         OB_SCRIPTS: ${{ inputs.allow-scripts }}
         OB_RECORDING: ${{ inputs.export-recording }}
         OB_ARTIFACT: ${{ inputs.artifact-name }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPO: ${{ github.repository }}
       run: |
         set -uo pipefail
+        if [ -z "$OPENBASE_API_KEY" ] && [ -n "$PR" ] && [ "$HEAD_REPO" != "$REPO" ]; then
+          # GitHub gives pull request runs from forks no secrets, so there is no
+          # API key to run with. Skip, visibly, instead of failing every fork PR.
+          msg="openbase verify skipped: pull requests from forks get no secrets, so there is no OpenBase API key. Run it from a branch in $REPO to get a proof."
+          echo "::notice::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          echo "exit-code=skipped" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         if ! [[ "$OB_ARTIFACT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]; then
           echo "::error::artifact-name may hold letters, digits, dot, dash and underscore only"
           echo "exit-code=2" >> "$GITHUB_OUTPUT"
@@ -159,6 +189,9 @@ runs:
         mkdir -p "$shots"
         for f in "$out"/*.png; do
           if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
+          # Screenshot names are checked by verify; check again, as the name
+          # goes into GITHUB_OUTPUT and the comment.
+          if ! [[ "$(basename "$f")" =~ ^[a-z0-9][a-z0-9-]{0,62}\.png$ ]]; then continue; fi
           n=$((n + 1))
           if [ "$n" -gt 6 ]; then break; fi
           cp "$f" "$shots/$OB_ARTIFACT-$(basename "$f")"
@@ -219,7 +252,9 @@ runs:
 
     - name: Write the proof comment
       id: comment
-      if: steps.run.outputs.proof-dir != ''
+      # Also after a run that wrote no proof, so an earlier "passed" comment is
+      # replaced instead of left standing.
+      if: steps.run.outputs.exit-code != '' && steps.run.outputs.exit-code != 'skipped'
       shell: bash
       env:
         OB_BIN: ${{ steps.install.outputs.bin }}
@@ -227,7 +262,8 @@ runs:
         OB_ARTIFACT: ${{ inputs.artifact-name }}
         OB_ID: ${{ inputs.comment-id || inputs.artifact-name }}
         OB_COMMENT: ${{ inputs.comment }}
-        OB_AUTHOR: ${{ inputs.comment-author }}
+        OB_CODE: ${{ steps.run.outputs.exit-code }}
+        OB_SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
         ARTIFACT_URL: ${{ steps.proof.outputs.artifact-url }}
         SHOT1: ${{ steps.run.outputs.shot1 }} ${{ steps.shot1.outputs.artifact-url }}
         SHOT2: ${{ steps.run.outputs.shot2 }} ${{ steps.shot2.outputs.artifact-url }}
@@ -245,6 +281,12 @@ runs:
           echo "::error::comment-id may hold letters, digits, dot, dash and underscore only"
           exit 1
         fi
+        body="$RUNNER_TEMP/openbase-comment-$id.md"
+        if [ -z "$OB_DIR" ]; then
+          code=$OB_CODE
+          case "$code" in 2 | 3 | 4) ;; *) code=3 ;; esac
+          "$OB_BIN" verify comment --exit-code "$code" --sha "$OB_SHA" --id "$id" --out "$body"
+        else
         links=()
         for shot in "$SHOT1" "$SHOT2" "$SHOT3" "$SHOT4" "$SHOT5" "$SHOT6"; do
           read -r path url <<< "$shot" || true
@@ -252,10 +294,10 @@ runs:
           name=$(basename "$path")
           links+=(--link "${name#"$OB_ARTIFACT-"}=$url")
         done
-        body="$RUNNER_TEMP/openbase-comment-$OB_ARTIFACT.md"
         args=(--proof "$OB_DIR" --id "$id" --out "$body")
         if [ -n "$ARTIFACT_URL" ]; then args+=(--artifact-url "$ARTIFACT_URL"); fi
         "$OB_BIN" verify comment "${args[@]}" "${links[@]}"
+        fi
         cat "$body" >> "$GITHUB_STEP_SUMMARY"
         if [ "$OB_COMMENT" != true ] || [ -z "$PR" ]; then
           exit 0
@@ -280,15 +322,18 @@ runs:
       with:
         github-token: ${{ inputs.github-token }}
         script: |
-          // One comment per check: the newest run's proof replaces the last one.
-          // Only a Bot comment by the expected author that starts with the
-          // marker counts, so text a contributor writes can't redirect it.
+          // One comment per check: the newest run's result replaces the last one.
+          // Only a comment by the expected author that starts with the marker
+          // counts, so text a contributor writes can't redirect it. A [bot]
+          // login must also be a Bot account; a personal token's user is not.
           const fs = require("fs");
           const body = fs.readFileSync(process.env.BODY_FILE, "utf8");
           const { owner, repo } = context.repo;
           const issue_number = Number(process.env.PR);
           const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
-          const mine = comments.find((c) => c.user && c.user.type === "Bot" && c.user.login === process.env.AUTHOR &&
+          const author = process.env.AUTHOR;
+          const mine = comments.find((c) => c.user && c.user.login === author &&
+            (c.user.type === "Bot" || !author.endsWith("[bot]")) &&
             (c.body || "").startsWith(process.env.MARKER + "\n"));
           if (mine) {
             await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
@@ -303,7 +348,7 @@ runs:
         CODE: ${{ steps.run.outputs.exit-code }}
       run: |
         case "$CODE" in
-        0) ;;
+        0 | skipped) ;;
         1) echo "::error::a claim failed; the proof shows which"; exit 1 ;;
         *) echo "::error::openbase verify exited ${CODE:-without running}"; exit 1 ;;
         esac
