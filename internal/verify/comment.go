@@ -77,8 +77,36 @@ func Comment(o CommentOptions) (string, error) {
 	b.WriteString(Marker(o.ID) + "\n")
 	fmt.Fprintf(&b, "### OpenBase verify: %s (%s)\n\n", esc(m.Check), verdict)
 	fmt.Fprintf(&b, "Ran on `%s` at %s in a real browser session: %s.\n\n", esc(short(m.SHA)), esc(m.Ran), esc(m.Environment))
+	has := map[string]bool{}
+	for _, f := range m.Files {
+		has[f] = true
+	}
+	parts := func(dir string) string {
+		var p []string
+		for _, f := range []struct{ name, label string }{{"video.mp4", "video"}, {"network.har", "HAR"}, {"trace.json", "trace"}} {
+			if has[dir+f.name] {
+				p = append(p, link(dir+f.name))
+			}
+		}
+		return strings.Join(p, " · ")
+	}
+	if len(m.Cells) > 0 {
+		b.WriteString("| Run | Viewport | Result | Time | Video, network, trace |\n| --- | --- | --- | --- | --- |\n")
+		for _, c := range m.Cells {
+			res := "pass"
+			if c.Result != "pass" {
+				res = "**fail**"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", esc(c.Name), esc(c.Viewport), res, fmtMS(c.TotalMS), parts(c.Dir+"/"))
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("| Claim | Result | Evidence |\n| --- | --- | --- |\n")
-	for _, c := range m.Claims {
+	for i, c := range m.Claims {
+		if i == maxCommentClaims {
+			fmt.Fprintf(&b, "| and %d more in %s | | |\n", len(m.Claims)-i, link("manifest.json"))
+			break
+		}
 		res := "pass"
 		if c.Result != "pass" {
 			res = "**fail**"
@@ -100,9 +128,12 @@ func Comment(o CommentOptions) (string, error) {
 		}
 		b.WriteString("\n</details>\n")
 	}
+	if p := parts(""); p != "" {
+		fmt.Fprintf(&b, "\n**Video, network and trace:** %s\n", p)
+	}
 	var shots []string
 	for _, f := range m.Files {
-		if imageExt.MatchString(f) {
+		if imageExt.MatchString(f) && len(shots) < maxCommentShots {
 			shots = append(shots, link(f))
 		}
 	}
@@ -143,6 +174,12 @@ func Comment(o CommentOptions) (string, error) {
 	b.WriteString("\nCheck the proof first, then the code.\n")
 	return b.String(), nil
 }
+
+// Limits that keep a comment for a big matrix readable.
+const (
+	maxCommentClaims = 200
+	maxCommentShots  = 40
+)
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 

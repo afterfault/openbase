@@ -63,6 +63,20 @@ type Options struct {
 	HTTP             *http.Client
 	// Log gets one progress line per step; nil is quiet.
 	Log io.Writer
+	// Checks are the run's check files; when empty, Check, CheckPath and
+	// Target are the one check.
+	Checks []CheckInput
+	// Parallel caps the sessions a run holds at once (default 4).
+	Parallel int
+	// ForkFrom is a running session each cell starts as a fork of: its
+	// cookies, tabs and storage.
+	ForkFrom string
+	// FFmpeg is the program that encodes video.mp4 (default: $OPENBASE_FFMPEG,
+	// else ffmpeg on PATH). Without one, the proof has no video.
+	FFmpeg string
+	// Signer signs manifest.json into manifest.sig.json; nil leaves it
+	// unsigned.
+	Signer Signer
 }
 
 // StepResult is one line of steps.json.
@@ -75,6 +89,8 @@ type StepResult struct {
 	DurationMS float64  `json:"durationMs"`
 	Error      string   `json:"error,omitempty"`
 	Files      []string `json:"files,omitempty"`
+	// Cell names the run of a matrix the step belongs to.
+	Cell string `json:"cell,omitempty"`
 }
 
 // Result is the run's outcome and the --json output.
@@ -87,6 +103,8 @@ type Result struct {
 	ConsoleErrors  int          `json:"consoleErrors"`
 	FailedRequests int          `json:"failedRequests"`
 	TotalMS        float64      `json:"totalMs"`
+	// Cells are the runs of a matrix, one per session.
+	Cells []CellSummary `json:"cells,omitempty"`
 }
 
 // Timings is timings.json: per-step and total wall-clock times, plus the
@@ -119,6 +137,7 @@ type ConsoleError struct {
 	Text   string `json:"text"`
 	URL    string `json:"url,omitempty"`
 	Line   int    `json:"line,omitempty"`
+	Cell   string `json:"cell,omitempty"`
 }
 
 // FailedRequest is one entry of network-failures.json.
@@ -129,6 +148,7 @@ type FailedRequest struct {
 	Status         int               `json:"status,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	RequestHeaders map[string]string `json:"requestHeaders,omitempty"`
+	Cell           string            `json:"cell,omitempty"`
 }
 
 // maxEntries caps the console and network logs.
@@ -140,18 +160,42 @@ type request struct {
 }
 
 type runner struct {
-	o       Options
-	target  *url.URL
-	s       *scrubber
-	st      *staging
-	c       *conn
-	page    string
-	cdpURL  string
+	o      Options
+	cell   *cell
+	check  *Check
+	target *url.URL
+	// dir is the cell's folder in the proof ("" or "cells/NAME/").
+	dir    string
+	s      *scrubber
+	st     *staging
+	state  *storageState
+	forked *sessionInfo
+	c      *conn
+	page   string
+	cdpURL string
+	// notes are what the proof could not show, for notShown.
+	notes []string
+
 	mu      sync.Mutex
 	console []ConsoleError
 	failed  []FailedRequest
 	reqs    map[string]request
 	loads   chan struct{}
+	// The network log behind network.har and request expects.
+	net     []*netEntry
+	netByID map[string]*netEntry
+	netMark int
+	bodies  map[string]any
+	art     artifacts
+	mapRep  *mapReport
+	session string
+}
+
+// note records something the proof doesn't show.
+func (x *runner) note(n string) {
+	if !slices.Contains(x.notes, n) {
+		x.notes = append(x.notes, n)
+	}
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -162,40 +206,338 @@ func (x *runner) logf(format string, a ...any) {
 	}
 }
 
-// Run runs the check and writes the proof folder. It returns ErrFailed when
-// a claim failed (the proof is written), a *Refusal when the proof held
-// something that looks secret (nothing is written), and other errors when
-// the run could not start.
+// CheckInput is one check file of a run.
+type CheckInput struct {
+	Check *Check
+	// Path is the check file as given: the manifest's command, the folder
+	// script steps run in and where storageState is read from.
+	Path string
+	// Target is the URL to check; empty uses the check's url.
+	Target string
+}
+
+// inputs are the run's check files.
+func (o Options) inputs() []CheckInput {
+	if len(o.Checks) > 0 {
+		return o.Checks
+	}
+	return []CheckInput{{Check: o.Check, Path: o.CheckPath, Target: o.Target}}
+}
+
+// Limits on how many sessions a run holds at once.
+const (
+	defaultParallel = 4
+	// MaxParallel caps Options.Parallel.
+	MaxParallel = 50
+	maxForks    = 50
+)
+
+// cellResult is what one cell's run gives the proof.
+type cellResult struct {
+	ok       bool
+	claims   []Claim
+	steps    []StepResult
+	console  []ConsoleError
+	failed   []FailedRequest
+	product  string
+	sess     sessionInfo
+	rec      *Recording
+	notes    []string
+	totalMS  float64
+	createMS float64
+}
+
+// Run runs the checks and writes the proof folder. A check over several
+// viewports or matrix entries, or several check files, runs as cells in
+// parallel sessions, each with its own folder under cells/. It returns
+// ErrFailed when a claim failed (the proof is written), a *Refusal when the
+// proof held something that looks secret (nothing is written), and other
+// errors when the run could not start.
 func Run(ctx context.Context, o Options) (*Result, error) {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: 2 * time.Minute}
 	}
-	c := o.Check
-	target, err := Preflight(o)
+	if o.Parallel == 0 {
+		o.Parallel = defaultParallel
+	}
+	if _, err := Preflight(o); err != nil {
+		return nil, err
+	}
+	inputs := o.inputs()
+	cells, err := expand(inputs)
 	if err != nil {
 		return nil, err
 	}
-	x := &runner{o: o, target: target, s: &scrubber{}, reqs: map[string]request{}, loads: make(chan struct{}, 8)}
-	x.s.add(o.Key.Reveal())
+	s := &scrubber{}
+	s.add(o.Key.Reveal())
 	for _, v := range o.Env {
-		x.s.add(v.Reveal())
+		s.add(v.Reveal())
 	}
-	if x.st, err = newStaging(o.Out); err != nil {
+	states := map[*Check]*storageState{}
+	for _, in := range inputs {
+		if in.Check.StorageState == "" {
+			continue
+		}
+		state, err := readStorageState(in)
+		if err != nil {
+			return nil, err
+		}
+		state.secrets(s)
+		states[in.Check] = state
+	}
+	st, err := newStaging(o.Out)
+	if err != nil {
 		return nil, err
 	}
-
 	start := time.Now()
 	ran := start.UTC()
-	t0 := time.Now()
-	sess, err := x.create(ctx)
+	var forks []sessionInfo
+	if o.ForkFrom != "" {
+		if forks, err = forkSessions(ctx, o, s, len(cells)); err != nil {
+			return nil, err
+		}
+	}
+	flat := len(cells) == 1 && cells[0].name == ""
+	runners := make([]*runner, len(cells))
+	for i, c := range cells {
+		x := &runner{o: o, cell: c, check: c.check, s: s, st: st, state: states[c.input.Check],
+			reqs: map[string]request{}, netByID: map[string]*netEntry{}, bodies: map[string]any{}, loads: make(chan struct{}, 8)}
+		if x.target, err = preflightCell(o, c); err != nil {
+			return nil, err
+		}
+		if !flat {
+			x.dir = "cells/" + c.name + "/"
+		}
+		if forks != nil {
+			f := forks[i]
+			x.forked = &f
+		}
+		runners[i] = x
+	}
+	results := make([]*cellResult, len(cells))
+	errs := make([]error, len(cells))
+	sem := make(chan struct{}, o.Parallel)
+	var wg sync.WaitGroup
+	for i, x := range runners {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				if x.forked != nil {
+					rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					_ = x.release(rctx, x.forked.ID)
+					cancel()
+				}
+				return
+			}
+			defer func() { <-sem }()
+			results[i], errs[i] = x.run(ctx)
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			if !flat {
+				err = fmt.Errorf("%s: %w", cells[i].name, err)
+			}
+			return nil, err
+		}
+	}
+
+	res := &Result{OK: true, Steps: []StepResult{}}
+	var claims []Claim
+	consoleLog, failedLog := []ConsoleError{}, []FailedRequest{}
+	notShown := []string{}
+	addNote := func(n string) {
+		if !slices.Contains(notShown, n) {
+			notShown = append(notShown, n)
+		}
+	}
+	for _, in := range inputs {
+		for _, n := range in.Check.NotShown {
+			addNote(n)
+		}
+	}
+	timings := Timings{Unit: "ms", Steps: []StepTiming{}, Metrics: map[string]metric{}}
+	for i, r := range results {
+		c := cells[i]
+		for _, cl := range r.claims {
+			if !flat {
+				cl.Claim = c.name + ": " + cl.Claim
+			}
+			claims = append(claims, cl)
+		}
+		for _, sr := range r.steps {
+			sr.Cell = c.name
+			res.Steps = append(res.Steps, sr)
+		}
+		for _, e := range r.console {
+			e.Cell = c.name
+			consoleLog = append(consoleLog, e)
+		}
+		for _, f := range r.failed {
+			f.Cell = c.name
+			failedLog = append(failedLog, f)
+		}
+		for _, n := range r.notes {
+			addNote(n)
+		}
+		res.OK = res.OK && r.ok
+		if !flat {
+			result := "pass"
+			if !r.ok {
+				result = "fail"
+			}
+			res.Cells = append(res.Cells, CellSummary{Name: c.name, Dir: "cells/" + c.name, Check: c.check.Name, Viewport: describeViewport(c.viewport),
+				Matrix: c.matrix, Target: MaskURL(runners[i].target.String()), SessionID: r.sess.ID, Result: result, TotalMS: r.totalMS})
+			timings.Metrics[c.name+" total"] = metric{Unit: "ms", After: []float64{r.totalMS}}
+		}
+	}
+	res.ConsoleErrors, res.FailedRequests = len(consoleLog), len(failedLog)
+	res.TotalMS = ms(time.Since(start))
+	first := results[0]
+
+	env := []string{first.product, fmt.Sprintf("OpenBase session at %s", s.text(MaskURL(o.Base)))}
+	if flat {
+		env = append(env, "viewport "+describeViewport(cells[0].viewport))
+	} else {
+		env = append(env, fmt.Sprintf("%d runs in parallel sessions (at most %d at once)", len(cells), o.Parallel))
+	}
+	var names, targets []string
+	for _, in := range inputs {
+		if !slices.Contains(names, in.Check.Name) {
+			names = append(names, in.Check.Name)
+		}
+	}
+	for _, x := range runners {
+		if t := MaskURL(x.target.String()); !slices.Contains(targets, t) {
+			targets = append(targets, t)
+		}
+	}
+	m := Manifest{SHA: o.SHA, Ran: ran.Format(time.RFC3339), Environment: strings.Join(env, ", "), Commands: []string{reproduce(o, inputs)},
+		Claims: claims, Timings: "timings.json", NotShown: notShown, UnscannedChecked: o.ConfirmUnscanned,
+		Check: strings.Join(names, ", "), Target: strings.Join(targets, ", "), Cells: res.Cells}
+	if flat {
+		m.SessionID, m.Recording = first.sess.ID, first.rec
+		res.SessionID = first.sess.ID
+	} else {
+		timings.TotalMS = res.TotalMS
+		timings.Metrics["total"] = metric{Unit: "ms", After: []float64{res.TotalMS}}
+		for _, f := range []struct {
+			name string
+			v    any
+		}{{"timings.json", timings}, {"console-errors.json", consoleLog}, {"network-failures.json", failedLog}} {
+			if err := st.writeJSON(f.name, f.v, s); err != nil {
+				return nil, err
+			}
+		}
+	}
+	files, err := st.scan(s, o.ConfirmUnscanned)
 	if err != nil {
+		return nil, err
+	}
+	m.Digests = st.digests()
+	m.Files = append(files, "manifest.json")
+	if o.Signer != nil {
+		m.Signed = SignatureFile
+		m.Files = append(m.Files, SignatureFile)
+	}
+	// The manifest is published in the PR comment: redact it like the rest,
+	// then hold it to the same scan.
+	if err := st.writeJSON("manifest.json", m, s); err != nil {
+		return nil, err
+	}
+	if o.Signer != nil {
+		if err := st.sign(ctx, o.Signer); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := st.scan(s, o.ConfirmUnscanned); err != nil {
+		return nil, err
+	}
+	// The files are written from the bytes just scanned.
+	if err := st.commit(); err != nil {
+		return nil, err
+	}
+	res.Proof = o.Out
+	res.Claims = claims
+	for i := range res.Claims {
+		res.Claims[i].Claim = s.text(res.Claims[i].Claim)
+		res.Claims[i].Error = s.text(res.Claims[i].Error)
+	}
+	if !res.OK {
+		return res, ErrFailed
+	}
+	return res, nil
+}
+
+// describeViewport is a viewport as the manifest names it.
+func describeViewport(v Viewport) string {
+	d := fmt.Sprintf("%dx%d", v.Width, v.Height)
+	if v.Mobile {
+		d += " mobile"
+	}
+	if v.Name != "" {
+		d = v.Name + " " + d
+	}
+	return d
+}
+
+// reproduce is the command that runs the same checks again.
+func reproduce(o Options, inputs []CheckInput) string {
+	cmd := "openbase verify"
+	same := true
+	for _, in := range inputs {
+		cmd += " " + shellQuote(in.Path)
+		same = same && in.Target == inputs[0].Target
+	}
+	if same && inputs[0].Target != "" {
+		cmd += " --url " + shellQuote(MaskURL(inputs[0].Target))
+	}
+	for _, a := range o.AllowOrigins {
+		cmd += " --allow-origin " + shellQuote(a)
+	}
+	var envs []string
+	for _, in := range inputs {
+		for _, n := range in.Check.EnvNames() {
+			if !slices.Contains(envs, n) {
+				envs = append(envs, n)
+			}
+		}
+	}
+	for _, n := range envs {
+		cmd += " --env " + n
+	}
+	if o.AllowScripts {
+		cmd += " --allow-scripts"
+	}
+	if o.Parallel != defaultParallel {
+		cmd += " --parallel " + strconv.Itoa(o.Parallel)
+	}
+	if o.ForkFrom != "" {
+		cmd += " --fork-from " + shellQuote(o.ForkFrom)
+	}
+	return cmd
+}
+
+// run runs one cell: its session, its steps and its part of the proof.
+func (x *runner) run(ctx context.Context) (*cellResult, error) {
+	c := x.check
+	start := time.Now()
+	t0 := time.Now()
+	var sess sessionInfo
+	var err error
+	if x.forked != nil {
+		sess = *x.forked
+	} else if sess, err = x.create(ctx); err != nil {
 		return nil, err
 	}
 	x.s.add(sess.SigningKey)
 	if u, err := url.Parse(sess.ConnectURL); err == nil {
 		x.s.add(u.Query().Get("signingKey"))
 	}
-	x.cdpURL = sess.ConnectURL
+	x.cdpURL, x.session = sess.ConnectURL, sess.ID
 	released := false
 	defer func() {
 		if x.c != nil {
@@ -206,25 +548,32 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			defer cancel()
 			_ = x.release(cctx, sess.ID)
 		}
+		x.cleanup()
 	}()
 	createMS := ms(time.Since(t0))
 	x.logf("session %s started (%.0f ms)", sess.ID, createMS)
 
 	t0 = time.Now()
-	product, err := x.connect(ctx, c.Viewport)
+	product, err := x.connect(ctx, x.cell.viewport)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the session: %w", err)
 	}
+	if x.state != nil {
+		if err := x.applyState(ctx); err != nil {
+			return nil, fmt.Errorf("loading %s: %w", c.StorageState, err)
+		}
+	}
+	x.startArtifacts(ctx)
 	connectMS := ms(time.Since(t0))
 
-	res := &Result{SessionID: sess.ID, Steps: []StepResult{}}
+	out := &cellResult{sess: sess, product: product, createMS: createMS, steps: []StepResult{}}
 	claims, groupOf := groups(c)
 	stop := ""
 	for i, s := range c.Steps {
 		sr := StepResult{Index: i + 1, Name: x.s.text(s.Label()), Kind: s.Kind(), Claim: groupOf[i] + 1}
 		if stop != "" {
 			sr.Result = "skipped"
-			res.Steps = append(res.Steps, sr)
+			out.steps = append(out.steps, sr)
 			continue
 		}
 		limit := time.Duration(s.Timeout)
@@ -236,6 +585,10 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			if s.Script != nil {
 				limit = defaultScript
 			}
+		}
+		switch s.Kind() {
+		case "goto", "click", "fill", "script":
+			x.markRequests()
 		}
 		sctx, cancel := context.WithTimeout(ctx, limit)
 		st := time.Now()
@@ -252,14 +605,14 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			stop = sr.Error
 			if ctx.Err() == nil {
 				fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
-				if x.screenshot(fctx, "failure.png") == nil {
-					sr.Files = append(sr.Files, "failure.png")
+				if x.screenshot(fctx, x.dir+"failure.png") == nil {
+					sr.Files = append(sr.Files, x.dir+"failure.png")
 				}
 				fcancel()
 			}
 		}
 		x.logf("[%s] %d. %s (%.0f ms)%s", strings.ToUpper(sr.Result), sr.Index, sr.Name, sr.DurationMS, suffix(sr.Error))
-		res.Steps = append(res.Steps, sr)
+		out.steps = append(out.steps, sr)
 		if ctx.Err() != nil {
 			stop = "interrupted"
 		}
@@ -268,6 +621,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if ctx.Err() == nil {
 		x.settle(ctx)
 	}
+	x.stopArtifacts(ctx)
 	x.c.close()
 	x.c = nil
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -284,14 +638,15 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if failedLog == nil {
 		failedLog = []FailedRequest{}
 	}
-	res.ConsoleErrors, res.FailedRequests = len(consoleLog), len(failedLog)
+	out.console, out.failed = consoleLog, failedLog
+	artifacts := x.finishArtifacts(ctx, sess.ID)
 
 	// Claims: a group passes when every step in it passed.
 	for i := range claims {
 		claims[i].Result = "pass"
 		claims[i].Evidence = []string{}
 	}
-	for _, sr := range res.Steps {
+	for _, sr := range out.steps {
 		cl := &claims[sr.Claim-1]
 		cl.Evidence = append(cl.Evidence, sr.Files...)
 		if sr.Result != "pass" && cl.Result == "pass" {
@@ -300,121 +655,122 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		}
 	}
 	for i := range claims {
-		claims[i].Evidence = append(claims[i].Evidence, "steps.json")
+		claims[i].Evidence = append(claims[i].Evidence, x.dir+"steps.json")
+		claims[i].Evidence = append(claims[i].Evidence, artifacts...)
 	}
 	if c.FailOn.ConsoleErrors {
-		cl := Claim{Claim: "The page logged no console errors", Result: "pass", Evidence: []string{"console-errors.json"}}
+		cl := Claim{Claim: "The page logged no console errors", Result: "pass", Evidence: []string{x.dir + "console-errors.json"}}
 		if len(consoleLog) > 0 {
 			cl.Result, cl.Error = "fail", fmt.Sprintf("%d console errors", len(consoleLog))
 		}
 		claims = append(claims, cl)
 	}
 	if c.FailOn.FailedRequests {
-		cl := Claim{Claim: "No request failed", Result: "pass", Evidence: []string{"network-failures.json"}}
+		cl := Claim{Claim: "No request failed", Result: "pass", Evidence: []string{x.dir + "network-failures.json"}}
 		if len(failedLog) > 0 {
 			cl.Result, cl.Error = "fail", fmt.Sprintf("%d failed requests", len(failedLog))
 		}
 		claims = append(claims, cl)
 	}
-	res.OK = true
+	if cl := x.mapClaim(); cl != nil {
+		claims = append(claims, *cl)
+	}
+	out.ok = true
 	for _, cl := range claims {
 		if cl.Result != "pass" {
-			res.OK = false
+			out.ok = false
 		}
 	}
-	res.TotalMS = ms(time.Since(start))
+	out.claims = claims
+	out.totalMS = ms(time.Since(start))
+	out.notes = x.notes
 
-	var rec *Recording
-	if sess.ProjectID != "" {
-		rec = &Recording{URL: strings.TrimSuffix(x.o.Base, "/") + "/dashboard/#/p/" + url.PathEscape(sess.ProjectID) + "/s/" + url.PathEscape(sess.ID)}
+	if sess.ProjectID != "" && x.forked == nil {
+		out.rec = &Recording{URL: strings.TrimSuffix(x.o.Base, "/") + "/dashboard/#/p/" + url.PathEscape(sess.ProjectID) + "/s/" + url.PathEscape(sess.ID)}
 	}
-	if o.ExportRecording {
+	if x.o.ExportRecording && x.forked == nil {
 		if err := x.exportRecording(ctx, sess.ID); err != nil {
 			x.logf("recording not exported: %v", x.s.text(err.Error()))
 		} else {
-			if rec == nil {
-				rec = &Recording{}
+			if out.rec == nil {
+				out.rec = &Recording{}
 			}
-			rec.File = "recording.json"
+			out.rec.File = x.dir + "recording.json"
 		}
 	}
 
-	timings := Timings{Unit: "ms", SessionCreateMS: createMS, ConnectMS: connectMS, TotalMS: res.TotalMS, Steps: []StepTiming{},
-		Metrics: map[string]metric{"total": {Unit: "ms", After: []float64{res.TotalMS}}, "session create": {Unit: "ms", After: []float64{createMS}}}}
-	for _, sr := range res.Steps {
+	timings := Timings{Unit: "ms", SessionCreateMS: createMS, ConnectMS: connectMS, TotalMS: out.totalMS, Steps: []StepTiming{},
+		Metrics: map[string]metric{"total": {Unit: "ms", After: []float64{out.totalMS}}, "session create": {Unit: "ms", After: []float64{createMS}}}}
+	for _, sr := range out.steps {
 		if sr.Result == "skipped" {
 			continue
 		}
 		timings.Steps = append(timings.Steps, StepTiming{Index: sr.Index, Name: sr.Name, MS: sr.DurationMS, Result: sr.Result})
 		timings.Metrics[fmt.Sprintf("step %02d %s", sr.Index, sr.Name)] = metric{Unit: "ms", After: []float64{sr.DurationMS}}
 	}
-
-	env := []string{product, fmt.Sprintf("OpenBase session at %s", x.s.text(MaskURL(x.o.Base)))}
-	if v := c.Viewport; v != nil {
-		env = append(env, fmt.Sprintf("viewport %dx%d", v.Width, v.Height))
-	} else {
-		env = append(env, "viewport 1280x800")
-	}
-	cmd := "openbase verify " + shellQuote(o.CheckPath) + " --url " + shellQuote(MaskURL(o.Target))
-	for _, a := range o.AllowOrigins {
-		cmd += " --allow-origin " + shellQuote(a)
-	}
-	for _, n := range c.EnvNames() {
-		cmd += " --env " + n
-	}
-	if o.AllowScripts {
-		cmd += " --allow-scripts"
-	}
-	notShown := append([]string{}, c.NotShown...)
-	m := Manifest{SHA: o.SHA, Ran: ran.Format(time.RFC3339), Environment: strings.Join(env, ", "), Commands: []string{cmd},
-		Claims: claims, Timings: "timings.json", NotShown: notShown, UnscannedChecked: o.ConfirmUnscanned,
-		Check: c.Name, Target: MaskURL(o.Target), SessionID: sess.ID, Recording: rec}
-	if m.NotShown == nil {
-		m.NotShown = []string{}
-	}
 	for _, f := range []struct {
 		name string
 		v    any
-	}{{"steps.json", res.Steps}, {"timings.json", timings}, {"console-errors.json", consoleLog}, {"network-failures.json", failedLog}} {
-		if err := x.st.writeJSON(f.name, f.v, x.s); err != nil {
+	}{{"steps.json", out.steps}, {"timings.json", timings}, {"console-errors.json", consoleLog}, {"network-failures.json", failedLog}} {
+		if err := x.st.writeJSON(x.dir+f.name, f.v, x.s); err != nil {
 			return nil, err
 		}
 	}
-	files, err := x.st.scan(x.s, o.ConfirmUnscanned)
-	if err != nil {
-		return nil, err
-	}
-	m.Files = append(files, "manifest.json")
-	// The manifest is published in the PR comment: redact it like the rest,
-	// then hold it to the same scan.
-	if err := x.st.writeJSON("manifest.json", m, x.s); err != nil {
-		return nil, err
-	}
-	if _, err := x.st.scan(x.s, o.ConfirmUnscanned); err != nil {
-		return nil, err
-	}
-	// The files are written from the bytes just scanned.
-	if err := x.st.commit(); err != nil {
-		return nil, err
-	}
-	res.Proof = o.Out
-	res.Claims = claims
-	for i := range res.Claims {
-		res.Claims[i].Claim = x.s.text(res.Claims[i].Claim)
-		res.Claims[i].Error = x.s.text(res.Claims[i].Error)
-	}
-	if !res.OK {
-		return res, ErrFailed
-	}
-	return res, nil
+	return out, nil
 }
 
 // Preflight checks what a run would refuse before it starts a session:
 // script steps without AllowScripts, fill steps reading an environment
-// variable not in Env, a target that isn't http(s), and a goto to an origin
-// that isn't the target's or allowed. It returns the parsed target.
+// variable not in Env, a target that isn't http(s), a goto to an origin
+// that isn't the target's or allowed, and a storageState file that can't be
+// read. It returns the first check's parsed target.
 func Preflight(o Options) (*url.URL, error) {
-	c := o.Check
+	inputs := o.inputs()
+	if len(inputs) == 0 || inputs[0].Check == nil {
+		return nil, errors.New("no check to run")
+	}
+	if o.Parallel < 0 || o.Parallel > MaxParallel {
+		return nil, fmt.Errorf("--parallel must be between 1 and %d", MaxParallel)
+	}
+	if o.ForkFrom != "" && !objectID.MatchString(o.ForkFrom) {
+		return nil, errors.New("--fork-from must be a session id")
+	}
+	cells, err := expand(inputs)
+	if err != nil {
+		return nil, err
+	}
+	if o.ForkFrom != "" && len(cells) > maxForks {
+		return nil, fmt.Errorf("--fork-from starts at most %d forks; this run has %d cells", maxForks, len(cells))
+	}
+	for _, in := range inputs {
+		if o.ForkFrom != "" && (in.Check.Context != nil || in.Check.ResourceMap != nil) {
+			return nil, errors.New("--fork-from starts each run from a running session, which keeps its own login and network settings; leave context and resourceMap out of the check")
+		}
+		if in.Check.StorageState != "" {
+			if _, err := readStorageState(in); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var first *url.URL
+	for _, c := range cells {
+		t, err := preflightCell(o, c)
+		if err != nil {
+			if c.name != "" {
+				err = fmt.Errorf("%s: %w", c.name, err)
+			}
+			return nil, err
+		}
+		if first == nil {
+			first = t
+		}
+	}
+	return first, nil
+}
+
+// preflightCell is Preflight for one cell.
+func preflightCell(o Options, cl *cell) (*url.URL, error) {
+	c := cl.check
 	if c.HasScripts() && !o.AllowScripts {
 		return nil, errors.New("the check has script steps, which run local programs; pass --allow-scripts to run them")
 	}
@@ -423,7 +779,10 @@ func Preflight(o Options) (*url.URL, error) {
 			return nil, fmt.Errorf("a fill step reads $%s; pass --env %s to allow it (and set it)", name, name)
 		}
 	}
-	target, err := url.Parse(o.Target)
+	if cl.input.Target == "" {
+		return nil, errors.New("give --url or a url in the check file")
+	}
+	target, err := url.Parse(cl.input.Target)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		return nil, errors.New("the target URL must be an http or https URL")
 	}
@@ -493,7 +852,22 @@ func (x *runner) create(ctx context.Context) (sessionInfo, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	code, err := x.api(cctx, http.MethodPost, "/v1/sessions", map[string]any{"timeout": 1800, "browserSettings": map[string]any{"recordSession": true}}, &body)
+	code, err := x.api(cctx, http.MethodPost, "/v1/sessions", x.sessionBody(), &body)
+	// A busy server turns creates away (the project's concurrency, a full
+	// pool). Cells start together, so wait and try again for up to a minute.
+	for wait, waited := time.Second, time.Duration(0); err == nil && (code == http.StatusTooManyRequests || code >= 500) && waited < time.Minute; wait = min(wait*2, 8*time.Second) {
+		select {
+		case <-cctx.Done():
+			return sessionInfo{}, cctx.Err()
+		case <-time.After(wait):
+		}
+		waited += wait
+		body = struct {
+			sessionInfo
+			Message string `json:"message"`
+		}{}
+		code, err = x.api(cctx, http.MethodPost, "/v1/sessions", x.sessionBody(), &body)
+	}
 	if err != nil {
 		return sessionInfo{}, err
 	}
@@ -504,6 +878,23 @@ func (x *runner) create(ctx context.Context) (sessionInfo, error) {
 		return body.sessionInfo, fmt.Errorf("session %s is %s, want RUNNING with a connect URL", body.ID, body.Status)
 	}
 	return body.sessionInfo, nil
+}
+
+// sessionBody is the create request for the cell's session: recorded, with
+// the check's saved login (read only, so cells can share it) and resource map.
+func (x *runner) sessionBody() map[string]any {
+	bs := map[string]any{"recordSession": true}
+	if c := x.check.Context; c != nil {
+		bs["context"] = map[string]any{"id": c.ID, "persist": false}
+	}
+	if m := x.check.ResourceMap; m != nil {
+		rm := map[string]any{"mode": m.mode()}
+		if m.ID != "" {
+			rm["id"] = m.ID
+		}
+		bs["resourceMap"] = rm
+	}
+	return map[string]any{"timeout": 1800, "browserSettings": bs}
 }
 
 func (x *runner) release(ctx context.Context, id string) error {
@@ -547,7 +938,7 @@ func (x *runner) api(ctx context.Context, method, path string, body, dst any) (i
 
 // connect opens a page in the session and turns on the events the proof
 // collects.
-func (x *runner) connect(ctx context.Context, vp *Viewport) (string, error) {
+func (x *runner) connect(ctx context.Context, vp Viewport) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var err error
@@ -575,9 +966,9 @@ func (x *runner) connect(ctx context.Context, vp *Viewport) (string, error) {
 	x.mu.Lock()
 	x.page = a.SessionID
 	x.mu.Unlock()
-	w, h := 1280, 800
-	if vp != nil {
-		w, h = vp.Width, vp.Height
+	scale := 1
+	if vp.Mobile {
+		scale = 2
 	}
 	for _, m := range []struct {
 		method string
@@ -588,7 +979,8 @@ func (x *runner) connect(ctx context.Context, vp *Viewport) (string, error) {
 		// A new tab is not the focused one; emulate focus so clicks focus
 		// fields and typing lands.
 		{"Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": true}},
-		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false}},
+		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": vp.Width, "height": vp.Height, "deviceScaleFactor": scale, "mobile": vp.Mobile}},
+		{"Emulation.setTouchEmulationEnabled", map[string]any{"enabled": vp.Mobile, "maxTouchPoints": map[bool]int{true: 5, false: 1}[vp.Mobile]}},
 	} {
 		if err = x.c.call(cctx, a.SessionID, m.method, m.params, nil); err != nil {
 			return "", err
@@ -612,7 +1004,12 @@ func (x *runner) onEvent(e event) {
 			x.console = append(x.console, c)
 		}
 	}
+	x.netEvent(e)
 	switch e.Method {
+	case "Page.screencastFrame":
+		x.onFrame(e.Params)
+	case "Tracing.tracingComplete":
+		x.onTraceDone(e.Params)
 	case "Page.loadEventFired":
 		select {
 		case x.loads <- struct{}{}:
@@ -790,7 +1187,7 @@ func (x *runner) step(ctx context.Context, i int, s Step) ([]string, error) {
 	case "expect":
 		return nil, x.expect(ctx, *s.Expect)
 	case "screenshot":
-		name := s.Screenshot + ".png"
+		name := x.dir + s.Screenshot + ".png"
 		if err := x.screenshot(ctx, name); err != nil {
 			return nil, err
 		}
@@ -990,6 +1387,16 @@ func (x *runner) onAllowedOrigin(ctx context.Context) error {
 }
 
 func (x *runner) expect(ctx context.Context, e Expect) error {
+	switch {
+	case e.Request != nil:
+		return x.expectRequest(ctx, *e.Request)
+	case e.Role != "":
+		return x.expectRole(ctx, e)
+	case e.Count != nil:
+		return x.expectCount(ctx, e)
+	case e.Attribute != nil:
+		return x.expectAttribute(ctx, e)
+	}
 	expr := fmt.Sprintf(`(() => { const sel = %s, text = %s, vis = %s;
   if (sel) { const els = [...document.querySelectorAll(sel)].filter(vis); return text ? els.some(e => (e.innerText || e.textContent || "").includes(text)) : els.length > 0 }
   return ((document.body && document.body.innerText) || "").includes(text) })()`, js(e.Selector), js(e.Text), visibleJS)
@@ -1038,7 +1445,7 @@ const maxScriptLog = 1 << 20
 // proof once; the folder itself is never published, so a process that
 // outlives the step can't change what the scan saw.
 func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error) {
-	dir := fmt.Sprintf("scripts/step-%02d", i+1)
+	dir := fmt.Sprintf("%sscripts/step-%02d", x.dir, i+1)
 	work, err := os.MkdirTemp("", "openbase-verify-script-")
 	if err != nil {
 		return nil, err
@@ -1060,7 +1467,7 @@ func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error)
 		return nil, err
 	}
 	cmd := prog.Command(ctx, s.Run[1:]...) // argv, no shell
-	cmd.Dir = filepath.Dir(x.o.CheckPath)
+	cmd.Dir = filepath.Dir(x.cell.input.Path)
 	for _, k := range scriptEnv {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -1126,7 +1533,7 @@ func (x *runner) exportRecording(ctx context.Context, id string) error {
 			return fmt.Errorf("HTTP %d", code)
 		}
 		if len(events) > 0 {
-			return x.st.writeJSON("recording.json", events, x.s)
+			return x.st.writeJSON(x.dir+"recording.json", events, x.s)
 		}
 		if time.Now().After(deadline) {
 			return errors.New("the session has no recorded events")

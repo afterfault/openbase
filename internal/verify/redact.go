@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Mask replaces a redacted value in proof files.
@@ -58,7 +59,16 @@ func SecretsIn(text string) []string {
 // key, the session's signing key, values typed from the environment), common
 // secret shapes, and every query value in URLs.
 type scrubber struct {
+	mu    sync.Mutex
 	known []string
+}
+
+// list is the known secrets, longest first. Cells of a run add their
+// sessions' keys while others redact, so readers take a snapshot.
+func (s *scrubber) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.known
 }
 
 // add marks v, and its URL-escaped, JSON-escaped and base64 forms, as
@@ -69,13 +79,17 @@ func (s *scrubber) add(v string) {
 		return
 	}
 	forms := append([]string{v, url.QueryEscape(v), url.PathEscape(v)}, jsonEscaped(v)...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	known := slices.Clone(s.known)
 	for _, f := range append(forms, base64Forms(v)...) {
-		if !slices.Contains(s.known, f) {
-			s.known = append(s.known, f)
+		if !slices.Contains(known, f) {
+			known = append(known, f)
 		}
 	}
 	// Longest first, so a value that contains another is masked whole.
-	slices.SortFunc(s.known, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(known, func(a, b string) int { return len(b) - len(a) })
+	s.known = known
 }
 
 // jsonEscaped is v as it appears inside a JSON string, the way Go's
@@ -119,7 +133,7 @@ func base64Forms(v string) []string {
 func (s *scrubber) trimPartial(text string) string {
 	for changed := true; changed; {
 		changed = false
-		for _, k := range s.known {
+		for _, k := range s.list() {
 			for n := min(len(k)-1, len(text)); n > 0; n-- {
 				if strings.HasSuffix(text, k[:n]) {
 					text, changed = text[:len(text)-n], true
@@ -140,7 +154,7 @@ func (s *scrubber) cut(text string, n int) string {
 
 // knownIn reports whether text holds a known secret.
 func (s *scrubber) knownIn(text string) bool {
-	for _, k := range s.known {
+	for _, k := range s.list() {
 		if strings.Contains(text, k) {
 			return true
 		}
@@ -152,7 +166,7 @@ var urlInText = regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s"'<>\\]+`)
 
 // text redacts a string.
 func (s *scrubber) text(in string) string {
-	for _, k := range s.known {
+	for _, k := range s.list() {
 		in = strings.ReplaceAll(in, k, Mask)
 	}
 	in = urlInText.ReplaceAllStringFunc(in, MaskURL)
