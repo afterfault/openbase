@@ -138,11 +138,13 @@ func TestReplicaLeases(t *testing.T) {
 	}
 	jobs := func() map[string]string {
 		t.Helper()
-		ids := command(t, "ps", "-q", "--filter", "label=openbase.network="+a.network, "--filter", "label=openbase.job")
+		// One ps call: a container removed between a ps and an inspect would
+		// fail the inspect, and removal is what this test waits for.
+		rows := command(t, "ps", "--filter", "label=openbase.network="+a.network, "--filter", "label=openbase.job",
+			"--format", "{{.Label \"openbase.job\"}} {{.Label \"openbase.job_owner\"}}")
 		out := map[string]string{}
-		for _, id := range strings.Fields(ids) {
-			l := strings.Fields(command(t, "inspect", "--format", "{{index .Config.Labels \"openbase.job\"}} {{index .Config.Labels \"openbase.job_owner\"}}", id))
-			if len(l) == 2 {
+		for _, row := range strings.Split(rows, "\n") {
+			if l := strings.Fields(row); len(l) == 2 {
 				out[l[0]] = l[1]
 			}
 		}
