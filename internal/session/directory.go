@@ -22,7 +22,7 @@ func (s *Service) target(r store.Session, err error) (contract.SessionTarget, er
 	if r.Status != store.Running {
 		return contract.SessionTarget{}, contract.ErrNotRunning
 	}
-	t := contract.SessionTarget{SessionID: r.ID, ProjectID: r.ProjectID, KeepAlive: r.KeepAlive, AgentURL: r.AgentURL, AgentToken: s.signer.AgentToken(r.ID)}
+	t := contract.SessionTarget{SessionID: r.ID, ProjectID: r.ProjectID, KeepAlive: r.KeepAlive, AgentURL: r.AgentURL, AgentToken: s.signer.AgentToken(r.ID), Paused: r.PausedAt != nil}
 	// The gateway filters CDP commands that would bypass the policy, so a
 	// policy it cannot read keeps the client out.
 	e, err := s.openEgress(r)

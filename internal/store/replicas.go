@@ -104,8 +104,8 @@ func (s *Store) Adopt(ctx context.Context, me string, lease time.Duration, local
 
 // FinishOwned ends a live session only while owner still owns it.
 func (s *Store) FinishOwned(ctx context.Context, id, owner, status string, reason contract.FailureReason, detail string) (Session, error) {
-	r, err := session(s.db.QueryRow(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4,egress=NULL,release_requested=false
-		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') AND coalesce(owner,'')=$5 RETURNING `+sessionCols, id, status, reason, detail, owner))
+	r, err := s.finishMetered(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4,egress=NULL,release_requested=false
+		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') AND coalesce(owner,'')=$5 RETURNING `+sessionCols, id, status, reason, detail, owner)
 	if !errors.Is(err, contract.ErrNotFound) {
 		return r, err
 	}

@@ -39,6 +39,8 @@ import (
 //	OPENBASE_BENCH_BURST  concurrent sessions in the burst (default 90)
 //	OPENBASE_BENCH_FORKS  forks from one checkpoint (default 20)
 //	OPENBASE_BENCH_RESTORES single forks restored one at a time (default 10)
+//	OPENBASE_BENCH_POOL   warm pool size for docker-warm (default 2)
+//	OPENBASE_BENCH_GAP_MS pause between sequential sessions, so a warm pool refills (default 0)
 //	OPENBASE_BENCH_OUT    JSON lines file the run's rows are appended to (default: test log only)
 //
 // The modal mode needs the variables of TestModalControlPlane.
@@ -57,10 +59,10 @@ func TestBenchmark(t *testing.T) {
 		}
 		f = newModalStack(t)
 	case "docker":
-		f = newStackOn(t, "openbase-sessions-modal-bench")
+		f = newStackOn(t, envOr("OPENBASE_SESSION_NETWORK", "openbase-sessions-modal-bench"))
 	case "docker-warm":
-		t.Setenv("OPENBASE_WARM_POOL_SIZE", "2")
-		f = newStackOn(t, "openbase-sessions-modal-bench")
+		t.Setenv("OPENBASE_WARM_POOL_SIZE", envOr("OPENBASE_BENCH_POOL", "2"))
+		f = newStackOn(t, envOr("OPENBASE_SESSION_NETWORK", "openbase-sessions-modal-bench"))
 		time.Sleep(20 * time.Second) // let the pool fill
 	default:
 		t.Fatalf("OPENBASE_BENCH %q: want modal, docker or docker-warm", mode)
@@ -304,7 +306,11 @@ func startOne(ctx context.Context, f *stack, body string, keep bool) (sample, br
 
 func benchSeq(t *testing.T, f *stack, n int) summary {
 	ss := make([]sample, n)
+	gap := time.Duration(envInt(t, "OPENBASE_BENCH_GAP_MS", 0)) * time.Millisecond
 	for i := range ss {
+		if i > 0 {
+			time.Sleep(gap)
+		}
 		ss[i], _ = startOne(t.Context(), f, "{}", false)
 		t.Logf("seq %d: %+v", i, ss[i])
 	}

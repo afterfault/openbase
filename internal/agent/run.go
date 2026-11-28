@@ -148,6 +148,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work), started: make(chan struct{})}
+	api.touchCDP()
 	if cfg.Browser.Warm {
 		api.warm = &warmSlot{launch: cfg.Browser, ctx: session}
 	}
@@ -211,9 +212,13 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	if path := cfg.Browser.FunctionSocket; path != "" {
 		defer serveFunction(session, path, api, logger)()
 	}
+	go api.state.watchdog(session, cancel, logger)
 	code := supervise(session, cancel, cfg, work, api, logger, mergeSPKIPins(extra))
-	if ctx.Err() != nil {
+	switch {
+	case ctx.Err() != nil:
 		code = contract.AgentExitOK
+	case api.state.orphaned.Load():
+		code = contract.AgentExitOrphaned
 	}
 	logger.Info("session agent stopped", "exitCode", code)
 	return code

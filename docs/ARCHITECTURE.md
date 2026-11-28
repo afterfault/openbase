@@ -174,6 +174,45 @@ loopback inside the container (`SessionConfig.SelfConnect`), accepting only the
 session's signing key, and Chromium resolves the connect host to it. These
 connections never reach the gateway and do not count as clients.
 
+## Idle sleep and the usage ledger
+
+A session created with `idleTimeoutSec` (Docker runtime only) is frozen after
+that many seconds in which no client connected or sent a CDP message and no
+client command was still waiting for its reply (a slow navigation or a long
+`Runtime.evaluate` is not idle); Chromium's events do not count, so a page with
+live updates (websockets, ads, polling) still sleeps. The agent
+reports its quiet time at `GET /v1/activity`; the replica that owns the session
+checks it, tells every gateway the session is pausing, checks once more, then
+runs Docker `pause` and records the pause. A client message or a new
+connection to a paused session makes the gateway call
+`contract.SessionWaker` (directly, or through a `wake:` notification to the owning
+replica); the owner unpauses the container and the message, which waited in
+the socket, is answered. The pause notice carries when the owner decided to
+pause, and a gateway that relayed a client message after that wakes the
+session even though it learned of the pause late, since that message may not
+have reached the agent before the freeze. A pause that fails or times out is
+undone at once, and a replica adopting a session whose sandbox is frozen
+while the store shows it running (its last owner died between the two) thaws
+it. While a session is paused the gateway does not ping
+its agent, and the agent's own heartbeat makes no attempts, so neither side
+mistakes the freeze for a dead peer.
+
+`usage_events` is an append-only ledger (database triggers refuse updates,
+deletes and truncation; with `OPENBASE_DATABASE_MIGRATE_URL` the control
+plane's role also lacks those privileges and cannot drop the triggers, see
+[configuration](configuration.md); without it the triggers guard against
+mistakes, not against the schema's owner) with `session_claimed`, `active_heartbeat_1s`,
+`idle_paused`, `idle_resumed`, `session_stopped`, `proxy_bytes_upstream` and
+`proxy_bytes_saved_by_diet`. Active time is measured on the database clock
+from the session's `running_at` or last resume, written every 15 s by the
+owner and in the same transaction as each pause and stop; a unique index on
+`(session_id, period_start)` keeps two writers from counting an interval
+twice. Each active interval totals its length rounded up to a whole second.
+Byte rows are the increases of the agent's running totals; a total that went
+down (an agent restarted) adds nothing. The saved-bytes figure is the bytes
+the diet did not read from cut responses, a lower bound: bytes of a request
+blocked before it was sent are not knowable.
+
 ## Isolation and security boundaries
 
 | Boundary | How it holds (Phase 0) | What would break it | Hardening planned |
@@ -202,6 +241,8 @@ Kubernetes driver needs only a Role in the sessions namespace.
 | One of several replicas lost | Its heartbeat stops for the replica lease | Another replica adopts its sessions (sandboxes keep running) and, if needed, the leader lease; see [Replicas](#replicas) |
 | Modal sandbox lost, or its tunnel never opens | The sandbox leaves Modal's list (polled every 5 s) and an inspect confirms it; the tunnel wait gives up after one minute | `ERROR` / `session_lost`; a create returns `503` and the sandbox is terminated |
 | Setting the runtime cannot enforce | Checked by the driver before anything starts | `ERROR` / `unsupported_setting` with the reason; create returns `400`, and a replayed create returns the same `400` |
+| Control plane gone for a sandbox | The agent's heartbeat (`/alive`, every 30 s) gets 410, or no answer 20 times in a row. A session that ended less than 3 minutes ago still answers 200 `ending`, so the agent keeps running while the owner saves its context and removes it | The agent exits 75 and the sandbox stops; `ERROR` / `session_lost` if a replica still sees it |
+| Orphaned processes in a sandbox | The agent's watchdog (every 5 s) finds processes init adopted | Killed with everything below them, except the agent and the running browser's crash handler |
 | Postgres unavailable | Query errors | API returns `503`; running proxied connections continue |
 
 Phase 1 adds browser restart with context restore (target under 5 seconds) on

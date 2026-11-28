@@ -113,10 +113,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if len(args) != 1 {
 			return errors.New(usage)
 		}
-		if err = db.Migrate(ctx); err != nil {
-			return errors.New("database migration failed")
-		}
-		return nil
+		return migrate(ctx, db, nil)
 	}
 	if len(args) < 2 || args[1] != "create" {
 		return errors.New(usage)
@@ -183,8 +180,8 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	if err = db.Migrate(start); err != nil {
-		return errors.New("database migration failed")
+	if err = migrate(start, db, logger); err != nil {
+		return err
 	}
 	if cfg.BootstrapKey != "" {
 		if err = db.Bootstrap(start, auth.Digest(cfg.BootstrapKey), cfg.DefaultConcurrency); err != nil {
@@ -413,4 +410,37 @@ func openModal(start context.Context, cfg *config.Config, logger *slog.Logger) (
 	}
 	logger.Info("using the modal runtime", "environment", m.Environment, "app", m.App, "image", m.Image)
 	return rt, api.Close, nil
+}
+
+// migrate applies the schema. With OPENBASE_DATABASE_MIGRATE_URL it runs as
+// that owner role and then grants db's own role only what the control plane
+// needs: the usage ledger becomes append-only by privilege (store.GrantApp).
+// Without it db's role owns the schema, and serve warns that the ledger's
+// triggers are its only guard.
+func migrate(ctx context.Context, db *store.Store, logger *slog.Logger) error {
+	if dsn := config.MigrateDatabase(); dsn != "" {
+		owner, err := store.Open(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer owner.Close()
+		if err = owner.Migrate(ctx); err != nil {
+			return errors.New("database migration failed")
+		}
+		role, err := db.Role(ctx)
+		if err != nil {
+			return errors.New("database migration failed")
+		}
+		if err = owner.GrantApp(ctx, role); err != nil {
+			return fmt.Errorf("database grants failed: %w", err)
+		}
+	} else if err := db.Migrate(ctx); err != nil {
+		return errors.New("database migration failed")
+	}
+	if logger != nil {
+		if sealed, err := db.LedgerSealed(ctx); err == nil && !sealed {
+			logger.Warn("the usage ledger is append-only by trigger only: the control plane's database role owns it; set OPENBASE_DATABASE_MIGRATE_URL to a separate owner role to enforce it by privilege")
+		}
+	}
+	return nil
 }

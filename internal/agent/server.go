@@ -49,7 +49,16 @@ type api struct {
 	// request can wait for it instead of the control plane polling.
 	started     chan struct{}
 	startedOnce sync.Once
+	// lastCDP is when a client last connected or sent a CDP message
+	// (UnixNano); idle sleep reads it. Chromium's replies and events do not
+	// count: a page with live updates would otherwise never sleep.
+	lastCDP atomic.Int64
+	// inflight holds each client connection's unanswered commands
+	// (*inflight keys): a sandbox awaiting a reply is not idle.
+	inflight sync.Map
 }
+
+func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
 
 // healthWaitLimit caps how long GET /healthz?wait=1 holds a request open
 // waiting for Chromium. It stays under the control plane's 2 s client timeout.
@@ -132,6 +141,11 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.rebind(w, r)
 		return
 	}
+	if r.URL.EscapedPath() == contract.AgentPathActivity && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.AgentActivity{IdleMS: s.idleMS()})
+		return
+	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
 		return
 	}
@@ -199,6 +213,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	}
 	client.SetReadLimit(wsrelay.ReadLimit)
 	defer client.CloseNow() //nolint:errcheck // teardown
+	s.touchCDP()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var workers sync.WaitGroup
@@ -208,10 +223,16 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	}
 	// Wire timing pairs this connection's commands with its replies only.
 	timing := &connTiming{st: s.state}
+	pending := &inflight{}
+	s.inflight.Store(pending, struct{}{})
+	defer s.inflight.Delete(pending)
 	workers.Go(func() {
-		var observe func() wsrelay.Tap
-		if s.state != nil {
-			observe = timing.tap
+		observe := func() wsrelay.Tap {
+			var t wsrelay.Tap
+			if s.state != nil {
+				t = timing.tap()
+			}
+			return bothTaps{t, pending.tap()}
 		}
 		_, _ = wsrelay.Copy(ctx, client, up, nil, observe)
 		cancel()
@@ -220,7 +241,15 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		// Every CDP client reaches Chromium here, through the gateway or as a
 		// self-connect client, so commands that would bypass the navigation
 		// policy are checked here.
-		_, _ = wsrelay.FilterCopy(ctx, up, client, nil, nil, s.state.cdpFilter(onDownload, timing), s.state.cdpOversize)
+		filter := s.state.cdpFilter(onDownload, timing)
+		counted := func(msg []byte) ([]byte, []byte) {
+			forward, reply := filter(msg)
+			if forward != nil {
+				pending.sent(forward)
+			}
+			return forward, reply
+		}
+		_, _ = wsrelay.FilterCopy(ctx, up, client, s.touchCDP, nil, counted, s.state.cdpOversize)
 		cancel()
 	})
 	workers.Wait()

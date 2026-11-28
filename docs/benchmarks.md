@@ -461,6 +461,37 @@ aggregate is 47.3%, 42.1% without nasa.gov, and the median 36.1%.
   [rows](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)) measured 47.1% in
   aggregate, median 34.9%, with 5 of 46 pages broken.
 
+## Warm claim at core Sprint 2
+
+Sprint 2's gate is a warm claim under 200 ms. Measured on 2026-11-28 on commit 57b9149 (clean tree, recorded
+in each row), the shared VPS described above, image `openbase/browser:core-s2`, single-node Docker, a warm
+pool of 2, 384 MiB per session. 50 sequential sessions, 3 s apart so the pool is full at every create
+(`OPENBASE_BENCH_GAP_MS=3000`); raw rows in [bench/core/runs/warm-claim.jsonl](../bench/core/runs/warm-claim.jsonl).
+
+| ms | p50 | p95 | max |
+| --- | --- | --- | --- |
+| create (`POST /v1/sessions` returns RUNNING) | 57.4 | 84.9 | 106.4 |
+| first CDP (create, dial through the gateway, one `Browser.getVersion`) | 65.5 | 97.8 | 124.3 |
+
+The under-200 ms figure assumes the pool is not empty when the create arrives. Back to back, with no gap, the
+same 50 creates on commit 2731376 drain the pool, and with no pool (the default: `OPENBASE_WARM_POOL_SIZE`
+unset) every create starts a container. Rows: [burst, pool of 2](../bench/core/runs/warm-claim-burst-pool2.jsonl),
+[burst, no pool](../bench/core/runs/warm-claim-burst-nopool.jsonl).
+
+| ms, p50 / p95 / max | create | first CDP | creates over 500 ms |
+| --- | --- | --- | --- |
+| Pool of 2, 3 s apart (above) | 57 / 85 / 106 | 66 / 98 / 124 | 0 of 50 |
+| Pool of 2, back to back | 37 / 1342 / 1363 | 44 / 1363 / 1396 | 16 of 50 |
+| No pool (default), back to back | 915 / 996 / 1080 | 935 / 1030 / 1088 | 50 of 50 |
+
+So a warm claim is under 200 ms only while the pool holds a sandbox: a client creating faster than the pool
+refills (about one every 1 to 1.4 s per slot here) gets a cold start, about 0.9 to 1.4 s, for the excess.
+
+```sh
+make image BROWSER_IMAGE=openbase/browser:core-s2
+OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:core-s2 OPENBASE_BENCH=docker-warm OPENBASE_BENCH_N=50   OPENBASE_BENCH_GAP_MS=3000 OPENBASE_BENCH_OUT=bench/core/runs/warm-claim.jsonl   go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
+```
+
 ## Reproduce
 
 ```sh

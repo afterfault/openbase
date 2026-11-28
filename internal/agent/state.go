@@ -39,6 +39,9 @@ const (
 
 // state holds what the state endpoints share with the supervisor.
 type state struct {
+	// orphaned: the watchdog stopped the sandbox because its session is
+	// gone or the control plane stopped answering.
+	orphaned  atomic.Bool
 	cfg       config.Agent
 	work      string
 	profile   string
