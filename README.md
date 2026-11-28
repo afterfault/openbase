@@ -4,18 +4,14 @@
 logged-in session forks into many copies, agents carry a signed identity, and
 every run can produce proof of what happened.**
 
-OpenBase runs each agent session in its own Chromium, on your laptop, your
-Kubernetes cluster or your Modal account. It speaks the Browserbase API, MCP and
-raw CDP, so existing agent code only changes its base URL.
+OpenBase runs each agent session in its own Chromium, on your laptop, your own
+servers or any cloud (AWS, GCP, Azure or bare metal), with Docker or Kubernetes.
+It speaks the Browserbase API, MCP and raw CDP, so existing agent code only
+changes its base URL.
 
 - **Logins that persist.** `openbase login URL` opens a live view; a person
   signs in once and the profile is saved, encrypted, as a context that later
   sessions start with ([quickstart](docs/quickstart.md#3-sign-in-to-a-site-once)).
-- **Fork a live session.** `POST /v1/sessions/{id}/fork` copies a running,
-  logged-in session (cookies, open tabs, top-frame local and session storage) into up to 50 new ones
-  while it keeps running. Ten forks answered in 262 to 293 ms with a warm pool
-  of 10 (Docker runtime, experimental;
-  [how it works](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork)).
 - **Signed agent identity.** Sessions can sign their requests with Web Bot Auth, so
   sites and CDNs such as Cloudflare can check which agent is visiting
   ([web-bot-auth](docs/web-bot-auth.md)).
@@ -35,6 +31,49 @@ OpenBase identifies agents honestly. It does **not** do fingerprint spoofing,
 CAPTCHA solving or bot evasion.
 
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
+
+## Browser infrastructure
+
+Every number below is from [benchmarks](docs/benchmarks.md) or the release
+notes, measured on a shared 8-core VPS.
+
+- **Fast starts.** From a warm pool, a session is running in 57 ms at p50 and
+  answers its first CDP command in 66 ms (Docker). On Kubernetes a warm claim
+  takes 58 ms (runc) or 74 ms (gVisor). A cold create, with no pool, takes about
+  0.9 to 1.1 s on Docker and 1.6 s on Kubernetes
+  ([warm claim](docs/benchmarks.md#warm-claim-at-core-sprint-2),
+  [Kubernetes](docs/benchmarks.md#create-latency-cold-vs-warm),
+  [cold create](docs/benchmarks.md#against-main)).
+- **Live fork (experimental).** `POST /v1/sessions/{id}/fork` copies a running,
+  logged-in session (cookies, open tabs, top-frame local and session storage)
+  into up to 50 new ones while it keeps running. Ten forks answered in 262 to
+  293 ms with a warm pool of 10 on Docker
+  ([how it works](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork),
+  [v0.1.0 notes](docs/releases/v0.1.0.md)).
+- **Saved contexts and cookie checkpoints.** A context keeps cookies, site
+  storage, saved logins and open tabs between sessions. While a session runs,
+  its agent checks the cookie jar every second and saves it, encrypted, when it
+  changes, so a killed sandbox loses only about the last second of cookies
+  ([saved contexts](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork)).
+- **Idle sleep.** With `idleTimeoutSec`, a session with no client traffic is
+  paused, and the next client message or connection wakes it and gets its
+  answer (Docker runtime;
+  [idle sleep](docs/ARCHITECTURE.md#idle-sleep-and-the-usage-ledger)).
+- **Density.** A whole session container (Chromium, virtual display and agent)
+  uses about 225 MiB on a small page, 4.56 sessions per GiB
+  ([sessions per GiB](docs/benchmarks.md#sessions-per-gib)). Ten sessions on a
+  heavy page used about 253 MiB each
+  ([memory and scale](docs/benchmarks.md#memory-and-scale)).
+- **Deterministic runs.** A resource map stores a site's responses once and
+  answers later sessions from them inside Chromium, with the original URLs, so
+  an eval or test sees the same pages every time
+  ([deterministic runs](docs/deterministic-runs.md)).
+- **Isolation.** One sandbox per session: a hardened container or Pod
+  (non-root, all capabilities dropped, seccomp, read-only root, memory, CPU and
+  PID limits), optionally under gVisor. On Kubernetes a NetworkPolicy admits
+  only the control plane to a session and blocks private ranges
+  ([isolation](docs/ARCHITECTURE.md#isolation-and-security-boundaries),
+  [gVisor](docs/kubernetes.md#gvisor)).
 
 ## Quickstart (5 minutes)
 
@@ -93,7 +132,7 @@ code at OpenBase. The full walkthrough is [docs/quickstart.md](docs/quickstart.m
 | Guardrails: bug classes the code makes hard to write | [guardrails](docs/guardrails.md) |
 | Bandwidth diet: lighter page loads | [browser-image](docs/browser-image.md#bandwidth-diet), [measured savings](docs/benchmarks.md#bandwidth-diet) |
 | MCP server and tools | [mcp](docs/mcp.md) |
-| Docker, Kubernetes or Modal | [choosing a runtime](docs/choosing-a-runtime.md), [kubernetes](docs/kubernetes.md) |
+| Run it on your own servers or any cloud | [choosing a runtime](docs/choosing-a-runtime.md), [kubernetes](docs/kubernetes.md) |
 | Design and failure model | [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | What changed in each release | [CHANGELOG](CHANGELOG.md) |
 
@@ -109,7 +148,7 @@ is [docs/compatibility.md](docs/compatibility.md).
 | LangGraph, CrewAI, OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand | [examples/](examples/README.md), run in CI with no model key |
 | Playwright, Puppeteer, raw CDP | the session's CDP WebSocket URL |
 | Browserbase API and SDKs (Node, Python) | change the base URL; checked by a [conformance suite](conformance/README.md) |
-| Docker, Kubernetes, Modal | [choosing a runtime](docs/choosing-a-runtime.md) |
+| Your servers or any cloud (AWS, GCP, Azure, bare metal) | Docker or Kubernetes; [choosing a runtime](docs/choosing-a-runtime.md) |
 
 ## OpenBase for agents
 
