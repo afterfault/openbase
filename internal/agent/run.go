@@ -317,6 +317,14 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if err := restoreSessionCookies(startup, ready.Endpoint, profile); err != nil {
 		logger.Warn("saved session cookies could not be restored")
 	}
+	if ref := cfg.Browser.Context; ref != nil && ref.CookiesURL != "" {
+		// Fail closed: a persisting session would otherwise checkpoint the
+		// older cookies over the newer ones.
+		if err := st.restoreCookieJournal(startup, ready.Endpoint, ref.CookiesURL); err != nil {
+			logger.Error("saved cookie checkpoint unavailable or invalid")
+			return contract.AgentExitConfigInvalid
+		}
+	}
 	if err := api.downloads.start(ctx, ready.Endpoint); err != nil {
 		logger.Warn("download behavior unavailable; some downloads will wait for confirmation")
 	}
@@ -369,6 +377,9 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	logger.Info("Chromium ready", "browser", ready.Browser, "prepareMs", prepared.Sub(began).Milliseconds(),
 		"displayMs", displayed.Sub(began).Milliseconds(), "readyMs", time.Since(began).Milliseconds())
 	go st.watch(ctx)
+	if ref := cfg.Browser.Checkpoint; ref != nil {
+		go st.checkpointCookies(ctx, ready.Endpoint, ref)
+	}
 	if obs := cfg.Browser.Observe; obs != nil {
 		rec := newRecorder(st, *obs)
 		st.recorder.Store(rec)

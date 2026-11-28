@@ -4,6 +4,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -58,6 +59,9 @@ type CreateParams struct {
 	// ContextConfirm saves the context only after ConfirmContextSave, so a
 	// session that is abandoned, fails or times out leaves it unchanged.
 	ContextConfirm bool
+	// ContextLease is how long the writer lease lasts before the replica's
+	// heartbeat must renew it (ContextLease when zero).
+	ContextLease   time.Duration
 	CACertificates []string
 	// Egress is the sealed per-session proxy configuration, cleared at the end.
 	Egress []byte
@@ -224,7 +228,7 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
-			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
+			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2,lease_expires_at=now()+$3*interval '1 second' WHERE id=$1", p.ContextID, record.ID, seconds(cmp.Or(p.ContextLease, ContextLease)))
 		}
 		if e == nil && p.ContextPersist && p.ContextConfirm {
 			_, e = tx.Exec(ctx, "UPDATE sessions SET context_confirm=true WHERE id=$1", record.ID)
@@ -317,3 +321,6 @@ func (s *Store) finishMetered(ctx context.Context, query string, args ...any) (S
 	})
 	return r, err
 }
+
+// ContextLease is the default context writer lease.
+const ContextLease = time.Minute

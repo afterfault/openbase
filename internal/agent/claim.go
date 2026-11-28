@@ -93,6 +93,9 @@ func (s *api) claim(w http.ResponseWriter, r *http.Request) {
 		st.recorder.Store(rec)
 		go rec.run(s.warm.ctx, v.Endpoint)
 	}
+	if ref := req.Config.Checkpoint; ref != nil {
+		go st.checkpointCookies(s.warm.ctx, v.Endpoint, ref)
+	}
 	st.log.Info("pooled sandbox claimed", "sessionId", req.SessionID)
 	w.WriteHeader(http.StatusOK)
 }

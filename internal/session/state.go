@@ -4,7 +4,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,12 +54,34 @@ func (s *Service) contextKey() ([]byte, error) { return blob.DeriveKey(s.cfg.Sec
 // stateLaunch adds the saved profile and CA certificates to a launch.
 func (s *Service) stateLaunch(ctx context.Context, r store.Session, cfg *contract.SessionConfig) error {
 	if r.ContextID != "" {
+		base := s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID
 		id, err := s.db.ContextBlob(ctx, r.ContextID)
 		if err != nil {
 			return err
 		}
-		if id != "" {
-			cfg.Context = &contract.ContextRef{ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/context"}
+		journal, err := s.db.ContextJournal(ctx, r.ContextID)
+		if err != nil {
+			return err
+		}
+		if id != "" || journal != "" {
+			cfg.Context = &contract.ContextRef{}
+			if id != "" {
+				cfg.Context.ArchiveURL = base + "/context"
+			}
+			if journal != "" {
+				cfg.Context.CookiesURL = base + "/cookies"
+			}
+		}
+		// A session that saves only what its client confirms (openbase
+		// login) never checkpoints: unconfirmed cookies must not persist.
+		if r.ContextPersist {
+			ok, err := s.db.ContextSaveAllowed(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				cfg.Checkpoint = &contract.Checkpoint{CookiesURL: base + "/cookies"}
+			}
 		}
 	}
 	if err := s.egressLaunch(r, cfg); err != nil {
@@ -216,8 +240,93 @@ func (s *Service) saveContext(ctx context.Context, r store.Session) error {
 		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
 		return err
 	}
+	for _, b := range old {
+		_ = s.blobs.Remove(ctx, b)
+	}
+	return nil
+}
+
+func (s *Service) cookiesKey() ([]byte, error) {
+	return blob.DeriveKey(s.cfg.SecretKey, "context cookies v1")
+}
+
+// OpenCookies decrypts a context's cookie checkpoint for a session's agent.
+func (s *Service) OpenCookies(ctx context.Context, r store.Session) ([]byte, error) {
+	if r.ContextID == "" {
+		return nil, contract.ErrNotFound
+	}
+	id, err := s.db.ContextJournal(ctx, r.ContextID)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		return nil, contract.ErrNotFound
+	}
+	key, err := s.cookiesKey()
+	if err != nil {
+		return nil, err
+	}
+	f, err := s.blobs.Open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	plain, err := blob.Open(key, f)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(plain, CookieJarLimit))
+}
+
+// CookieJarLimit bounds one cookie checkpoint.
+const CookieJarLimit = 4 << 20
+
+// ErrCookieJar is a cookie checkpoint that is not a list of cookies.
+var ErrCookieJar = errors.New("cookie checkpoint must be a JSON list of at most 10000 cookies with a name and domain")
+
+// StoreCookies keeps a persisting session's cookie checkpoint while it holds
+// its context's writer lease. The jar comes from the sandbox, so it is
+// checked to be a bounded list of cookies before it is kept.
+func (s *Service) StoreCookies(ctx context.Context, r store.Session, jar []byte) error {
+	if !validJar(jar) {
+		return ErrCookieJar
+	}
+	key, err := s.cookiesKey()
+	if err != nil {
+		return err
+	}
+	sealed, err := blob.Seal(key, bytes.NewReader(jar))
+	if err != nil {
+		return err
+	}
+	id := uuid.NewString()
+	if err := s.blobs.Put(ctx, id, sealed); err != nil {
+		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
+		return err
+	}
+	old, err := s.db.SaveCookies(ctx, r.ContextID, r.ID, id)
+	if err != nil {
+		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
+		return err
+	}
 	if old != "" {
 		_ = s.blobs.Remove(ctx, old)
 	}
 	return nil
+}
+
+func validJar(b []byte) bool {
+	var list []struct {
+		Name   *string `json:"name"`
+		Domain *string `json:"domain"`
+	}
+	if len(b) > CookieJarLimit || json.Unmarshal(b, &list) != nil || list == nil || len(list) > 10000 {
+		return false
+	}
+	for _, c := range list {
+		if c.Name == nil || c.Domain == nil || *c.Domain == "" {
+			return false
+		}
+	}
+	return true
 }

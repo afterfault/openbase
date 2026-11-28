@@ -45,6 +45,8 @@ type api struct {
 	// self-connect listener, whose key a claim replaces.
 	warm *warmSlot
 	self *selfConnect
+	// seeded is set once a live fork's state was written (AgentPathSeed).
+	seeded atomic.Bool
 	// started is closed the first time Chromium becomes ready, so a health
 	// request can wait for it instead of the control plane polling.
 	started     chan struct{}
@@ -139,6 +141,14 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.EscapedPath() == contract.AgentPathRebind {
 		s.rebind(w, r)
+		return
+	}
+	if r.URL.EscapedPath() == contract.AgentPathSeed {
+		s.seed(w, r)
+		return
+	}
+	if r.URL.EscapedPath() == contract.AgentPathSnapshot && r.Method == http.MethodGet {
+		s.snapshot(w, r)
 		return
 	}
 	if r.URL.EscapedPath() == contract.AgentPathActivity && r.Method == http.MethodGet {

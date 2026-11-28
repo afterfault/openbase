@@ -292,6 +292,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	ctx, op := telemetry.StartCreate(ctx)
 	defer func() { op.End(err, createOutcome(err)) }()
 	p.Owner = s.replica
+	p.ContextLease = s.contextLease()
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
 		return r, err
