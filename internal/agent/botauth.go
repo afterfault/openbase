@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/botauth"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
@@ -126,7 +128,7 @@ func (s *botSigner) download(ctx context.Context, st *state, keyURL string) (*bo
 	if err != nil {
 		return nil, errors.New("bot auth key does not match its id")
 	}
-	return &botauth.Signer{Key: priv, KeyID: v.KeyID, Agent: s.agent, Format: s.format}, nil
+	return &botauth.Signer{Key: secret.New(priv), KeyID: v.KeyID, Agent: s.agent, Format: s.format}, nil
 }
 
 // run refreshes the key until ctx ends. A key the control plane no longer

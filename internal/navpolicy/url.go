@@ -224,7 +224,7 @@ func parsePattern(raw string) (pattern, error) {
 	if host == "*" {
 		p.anyHost = true
 	} else {
-		r, err := parseDomain(host)
+		r, err := parseDomain(host, false)
 		if err != nil {
 			return bad("has an invalid host; use a name such as example.com or *.example.com")
 		}

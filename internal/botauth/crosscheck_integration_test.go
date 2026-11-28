@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/botauth"
 	"github.com/afterfault/openbase/internal/botauth/botauthtest"
 )
@@ -45,7 +47,7 @@ func directory(t *testing.T, authority string, now time.Time, keys ...ed25519.Pr
 	t.Helper()
 	var list []botauth.DirectoryKey
 	for _, k := range keys {
-		list = append(list, botauth.DirectoryKey{Key: k})
+		list = append(list, botauth.DirectoryKey{Key: secret.New(k)})
 	}
 	body, h, err := botauth.Directory(list, authority, now.Unix(), now.Add(time.Hour).Unix())
 	if err != nil {
@@ -67,9 +69,9 @@ func TestCloudflareVerifierAgrees(t *testing.T) {
 	// Every signer and the verifier share one clock reading, so a second
 	// ticking over mid-test cannot make a signature look future-dated.
 	at := func() time.Time { return now }
-	cf := botauth.Signer{Key: k1, KeyID: id1, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
-	ietf := botauth.Signer{Key: k2, KeyID: id2, Agent: agentURL, Format: botauth.FormatIETF, Now: at}
-	stranger := botauth.Signer{Key: k3, KeyID: id3, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
+	cf := botauth.Signer{Key: secret.New(k1), KeyID: id1, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
+	ietf := botauth.Signer{Key: secret.New(k2), KeyID: id2, Agent: agentURL, Format: botauth.FormatIETF, Now: at}
+	stranger := botauth.Signer{Key: secret.New(k3), KeyID: id3, Agent: agentURL, Format: botauth.FormatCloudflare, Now: at}
 	old := cf
 	old.Now = func() time.Time { return now.Add(-3 * time.Minute) }
 	future := cf

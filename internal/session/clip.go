@@ -7,9 +7,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/afterfault/openbase/internal/safefile"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
@@ -22,7 +23,7 @@ func (s *Service) EncodeClip(ctx context.Context, dir string, stamps []float64, 
 	if len(stamps) == 0 {
 		return errors.New("no frames to encode")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "list.txt"), []byte(concatList(stamps)), 0o600); err != nil {
+	if err := safefile.WriteAtomic(filepath.Join(dir, "list.txt"), []byte(concatList(stamps)), 0o600); err != nil {
 		return err
 	}
 	err := s.ffmpeg(ctx, dir, "-f", "concat", "-safe", "0", "-i", "list.txt",

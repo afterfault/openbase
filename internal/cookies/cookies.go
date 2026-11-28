@@ -29,6 +29,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afterfault/openbase/internal/safefile"
+
+	"github.com/afterfault/openbase/internal/hostmatch"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 	_ "modernc.org/sqlite" // the database/sql driver for Chrome's cookie store
@@ -104,8 +107,7 @@ func Domain(d string) (string, error) {
 // domain or one of its subdomains. A cookie for a parent domain (.com, or
 // example.com when importing app.example.com) does not match.
 func Matches(hostKey, domain string) bool {
-	h := strings.ToLower(strings.TrimPrefix(hostKey, "."))
-	return h == domain || strings.HasSuffix(h, "."+domain)
+	return hostmatch.Under(strings.TrimPrefix(hostKey, "."), domain)
 }
 
 // Decrypter turns an encrypted_value into the plaintext cookie value.
@@ -366,7 +368,7 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // our own temp directory
+	out, err := safefile.CreateFile(dst, 0o600) // our own temp directory
 	if err != nil {
 		return err
 	}

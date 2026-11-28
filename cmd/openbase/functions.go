@@ -186,7 +186,7 @@ func clientCall(ctx context.Context, c config.Client, method, path, contentType 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-BB-API-Key", c.APIKey)
+	req.Header.Set("X-BB-API-Key", c.APIKey.Reveal())
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

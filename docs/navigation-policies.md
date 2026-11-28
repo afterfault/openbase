@@ -22,6 +22,16 @@ equivalent per-project policy API (see `docs/DECISIONS.md`, D-mx49r).
 
 Each list holds at most 500 entries.
 
+An `allowedDomains` entry may not cover a whole public suffix, because it
+would allow every site under it: `*.co.uk`, `com`, `*.github.io`,
+`*.localhost` and `*.internal` are refused with `400`. List the sites
+instead (`app.example.co.uk`, `dev.localhost`). Block lists may be that broad.
+
+**Upgrading:** a project policy saved by an earlier release that holds such
+an entry is not changed, but sessions in that project now fail with `409`
+and a message that names the entry, until the policy is saved again without
+it (`PUT /v1/x/navigation-policy`) or deleted.
+
 Domains are stored in canonical form:
 
 - lower case, without a trailing dot;

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/afterfault/openbase/internal/hostmatch"
 	"sigs.k8s.io/yaml"
 )
 
@@ -429,23 +430,10 @@ func Resolve(target *url.URL, ref string, allowed []string) (*url.URL, error) {
 	return nil, fmt.Errorf("%s is not the target's origin (%s); pass --allow-origin %s to allow it", o, Origin(target), o)
 }
 
-// Origin is scheme://host[:port] with the host lower-cased, a trailing dot
-// removed and the default port dropped, so two spellings of one origin
-// compare equal.
-func Origin(u *url.URL) string {
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	port := u.Port()
-	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-		port = ""
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
-		host += ":" + port
-	}
-	return strings.ToLower(u.Scheme) + "://" + host
-}
+// Origin is scheme://host[:port] in canonical form (hostmatch.Origin):
+// lowercase, punycode, no trailing dot, one IP spelling and no default port,
+// so two spellings of one origin compare equal.
+func Origin(u *url.URL) string { return hostmatch.Origin(u) }
 
 // ParseOrigin reads an --allow-origin value: an http(s) origin with no path.
 func ParseOrigin(s string) (string, error) {

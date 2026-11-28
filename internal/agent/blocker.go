@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/afterfault/openbase/internal/safefile"
+
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 )
 
@@ -53,7 +55,7 @@ func writeBlocker(work string, types []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		if err := safefile.WriteSecret(filepath.Join(dir, name), data); err != nil {
 			return "", err
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/hostmatch"
 )
 
 // MaxEntries bounds each list of a policy layer.
@@ -58,15 +59,19 @@ func Compile(p *contract.NavigationPolicy) (*Policy, error) {
 func compileLayer(r contract.NavigationRules) (layer, error) {
 	var l layer
 	for _, list := range []struct {
-		name string
-		in   []string
-		out  *[]domainRule
-	}{{"allowedDomains", r.AllowedDomains, &l.allowDomains}, {"blockedDomains", r.BlockedDomains, &l.blockDomains}} {
+		name  string
+		in    []string
+		out   *[]domainRule
+		allow bool
+	}{{"allowedDomains", r.AllowedDomains, &l.allowDomains, true}, {"blockedDomains", r.BlockedDomains, &l.blockDomains, false}} {
 		if len(list.in) > MaxEntries {
 			return l, fmt.Errorf("%s accepts at most %d entries", list.name, MaxEntries)
 		}
 		for _, d := range list.in {
-			rule, err := parseDomain(d)
+			rule, err := parseDomain(d, list.allow)
+			if errors.Is(err, hostmatch.ErrPublicSuffix) {
+				return l, fmt.Errorf("%s entry %q allows every site under a public suffix; list the sites instead", list.name, d)
+			}
 			if err != nil {
 				return l, fmt.Errorf("%s entry %q is not a host name such as example.com or *.example.com, or an IP address", list.name, d)
 			}

@@ -100,6 +100,14 @@ func (a *API) navigationViolations(w http.ResponseWriter, r *http.Request, p sto
 // navigationParams reads browserSettings.navigationPolicy and layers it on
 // the project's policy. A session override can only add restrictions.
 func navigationParams(project *contract.NavigationRules, raw json.RawMessage) (*contract.NavigationPolicy, error) {
+	if project != nil {
+		// A policy saved before a stricter release (for example one that
+		// allows "*.co.uk" or "*.localhost") would fail inside the session
+		// with an opaque "browser failed to start"; name the entry instead.
+		if _, err := navpolicy.Validate(*project); err != nil {
+			return nil, problem{http.StatusConflict, "the project's navigation policy no longer validates, so sessions cannot start: " + err.Error() + ". Save a corrected policy with PUT /v1/x/navigation-policy, or remove it with DELETE"}
+		}
+	}
 	var session *contract.NavigationRules
 	if len(raw) > 0 && string(raw) != "null" {
 		rules, err := navpolicy.Decode(raw)

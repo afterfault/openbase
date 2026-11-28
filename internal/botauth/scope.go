@@ -9,8 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/afterfault/openbase/internal/navpolicy"
-	"golang.org/x/net/publicsuffix"
+	"github.com/afterfault/openbase/internal/hostmatch"
 )
 
 // MaxScopeHosts is the most host entries one scope accepts.
@@ -25,15 +24,14 @@ const MaxScopeHosts = 100
 type Scope struct {
 	all      bool
 	insecure bool // also plain http to IP-literal hosts; tests only
-	exact    map[string]bool
-	sub      []string // ".example.com" for "*.example.com"
+	list     *hostmatch.List
 	hosts    []string
 }
 
 // NewScope compiles a scope: every https host when all is set, otherwise
 // the listed hosts. It returns an error naming the first invalid entry.
 func NewScope(all bool, hosts []string) (*Scope, error) {
-	s := &Scope{all: all, exact: map[string]bool{}}
+	s := &Scope{all: all}
 	if all {
 		if len(hosts) > 0 {
 			return nil, errors.New("scope \"all\" takes no host list")
@@ -44,12 +42,8 @@ func NewScope(all bool, hosts []string) (*Scope, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range canon {
-		if rest, ok := strings.CutPrefix(h, "*."); ok {
-			s.sub = append(s.sub, "."+rest)
-		} else {
-			s.exact[h] = true
-		}
+	if s.list, err = hostmatch.Compile(canon, hostmatch.Options{}); err != nil {
+		return nil, err
 	}
 	s.hosts = canon
 	return s, nil
@@ -64,26 +58,18 @@ func CanonicalHosts(hosts []string) ([]string, error) {
 	out := make([]string, 0, len(hosts))
 	seen := map[string]bool{}
 	for _, raw := range hosts {
-		h, wild := strings.TrimSpace(raw), false
-		if rest, ok := strings.CutPrefix(h, "*."); ok {
-			h, wild = rest, true
+		// A bare entry is one exact host, so only a wildcard can cover a
+		// public suffix ("*.com", "*.github.io"); only scope "all" may be
+		// that broad.
+		r, err := hostmatch.ParseRule(raw, hostmatch.Options{})
+		if errors.Is(err, hostmatch.ErrPublicSuffix) {
+			suffix, _ := hostmatch.Canonical(strings.TrimPrefix(strings.TrimSpace(raw), "*."))
+			return nil, fmt.Errorf("scope entry %q covers every site under the public suffix %q; list the sites, or use scope \"all\" to sign for every host", raw, suffix)
 		}
-		bad := fmt.Errorf("scope entry %q is not a host name such as example.com or *.example.com, or an IP address", raw)
-		if h == "" || strings.ContainsAny(h, "*/?#@") {
-			return nil, bad
+		if err != nil {
+			return nil, fmt.Errorf("scope entry %q is not a host name such as example.com or *.example.com, or an IP address", raw)
 		}
-		name, err := navpolicy.Host(h)
-		if err != nil || (wild && navpolicy.IsIP(name)) || (!navpolicy.IsIP(name) && strings.Contains(h, ":") && !strings.HasPrefix(h, "[")) {
-			return nil, bad
-		}
-		if wild {
-			// "*.com" or "*.github.io" would sign for every site under a
-			// public suffix; only scope "all" may be that broad.
-			if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
-				return nil, fmt.Errorf("scope entry %q covers every site under the public suffix %q; list the sites, or use scope \"all\" to sign for every host", raw, name)
-			}
-			name = "*." + name
-		}
+		name := r.String()
 		if !seen[name] {
 			seen[name] = true
 			out = append(out, name)
@@ -128,25 +114,11 @@ func (s *Scope) Match(raw string) bool {
 	if u.Scheme != "https" && u.Scheme != "wss" && (u.Scheme != "http" || !s.insecure) {
 		return false
 	}
-	host, err := navpolicy.Host(u.Hostname())
-	if err != nil || (u.Scheme == "http" && !navpolicy.IsIP(host)) {
+	host, err := hostmatch.Canonical(u.Hostname())
+	if err != nil || (u.Scheme == "http" && !hostmatch.IsIP(host)) {
 		return false
 	}
-	if s.all {
-		return true
-	}
-	if s.exact[host] {
-		return true
-	}
-	if navpolicy.IsIP(host) {
-		return false
-	}
-	for _, suffix := range s.sub {
-		if strings.HasSuffix(host, suffix) {
-			return true
-		}
-	}
-	return false
+	return s.all || s.list.Match(host)
 }
 
 // Patterns are CDP Fetch URL patterns that pause at least every request
@@ -164,7 +136,7 @@ func (s *Scope) Patterns() []string {
 	}
 	var out []string
 	for _, h := range s.hosts {
-		ip := navpolicy.IsIP(h)
+		ip := hostmatch.IsIP(h)
 		if ip && strings.Contains(h, ":") {
 			h = "[" + h + "]"
 		}

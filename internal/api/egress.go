@@ -5,6 +5,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"regexp"
@@ -12,7 +14,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
-	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/hostmatch"
 )
 
 // egressParams reads proxies, browserSettings.allowedDomains,
@@ -33,13 +35,16 @@ func egressParams(cfg config.Config, proxies json.RawMessage, domains []string, 
 			return nil, bad("browserSettings.allowedDomains accepts at most 100 domains")
 		}
 		for _, d := range domains {
-			// The proxy matches canonical names (navpolicy.Host), so IDN and
+			// The proxy matches canonical names (hostmatch.Canonical), so IDN and
 			// odd IP spellings are stored in that form.
-			host, err := navpolicy.Host(strings.TrimPrefix(strings.TrimSpace(d), "*."))
-			if err != nil || strings.Contains(host, ":") {
+			r, err := hostmatch.ParseRule(strings.TrimPrefix(strings.TrimSpace(d), "*."), hostmatch.Options{BareCoversSubdomains: true})
+			if errors.Is(err, hostmatch.ErrPublicSuffix) {
+				return nil, bad(fmt.Sprintf("browserSettings.allowedDomains entry %q allows every site under a public suffix; list the sites instead", d))
+			}
+			if err != nil || strings.Contains(r.String(), ":") {
 				return nil, bad("browserSettings.allowedDomains entries must be host names such as example.com")
 			}
-			e.AllowedDomains = append(e.AllowedDomains, host)
+			e.AllowedDomains = append(e.AllowedDomains, r.String())
 		}
 		set = true
 	}

@@ -22,7 +22,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: k8s-e2e
+  # Every run gets a group of its own (github.run_id), so no run cancels or
+  # replaces another, even a pending one. Runs share one kind cluster name and
+  # host ports, so the job serialises itself on the runner host with a lock
+  # instead (the "Wait for the kind cluster lock" step; docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 # On self-hosted runners (private repository) setup-go's own cache is off:
@@ -41,7 +45,8 @@ jobs:
   kind:
     name: kind conformance (${{ inputs.runtime_class || 'runc' }}, ${{ inputs.install || 'helm' }})
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    # Up to 60 minutes waiting for the cluster lock, then 15-25 to run.
+    timeout-minutes: 120
     env:
       OPENBASE_K8S_CLUSTER: openbase-k8s-ci
       OPENBASE_K8S_IMAGE_TAG: ci-${{ github.run_id }}
@@ -49,7 +54,9 @@ jobs:
       OPENBASE_K8S_INSTALL: ${{ inputs.install || 'helm' }}
       OPENBASE_K8S_KEEP: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Keep Go's caches on the runner host
         if: github.event.repository.private
         run: |
@@ -59,19 +66,36 @@ jobs:
           else
             echo "no Go cache directory on this runner host; Go uses its defaults"
           fi
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: ${{ !github.event.repository.private }}
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.3.2
+      - name: Wait for the kind cluster lock
+        # One kind cluster per runner host at a time: a holder process keeps
+        # the lock until the last step stops it (or its own 90 minutes end).
+        # On GitHub-hosted runners every job has its own machine.
+        run: |
+          lock=/tmp/openbase-k8s-e2e.lock
+          held="$RUNNER_TEMP/k8s-lock-held"
+          # Its output goes nowhere: the step ends only when its pipes close.
+          ( flock -w 3600 9 || exit 1; touch "$held"; exec sleep 5400 ) 9>"$lock" </dev/null >/dev/null 2>&1 &
+          echo "OPENBASE_K8S_LOCK_PID=$!" >> "$GITHUB_ENV"
+          for _ in $(seq 3600); do
+            [ -f "$held" ] && exit 0
+            kill -0 "$!" 2>/dev/null || { echo "::error::could not take $lock"; exit 1; }
+            sleep 1
+          done
+          echo "::error::timed out waiting for $lock"
+          exit 1
       - name: Create the reference cluster
         run: |
           echo "OPENBASE_K8S_STATE=$RUNNER_TEMP/k8s-reference" >> "$GITHUB_ENV"
@@ -86,7 +110,7 @@ jobs:
         run: scripts/k8s-e2e.sh
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: k8s-conformance-results
           path: conformance/.results/
@@ -96,3 +120,9 @@ jobs:
         run: |
           scripts/k8s-reference-cluster.sh down || true
           docker image rm -f openbase/browser:$OPENBASE_K8S_IMAGE_TAG openbase/openbase:$OPENBASE_K8S_IMAGE_TAG || true
+      - name: Release the kind cluster lock
+        if: always()
+        run: |
+          if [ -n "${OPENBASE_K8S_LOCK_PID:-}" ]; then
+            kill "$OPENBASE_K8S_LOCK_PID" 2>/dev/null || true
+          fi

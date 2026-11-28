@@ -10,9 +10,12 @@
 name: CLA
 
 on:
-  pull_request_target:
+  # The CLA check needs a write token on pull requests from forks; the job only
+  # calls the GitHub API and never checks out or runs pull request code (see
+  # the security note above).
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, synchronize, reopened, closed]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions:
@@ -20,9 +23,6 @@ permissions:
   contents: write
   pull-requests: write
   statuses: write
-
-concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
 
 jobs:
   cla:
@@ -38,6 +38,14 @@ jobs:
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
         github.event.comment.body == 'I have read the OpenBase CLA Document and I hereby sign the CLA'))
+    # Set on the job, not the workflow, so a skipped run (any other comment)
+    # never joins a group. pull_request_target runs share one group per pull
+    # request and a newer push cancels the older check; a signing or recheck
+    # comment run gets a group of its own (github.run_id), so neither a push
+    # nor another comment can cancel it or replace it (docs/guardrails.md).
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -78,7 +86,7 @@ jobs:
           fi
       - name: Check signatures
         # contributor-assistant/github-action v2.6.1
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1 # zizmor: ignore[archived-uses] no maintained successor yet; pinned to a commit
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

@@ -12,8 +12,12 @@ on:
 permissions: {}
 
 concurrency:
-  group: verify-${{ github.ref }}
-  cancel-in-progress: true
+  # Pull request runs share one group per pull request, and a newer push
+  # cancels the older run. Every other run (a push to main, a tag, a release,
+  # a schedule, a manual dispatch) gets a group of its own (github.run_id), so
+  # nothing cancels it or replaces it while it waits (docs/guardrails.md).
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GOTOOLCHAIN: auto
@@ -26,10 +30,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false
@@ -60,13 +64,13 @@ jobs:
       # A stack, ports and saved key of its own, apart from other jobs on the host.
       STACK: ci-verify-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The pull request's head commit, which the proof names, not the
           # merge commit GitHub builds by default.
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           # Restoring the shared Go cache took 10+ minutes on a busy runner.

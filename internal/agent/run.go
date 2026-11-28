@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/afterfault/openbase/internal/safeexec"
+
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
@@ -36,8 +38,20 @@ type child struct {
 }
 
 func start(env []string, dir, binary string, args ...string) (*child, error) {
-	// Both executable paths are image-owned constants. No session input is a command.
-	cmd := exec.Command(binary, args...) //nolint:gosec,noctx // supervised with a CDP close and bounded signal escalation
+	// Both executable paths are image-owned constants. No session input is a
+	// command. A bare name ("chromium") is found on the image's PATH, as
+	// exec.Command did before.
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, err
+	}
+	prog, err := safeexec.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	// Background: supervised with a CDP close and bounded signal escalation,
+	// not a context.
+	cmd := prog.Command(context.Background(), args...)
 	cmd.Env = env
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

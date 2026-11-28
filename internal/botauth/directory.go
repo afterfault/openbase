@@ -10,12 +10,14 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/afterfault/openbase/internal/secret"
 )
 
 // DirectoryKey is one key a directory publishes and signs with. Nbf and
 // Exp, when non-zero, are listed with the key.
 type DirectoryKey struct {
-	Key      ed25519.PrivateKey
+	Key      secret.Value[ed25519.PrivateKey]
 	Nbf, Exp int64
 }
 
@@ -49,7 +51,7 @@ func directory(keys []DirectoryKey, authority string, created, expires int64, la
 		Keys []JWK `json:"keys"`
 	}{Keys: make([]JWK, 0, len(keys))}
 	for _, k := range keys {
-		j := PublicJWK(k.Key.Public().(ed25519.PublicKey))
+		j := PublicJWK(k.Key.Reveal().Public().(ed25519.PublicKey))
 		j.Nbf, j.Exp = k.Nbf, k.Exp
 		set.Keys = append(set.Keys, j)
 	}
@@ -70,7 +72,7 @@ func directory(keys []DirectoryKey, authority string, created, expires int64, la
 			return nil, h, err
 		}
 		inputs = append(inputs, label(i)+"="+list)
-		sigs = append(sigs, label(i)+"="+sfBytes(ed25519.Sign(k.Key, []byte(base))))
+		sigs = append(sigs, label(i)+"="+sfBytes(ed25519.Sign(k.Key.Reveal(), []byte(base))))
 	}
 	h.SignatureInput, h.Signature = strings.Join(inputs, ", "), strings.Join(sigs, ", ")
 	return body, h, nil

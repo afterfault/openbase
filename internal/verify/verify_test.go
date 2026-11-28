@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/afterfault/openbase/internal/secret"
 )
 
 const goodYAML = `name: Sign-in works
@@ -152,13 +154,13 @@ func TestPreflightFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := Options{Check: c, Target: "https://app.test/", Env: map[string]string{"SECRET": "x"}, AllowScripts: true, AllowOrigins: []string{"https://elsewhere.test"}}
+	base := Options{Check: c, Target: "https://app.test/", Env: map[string]secret.Secret{"SECRET": secret.New("x")}, AllowScripts: true, AllowOrigins: []string{"https://elsewhere.test"}}
 	if _, err := Preflight(base); err != nil {
 		t.Fatalf("allowed run refused: %v", err)
 	}
 	for name, change := range map[string]func(o *Options){
 		"scripts not allowed":  func(o *Options) { o.AllowScripts = false },
-		"env not allowed":      func(o *Options) { o.Env = map[string]string{} },
+		"env not allowed":      func(o *Options) { o.Env = map[string]secret.Secret{} },
 		"origin not allowed":   func(o *Options) { o.AllowOrigins = nil },
 		"target not http":      func(o *Options) { o.Target = "file:///etc/" },
 		"target with password": func(o *Options) { o.Target = "https://u:p@app.test/" },

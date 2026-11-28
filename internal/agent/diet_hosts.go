@@ -3,7 +3,7 @@
 
 package agent
 
-import "strings"
+import "github.com/afterfault/openbase/internal/hostmatch"
 
 // adHosts are advertising, analytics and tracking hosts the diet refuses
 // (with their subdomains) when a page loads them as a third party, for
@@ -46,16 +46,14 @@ var passHosts = []string{
 }
 
 // passHost reports whether host is, or is under, a passHosts entry.
-func passHost(host string) bool { return underAny(host, passHosts) }
+func passHost(host string) bool { return passList.Match(host) }
 
 // adHost reports whether host is, or is under, an adHosts entry.
-func adHost(host string) bool { return underAny(host, adHosts) }
+func adHost(host string) bool { return adList.Match(host) }
 
-func underAny(host string, list []string) bool {
-	for _, d := range list {
-		if host == d || strings.HasSuffix(host, "."+d) {
-			return true
-		}
-	}
-	return false
-}
+// The lists are compiled once; an entry that is not a host, or that covers a
+// public suffix, fails at start-up rather than matching too much.
+var (
+	passList = hostmatch.MustCompile(passHosts, hostmatch.Options{BareCoversSubdomains: true})
+	adList   = hostmatch.MustCompile(adHosts, hostmatch.Options{BareCoversSubdomains: true})
+)

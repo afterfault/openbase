@@ -10,11 +10,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 
+	"github.com/afterfault/openbase/internal/secret"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/verify"
 )
 
@@ -106,16 +110,20 @@ func verifyCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		o.AllowOrigins = append(o.AllowOrigins, v)
 	}
-	o.Env = map[string]string{}
+	o.Env = map[string]secret.Secret{}
 	for _, name := range envs {
 		v, ok := os.LookupEnv(name)
 		if !ok {
 			return fail(verifyUsageOK, fmt.Errorf("--env %s: it is not set", name))
 		}
-		o.Env[name] = v
+		o.Env[name] = secret.New(v)
 	}
 	if o.SHA == "" {
-		b, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
+		git, err := safeexec.Fixed("git")
+		if err != nil {
+			return fail(verifyUsageOK, errors.New("git is not installed; pass --sha"))
+		}
+		b, err := git.Command(ctx, "rev-parse", "HEAD").Output()
 		if err != nil {
 			return fail(verifyUsageOK, errors.New("not in a git checkout; pass --sha"))
 		}
@@ -176,7 +184,7 @@ func verifyComment(args []string, out io.Writer) error {
 	f.StringVar(&o.ID, "id", "", "identifies this check's comment")
 	f.StringVar(&o.ArtifactURL, "artifact-url", "", "where the proof folder can be downloaded")
 	f.Var(&links, "link", "NAME=URL: where one proof file can be opened")
-	f.StringVar(&file, "out", "", "write the comment here instead of stdout")
+	f.StringVar(&file, "out", "", "write the comment to this regular file (replaced atomically) instead of stdout")
 	pos, err := parseArgs(f, args)
 	if err != nil || len(pos) != 0 || o.ID == "" || (o.Dir == "") == (code == 0) {
 		return &exitError{verifyUsageOK, verifyUsage}
@@ -194,7 +202,12 @@ func verifyComment(args []string, out io.Writer) error {
 		return &exitError{verifyUsageOK, "openbase verify comment: " + err.Error()}
 	}
 	if file != "" {
-		return os.WriteFile(file, []byte(md), 0o644) // #nosec G306 -- a PR comment, published
+		// The file is replaced through a rename, so a device, a FIFO or a
+		// symlink there would be replaced rather than written to: refuse it.
+		if st, err := os.Lstat(file); err == nil && !st.Mode().IsRegular() {
+			return &exitError{verifyUsageOK, "openbase verify comment: --out " + file + " is not a regular file; leave out --out to write to stdout"}
+		}
+		return safefile.WriteAtomic(file, []byte(md), 0o644) // a PR comment, published
 	}
 	_, err = io.WriteString(out, md)
 	return err

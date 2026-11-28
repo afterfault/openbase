@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // Manifest is manifest.json, in the pr-proof convention: {sha, ran,
@@ -486,12 +488,14 @@ func (st *staging) commit() (err error) {
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	root, err := os.OpenRoot(dir)
+	// Each file is created with O_EXCL inside an os.Root, so nothing in the
+	// new folder is followed out of it or overwritten.
+	root, err := safefile.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.files)) {
-		if err = writeIn(root, name, st.files[name]); err != nil {
+		if err = root.Create(name, st.files[name], 0o644); err != nil {
 			_ = root.Close()
 			return err
 		}
@@ -499,36 +503,11 @@ func (st *staging) commit() (err error) {
 	if err = root.Close(); err != nil {
 		return err
 	}
-	if err = renameNew(dir, st.out); err != nil {
+	if err = safefile.RenameNew(dir, st.out); errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s appeared while the check ran; the proof is not written", st.out)
+	} else if err != nil {
 		return err
 	}
 	done = true
 	return nil
-}
-
-// writeIn creates name in root; it fails if the name exists.
-func writeIn(root *os.Root, name string, data []byte) error {
-	if d := path.Dir(name); d != "." {
-		if err := root.MkdirAll(d, 0o750); err != nil {
-			return err
-		}
-	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err = f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-// renameChecked is the fallback where the system has no rename that refuses
-// to replace: it checks first, leaving a short window.
-func renameChecked(from, to string) error {
-	if _, err := os.Lstat(to); err == nil {
-		return fmt.Errorf("%s appeared while the check ran; the proof is not written", to)
-	}
-	return os.Rename(from, to)
 }

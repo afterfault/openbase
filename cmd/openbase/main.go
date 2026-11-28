@@ -294,13 +294,13 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	defer cancel()
 	if *port > 0 {
 		go func() {
-			err := tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: *port, Out: os.Stderr})
+			err := tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Port: *port, Out: os.Stderr})
 			if err != nil && ctx.Err() == nil {
 				logger.Error("tunnel stopped", "error", err.Error())
 			}
 		}()
 	}
-	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey, Logger: logger})
+	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger})
 }
 
 // runTunnel makes a local port reachable from this project's sessions.
@@ -325,7 +325,7 @@ func runTunnel(ctx context.Context, args []string, out io.Writer, usage string) 
 	if err != nil {
 		return err
 	}
-	err = tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey, Port: port, Host: *host, Name: *name, SessionID: *sessionID, Share: *share, Out: out})
+	err = tunnel.Run(ctx, tunnel.ClientOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Port: port, Host: *host, Name: *name, SessionID: *sessionID, Share: *share, Out: out})
 	if ctx.Err() != nil {
 		return nil
 	}

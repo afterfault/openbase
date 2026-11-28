@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/afterfault/openbase/internal/secret"
 )
 
 // rfc9421Key is the Ed25519 test key of RFC 9421 appendix B.1.4, which the
@@ -80,7 +82,7 @@ func TestSignRequestLegacyVector(t *testing.T) {
 
 // Appendix E.2.3: the signed directory response.
 func TestDirectoryVector(t *testing.T) {
-	body, h, err := directory([]DirectoryKey{{Key: rfc9421Key(t)}}, "signature-agent.test", 1735689600, 4889289600, func(int) string { return "binding" })
+	body, h, err := directory([]DirectoryKey{{Key: secret.New(rfc9421Key(t))}}, "signature-agent.test", 1735689600, 4889289600, func(int) string { return "binding" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestDirectoryVector(t *testing.T) {
 
 func TestDirectoryManyKeys(t *testing.T) {
 	a, b := rfc9421Key(t), ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
-	body, h, err := Directory([]DirectoryKey{{Key: a, Nbf: 10}, {Key: b, Nbf: 20, Exp: 30}}, "bots.example", 100, 200)
+	body, h, err := Directory([]DirectoryKey{{Key: secret.New(a), Nbf: 10}, {Key: secret.New(b), Nbf: 20, Exp: 30}}, "bots.example", 100, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +133,7 @@ func TestDirectoryManyKeys(t *testing.T) {
 
 func TestSignerFreshNonceAndWindow(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	s := Signer{Key: rfc9421Key(t), KeyID: vectorKeyID, Agent: "https://bots.example/.well-known/http-message-signatures-directory", Format: FormatCloudflare, Now: func() time.Time { return now }}
+	s := Signer{Key: secret.New(rfc9421Key(t)), KeyID: vectorKeyID, Agent: "https://bots.example/.well-known/http-message-signatures-directory", Format: FormatCloudflare, Now: func() time.Time { return now }}
 	u, _ := url.Parse("https://Shop.Example:443/a?b=1")
 	h1, err := s.Sign(u)
 	if err != nil {
@@ -151,7 +153,7 @@ func TestSignerFreshNonceAndWindow(t *testing.T) {
 	// The base uses the normalised authority.
 	base := "\"@authority\": shop.example\n\"signature-agent\": \"" + s.Agent + "\"\n\"@signature-params\": " + strings.TrimPrefix(h1.SignatureInput, "sig1=")
 	raw, _ := base64.StdEncoding.DecodeString(strings.Trim(strings.TrimPrefix(h1.Signature, "sig1="), ":"))
-	if !ed25519.Verify(s.Key.Public().(ed25519.PublicKey), []byte(base), raw) {
+	if !ed25519.Verify(s.Key.Reveal().Public().(ed25519.PublicKey), []byte(base), raw) {
 		t.Fatal("signature does not verify over the expected base")
 	}
 }

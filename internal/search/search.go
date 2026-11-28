@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/hostmatch"
 )
 
 // Request is a validated Search API call.
@@ -88,8 +90,7 @@ func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
 }
 
 func matches(host, domain string) bool {
-	host, domain = strings.ToLower(host), strings.ToLower(strings.TrimPrefix(domain, "*."))
-	return host == domain || strings.HasSuffix(host, "."+domain)
+	return hostmatch.Under(host, strings.TrimPrefix(strings.TrimSpace(domain), "*."))
 }
 
 func keep(host string, req Request) bool {

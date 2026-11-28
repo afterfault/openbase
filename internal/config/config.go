@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/secret"
 )
 
 // Config holds validated settings. Internal addresses can depend on Docker IPAM.
@@ -89,7 +91,12 @@ type Config struct {
 
 // Client holds the settings of CLI commands that talk to a running control
 // plane (openbase mcp, openbase tunnel).
-type Client struct{ URL, APIKey string }
+type Client struct {
+	URL string
+	// APIKey prints as [redacted]; Reveal it only for a request header or a
+	// child's environment.
+	APIKey secret.Secret
+}
 
 // LoadClient reads OPENBASE_URL (default http://127.0.0.1:8080) and
 // OPENBASE_API_KEY. Without a key it uses the credentials openbase up saved,
@@ -97,7 +104,9 @@ type Client struct{ URL, APIKey string }
 func LoadClient() (Client, error) {
 	var c Client
 	var err error
-	if c.APIKey = setting("API_KEY", ""); c.APIKey == "" {
+	if key := setting("API_KEY", ""); key != "" {
+		c.APIKey = secret.New(key)
+	} else {
 		env := ""
 		if os.Getenv("OPENBASE_URL") != "" {
 			if env, err = baseURL("URL", os.Getenv("OPENBASE_URL"), "http", "https"); err != nil {
@@ -111,7 +120,7 @@ func LoadClient() (Client, error) {
 		if !ok {
 			return c, errors.New("OPENBASE_API_KEY is required (or run openbase up, which saves a key for this machine)")
 		}
-		return Client(s), nil
+		return Client{URL: s.URL, APIKey: secret.New(s.APIKey)}, nil
 	}
 	if c.URL, err = baseURL("URL", setting("URL", "http://127.0.0.1:8080"), "http", "https"); err != nil {
 		return c, err

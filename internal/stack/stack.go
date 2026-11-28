@@ -23,6 +23,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afterfault/openbase/internal/safeexec"
+
+	"github.com/afterfault/openbase/internal/safefile"
+
 	"github.com/afterfault/openbase/deploy/compose"
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
@@ -154,7 +158,11 @@ type runner struct {
 }
 
 func (r runner) cmd(ctx context.Context, args ...string) *exec.Cmd {
-	c := exec.CommandContext(ctx, r.docker, args...) //nolint:gosec // docker with arguments this package builds
+	// r.docker came from Preflight: the docker the operator chose, or the
+	// one on their PATH (exec.LookPath), made absolute. A zero Program runs
+	// nothing.
+	prog, _ := safeexec.Abs(r.docker)
+	c := prog.Command(ctx, args...)
 	c.Dir = r.dir
 	return c
 }
@@ -194,7 +202,12 @@ func Preflight(ctx context.Context, docker string) (string, error) {
 	if docker == "" {
 		docker = "docker"
 	}
+	// The docker the operator chose (or "docker" on PATH); runner.cmd runs
+	// it through safeexec.Abs, so it must resolve to an absolute path.
 	path, err := exec.LookPath(docker)
+	if err == nil && !filepath.IsAbs(path) {
+		path, err = filepath.Abs(path)
+	}
 	if err != nil {
 		return "", errors.New("docker is not installed. Install Docker Desktop (macOS, Windows), OrbStack or colima (macOS), " +
 			"or Docker Engine (Linux: https://docs.docker.com/engine/install/), then run openbase up again")
@@ -242,23 +255,7 @@ func loadSettings(d string) (Settings, bool, error) {
 	return s, true, nil
 }
 
-func writePrivate(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err = tmp.Chmod(0o600); err == nil {
-		_, err = tmp.Write(data)
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
+func writePrivate(path string, data []byte) error { return safefile.WriteSecret(path, data) }
 
 // env is the compose .env: everything a re-run needs to recreate the stack
 // unchanged. The signing secret and admin key are generated in the data

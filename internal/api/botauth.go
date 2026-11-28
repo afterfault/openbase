@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/botauth"
 	"github.com/afterfault/openbase/internal/contract"
@@ -436,7 +438,7 @@ func (a *API) directory(ctx context.Context, project string, now time.Time) ([]b
 		if err != nil {
 			return nil, h, errors.New("a bot auth key could not be unsealed; was OPENBASE_SECRET_KEY changed?")
 		}
-		d := botauth.DirectoryKey{Key: priv, Nbf: k.ActivatesAt.Unix()}
+		d := botauth.DirectoryKey{Key: secret.New(priv), Nbf: k.ActivatesAt.Unix()}
 		if k.RetiresAt != nil {
 			d.Exp = k.RetiresAt.Unix()
 		}

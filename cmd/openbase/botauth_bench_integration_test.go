@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/dockertest"
+
 	"github.com/google/uuid"
 )
 
@@ -84,10 +86,12 @@ func TestBotAuthBench(t *testing.T) {
 	}
 	network := "openbase-botauth-bench-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=botauth", network)
+	// Registered before any setup that can fail, so the network never leaks.
+	t.Cleanup(func() { dockertest.RemoveNetworks(t, network) })
 	gwA := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
 	other := network + "-b"
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=botauth", other)
-	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", other).Run() })
+	t.Cleanup(func() { dockertest.RemoveNetworks(t, other) })
 	gwB := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", other)
 	siteA, hitsA := cacheSite(t, gwA)
 	siteB, hitsB := cacheSite(t, gwB)

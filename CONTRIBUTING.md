@@ -64,6 +64,10 @@ the bun runtime. Python uses uv.
 3. Make it pass. Cover at least one failure path (crash, disconnect, timeout,
    bad input).
 4. Run `make lint test` and the relevant integration or conformance tests.
+   `make lint` includes the guardrails ([`docs/guardrails.md`](docs/guardrails.md)):
+   write files with `internal/safefile`, start programs with
+   `internal/safeexec`, match hosts with `internal/hostmatch` and keep keys in
+   `internal/secret` values.
 5. Update the docs the change affects, including `spec/COVERAGE.md` and, for
    design decisions, `docs/DECISIONS.md`.
 6. Open a pull request using the template. Paste the test commands you ran and
