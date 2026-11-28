@@ -39,6 +39,7 @@ import (
 //	OPENBASE_BENCH_BURST  concurrent sessions in the burst (default 90)
 //	OPENBASE_BENCH_FORKS  forks from one checkpoint (default 20)
 //	OPENBASE_BENCH_RESTORES single forks restored one at a time (default 10)
+//	OPENBASE_BENCH_GAP_MS pause between sequential sessions, so a warm pool refills (default 0)
 //	OPENBASE_BENCH_OUT    JSON lines file the run's rows are appended to (default: test log only)
 //
 // The modal mode needs the variables of TestModalControlPlane.
@@ -304,7 +305,11 @@ func startOne(ctx context.Context, f *stack, body string, keep bool) (sample, br
 
 func benchSeq(t *testing.T, f *stack, n int) summary {
 	ss := make([]sample, n)
+	gap := time.Duration(envInt(t, "OPENBASE_BENCH_GAP_MS", 0)) * time.Millisecond
 	for i := range ss {
+		if i > 0 {
+			time.Sleep(gap)
+		}
 		ss[i], _ = startOne(t.Context(), f, "{}", false)
 		t.Logf("seq %d: %+v", i, ss[i])
 	}
