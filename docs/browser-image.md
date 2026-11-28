@@ -168,22 +168,43 @@ Chromium's HTTP cache on.
   then answers Chromium with a leaf for the same host signed by that CA,
   offering the protocol the origin chose (HTTP/2 or HTTP/1.1). WebSockets
   pass through. With the diet off, nothing is intercepted.
-- **What `agent` blocks.** Prefetches and prerenders (`Sec-Purpose`), ad
-  and analytics hosts, web fonts, video, audio and text tracks (by
-  `Sec-Fetch-Dest`, then `Content-Type`), and images larger than 256 KiB:
-  by `Content-Length`, or cut after 256 KiB when the length is not given.
-  Top-level documents are never blocked. `strict` also blocks every image
+- **Hosts it never intercepts.** Origins see Go's TLS and HTTP/2 client
+  instead of Chromium's, and OpenBase does not imitate Chromium's handshake.
+  Instead, bot-check and captcha services (Cloudflare challenges, DataDome,
+  PerimeterX, hCaptcha, Arkose, reCAPTCHA) are relayed untouched, and an
+  intercepted page that answers 403, 429 or 503 teaches the agent its host:
+  the page is answered with a redirect to itself on a closed connection, so
+  Chromium fetches it again over a tunnel the proxy relays untouched, with its
+  own handshake. A host is redirected once; a site that refuses everyone gets
+  its refusal back. The diet does not apply on relayed hosts; their bytes are
+  still counted, and `diet.passthrough` counts the relayed tunnels.
+- **What `agent` blocks.** Prefetches and prerenders (`Sec-Purpose`);
+  third-party requests to ad networks and to analytics vendors' tracker
+  hostnames (never a whole vendor domain, so a vendor's own app and login
+  pages work, and never login or SSO hosts such as `connect.facebook.net`);
+  web fonts, video, audio and text tracks (by `Sec-Fetch-Dest`, then
+  `Content-Type`), and images larger than 256 KiB: by `Content-Length`, or
+  cut after 256 KiB when the length is not given. A request is third-party
+  when `Sec-Fetch-Site` says `cross-site`, or, without that header, when its
+  `Referer` is on another registrable domain. Only GET loads of images,
+  media, tracks and fonts are ever cut by type or size: documents, scripts,
+  `fetch`/XHR and POST responses are passed whole. `strict` also blocks every image
   and web manifest. A blocked request gets `403` with
   `X-OpenBase-Diet: <reason>`.
 - **Counting.** Every byte the proxy sends to or receives from the network is
   counted at its dial (TLS included), next to `proxyBytes` for upstream
   proxies. The agent reports both, with blocked requests per reason and the
-  declared size of responses it cut, every 10 seconds and at the end;
+  upstream bytes of cut responses that were never fetched, every 10 seconds
+  and at the end. That figure is the `Content-Length` beyond the 256 KiB an
+  origin may send per stream before the proxy reads (its HTTP/2 receive
+  window), so it is a lower bound: bytes already in flight are counted as
+  carried, and a request blocked before it was sent saves an unknown amount;
   `GET /v1/x/sessions/{id}/bandwidth` returns them.
 - **Upstream proxies.** A diet works through `proxies`; the upstream sees the
   same CONNECTs as without one.
-- **Costs.** Origins see Go's TLS and HTTP/2 fingerprint instead of
-  Chromium's, which some bot defences notice; an origin certificate error is a
+- **Costs.** On hosts it intercepts, origins see Go's TLS and HTTP/2
+  fingerprint, and some bot defences still challenge it (see the benchmark's
+  breakage row); an origin certificate error is a
   failed handshake in the page, not Chromium's interstitial; TLS client
   certificates are not supported. Pages lose web fonts, video and large
   images, so use it for reading and extraction. Measured savings:

@@ -86,7 +86,9 @@ and pinning stay exactly as they are. Sessions with `"agent"` or
 failure shows to the page as a failed TLS handshake (a network error) rather
 than a Chromium certificate interstitial, that client certificates are not
 supported there, and that origins see Go's TLS and HTTP/2 fingerprint instead
-of Chromium's. All three are documented with the option. The interception point is also the right
+of Chromium's. All three are documented with the option. Hosts that
+challenge the interceptor are relayed untouched instead of intercepted
+(DECISIONS 2026-11-28), so Chromium's own handshake reaches them. The interception point is also the right
 hook for request headers that must not disable caching (for example the
 "botauth" track's Web Bot Auth signatures); see Coordination below.
 
@@ -179,7 +181,7 @@ Measured inputs: the seats storage spikes (`ob-reports/seats-spikes.md` on the b
 | --- | --- | --- |
 | G1. Unmodified Stagehand, browser-use, Playwright and Puppeteer with only the base URL changed: sessions, persistent contexts, multi-tab live view, uploads/downloads, proxies, logs, recordings | Partial | Conformance (`conformance/live`) covers Playwright, Puppeteer, Stagehand 4 and the Browserbase SDK; `tasks/` covers browser-use and Stagehand agents on public sites (nightly). Proxies have no real-browser case yet: Sprint 1 adds one; Sprint 2 runs the full suite as its gate. |
 | G2. Density and chaos on one 16-32 vCPU box: 50-100 sandboxes, fork(10), random Chromium kills mid-write; warm claim p95 < 200 ms; fork(10) p95 < 1.5 s; zero orphans and zero leaked RAM 10 s after teardown; zero corrupted contexts after SIGKILL | Partial | Warm claim measured (69-80 ms p95). Kubernetes load and chaos runs exist (benchmarks.md, Kubernetes). **This VPS has 8 shared vCPUs and about 10-16 GB free**, so the 50-100 browser run cannot be done here; Sprint 5 runs a scaled-down version and records what remains for bare metal. |
-| G3. 50 real-world URLs, diet off vs agent, ≥ 45% fewer upstream bytes, zero DOM/extraction breakage | Partial | Bytes met: 47.1% fewer in aggregate over the 41 pages that loaded in both modes (per-URL median 34.9%), same page content on 41 of 41. Breakage not met: 5 of 46 pages showed a bot challenge with the diet (Go TLS/HTTP2 fingerprint). [benchmarks](../benchmarks.md#bandwidth-diet) |
+| G3. 50 real-world URLs, diet off vs agent, ≥ 45% fewer upstream bytes, zero DOM/extraction breakage | Partial | Three runs at 17bde88. Aggregate 46.3%, 46.8%, 48.4% fewer bytes, but only because of one heavy page: without nasa.gov it is 41.6% to 42.6%, and the per-URL median is 36.0% to 36.5%. Breakage not met: 2 to 4 of 46 pages break with the diet per run (microsoft.com every run, economist.com and ikea.com bot-challenged in two of three, nytimes.com text short in two). No TLS mimicry: challenged hosts are relayed untouched instead. [benchmarks](../benchmarks.md#bandwidth-diet) |
 
 ## Sprints
 
