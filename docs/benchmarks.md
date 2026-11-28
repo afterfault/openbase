@@ -461,6 +461,26 @@ aggregate is 47.3%, 42.1% without nasa.gov, and the median 36.1%.
   [rows](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)) measured 47.1% in
   aggregate, median 34.9%, with 5 of 46 pages broken.
 
+## Warm claim at core Sprint 2
+
+Sprint 2's gate is a warm claim under 200 ms. Measured on 2026-11-28 on commit 57b9149 (clean tree, recorded
+in each row), the shared VPS described above, image `openbase/browser:core-s2`, single-node Docker, a warm
+pool of 2, 384 MiB per session. 50 sequential sessions, 3 s apart so the pool is full at every create
+(`OPENBASE_BENCH_GAP_MS=3000`); raw rows in [bench/core/runs/warm-claim.jsonl](../bench/core/runs/warm-claim.jsonl).
+
+| ms | p50 | p95 | max |
+| --- | --- | --- | --- |
+| create (`POST /v1/sessions` returns RUNNING) | 57.4 | 84.9 | 106.4 |
+| first CDP (create, dial through the gateway, one `Browser.getVersion`) | 65.5 | 97.8 | 124.3 |
+
+Without the gap the same run is not a warm-claim measurement: two creates in a row drain the pool of 2, so
+every third session started cold (1.2 to 1.9 s) and the p95 was 1.70 s.
+
+```sh
+make image BROWSER_IMAGE=openbase/browser:core-s2
+OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:core-s2 OPENBASE_BENCH=docker-warm OPENBASE_BENCH_N=50   OPENBASE_BENCH_GAP_MS=3000 OPENBASE_BENCH_OUT=bench/core/runs/warm-claim.jsonl   go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
+```
+
 ## Reproduce
 
 ```sh
