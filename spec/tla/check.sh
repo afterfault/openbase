@@ -78,9 +78,11 @@ check SafeActionLive.cfg ""
 check SafeActionReject.cfg ""
 check SafeActionTickets.cfg ""
 check SafeActionExpiry.cfg ""
-check BugForkTimer.cfg DecidedOnce
+check BugForkTimer.cfg NoSendAfterSessionEnd
 check BugEndTimer.cfg NoSendAfterSessionEnd
 check BugDroppedReport.cfg StoredTrue
 check BugReportIdentity.cfg NoCrossRelease
+check BugCheckpointReports.cfg StoredTrue
+check BugForkCopy.cfg NoCrossRelease
 check GapCrashRelease.cfg NoSendWithoutApproval
 exit $failed

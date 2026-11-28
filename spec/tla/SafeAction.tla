@@ -44,7 +44,9 @@ CONSTANTS
     FixSealCheckpoint,\* the checkpoint seals the agent before the snapshot
     FixSealEnd,       \* finish seals the agent before the session is marked ended
     FixRequeue,       \* a report that fails five times is kept, not dropped
-    FixCaptureWho     \* a report is posted as the session it was made in
+    FixCaptureWho,    \* a report is posted as the session it was made in
+    FixDrainReports,  \* the checkpoint seal waits until every report is stored
+    FixHoldBack       \* a checkpoint-sealed book holds back new records
 
 Copies   == {"src", "fork"}
 Sessions == {"S", "F"}
@@ -68,7 +70,8 @@ VARIABLES
     alive,    \* the copy's sandbox runs (restored, not removed, not lost)
     who,      \* the identity the copy's agent has (st.who)
     gen,      \* safeHold.gen: bumped by reset
-    sealed,   \* the book refuses new holds
+    sealed,   \* the book refuses new holds: "", "checkpoint" or "session_end"
+    back,     \* Book.back: records made under a checkpoint seal, not yet reported
     bk,       \* Book: status of the current record of each request
     by,       \* Book: decidedBy of that record
     rel,      \* the paused request: none, held, browser, sent, failed
@@ -84,7 +87,7 @@ VARIABLES
     crashes,
     forked
 
-vars == <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, tix, q,
+vars == <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q,
           fly, store, hooks, sendLog, wins, crashes, forked>>
 
 Id(c, r)       == <<r, epoch[c][r], gen[c], org[c][r]>>
@@ -119,7 +122,8 @@ Init ==
     /\ alive = [c \in Copies |-> c = "src"]
     /\ who = [c \in Copies |-> "S"]
     /\ gen = [c \in Copies |-> 0]
-    /\ sealed = [c \in Copies |-> FALSE]
+    /\ sealed = [c \in Copies |-> ""]
+    /\ back = [c \in Copies |-> {}]
     /\ bk = [c \in Copies |-> [r \in Req |-> "none"]]
     /\ by = [c \in Copies |-> [r \in Req |-> ""]]
     /\ rel = [c \in Copies |-> [r \in Req |-> "none"]]
@@ -153,6 +157,12 @@ SealRel(c, P) == [r \in Req |-> IF r \in P THEN "failed" ELSE rel[c][r]]
 SealQ(c, P)   == {x \in q[c] : \A r \in P : x.id # Id(c, r)} \cup {Rep(c, Id(c, r), "rejected") : r \in P}
 SealWins(c, P, b) == wins \cup {Win(c, r, FALSE, b) : r \in P}
 Pend(c)       == {r \in Req : bk[c][r] = "pending"}
+\* Book.Hold's report of a new record m: a book sealed by a checkpoint keeps
+\* it in back (FixHoldBack), any other queues it.
+HoldRep(c, m) ==
+    IF FixHoldBack /\ sealed[c] = "checkpoint"
+    THEN /\ back' = [back EXCEPT ![c] = Enq(@, m)] /\ q' = q
+    ELSE /\ q' = [q EXCEPT ![c] = Enq(@, m)] /\ back' = back
 
 -----------------------------------------------------------------------------
 (* The page and the agent's interceptor *)
@@ -169,13 +179,13 @@ Hold(r) ==
             /\ tix' = [tix EXCEPT !["src"] = @ \ {t}]
             /\ rel' = [rel EXCEPT !["src"][r] = "sent"]
             /\ sendLog' = sendLog \cup {Sent("src", r, t.id)}
-            /\ UNCHANGED <<bk, by, q>>
+            /\ UNCHANGED <<bk, by, q, back>>
        \/ /\ ~(r \in BrowserOnly /\ \E t \in tix["src"] : t.k = Key(r))
-          /\ LET st == IF sealed["src"] THEN "rejected" ELSE "pending"
+          /\ LET st == IF sealed["src"] # "" THEN "rejected" ELSE "pending"
              IN /\ bk' = [bk EXCEPT !["src"][r] = st]
                 /\ by' = [by EXCEPT !["src"][r] = IF st = "pending" THEN "" ELSE "seal"]
                 /\ rel' = [rel EXCEPT !["src"][r] = IF st = "pending" THEN "held" ELSE "failed"]
-                /\ q' = [q EXCEPT !["src"] = Enq(@, Rep("src", Id("src", r), st))]
+                /\ HoldRep("src", Rep("src", Id("src", r), st))
           /\ UNCHANGED <<tix, sendLog>>
     /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, epoch, org, fly, store, hooks, wins, crashes, forked>>
 
@@ -189,17 +199,17 @@ BrowserStage(c, r) ==
             /\ tix' = [tix EXCEPT ![c] = @ \ {t}]
             /\ rel' = [rel EXCEPT ![c][r] = "sent"]
             /\ sendLog' = sendLog \cup {Sent(c, r, t.id)}
-            /\ UNCHANGED <<bk, by, epoch, org, q>>
+            /\ UNCHANGED <<bk, by, epoch, org, q, back>>
        \/ /\ ~\E t \in tix[c] : t.k = Key(r)
           /\ epoch[c][r] = 0
-          /\ LET st == IF sealed[c] THEN "rejected" ELSE "pending"
+          /\ LET st == IF sealed[c] # "" THEN "rejected" ELSE "pending"
                  nid == <<r, 1, gen[c], c>>
              IN /\ epoch' = [epoch EXCEPT ![c][r] = 1]
                 /\ org' = [org EXCEPT ![c][r] = c]
                 /\ bk' = [bk EXCEPT ![c][r] = st]
                 /\ by' = [by EXCEPT ![c][r] = IF st = "pending" THEN "" ELSE "seal"]
                 /\ rel' = [rel EXCEPT ![c][r] = IF st = "pending" THEN "held" ELSE "failed"]
-                /\ q' = [q EXCEPT ![c] = Enq(@, Rep(c, nid, st))]
+                /\ HoldRep(c, Rep(c, nid, st))
           /\ UNCHANGED <<tix, sendLog>>
     /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, fly, store, hooks, wins, crashes, forked>>
 
@@ -207,7 +217,7 @@ BrowserStage(c, r) ==
 TicketExpire(c) ==
     /\ Expiry
     /\ \E t \in tix[c] : t.id[2] = 0 /\ tix' = [tix EXCEPT ![c] = @ \ {t}]
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, q, fly,
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, q, fly,
                    store, hooks, sendLog, wins, crashes, forked>>
 
 \* Book.Hold's time.AfterFunc -> Book.Decide(By: "timeout"). It runs in the
@@ -215,7 +225,7 @@ TicketExpire(c) ==
 Timeout(c, r) ==
     /\ alive[c]
     /\ Decide(c, r, OnTimeoutApprove, "timeout")
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, epoch, org, fly, store, hooks, crashes, forked>>
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, epoch, org, fly, store, hooks, crashes, forked>>
 
 \* navigation.go detachedFromTarget -> safeHold.detached -> Book.Detach.
 Detach(c, r) ==
@@ -225,12 +235,15 @@ Detach(c, r) ==
     /\ rel' = [rel EXCEPT ![c][r] = "failed"]
     /\ q' = [q EXCEPT ![c] = Enq(@, Rep(c, Id(c, r), "gone"))]
     /\ wins' = wins \cup {Win(c, r, FALSE, "browser")}
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, epoch, org, tix, fly, store, hooks, sendLog, crashes, forked>>
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, epoch, org, tix, fly, store, hooks, sendLog, crashes, forked>>
 
 \* The agent process crashes and restarts: the book, tickets and queue are
-\* memory only. The held requests fail, or go (CrashReleases).
+\* memory only. The held requests fail, or go (CrashReleases). Not
+\* modelled: a fork's agent crashing before its rebind, which restarts with
+\* no seal and the parent's identity (docs/safe-actions.md, known gaps).
 Crash(c) ==
     /\ crashes < MaxCrash /\ alive[c]
+    /\ c = "fork" => who["fork"] = "F"
     /\ LET out == IF CrashReleases THEN "sent" ELSE "failed"
            F == {r \in Req : rel[c][r] \in {"held", "browser"}}
        IN /\ rel' = [rel EXCEPT ![c] = [r \in Req |-> IF r \in F THEN out ELSE rel[c][r]]]
@@ -240,7 +253,8 @@ Crash(c) ==
     /\ tix' = [tix EXCEPT ![c] = {}]
     /\ q' = [q EXCEPT ![c] = {}]
     /\ fly' = [fly EXCEPT ![c] = NoRep]
-    /\ sealed' = [sealed EXCEPT ![c] = FALSE]
+    /\ sealed' = [sealed EXCEPT ![c] = ""]
+    /\ back' = [back EXCEPT ![c] = {}]
     /\ crashes' = crashes + 1
     /\ UNCHANGED <<sess, grace, alive, who, gen, epoch, org, store, hooks, wins, forked>>
 
@@ -263,7 +277,7 @@ ApproverDecide(a, p, s, r, ap, lost) ==
     /\ Decide(c, r, ap, By(a))
     /\ IF lost THEN UNCHANGED <<store, hooks>>
               ELSE Put(s, Id(c, r), IF ap THEN "approved" ELSE "rejected")
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, epoch, org, fly, crashes, forked>>
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, epoch, org, fly, crashes, forked>>
 
 -----------------------------------------------------------------------------
 (* The report path: safeHold.run, post, api.receiveAction *)
@@ -275,7 +289,7 @@ Pick(c) ==
     /\ alive[c] /\ fly[c] = NoRep
     /\ \E m \in q[c] : /\ fly' = [fly EXCEPT ![c] = IF m.g = gen[c] THEN [m EXCEPT !.ok = TRUE] ELSE NoRep]
                        /\ q' = [q EXCEPT ![c] = @ \ {m}]
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, tix,
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix,
                    store, hooks, sendLog, wins, crashes, forked>>
 
 \* safeHold.post as it was read st.who when it sent (FixCaptureWho: it posts
@@ -289,7 +303,7 @@ PostOK(c) ==
     /\ alive[c] /\ fly[c].ok /\ Accepts(PostTo(c))
     /\ Put(PostTo(c), fly[c].id, fly[c].st)
     /\ fly' = [fly EXCEPT ![c] = NoRep]
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, tix, q,
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q,
                    sendLog, wins, crashes, forked>>
 
 \* safeHold.run gave up after the fifth failed attempt (FixRequeue:
@@ -297,7 +311,7 @@ PostOK(c) ==
 PostDrop(c) ==
     /\ ~FixRequeue /\ alive[c] /\ fly[c].ok
     /\ fly' = [fly EXCEPT ![c] = NoRep]
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, tix, q,
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q,
                    store, hooks, sendLog, wins, crashes, forked>>
 
 -----------------------------------------------------------------------------
@@ -317,7 +331,7 @@ EndSession(s, kind) ==
                     /\ rel' = [rel EXCEPT ![c] = SealRel(c, Pend(c))]
                     /\ q' = [q EXCEPT ![c] = SealQ(c, Pend(c))]
                     /\ wins' = SealWins(c, Pend(c), "session_end")
-                    /\ sealed' = [sealed EXCEPT ![c] = TRUE]
+                    /\ sealed' = [sealed EXCEPT ![c] = "session_end"]
                ELSE UNCHANGED <<bk, by, rel, q, wins, sealed>>
           /\ UNCHANGED <<alive, fly, crashes>>
        \/ /\ kind = "lost" /\ crashes < MaxCrash /\ alive[c]
@@ -327,7 +341,7 @@ EndSession(s, kind) ==
           /\ fly' = [fly EXCEPT ![c] = NoRep]
           /\ crashes' = crashes + 1
           /\ UNCHANGED <<bk, by, wins, sealed>>
-    /\ UNCHANGED <<grace, who, gen, epoch, org, tix, store, hooks, sendLog, forked>>
+    /\ UNCHANGED <<grace, who, gen, back, epoch, org, tix, store, hooks, sendLog, forked>>
 
 \* finish: saveState flushes the agent's queue, then rt.Remove (retried by
 \* the leader sweep's clean). The removal may lag past the grace.
@@ -335,7 +349,7 @@ Remove(c) ==
     /\ alive[c] /\ sess[Owner[c]] = "ended" /\ q[c] = {} /\ fly[c] = NoRep
     /\ alive' = [alive EXCEPT ![c] = FALSE]
     /\ rel' = [rel EXCEPT ![c] = [r \in Req |-> IF rel[c][r] \in {"held", "browser"} THEN "failed" ELSE rel[c][r]]]
-    /\ UNCHANGED <<sess, grace, who, gen, sealed, bk, by, epoch, org, tix, q, fly,
+    /\ UNCHANGED <<sess, grace, who, gen, sealed, back, bk, by, epoch, org, tix, q, fly,
                    store, hooks, sendLog, wins, crashes, forked>>
 
 \* holdCloseGrace: 30 s after the end, by when the ended sandbox's agent has
@@ -345,7 +359,7 @@ GraceElapse(s) ==
     /\ sess[s] = "ended" /\ ~grace[s]
     /\ ~alive[c] \/ who[c] # s \/ (q[c] = {} /\ fly[c] = NoRep)
     /\ grace' = [grace EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<sess, alive, who, gen, sealed, bk, by, rel, epoch, org, tix, q, fly,
+    /\ UNCHANGED <<sess, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q, fly,
                    store, hooks, sendLog, wins, crashes, forked>>
 
 \* replicas.go leaderSweep -> session.closeEndedHolds ->
@@ -356,53 +370,91 @@ Sweep(s) ==
                    IF store[s][id] = "pending" THEN (IF OnTimeoutApprove THEN "gone" ELSE "rejected")
                    ELSE store[s][id]]]
     /\ hooks' = [hooks EXCEPT ![s] = [id \in Ids |-> hooks[s][id] + IF store[s][id] = "pending" THEN 1 ELSE 0]]
-    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, bk, by, rel, epoch, org, tix, q, fly,
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q, fly,
                    sendLog, wins, crashes, forked>>
 
 -----------------------------------------------------------------------------
 (* Checkpoint and fork *)
 
-\* session.Checkpoint -> cp.Checkpoint: a memory snapshot of the sandbox,
-\* agent and book included; the session ends after it (EndSession). With
-\* FixSealCheckpoint, Service.sealHolds seals the agent first, and
-\* safeHold.drained waits until no released request still holds a ticket
-\* (else the checkpoint fails).
-Checkpoint ==
+\* session.Checkpoint, FixSealCheckpoint: Service.sealHolds seals the agent
+\* (Book.Seal rejects what is pending and refuses new holds as "checkpoint").
+CpSeal ==
+    /\ FixSealCheckpoint
+    /\ sess["S"] = "running" /\ ~forked /\ alive["src"] /\ sealed["src"] = ""
+    /\ bk' = [bk EXCEPT !["src"] = SealBk("src", Pend("src"))]
+    /\ by' = [by EXCEPT !["src"] = SealBy("src", Pend("src"), "checkpoint")]
+    /\ rel' = [rel EXCEPT !["src"] = SealRel("src", Pend("src"))]
+    /\ q' = [q EXCEPT !["src"] = SealQ("src", Pend("src"))]
+    /\ wins' = SealWins("src", Pend("src"), "checkpoint")
+    /\ sealed' = [sealed EXCEPT !["src"] = "checkpoint"]
+    /\ UNCHANGED <<sess, grace, alive, who, gen, back, epoch, org, tix, fly, store, hooks,
+                   sendLog, crashes, forked>>
+
+\* The seal timed out (safeHold.drained) or the snapshot failed: the control
+\* plane unseals, and Book.Unseal lifts only a checkpoint's seal and reports
+\* the records it held back.
+CpUnseal ==
+    /\ sess["S"] = "running" /\ ~forked /\ alive["src"] /\ sealed["src"] = "checkpoint"
+    /\ sealed' = [sealed EXCEPT !["src"] = ""]
+    /\ q' = [q EXCEPT !["src"] = {x \in @ : \A y \in back["src"] : x.id # y.id} \cup back["src"]]
+    /\ back' = [back EXCEPT !["src"] = {}]
+    /\ UNCHANGED <<sess, grace, alive, who, gen, bk, by, rel, epoch, org, tix, fly, store, hooks,
+                   sendLog, wins, crashes, forked>>
+
+\* cp.Checkpoint: a memory snapshot of the sandbox, agent and book included.
+\* On Modal it ends the source sandbox: what its agent had not reported is
+\* lost, and its paused requests go nowhere. The session ends after it
+\* (EndSession). With FixSealCheckpoint the seal answered first, which
+\* (safeHold.drained) waits until no released request still holds a
+\* ticket and, with FixDrainReports, until every report is stored.
+Snapshot ==
     /\ sess["S"] = "running" /\ ~forked /\ alive["src"]
-    /\ FixSealCheckpoint => tix["src"] = {}
-    /\ LET P == IF FixSealCheckpoint THEN Pend("src") ELSE {}
-           B == SealBk("src", P)
-           Y == SealBy("src", P, "checkpoint")
-           R == SealRel("src", P)
-           Q == SealQ("src", P)
-           Z == sealed["src"] \/ FixSealCheckpoint
-       IN /\ bk' = [bk EXCEPT !["src"] = B, !["fork"] = B]
-          /\ by' = [by EXCEPT !["src"] = Y, !["fork"] = Y]
-          /\ rel' = [rel EXCEPT !["src"] = R, !["fork"] = R]
-          /\ q' = [q EXCEPT !["src"] = Q, !["fork"] = Q]
-          /\ sealed' = [sealed EXCEPT !["src"] = Z, !["fork"] = Z]
-          /\ wins' = SealWins("src", P, "checkpoint")
+    /\ FixSealCheckpoint => sealed["src"] = "checkpoint" /\ tix["src"] = {}
+    /\ FixDrainReports => q["src"] = {} /\ fly["src"] = NoRep
+    /\ bk' = [bk EXCEPT !["fork"] = bk["src"]]
+    /\ by' = [by EXCEPT !["fork"] = by["src"]]
+    /\ rel' = [rel EXCEPT !["fork"] = rel["src"],
+                         !["src"] = [r \in Req |-> IF rel["src"][r] \in {"held", "browser"} THEN "failed" ELSE rel["src"][r]]]
+    /\ q' = [q EXCEPT !["fork"] = q["src"], !["src"] = {}]
+    /\ fly' = [fly EXCEPT !["fork"] = fly["src"], !["src"] = NoRep]
+    /\ sealed' = [sealed EXCEPT !["fork"] = sealed["src"]]
+    /\ back' = [back EXCEPT !["fork"] = back["src"]]
     /\ tix' = [tix EXCEPT !["fork"] = tix["src"]]
-    /\ fly' = [fly EXCEPT !["fork"] = fly["src"]]
     /\ epoch' = [epoch EXCEPT !["fork"] = epoch["src"]]
     /\ org' = [org EXCEPT !["fork"] = org["src"]]
     /\ who' = [who EXCEPT !["fork"] = "S"]
     /\ gen' = [gen EXCEPT !["fork"] = gen["src"]]
+    /\ alive' = [alive EXCEPT !["src"] = FALSE]
     /\ forked' = TRUE
-    /\ UNCHANGED <<sess, grace, alive, store, hooks, sendLog, crashes>>
+    /\ UNCHANGED <<sess, grace, store, hooks, sendLog, wins, crashes>>
 
 \* session.Fork: the restored copy runs (its timers too) as session F.
 ForkStart ==
     /\ forked /\ sess["F"] = "none"
     /\ sess' = [sess EXCEPT !["F"] = "running"]
     /\ alive' = [alive EXCEPT !["fork"] = TRUE]
-    /\ UNCHANGED <<grace, who, gen, sealed, bk, by, rel, epoch, org, tix, q, fly,
+    /\ UNCHANGED <<grace, who, gen, sealed, back, bk, by, rel, epoch, org, tix, q, fly,
                    store, hooks, sendLog, wins, crashes, forked>>
 
-\* claim.go rebind (retried until the tunnel answers): safeHold.reset
-\* (Book.Reset fails what is pending, forgets every record and lifts the
-\* seal; tickets cleared; gen++, with st.setIdentity in the same step,
-\* safeHold.resetAs).
+\* The fork's own page makes a request, before or after the rebind: held,
+\* or refused by the seal it was restored with.
+HoldFork(r) ==
+    /\ alive["fork"] /\ sess["F"] = "running"
+    /\ rel["fork"][r] = "none"
+    /\ LET st == IF sealed["fork"] # "" THEN "rejected" ELSE "pending"
+           nid == <<r, epoch["fork"][r], gen["fork"], "fork">>
+       IN /\ org' = [org EXCEPT !["fork"][r] = "fork"]
+          /\ bk' = [bk EXCEPT !["fork"][r] = st]
+          /\ by' = [by EXCEPT !["fork"][r] = IF st = "pending" THEN "" ELSE "seal"]
+          /\ rel' = [rel EXCEPT !["fork"][r] = IF st = "pending" THEN "held" ELSE "failed"]
+          /\ HoldRep("fork", [id |-> nid, st |-> st, g |-> gen["fork"], s |-> who["fork"], ok |-> FALSE])
+    /\ UNCHANGED <<sess, grace, alive, who, gen, sealed, epoch, tix, fly, store, hooks, sendLog,
+                   wins, crashes, forked>>
+
+\* claim.go rebind (retried until the tunnel answers): safeHold.resetAs
+\* (Book.Reset fails what is pending, forgets every record, held back ones
+\* included; tickets cleared; gen++ with st.setIdentity; then Book.Lift
+\* lifts the seal).
 Rebind ==
     /\ alive["fork"] /\ who["fork"] = "S" /\ sess["F"] = "running"
     /\ rel' = [rel EXCEPT !["fork"] = [r \in Req |-> IF bk["fork"][r] = "pending" THEN "failed" ELSE rel["fork"][r]]]
@@ -412,21 +464,22 @@ Rebind ==
     /\ org' = [org EXCEPT !["fork"] = [r \in Req |-> "fork"]]
     /\ tix' = [tix EXCEPT !["fork"] = {}]
     /\ q' = [q EXCEPT !["fork"] = {}]
+    /\ back' = [back EXCEPT !["fork"] = {}]
     /\ gen' = [gen EXCEPT !["fork"] = 1]
-    /\ sealed' = [sealed EXCEPT !["fork"] = FALSE]
+    /\ sealed' = [sealed EXCEPT !["fork"] = ""]
     /\ who' = [who EXCEPT !["fork"] = "F"]
     /\ UNCHANGED <<sess, grace, alive, fly, store, hooks, sendLog, wins, crashes, forked>>
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ \E r \in Req : Hold(r)
+    \/ \E r \in Req : Hold(r) \/ HoldFork(r)
     \/ \E c \in Copies, r \in Req : Timeout(c, r) \/ Detach(c, r) \/ BrowserStage(c, r)
     \/ \E a \in Approvers, p \in Projects, s \in Sessions, r \in Req, ap, lost \in BOOLEAN :
          ApproverDecide(a, p, s, r, ap, lost)
     \/ \E c \in Copies : TicketExpire(c) \/ Crash(c) \/ Pick(c) \/ PostOK(c) \/ PostDrop(c) \/ Remove(c)
     \/ \E s \in Sessions, kind \in {"clean", "lost"} : EndSession(s, kind)
     \/ \E s \in Sessions : GraceElapse(s) \/ Sweep(s)
-    \/ Checkpoint \/ ForkStart \/ Rebind
+    \/ CpSeal \/ CpUnseal \/ Snapshot \/ ForkStart \/ Rebind
 
 \* Timers fire, reports get through when the network lets them, removal and
 \* the sweep run, and every session ends (sessions have a maximum length).
@@ -465,12 +518,12 @@ DecidedOnce ==
 WebhookOnce == \A s \in Sessions, id \in Ids : hooks[s][id] <= 1
 
 \* A person's decision releases only the session's own request, and a
-\* session's rows hold only its own actions (S made generation 0, the
-\* rebound fork generation 1).
+\* session's rows hold only its own actions: S's were made by the source
+\* copy in generation 0, F's by the fork after its rebind (generation 1).
 NoCrossRelease ==
     /\ \A w \in wins : w.by = "person" => w.s = Owner[w.c]
-    /\ \A id \in Ids : /\ store["F"][id] # "none" => id[3] = 1
-                       /\ store["S"][id] # "none" => id[3] = 0
+    /\ \A id \in Ids : /\ store["F"][id] # "none" => id[3] = 1 /\ id[4] = "fork"
+                       /\ store["S"][id] # "none" => id[3] = 0 /\ id[4] = "src"
 
 \* The approver's record shows the request that is sent: the ticket key is
 \* the frame, method, URL and body digest.

@@ -31,8 +31,9 @@ const (
 	safeShotWait     = 2 * time.Second
 	safeShotMaxBytes = 1 << 20
 	safeReportQueue  = 512
-	safeSealWait     = 5 * time.Second // how long a checkpoint seal waits for approved requests to reach the browser
-	safeSeenTTL      = 5 * time.Second // how recent a click or submit must be to name a held request's element
+	safeSealWait     = 5 * time.Second  // how long a checkpoint seal waits for approved requests to reach the browser and records to be stored
+	safeReleaseWait  = 10 * time.Second // how long a Fetch continue or fail may take before the request counts as gone
+	safeSeenTTL      = 5 * time.Second  // how recent a click or submit must be to name a held request's element
 	safeBinding      = "__openbaseSafeSeen"
 	safeWorld        = "openbase-safe"
 )
@@ -64,8 +65,16 @@ type safeHold struct {
 	overflow      map[string]queuedReport
 	overflowOrder []string
 	gen           uint64
-	kick          chan struct{}
-	shots         chan struct{}
+	// unsent counts this generation's reports not yet stored or refused:
+	// queued, overflowed or being sent. A checkpoint waits for it to reach
+	// zero, since the snapshot ends the source sandbox and what it had not
+	// sent would be lost. seq numbers reports; newest is each action's
+	// latest, so a retried older report never lands after a newer one.
+	unsent int
+	seq    uint64
+	newest map[string]uint64
+	kick   chan struct{}
+	shots  chan struct{}
 	// report sends one record to the control plane as the session it
 	// belongs to; tests replace it.
 	report func(context.Context, identity, contract.ActionReport) error
@@ -77,7 +86,7 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 		return nil, err
 	}
 	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]time.Time{}, seen: map[string]seenEvent{}, watched: map[string]string{},
-		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
+		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, newest: map[string]uint64{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
 	h.report = h.post
 	return h, nil
@@ -152,12 +161,17 @@ func (r cdpRelease) Continue() error {
 		// ticket lets it through there.
 		r.h.addTicket(r.key)
 	}
-	return r.h.nav().proceed(r.session, r.v)
+	n := r.h.nav()
+	ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
+	defer cancel()
+	return n.proceed(ctx, r.session, r.v)
 }
 
 func (r cdpRelease) Fail() error {
 	n := r.h.nav()
-	return n.mux.call(n.ctx, r.session, "Fetch.failRequest", map[string]any{"requestId": r.v.RequestID, "errorReason": "BlockedByClient"}, nil)
+	ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
+	defer cancel()
+	return n.mux.call(ctx, r.session, "Fetch.failRequest", map[string]any{"requestId": r.v.RequestID, "errorReason": "BlockedByClient"}, nil)
 }
 
 // ticketKey identifies one request across its target-stage and
@@ -455,7 +469,10 @@ func (h *safeHold) detached(session string) {
 }
 
 // reset fails every pending request without a report and forgets all
-// records: a forked sandbox's records belong to the session it was forked from.
+// records: a forked sandbox's records belong to the session it was forked
+// from. A seal (the checkpoint's, copied into the fork) is lifted only after
+// the rebind and the generation bump, so no hold in between is reported, or
+// left pending, as the parent.
 func (h *safeHold) reset() { h.resetAs(nil) }
 
 // resetAs is reset that also runs rebind, which moves the agent to its new
@@ -478,10 +495,13 @@ func (h *safeHold) resetAs(rebind func()) {
 	h.gen++
 	h.overflow = map[string]queuedReport{}
 	h.overflowOrder = nil
+	h.unsent = 0
+	h.newest = map[string]uint64{}
 	h.mu.Unlock()
 	for len(h.reports) > 0 {
 		<-h.reports
 	}
+	h.book.Lift()
 }
 
 // queuedReport is a report, the book generation it belongs to and the
@@ -489,6 +509,7 @@ func (h *safeHold) resetAs(rebind func()) {
 // it waits must not post its parent's record as its own.
 type queuedReport struct {
 	gen uint64
+	seq uint64
 	to  identity
 	r   contract.ActionReport
 }
@@ -538,24 +559,29 @@ func (h *safeHold) next(ctx context.Context) (queuedReport, bool) {
 func (h *safeHold) list(status string) []contract.Action { return h.book.List(status) }
 
 func (h *safeHold) enqueue(r contract.ActionReport) {
+	id := r.Action.ID
 	h.mu.Lock()
-	q := queuedReport{gen: h.gen, to: h.st.who(), r: r}
-	_, waiting := h.overflow[r.Action.ID]
-	h.mu.Unlock()
-	if !waiting {
+	h.seq++
+	q := queuedReport{gen: h.gen, seq: h.seq, to: h.st.who(), r: r}
+	h.newest[id] = q.seq
+	h.unsent++
+	if _, waiting := h.overflow[id]; !waiting {
 		select {
 		case h.reports <- q:
+			h.mu.Unlock()
 			return
 		default:
 		}
 	}
 	// Full, or an older report of this action is already waiting (sending
 	// this one first would let the older one land last): keep the newest.
-	h.mu.Lock()
-	if _, ok := h.overflow[r.Action.ID]; !ok {
-		h.overflowOrder = append(h.overflowOrder, r.Action.ID)
+	if _, ok := h.overflow[id]; ok {
+		h.unsent-- // the report it replaces is not sent
+	} else {
+		h.overflowOrder = append(h.overflowOrder, id)
 	}
-	h.overflow[r.Action.ID] = q
+	h.overflow[id] = q
+	h.capOverflow()
 	h.mu.Unlock()
 	select {
 	case h.kick <- struct{}{}:
@@ -574,7 +600,11 @@ func (h *safeHold) run(ctx context.Context) {
 		wait := 250 * time.Millisecond
 		for attempt := 0; h.current(q); attempt++ {
 			err := h.report(ctx, q.to, q.r)
-			if err == nil || ctx.Err() != nil {
+			if err == nil {
+				h.sent(q)
+				break
+			}
+			if ctx.Err() != nil {
 				break
 			}
 			if attempt == 4 {
@@ -583,7 +613,9 @@ func (h *safeHold) run(ctx context.Context) {
 				// waits its turn again, so the stored record never stays
 				// older than what the agent did (the control plane would
 				// otherwise close a sent request as gone at session end).
-				if !errors.Is(err, errReportRefused) {
+				if errors.Is(err, errReportRefused) {
+					h.sent(q)
+				} else {
 					h.requeue(q)
 				}
 				break
@@ -620,19 +652,57 @@ func (h *safeHold) flush(ctx context.Context) error {
 		if err := h.report(ctx, q.to, q.r); err != nil {
 			errs = append(errs, err)
 		}
+		h.sent(q)
+	}
+}
+
+// sent marks q stored, or given up on, so it no longer counts as unsent.
+func (h *safeHold) sent(q queuedReport) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.forget(q)
+}
+
+// forget is sent with h.mu held.
+func (h *safeHold) forget(q queuedReport) {
+	if q.gen != h.gen {
+		return
+	}
+	h.unsent--
+	if h.newest[q.r.Action.ID] == q.seq {
+		delete(h.newest, q.r.Action.ID)
+	}
+}
+
+// capOverflow drops the oldest overflowed reports past RecordLimit, the
+// most records a book keeps. h.mu is held.
+func (h *safeHold) capOverflow() {
+	for len(h.overflowOrder) > safeaction.RecordLimit {
+		id := h.overflowOrder[0]
+		h.overflowOrder = h.overflowOrder[1:]
+		h.forget(h.overflow[id])
+		delete(h.overflow, id)
+		h.st.log.Warn("safe-action report queue full; an old record was dropped", "action", id)
 	}
 }
 
 // requeue puts back a report that could not be sent, unless a newer report
-// of the same action is already waiting or the book was reset since.
+// of the same action was queued since (in the queue or the overflow) or the
+// book was reset since.
 func (h *safeHold) requeue(q queuedReport) {
 	h.mu.Lock()
-	if _, newer := h.overflow[q.r.Action.ID]; newer || q.gen != h.gen {
+	if q.gen != h.gen {
+		h.mu.Unlock()
+		return
+	}
+	if h.newest[q.r.Action.ID] != q.seq {
+		h.forget(q)
 		h.mu.Unlock()
 		return
 	}
 	h.overflow[q.r.Action.ID] = q
 	h.overflowOrder = append(h.overflowOrder, q.r.Action.ID)
+	h.capOverflow()
 	h.mu.Unlock()
 	select {
 	case h.kick <- struct{}{}:
@@ -687,7 +757,10 @@ func (h *safeHold) serveSeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !req.Sealed {
-		h.book.Unseal()
+		if !h.book.Unseal() {
+			wsrelay.HTTPError(w, http.StatusConflict, "Sealed by the session end")
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -707,13 +780,16 @@ func (h *safeHold) serveSeal(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// drained waits until no decision is being released and every approval's
-// ticket is used or expired, so a snapshot holds no request this book may
-// still send.
+// drained waits until no decision is being released, every approval's
+// ticket is used or expired and every record is stored, so a snapshot holds
+// no request this book may still send and the source loses no record.
 func (h *safeHold) drained(ctx context.Context) error {
 	for {
+		// Releasing first: a decision queues its report before it stops
+		// counting, so the unsent count read after it includes that report.
+		releasing := h.book.Releasing()
 		h.mu.Lock()
-		now, live := h.now(), 0
+		now, live, unsent := h.now(), 0, h.unsent
 		for _, list := range h.tickets {
 			for _, at := range list {
 				if now.Sub(at) <= safeTicketTTL {
@@ -722,7 +798,7 @@ func (h *safeHold) drained(ctx context.Context) error {
 			}
 		}
 		h.mu.Unlock()
-		if live == 0 && h.book.Releasing() == 0 {
+		if live == 0 && unsent == 0 && releasing == 0 {
 			return nil
 		}
 		select {

@@ -44,10 +44,14 @@ type Book struct {
 	order   []string
 	pending int
 	// sealed refuses every new hold (rejected as sealBy, with sealReason)
-	// until Unseal or Reset.
+	// until Unseal or Lift. While a checkpoint seals the book, the records
+	// of new holds are kept in back instead of reported: in a fork that has
+	// not rebound yet they would go to the parent session. Unseal (the
+	// checkpoint failed) reports them, Reset drops them.
 	sealed     bool
 	sealBy     string
 	sealReason string
+	back       []contract.ActionReport
 	// releasing counts decisions whose Continue or Fail has not returned.
 	releasing int
 	// changed is closed and replaced whenever a record changes, for
@@ -113,11 +117,20 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 	}
 	b.store(e)
 	out := e.rec
+	hold := b.sealed && b.sealBy == SealCheckpoint
+	if hold {
+		if len(b.back) >= RecordLimit {
+			b.back = b.back[1:]
+		}
+		b.back = append(b.back, contract.ActionReport{Action: out})
+	}
 	b.mu.Unlock()
 	if out.Status != contract.ActionPending {
 		_ = r.Fail()
 	}
-	b.report(contract.ActionReport{Action: out})
+	if !hold {
+		b.report(contract.ActionReport{Action: out})
+	}
 	return out
 }
 
@@ -202,7 +215,6 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 		err = e.release.Fail()
 	}
 	b.mu.Lock()
-	b.releasing--
 	switch {
 	case err != nil:
 		e.rec.Outcome = "gone"
@@ -215,7 +227,13 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 	rec := e.rec
 	b.notify()
 	b.mu.Unlock()
+	// The report is queued before the release stops counting, so a reader
+	// that sees Releasing() == 0 also sees the report (a checkpoint waits
+	// for both).
 	b.report(contract.ActionReport{Action: rec})
+	b.mu.Lock()
+	b.releasing--
+	b.mu.Unlock()
 	return rec, nil
 }
 
@@ -262,8 +280,11 @@ func (b *Book) RejectAll(by, reason string) {
 	}
 }
 
+// SealCheckpoint is the decider of a checkpoint's seal.
+const SealCheckpoint = "checkpoint"
+
 // Seal rejects every pending action as by and refuses new holds the same
-// way until Unseal or Reset: nothing held now can be released later, by
+// way until Unseal or Lift: nothing held now can be released later, by
 // any copy of the book.
 func (b *Book) Seal(by, reason string) {
 	b.mu.Lock()
@@ -272,18 +293,38 @@ func (b *Book) Seal(by, reason string) {
 	b.RejectAll(by, reason)
 }
 
-// Unseal lets Hold hold requests again.
-func (b *Book) Unseal() {
+// Unseal lifts a checkpoint's seal (the checkpoint failed) and reports the
+// records it held back. It reports false, and changes nothing, when the
+// book is sealed by anything else: a session end's seal stays.
+func (b *Book) Unseal() bool {
 	b.mu.Lock()
-	b.sealed = false
+	if b.sealed && b.sealBy != SealCheckpoint {
+		b.mu.Unlock()
+		return false
+	}
 	b.mu.Unlock()
+	b.Lift()
+	return true
 }
 
-// Reset fails every pending request without a report, forgets all records
-// and lifts a seal.
-func (b *Book) Reset() {
+// Lift lifts any seal and reports the records held back under it.
+func (b *Book) Lift() {
 	b.mu.Lock()
 	b.sealed = false
+	back := b.back
+	b.back = nil
+	b.mu.Unlock()
+	for _, r := range back {
+		b.report(r)
+	}
+}
+
+// Reset fails every pending request without a report, forgets all records,
+// held back ones included, and keeps a seal: a fork lifts it once it is
+// rebound.
+func (b *Book) Reset() {
+	b.mu.Lock()
+	b.back = nil
 	var held []*entry
 	for _, id := range b.order {
 		if e := b.actions[id]; e.rec.Status == contract.ActionPending {

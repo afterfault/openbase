@@ -3,7 +3,8 @@
 
 # Model-checks the safe-action protocol (spec/tla/SafeAction.tla) with TLC
 # (docs/safe-actions.md, "What is formally checked"). TLC checks the model,
-# not the Go code, so this runs when the model or this workflow changes.
+# not the Go code; this runs when the model, this workflow, or the Go code
+# and docs the model describes change, so the two are read together.
 # spec/tla/check.sh downloads TLC and a JRE at pinned versions and checks
 # their SHA-256 before running anything.
 name: TLA+
@@ -13,11 +14,27 @@ on:
     paths:
       - spec/tla/**
       - .github/workflows/tla.yml
+      - internal/safeaction/**
+      - internal/agent/safe*.go
+      - internal/agent/claim.go
+      - internal/session/actions.go
+      - internal/session/checkpoint.go
+      - internal/session/lifecycle.go
+      - internal/store/safe_actions.go
+      - docs/safe-actions.md
   push:
     branches: [main]
     paths:
       - spec/tla/**
       - .github/workflows/tla.yml
+      - internal/safeaction/**
+      - internal/agent/safe*.go
+      - internal/agent/claim.go
+      - internal/session/actions.go
+      - internal/session/checkpoint.go
+      - internal/session/lifecycle.go
+      - internal/store/safe_actions.go
+      - docs/safe-actions.md
 
 permissions:
   contents: read
@@ -34,6 +51,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Run TLC on every model
         env:
           TLA_PINNED_JRE: "1"
