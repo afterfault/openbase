@@ -20,10 +20,14 @@ about 20 minutes, in every Go job. Its save at the end failed as well.
   the runner host's data volume (the root disk is nearly full), belongs to the
   runner's user with mode 700, and other projects' runners on the host run as
   other users.
-- **GitHub-hosted runners are unchanged.** The variables are empty there, so Go
+- **Checked per job, not assumed.** A step before setup-go points `GOMODCACHE`
+  and `GOCACHE` at the directory only when the runner's user can write it, so
+  runners on other hosts (burst runners were added on separate machines after
+  the first version set the variables for every job, and their jobs failed in
+  setup-go) use Go's defaults in their own home directory.
+- **GitHub-hosted runners are unchanged.** The step is skipped there, so Go
   uses its defaults and setup-go caches them as before.
-- **Revisit** if the runner moves to another host (create the directory there,
-  CONTRIBUTING.md) or becomes ephemeral (then actions/cache with a small,
+- **Revisit** if a runner becomes ephemeral (then actions/cache with a small,
   module-only key is worth it).
 
 ## 2026-11-26: AGPL server, Apache-2.0 examples and SDK, commercial license, CLA

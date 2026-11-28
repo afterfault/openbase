@@ -77,9 +77,11 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 While the repository is private, CI runs on the project's self-hosted runner;
 once it is public, every job moves to GitHub-hosted runners with no change to
 the workflows. On the self-hosted runner, setup-go's cache is off and Go keeps
-its module and build caches (`GOMODCACHE`, `GOCACHE`, set at the top of each
-workflow) in a directory on the runner host, used by this repository only.
-Create it once, owned by the runner's user and closed to everyone else:
+its module and build caches in a directory on the runner host, used by this
+repository only: a step before each setup-go sets `GOMODCACHE` and `GOCACHE` under
+`OPENBASE_CI_GO_CACHE` (top of each workflow) when the runner's user can write it, and
+a runner host without it uses Go's defaults in the runner's home. Create it
+once on a runner host, owned by the runner's user and closed to everyone else:
 
 ```sh
 sudo install -d -m 755 /mnt/volume_blr1_1795277818626/ci-cache

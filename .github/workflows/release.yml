@@ -13,16 +13,16 @@ on:
 permissions:
   contents: read
 
-# On the self-hosted runner (private repository), Go's module and build
-# caches persist between jobs in a directory on the runner host that belongs to
-# the runner's user and is used by this repository only, so setup-go's own cache
-# is off there: restoring its multi-GB archive took about 20 minutes per job and
-# then failed. The directory must exist and be writable by the runner's user
-# (CONTRIBUTING.md, "CI on the self-hosted runner"). On GitHub-hosted runners both are empty, Go uses its defaults
-# and setup-go caches them as usual.
+# On self-hosted runners (private repository) setup-go's own cache is off:
+# restoring its multi-GB archive took about 20 minutes per job and then failed.
+# A runner host that has OPENBASE_CI_GO_CACHE, writable by the runner's user and
+# used by this repository only, keeps Go's module and build caches there between
+# jobs (CONTRIBUTING.md, "CI on the self-hosted runner"); the step before each
+# setup-go sets GOMODCACHE and GOCACHE only then, so a runner host without it
+# uses Go's defaults. On GitHub-hosted runners the step is skipped and setup-go
+# caches as usual.
 env:
-  GOMODCACHE: ${{ github.event.repository.private && '/mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase/go-mod' || '' }}
-  GOCACHE: ${{ github.event.repository.private && '/mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase/go-build' || '' }}
+  OPENBASE_CI_GO_CACHE: /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
 
 jobs:
   images:
@@ -77,6 +77,15 @@ jobs:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
