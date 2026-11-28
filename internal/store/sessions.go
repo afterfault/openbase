@@ -42,6 +42,8 @@ type CreateParams struct {
 	SoftwareWebGL                                  bool
 	// BlockResources lists resource types Chromium blocks in this session.
 	BlockResources []string
+	// IdleTimeoutSec is the session's idle sleep (0: off).
+	IdleTimeoutSec int
 	// Observe holds the opt-in observability settings.
 	Observe ObserveOptions
 	// BotAuth signs the session's requests with Web Bot Auth; nil does not.
@@ -105,6 +107,10 @@ type Session struct {
 	BotAuth          *BotAuthOptions `json:"-"`
 	// CrashReportID is the session's newest crash report, "" without one.
 	CrashReportID string `json:"-"`
+	// IdleTimeoutSec pauses the sandbox after that many seconds with no CDP
+	// traffic (0: never); PausedAt is when it was paused, nil while running.
+	IdleTimeoutSec int        `json:"-"`
+	PausedAt       *time.Time `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -121,11 +127,11 @@ func (s Session) Original() Session {
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
 	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources,
-	observe_options,coalesce(crash_report_id,''),bot_auth`
+	observe_options,coalesce(crash_report_id,''),bot_auth,idle_timeout_sec,paused_at`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth, &s.IdleTimeoutSec, &s.PausedAt)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -203,10 +209,10 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth)
-			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth,idle_timeout_sec)
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25,$26) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2 WHERE id=$1", p.ContextID, record.ID)
@@ -260,14 +266,38 @@ func (s *Store) Live(ctx context.Context) ([]Session, error) {
 }
 
 // Ready records the first healthy observation; the timestamp survives retries and restarts.
+// It also records the session's claim in the usage ledger, once.
 func (s *Store) Ready(ctx context.Context, id, agentURL string) (Session, error) {
-	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status='RUNNING',running_at=coalesce(running_at,now()),
+	var r Session
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var e error
+		r, e = session(tx.QueryRow(ctx, `UPDATE sessions SET status='RUNNING',running_at=coalesce(running_at,now()),
 		updated_at=CASE WHEN status='PENDING' THEN now() ELSE updated_at END,agent_url=$2
 		WHERE id=$1 AND status IN ('PENDING','RUNNING') RETURNING `+sessionCols, id, agentURL))
+		if e != nil {
+			return e
+		}
+		return meterClaim(ctx, tx, id)
+	})
+	return r, err
 }
 
 // Finish makes terminal state immutable at the database boundary.
+// The usage ledger gets the session's last active seconds and its stop in
+// the same transaction.
 func (s *Store) Finish(ctx context.Context, id, status string, reason contract.FailureReason, detail string) (Session, error) {
-	return session(s.db.QueryRow(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4,egress=NULL
-		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') RETURNING `+sessionCols, id, status, reason, detail))
+	return s.finishMetered(ctx, `UPDATE sessions SET status=$2,ended_at=now(),updated_at=now(),failure_reason=$3,failure_detail=$4,egress=NULL
+		WHERE id=$1 AND status NOT IN ('COMPLETED','TIMED_OUT','ERROR') RETURNING `+sessionCols, id, status, reason, detail)
+}
+
+func (s *Store) finishMetered(ctx context.Context, query string, args ...any) (Session, error) {
+	var r Session
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var e error
+		if r, e = session(tx.QueryRow(ctx, query, args...)); e != nil {
+			return e
+		}
+		return meterStop(ctx, tx, r)
+	})
+	return r, err
 }

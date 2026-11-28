@@ -57,10 +57,10 @@ func TestBenchmark(t *testing.T) {
 		}
 		f = newModalStack(t)
 	case "docker":
-		f = newStackOn(t, "openbase-sessions-modal-bench")
+		f = newStackOn(t, envOr("OPENBASE_SESSION_NETWORK", "openbase-sessions-modal-bench"))
 	case "docker-warm":
 		t.Setenv("OPENBASE_WARM_POOL_SIZE", "2")
-		f = newStackOn(t, "openbase-sessions-modal-bench")
+		f = newStackOn(t, envOr("OPENBASE_SESSION_NETWORK", "openbase-sessions-modal-bench"))
 		time.Sleep(20 * time.Second) // let the pool fill
 	default:
 		t.Fatalf("OPENBASE_BENCH %q: want modal, docker or docker-warm", mode)

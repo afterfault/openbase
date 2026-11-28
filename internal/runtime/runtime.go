@@ -47,6 +47,15 @@ type Pooler interface {
 	Claim(ctx context.Context, id, sessionID string) (Instance, error)
 }
 
+// Pauser is a Runtime that can freeze a running sandbox and thaw it again,
+// for idleTimeoutSec. A frozen sandbox keeps its memory and its network
+// address but runs no process; Resume continues it where it stopped. Both
+// succeed when the sandbox is already in the wanted state.
+type Pauser interface {
+	Pause(ctx context.Context, id string) error
+	Resume(ctx context.Context, id string) error
+}
+
 // Instance is an observed sandbox. ID is the immutable Docker container ID.
 type Instance struct {
 	ID, SessionID, AgentURL string
@@ -54,7 +63,9 @@ type Instance struct {
 	// SessionID.
 	Pool, WarmID       string
 	Running, OOMKilled bool
-	ExitCode           int
+	// Paused: Running, but frozen by Pauser.Pause.
+	Paused   bool
+	ExitCode int
 	// Lost, when set, says why the sandbox is gone without having exited by
 	// itself (evicted, or its node failed); the session ends session_lost
 	// with this detail.

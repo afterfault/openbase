@@ -49,7 +49,12 @@ type api struct {
 	// request can wait for it instead of the control plane polling.
 	started     chan struct{}
 	startedOnce sync.Once
+	// lastCDP is when a CDP message last crossed any client connection, in
+	// either direction (UnixNano); idle sleep reads it.
+	lastCDP atomic.Int64
 }
+
+func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
 
 // healthWaitLimit caps how long GET /healthz?wait=1 holds a request open
 // waiting for Chromium. It stays under the control plane's 2 s client timeout.
@@ -130,6 +135,12 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.EscapedPath() == contract.AgentPathRebind {
 		s.rebind(w, r)
+		return
+	}
+	if r.URL.EscapedPath() == contract.AgentPathActivity && r.Method == http.MethodGet {
+		idle := time.Since(time.Unix(0, s.lastCDP.Load())).Milliseconds()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.AgentActivity{IdleMS: max(idle, 0)})
 		return
 	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
@@ -213,14 +224,14 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		if s.state != nil {
 			observe = timing.tap
 		}
-		_, _ = wsrelay.Copy(ctx, client, up, nil, observe)
+		_, _ = wsrelay.Copy(ctx, client, up, s.touchCDP, observe)
 		cancel()
 	})
 	workers.Go(func() {
 		// Every CDP client reaches Chromium here, through the gateway or as a
 		// self-connect client, so commands that would bypass the navigation
 		// policy are checked here.
-		_, _ = wsrelay.FilterCopy(ctx, up, client, nil, nil, s.state.cdpFilter(onDownload, timing), s.state.cdpOversize)
+		_, _ = wsrelay.FilterCopy(ctx, up, client, s.touchCDP, nil, s.state.cdpFilter(onDownload, timing), s.state.cdpOversize)
 		cancel()
 	})
 	workers.Wait()

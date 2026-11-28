@@ -66,11 +66,13 @@ type Service struct {
 	leaseUntil time.Time
 	lastDone   chan struct{}
 	// lease and lead replace the store's Lease and the leader work in tests.
-	lease  func(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
-	lead   func(ctx context.Context)
-	pools  *pools
-	events Events
-	fork   forkState
+	lease func(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+	lead  func(ctx context.Context)
+	pools *pools
+	// pauseSeq is the newest pause notification applied per session.
+	pauseSeq map[string]int64
+	events   Events
+	fork     forkState
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -106,13 +108,16 @@ type live struct {
 	sandbox       string
 	checkpointing bool
 	endDetail     string
+	// paused: idle sleep froze the sandbox; resume: a client asked for it
+	// back (WakeSession).
+	paused, resume bool
 }
 
 // New constructs the directory and observer before the gateway is wired.
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
-		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{},
+		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{},
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s.pools = newPools(s)
 	if s.cfg.Replica.Lease == 0 {
@@ -249,7 +254,8 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID}
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID,
+		paused: r.PausedAt != nil}
 	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()

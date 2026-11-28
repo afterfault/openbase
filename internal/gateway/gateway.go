@@ -44,9 +44,57 @@ type Gateway struct {
 	// cookies holds each session's cookie values seen by its CDP log, so a
 	// value written on one connection is redacted on the others too.
 	cookies map[string]*cookieValues
+	// pauses holds idle sleep's state of the sessions it has paused.
+	pauses map[string]*pauseState
 }
 
-var _ contract.Gateway = (*Gateway)(nil)
+var (
+	_ contract.Gateway    = (*Gateway)(nil)
+	_ contract.PauseAware = (*Gateway)(nil)
+)
+
+// pauseState: paused while idle sleep has frozen the session's sandbox; gen
+// counts pauses, so a ping that failed across a pause is recognised.
+type pauseState struct {
+	paused   atomic.Bool
+	gen      atomic.Uint64
+	lastWake atomic.Int64
+}
+
+func (g *Gateway) pauseOf(id string) *pauseState {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.pauses[id]
+	if p == nil {
+		p = &pauseState{}
+		g.pauses[id] = p
+	}
+	return p
+}
+
+// SetPaused implements contract.PauseAware.
+func (g *Gateway) SetPaused(id string, paused bool) {
+	p := g.pauseOf(id)
+	if paused {
+		p.gen.Add(1)
+	}
+	p.paused.Store(paused)
+}
+
+// wake asks the control plane to resume a paused session, at most every
+// 250 ms per session.
+func (g *Gateway) wake(id string, p *pauseState) {
+	w, ok := g.opts.Observer.(contract.SessionWaker)
+	if !ok {
+		return
+	}
+	now := time.Now().UnixNano()
+	last := p.lastWake.Load()
+	if now-last < int64(250*time.Millisecond) || !p.lastWake.CompareAndSwap(last, now) {
+		return
+	}
+	w.WakeSession(id)
+}
 
 type connection struct {
 	started    time.Time
@@ -77,7 +125,7 @@ func New(opts Options) *Gateway {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Gateway{opts: opts, sessions: make(map[string]map[*connection]bool), logs: logQueue{sink: opts.Logs}}
+	return &Gateway{opts: opts, sessions: make(map[string]map[*connection]bool), pauses: make(map[string]*pauseState), logs: logQueue{sink: opts.Logs}}
 }
 
 func route(path string) (string, bool) {
@@ -210,6 +258,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trace.Session(target.SessionID)
+	pause := g.pauseOf(target.SessionID)
+	if target.Paused || pause.paused.Load() {
+		// The agent answers the dial once the sandbox is thawed.
+		g.wake(target.SessionID, pause)
+	}
 	var id string
 	defer func() {
 		g.remove(target.SessionID, c)
@@ -266,7 +319,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.opts.Observer != nil {
 		g.opts.Observer.ClientConnected(target.SessionID, id)
 	}
-	g.bridge(r.Context(), c, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize)
+	g.bridge(r.Context(), c, pause, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize)
 }
 
 // CloseSession also cancels handshakes still contacting the agent.
@@ -276,6 +329,9 @@ func (g *Gateway) CloseSession(id string, reason contract.DisconnectReason) {
 	g.releases++
 	for c := range g.sessions[id] {
 		c.stop(reason)
+	}
+	if reason == contract.DisconnectSessionEnded {
+		delete(g.pauses, id)
 	}
 }
 

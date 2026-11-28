@@ -287,6 +287,10 @@ func (s *Service) signal(payload string) {
 	switch kind {
 	case "release":
 		s.releaseLocal(id)
+	case "wake":
+		s.wakeLocal(id)
+	case "pause":
+		s.pauseSignal(id)
 	case "clients":
 		select {
 		case s.recounts <- id:
@@ -294,6 +298,7 @@ func (s *Service) signal(payload string) {
 		}
 	case "ended":
 		s.mu.Lock()
+		delete(s.pauseSeq, id)
 		local := s.live[id] != nil
 		for conn, sid := range s.remoteConns {
 			if sid == id {

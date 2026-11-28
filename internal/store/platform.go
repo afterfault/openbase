@@ -178,9 +178,51 @@ func (s *Store) Query(ctx context.Context, project, status string, matches []Met
 // upstream proxy bytes, every egress byte, and the diet's counters (JSON,
 // nil to keep the stored value). Byte counters only grow.
 func (s *Store) SetUsage(ctx context.Context, session string, proxy, egress int64, diet []byte) error {
-	_, err := s.db.Exec(ctx, `UPDATE sessions SET proxy_bytes=greatest(proxy_bytes,$2), egress_bytes=greatest(egress_bytes,$3),
-		diet_stats=coalesce($4::jsonb, diet_stats) WHERE id=$1`, session, proxy, egress, diet)
-	return err
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// The agent reports running totals; the ledger gets what each report
+		// adds. A total lower than the stored one (an agent that restarted)
+		// adds nothing, and the stored totals never go down, so no byte is
+		// metered twice.
+		var project string
+		var oldProxy, oldSaved int64
+		err := tx.QueryRow(ctx, `SELECT project_id, proxy_bytes, coalesce((diet_stats->>'abortedBytes')::bigint, 0)
+			FROM sessions WHERE id=$1 FOR UPDATE`, session).Scan(&project, &oldProxy, &oldSaved)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var saved int64
+		if diet != nil {
+			var d struct {
+				AbortedBytes int64 `json:"abortedBytes"`
+			}
+			if json.Unmarshal(diet, &d) != nil {
+				return errors.New("invalid diet stats")
+			}
+			saved = d.AbortedBytes
+			if saved < oldSaved {
+				diet, saved = nil, oldSaved
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET proxy_bytes=greatest(proxy_bytes,$2), egress_bytes=greatest(egress_bytes,$3),
+			diet_stats=coalesce($4::jsonb, diet_stats) WHERE id=$1`, session, proxy, egress, diet); err != nil {
+			return err
+		}
+		for _, d := range []struct {
+			kind string
+			n    int64
+		}{{UsageProxyUpstream, proxy - oldProxy}, {UsageDietSaved, saved - oldSaved}} {
+			if d.n <= 0 || (d.kind == UsageDietSaved && diet == nil) {
+				continue
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO usage_events(session_id,project_id,kind,quantity) VALUES($1,$2,$3,$4)", session, project, d.kind, d.n); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Bandwidth is a session's bandwidth as its agent last reported it.

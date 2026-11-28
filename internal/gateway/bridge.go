@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func (g *Gateway) bridge(parent context.Context, c *connection, session, path string, client, up *websocket.Conn, secrets []string, filter wsrelay.Filter, oversize wsrelay.Oversize) {
+func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseState, session, path string, client, up *websocket.Conn, secrets []string, filter wsrelay.Filter, oversize wsrelay.Oversize) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var workers sync.WaitGroup
@@ -25,12 +25,20 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 		fromClient, fromBrowser = logs.tap(true), logs.tap(false)
 		defer logs.flush()
 	}
+	// A client message to a paused session is written to the frozen
+	// agent's socket, where it waits, and wakes the session.
+	fromClientActivity := func() {
+		c.touch()
+		if pause.paused.Load() {
+			g.wake(session, pause)
+		}
+	}
 	workers.Go(func() {
 		var source bool
 		if filter != nil {
-			source, _ = wsrelay.FilterCopy(ctx, up, client, c.touch, fromClient, filter, oversize)
+			source, _ = wsrelay.FilterCopy(ctx, up, client, fromClientActivity, fromClient, filter, oversize)
 		} else {
-			source, _ = wsrelay.Copy(ctx, up, client, c.touch, fromClient)
+			source, _ = wsrelay.Copy(ctx, up, client, fromClientActivity, fromClient)
 		}
 		if source {
 			c.stop(contract.DisconnectClientClosed)
@@ -46,7 +54,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 			c.stop(contract.DisconnectClientClosed)
 		}
 	})
-	ping := func(conn *websocket.Conn, failure contract.DisconnectReason) {
+	ping := func(conn *websocket.Conn, failure contract.DisconnectReason, frozen bool) {
 		tick := time.NewTicker(30 * time.Second)
 		defer tick.Stop()
 		for {
@@ -54,9 +62,18 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 			case <-ctx.Done():
 				return
 			case <-tick.C:
+				// A frozen agent answers nothing until it is thawed; that is
+				// not a dead connection.
+				if frozen && pause.paused.Load() {
+					continue
+				}
+				gen := pause.gen.Load()
 				probe, stop := context.WithTimeout(ctx, 10*time.Second)
 				err := conn.Ping(probe)
 				stop()
+				if err != nil && frozen && (pause.paused.Load() || pause.gen.Load() != gen) && ctx.Err() == nil {
+					continue
+				}
 				if err != nil {
 					c.stop(failure)
 					return
@@ -64,8 +81,8 @@ func (g *Gateway) bridge(parent context.Context, c *connection, session, path st
 			}
 		}
 	}
-	workers.Go(func() { ping(client, contract.DisconnectClientClosed) })
-	workers.Go(func() { ping(up, contract.DisconnectUpstreamError) })
+	workers.Go(func() { ping(client, contract.DisconnectClientClosed, false) })
+	workers.Go(func() { ping(up, contract.DisconnectUpstreamError, true) })
 	idle := time.NewTimer(g.opts.IdleTimeout)
 	defer idle.Stop()
 	for {

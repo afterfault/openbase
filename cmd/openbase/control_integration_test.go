@@ -54,6 +54,29 @@ func command(t *testing.T, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+// removeContainer removes a container that the control plane may be
+// removing at the same moment: Docker then answers "removal ... is already in
+// progress" or "No such container", and the container is waited out instead.
+func removeContainer(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		out, err := exec.CommandContext(ctx, "docker", "rm", "-fv", id).CombinedOutput()
+		cancel()
+		msg := string(out)
+		switch {
+		case err == nil, strings.Contains(msg, "No such container"):
+			return
+		case !strings.Contains(msg, "already in progress"):
+			t.Fatalf("docker rm: %v: %s", err, out)
+		case time.Now().After(deadline):
+			t.Fatalf("container %s still being removed: %s", id, out)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
 func cli(t *testing.T, args ...string) string {
 	t.Helper()
 	var out bytes.Buffer
@@ -120,7 +143,7 @@ func newStackOn(t *testing.T, network string) *stack {
 			return
 		}
 		for _, id := range strings.Fields(string(ids)) {
-			command(t, "rm", "-fv", id)
+			removeContainer(t, id)
 		}
 		network, _ := exec.CommandContext(ctx, "docker", "network", "ls", "-q", "--filter", "name=^"+f.network+"$").Output()
 		if len(bytes.TrimSpace(network)) != 0 {
@@ -405,6 +428,7 @@ func TestControlPlane(t *testing.T) {
 	})
 	t.Run("disconnect reconnect and gateway logs", func(t *testing.T) { testDisconnect(t, f) })
 	t.Run("browser and container failures", func(t *testing.T) { testFailures(t, f) })
+	t.Run("idle sleep, usage ledger and watchdog", func(t *testing.T) { testIdleSleep(t, f) })
 	t.Run("restart reattaches and reconciles", func(t *testing.T) {
 		b := f.create(t, f.key, `{"keepAlive":true}`)
 		lost := f.create(t, f.key, "{}")

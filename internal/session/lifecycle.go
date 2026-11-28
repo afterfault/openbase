@@ -47,6 +47,8 @@ func exitEnding(i runtime.Instance) ending {
 		return ending{store.Failed, contract.FailureBrowserStart, "Chromium failed to start", nil}
 	case i.ExitCode == contract.AgentExitBrowserCrashed:
 		return ending{store.Failed, contract.FailureBrowserCrashed, "Chromium crashed", nil}
+	case i.ExitCode == contract.AgentExitOrphaned:
+		return ending{store.Failed, contract.FailureLost, "the sandbox stopped itself: the control plane's heartbeat lapsed", nil}
 	default:
 		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode), nil}
 	}
@@ -139,6 +141,12 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		s.mu.Unlock()
 	}
 	nextInspect := time.Now()
+	var sleep *idle
+	if l.paused {
+		// Adopted while paused: this replica's gateway and the others learn
+		// it from here.
+		s.announcePause(r.ID, true)
+	}
 	for l.ctx.Err() == nil {
 		now := time.Now()
 		s.mu.Lock()
@@ -225,6 +233,14 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			ready = true
 			track.Ready()
 		}
+		if r.Status == store.Running {
+			if sleep == nil {
+				sleep = newIdle(r, time.Now())
+			}
+			if at := s.step(l, r, i, sleep, time.Now()); !at.IsZero() {
+				next = minTime(next, at)
+			}
+		}
 		timer := time.NewTimer(time.Until(next))
 		select {
 		case <-l.ctx.Done():
@@ -288,6 +304,7 @@ func (s *Service) finish(l *live, container string, end ending) {
 	}
 	telemetry.SessionEnded(s.ctx, id, end.status, string(end.reason))
 	s.ended(id)
+	s.thaw(l, container)
 	if container != "" {
 		s.saveState(id, end)
 	}

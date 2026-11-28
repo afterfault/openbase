@@ -37,6 +37,9 @@ type SessionTarget struct {
 	// Navigation is the session's effective navigation policy, which the
 	// gateway uses to neutralize CDP commands that would bypass it.
 	Navigation *NavigationPolicy
+	// Paused: idle sleep froze the sandbox; the gateway wakes it before
+	// dialing the agent.
+	Paused bool
 }
 
 // SessionDirectory resolves connect credentials to a running session. The
@@ -65,6 +68,20 @@ const (
 type ConnectionObserver interface {
 	ClientConnected(sessionID, connID string)
 	ClientDisconnected(sessionID, connID string, reason DisconnectReason)
+}
+
+// SessionWaker is a ConnectionObserver that resumes sessions idle sleep
+// paused. The gateway calls WakeSession on a new connection to a paused
+// session and on any client message while it is paused. It must not block.
+type SessionWaker interface {
+	WakeSession(sessionID string)
+}
+
+// PauseAware is a Gateway that is told when idle sleep pauses and resumes a
+// session, so it does not count an unanswered ping to a frozen agent as a
+// failed connection, and wakes the session on client traffic.
+type PauseAware interface {
+	SetPaused(sessionID string, paused bool)
 }
 
 // CDPLogEntry is one CDP command and its response, the unit behind
@@ -110,6 +127,8 @@ const (
 	AgentPathHealth = "/healthz"
 	// AgentPathInfo returns AgentInfo as JSON.
 	AgentPathInfo = "/v1/info"
+	// AgentPathActivity returns AgentActivity as JSON.
+	AgentPathActivity = "/v1/activity"
 	// AgentPathBrowserCDP upgrades to the browser-level CDP WebSocket.
 	AgentPathBrowserCDP = "/cdp"
 	// AgentPathPageCDP + targetID upgrades to a page-level CDP WebSocket.
@@ -149,6 +168,12 @@ type AgentInfo struct {
 	BrowserVersion string       `json:"browserVersion"`
 	UserAgent      string       `json:"userAgent"`
 	Pages          []PageTarget `json:"pages"`
+}
+
+// AgentActivity is how long the agent has relayed no CDP message, in either
+// direction, on any connection (pings are not messages).
+type AgentActivity struct {
+	IdleMS int64 `json:"idleMs"`
 }
 
 // PageTarget is one open page, as reported by Chromium's /json/list.
@@ -377,6 +402,10 @@ const (
 	AgentExitConfigInvalid  = 64
 	AgentExitBrowserStart   = 69
 	AgentExitBrowserCrashed = 70
+	// AgentExitOrphaned: the agent's watchdog stopped the sandbox because
+	// the control plane said its session ended, or did not answer its
+	// heartbeat for ten minutes.
+	AgentExitOrphaned = 75
 )
 
 // FailureReason is the structured reason a session ended badly, exposed under

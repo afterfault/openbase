@@ -62,6 +62,10 @@ type createRequest struct {
 	Labels                []string
 	Proxies, RiskPolicyID json.RawMessage
 	ProxySettings         struct{ CACertificates []string }
+	// IdleTimeoutSec is an OpenBase extension: after that many seconds with
+	// no CDP message the sandbox is frozen, and the next connection or
+	// message thaws it. 0 or absent: never.
+	IdleTimeoutSec *int
 }
 
 // params validates a create request. nav is the project's navigation
@@ -98,6 +102,16 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 		if in.Timeout < 60 || in.Timeout > 21600 {
 			return in, bad("timeout must be between 60 and 21600 seconds")
 		}
+	}
+	if v.IdleTimeoutSec != nil && *v.IdleTimeoutSec != 0 {
+		if cfg.Runtime != config.RuntimeDocker {
+			// Only the Docker runtime can freeze a sandbox.
+			return in, unsupported("idleTimeoutSec on the " + cfg.Runtime + " runtime")
+		}
+		if *v.IdleTimeoutSec < 10 || *v.IdleTimeoutSec > 21600 {
+			return in, bad("idleTimeoutSec must be 0 or between 10 and 21600 seconds")
+		}
+		in.IdleTimeoutSec = *v.IdleTimeoutSec
 	}
 	if v.Region != nil {
 		in.Region = *v.Region

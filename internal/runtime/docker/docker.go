@@ -189,7 +189,7 @@ func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, erro
 	if c.Config == nil || c.HostConfig == nil || c.State == nil || c.Config.Labels[managed] != "true" || string(c.HostConfig.NetworkMode) != d.cfg.SessionNetwork {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
-	i := runtime.Instance{ID: c.ID, SessionID: c.Config.Labels[sessionLabel], Running: c.State.Running, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
+	i := runtime.Instance{ID: c.ID, SessionID: c.Config.Labels[sessionLabel], Running: c.State.Running, Paused: c.State.Paused, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
 	name := strings.TrimPrefix(c.Name, "/")
 	if pool := c.Config.Labels[warmLabel]; pool != "" {
 		// A pooled sandbox belongs to a session once Claim renamed it.
@@ -205,6 +205,42 @@ func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, erro
 		}
 	}
 	return i, nil
+}
+
+// Pause freezes a running session sandbox (the cgroup freezer, docker
+// pause). Only containers this driver manages are touched.
+func (d *Driver) Pause(ctx context.Context, id string) error {
+	i, err := d.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	if i.SessionID == "" || !i.Running {
+		return contract.ErrNotRunning
+	}
+	if i.Paused {
+		return nil
+	}
+	_, err = d.c.ContainerPause(ctx, i.ID, client.ContainerPauseOptions{})
+	if errdefs.IsConflict(err) && strings.Contains(err.Error(), "already paused") {
+		return nil
+	}
+	return err
+}
+
+// Resume thaws a sandbox Pause froze.
+func (d *Driver) Resume(ctx context.Context, id string) error {
+	i, err := d.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !i.Paused {
+		return nil
+	}
+	_, err = d.c.ContainerUnpause(ctx, i.ID, client.ContainerUnpauseOptions{})
+	if errdefs.IsConflict(err) && strings.Contains(err.Error(), "not paused") {
+		return nil
+	}
+	return err
 }
 
 // List includes exited containers so a missed die event is recoverable.
@@ -245,6 +281,12 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	}{Instance: found}
 	if v, err := d.c.ContainerInspect(ctx, i.ID, client.ContainerInspectOptions{}); err == nil && v.Container.Config != nil {
 		i.functionVolume = v.Container.Config.Labels[volumeLabel]
+	}
+	if i.Paused {
+		// A frozen agent cannot act on the stop signal.
+		if _, err := d.c.ContainerUnpause(ctx, i.ID, client.ContainerUnpauseOptions{}); err != nil && !errdefs.IsNotFound(err) && !errdefs.IsConflict(err) {
+			return err
+		}
 	}
 	if i.Running {
 		seconds := 2

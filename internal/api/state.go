@@ -429,6 +429,7 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		_, _ = io.Copy(w, f)
 	})
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/usage", a.reportUsage)
+	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/alive", a.alive)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/observe/{kind}", a.storeObserve)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/downloads", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("sessionId")
@@ -456,6 +457,26 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		}
 		write(w, 200, map[string]string{"status": "stored"})
 	})
+}
+
+// alive answers a sandbox agent's heartbeat: 200 while its session is live,
+// 410 once it has ended (or never existed), and the agent then stops the
+// sandbox. Any other answer counts as a missed heartbeat.
+func (a *API) alive(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("sessionId")
+	if !a.signer.VerifyAgent(id, bearer(r)) {
+		fail(w, contract.ErrUnauthorized)
+		return
+	}
+	rec, err := a.db.Lookup(r.Context(), id)
+	switch {
+	case errors.Is(err, contract.ErrNotFound) || err == nil && !rec.Live():
+		write(w, http.StatusGone, map[string]string{"status": "ended"})
+	case err != nil:
+		fail(w, err)
+	default:
+		write(w, 200, map[string]string{"status": "live"})
+	}
 }
 
 func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
