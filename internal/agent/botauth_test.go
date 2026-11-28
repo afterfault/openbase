@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/botauth"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/resmap"
@@ -27,7 +29,7 @@ func testKey(t *testing.T, b byte) *botauth.Signer {
 	seed[0] = b
 	priv := ed25519.NewKeyFromSeed(seed)
 	id := botauth.Thumbprint(priv.Public().(ed25519.PublicKey))
-	return &botauth.Signer{Key: priv, KeyID: id, Agent: testAgent, Format: botauth.FormatCloudflare}
+	return &botauth.Signer{Key: secret.New(priv), KeyID: id, Agent: testAgent, Format: botauth.FormatCloudflare}
 }
 
 func testSigner(t *testing.T, all bool, hosts ...string) *botSigner {
@@ -122,7 +124,7 @@ func TestBotAuthInterceptor(t *testing.T) {
 	if v, _ := header(list, "Accept"); v != "text/html" {
 		t.Errorf("signed request lost its Accept: %+v", list)
 	}
-	verifyCloudflare(t, list, "a.test", sign.key.Load().signer.Key.Public().(ed25519.PublicKey))
+	verifyCloudflare(t, list, "a.test", sign.key.Load().signer.Key.Reveal().Public().(ed25519.PublicKey))
 
 	req("r2", "https://b.test/", map[string]any{"Accept": "*/*"})
 	if c := continued(t, f, "r2"); c.Params["headers"] != nil {

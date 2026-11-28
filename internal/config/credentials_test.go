@@ -30,7 +30,7 @@ func TestSavedCredentials(t *testing.T) {
 		t.Fatalf("credentials mode %v, want 0600", st.Mode().Perm())
 	}
 	c, err := LoadClient()
-	if err != nil || c.URL != "http://127.0.0.1:18899" || c.APIKey != "saved-key" {
+	if err != nil || c.URL != "http://127.0.0.1:18899" || c.APIKey.Reveal() != "saved-key" {
 		t.Fatalf("LoadClient = %+v, %v", c, err)
 	}
 	tc, err := TermSettings()
@@ -46,12 +46,12 @@ func TestSavedCredentials(t *testing.T) {
 		t.Fatal("TermSettings sent the saved key to a different server")
 	}
 	t.Setenv("OPENBASE_URL", "http://127.0.0.1:18899/")
-	if c, err = LoadClient(); err != nil || c.APIKey != "saved-key" {
+	if c, err = LoadClient(); err != nil || c.APIKey.Reveal() != "saved-key" {
 		t.Fatalf("same server with a trailing slash: %+v, %v", c, err)
 	}
 	// A key in the environment wins over the file.
 	t.Setenv("OPENBASE_API_KEY", "env-key")
-	if c, err = LoadClient(); err != nil || c.APIKey != "env-key" {
+	if c, err = LoadClient(); err != nil || c.APIKey.Reveal() != "env-key" {
 		t.Fatalf("environment key: %+v, %v", c, err)
 	}
 	t.Setenv("OPENBASE_API_KEY", "")

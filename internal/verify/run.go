@@ -27,6 +27,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/safeexec"
 )
 
@@ -36,8 +38,10 @@ var ErrFailed = errors.New("a claim failed")
 // Options configure a run.
 type Options struct {
 	// Base and Key reach the OpenBase server.
-	Base, Key string
-	Check     *Check
+	Base string
+	// Key is the OpenBase API key; it prints as [redacted].
+	Key   secret.Secret
+	Check *Check
 	// CheckPath is the check file as given, for the manifest's command.
 	CheckPath string
 	// Target is the URL the check runs against (--url, else the check's url).
@@ -49,7 +53,7 @@ type Options struct {
 	// AllowOrigins are origins other than the target's that goto may open.
 	AllowOrigins []string
 	// Env holds the environment values fill steps may type, by name.
-	Env map[string]string
+	Env map[string]secret.Secret
 	// AllowScripts lets script steps run local programs.
 	AllowScripts bool
 	// ExportRecording saves the session's recorded events as recording.json.
@@ -172,9 +176,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		return nil, err
 	}
 	x := &runner{o: o, target: target, s: &scrubber{}, reqs: map[string]request{}, loads: make(chan struct{}, 8)}
-	x.s.add(o.Key)
+	x.s.add(o.Key.Reveal())
 	for _, v := range o.Env {
-		x.s.add(v)
+		x.s.add(v.Reveal())
 	}
 	if x.st, err = newStaging(o.Out); err != nil {
 		return nil, err
@@ -522,7 +526,7 @@ func (x *runner) api(ctx context.Context, method, path string, body, dst any) (i
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("X-BB-API-Key", x.o.Key)
+	req.Header.Set("X-BB-API-Key", x.o.Key.Reveal())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -780,7 +784,7 @@ func (x *runner) step(ctx context.Context, i int, s Step) ([]string, error) {
 		if s.Fill.Value != nil {
 			v = *s.Fill.Value
 		} else {
-			v = x.o.Env[s.Fill.Env]
+			v = x.o.Env[s.Fill.Env].Reveal()
 		}
 		return nil, x.fill(ctx, s.Fill.Selector, v, s.Fill.Env != "")
 	case "expect":

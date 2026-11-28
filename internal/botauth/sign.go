@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/secret"
 )
 
 // Format is the wire form of Signature-Agent.
@@ -122,7 +124,8 @@ func Authority(u *url.URL) (string, error) {
 // Signer signs requests with one key. TTL is how long each signature is
 // valid; Rand and Now default to crypto/rand and the wall clock.
 type Signer struct {
-	Key    ed25519.PrivateKey
+	// Key prints as [redacted] through fmt, JSON and slog.
+	Key    secret.Value[ed25519.PrivateKey]
 	KeyID  string
 	Agent  string
 	Format Format
@@ -160,7 +163,7 @@ func (s Signer) Sign(u *url.URL) (Headers, error) {
 		ttl = DefaultTTL
 	}
 	created := now().Unix()
-	return SignRequest(s.Key, authority, RequestParams{Label: Label, Agent: s.Agent, KeyID: s.KeyID, Format: s.Format,
+	return SignRequest(s.Key.Reveal(), authority, RequestParams{Label: Label, Agent: s.Agent, KeyID: s.KeyID, Format: s.Format,
 		Created: created, Expires: created + int64(ttl/time.Second), Nonce: base64.StdEncoding.EncodeToString(nonce)})
 }
 

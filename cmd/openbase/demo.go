@@ -29,7 +29,7 @@ func demoCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	tty := isTerminal(out)
 	r := demo.NewRenderer(out, *asJSON, tty, tty && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
-	_, err = demo.Run(ctx, demo.Options{Base: c.URL, Key: c.APIKey, Version: version.Version, Out: r})
+	_, err = demo.Run(ctx, demo.Options{Base: c.URL, Key: c.APIKey.Reveal(), Version: version.Version, Out: r})
 	if errors.Is(err, demo.ErrFailed) {
 		return errReported
 	}

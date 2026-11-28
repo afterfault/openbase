@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/safeexec"
 
 	"github.com/afterfault/openbase/internal/config"
@@ -108,13 +110,13 @@ func verifyCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		o.AllowOrigins = append(o.AllowOrigins, v)
 	}
-	o.Env = map[string]string{}
+	o.Env = map[string]secret.Secret{}
 	for _, name := range envs {
 		v, ok := os.LookupEnv(name)
 		if !ok {
 			return fail(verifyUsageOK, fmt.Errorf("--env %s: it is not set", name))
 		}
-		o.Env[name] = v
+		o.Env[name] = secret.New(v)
 	}
 	if o.SHA == "" {
 		git, err := safeexec.Fixed("git")

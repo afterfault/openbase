@@ -127,7 +127,7 @@ func apiClient() (*login.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &login.Client{Base: c.URL, Key: c.APIKey}, nil
+	return &login.Client{Base: c.URL, Key: c.APIKey.Reveal()}, nil
 }
 
 // openBrowser shows a URL in the user's default browser.

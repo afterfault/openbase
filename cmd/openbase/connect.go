@@ -16,6 +16,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/afterfault/openbase/internal/secret"
+
 	"github.com/afterfault/openbase/internal/safeexec"
 
 	"github.com/afterfault/openbase/internal/config"
@@ -163,7 +165,7 @@ func connectServer(ctx context.Context, transport, command string, project, prob
 	// The bridge finds a key that openbase up saved by itself; any other key
 	// (from OPENBASE_API_KEY or a file it names) has to go into the entry.
 	saved, ok, _ := config.LoadCredentials()
-	fromEnv := !ok || saved.APIKey != cl.APIKey || saved.URL != cl.URL
+	fromEnv := !ok || !secret.Equal(secret.New(saved.APIKey), cl.APIKey) || saved.URL != cl.URL
 	if probe {
 		if err = probeKey(ctx, cl); err != nil {
 			return connect.Server{}, false, err
@@ -173,7 +175,7 @@ func connectServer(ctx context.Context, transport, command string, project, prob
 		if project {
 			return connect.Server{}, false, errors.New("--transport http writes the API key into the file, and project files are usually committed; use the default stdio transport, or connect without --project")
 		}
-		return connect.Server{URL: strings.TrimRight(cl.URL, "/") + "/mcp", Headers: map[string]string{"Authorization": "Bearer " + cl.APIKey}}, true, nil
+		return connect.Server{URL: strings.TrimRight(cl.URL, "/") + "/mcp", Headers: map[string]string{"Authorization": "Bearer " + cl.APIKey.Reveal()}}, true, nil
 	}
 	if command == "" {
 		if command, err = selfPath(); err != nil {
@@ -194,7 +196,7 @@ func connectServer(ctx context.Context, transport, command string, project, prob
 		if project {
 			return connect.Server{}, false, errors.New("the API key comes from OPENBASE_API_KEY, so it would have to be written into the project file; run openbase up (which saves a key the bridge reads), or connect without --project")
 		}
-		s.Env = map[string]string{"OPENBASE_URL": cl.URL, "OPENBASE_API_KEY": cl.APIKey}
+		s.Env = map[string]string{"OPENBASE_URL": cl.URL, "OPENBASE_API_KEY": cl.APIKey.Reveal()}
 		return s, true, nil
 	}
 	return s, false, nil
@@ -247,7 +249,7 @@ func probeKey(ctx context.Context, c config.Client) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-BB-API-Key", c.APIKey)
+	req.Header.Set("X-BB-API-Key", c.APIKey.Reveal())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach OpenBase at %s (start it with openbase up): %w", c.URL, err)
@@ -291,7 +293,7 @@ func connectWrite(req connect.Request, dryRun, secret, deleteBackups bool, out i
 			keys = append(keys, connect.KeyOf(old))
 		}
 		if cl, err := config.LoadClient(); err == nil {
-			keys = append(keys, cl.APIKey)
+			keys = append(keys, cl.APIKey.Reveal())
 		}
 		_, err = fmt.Fprintf(out, "%s\nDry run: %s was not changed.\n", connect.Redact(connect.Diff(ch), keys...), ch.Path)
 		return err
