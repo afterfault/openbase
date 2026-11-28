@@ -1,0 +1,113 @@
+# openbase quickstart on a clean machine, 2026-11-28
+
+A fresh ubuntu:24.04 container with its own Docker Engine and Compose v2, a new
+user with an empty home directory, and nothing else from OpenBase installed. The
+release files (install.sh, the archives and SHA256SUMS) were served from
+127.0.0.1 inside the container (OPENBASE_DOWNLOAD_BASE), and the three release
+images were loaded into its Docker beforehand, so no GitHub download is in these
+times; Postgres was pulled from Docker Hub during openbase up. Docker's pull
+progress lines are left out and the keys are shortened. Each command is followed
+by its exit code and how long it took.
+
+# HOME=/home/user holds only the new-user skeleton (.bash_logout .bashrc .profile ); no openbase on PATH: yes; Ubuntu 24.04.5 LTS; Docker 29.1.3; Docker Compose version 2.40.3+ds1-0ubuntu1~24.04.1
+
+$ curl -fsSL $OPENBASE_DOWNLOAD_BASE/install.sh | sh
+Downloading openbase_linux_amd64.tar.gz (latest)
+Installed v0.1.0 to /home/user/.local/bin/openbase
+Add /home/user/.local/bin to your PATH:  export PATH="/home/user/.local/bin:$PATH"
+Next: openbase up
+[exit 0, .703365133 s]
+
+$ export PATH="$HOME/.local/bin:$PATH"
+
+$ openbase version
+v0.1.0
+[exit 0, .024429907 s]
+
+$ openbase up
+Starting OpenBase (control plane, Postgres, browser image) with Docker...
+ postgres Pulling 
+ postgres Pulled 
+ Network openbase_backend  Creating
+ Network openbase_backend  Created
+ Network openbase_backend-search  Creating
+ Network openbase_backend-search  Created
+ Network openbase-sessions-openbase  Creating
+ Network openbase-sessions-openbase  Created
+ Volume openbase_pgsocket  Creating
+ Volume openbase_pgsocket  Created
+ Volume openbase_data  Creating
+ Volume openbase_data  Created
+ Volume openbase_pgdata  Creating
+ Volume openbase_pgdata  Created
+ Container openbase-postgres-1  Creating
+ Container openbase-postgres-1  Created
+ Container openbase-openbase-1  Creating
+ Container openbase-openbase-1  Created
+ Container openbase-postgres-1  Starting
+ Container openbase-postgres-1  Started
+ Container openbase-postgres-1  Healthy
+ Container openbase-openbase-1  Starting
+ Container openbase-openbase-1  Started
+ Container openbase-postgres-1  Healthy
+ Container openbase-openbase-1  Healthy
+
+OpenBase is running (openbase, ready in 21.4 s).
+
+  API URL     http://127.0.0.1:8080
+  API key     ob_live_...
+  Dashboard   http://127.0.0.1:8080/dashboard/
+  Admin key   ...  (dashboard sign-in)
+
+The CLI saved this key; for SDKs and agents export it:
+
+  export OPENBASE_API_KEY=ob_live_...
+  export BROWSERBASE_API_KEY=ob_live_... BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+
+Next: openbase login https://example.com/login   (sign in once, reuse the profile)
+Stop: openbase down   (data is kept; add --volumes to delete it)
+[exit 0, 21.413750269 s]
+
+$ openbase demo
+[  OK  ] Reached OpenBase at http://127.0.0.1:8080 (ready) (2.4 ms)
+[  OK  ] Started browser session e5d6a934-9837-412a-ad15-f19e7ca20c8a (944 ms)
+[  OK  ] Connected to Chrome/156.0.8078.108 over CDP (15 ms)
+[  OK  ] Opened http://openbase-demo.test/, a form page this CLI serves over CDP (354 ms)
+[  OK  ] Typed into 2 fields and clicked Send; the form was posted (459 ms)
+[  OK  ] Read the result: "Request sent for Ada Lovelace <ada@example.com>." (12 ms)
+[  OK  ] Closed the session (status COMPLETED) (362 ms)
+Browser ready in 962 ms. All steps done in 2.15 s.
+[exit 0, 2.184517721 s]
+
+$ openbase connect claude-code
+Connected Claude Code (user scope): wrote /home/user/.claude.json
+Start a new Claude Code session (or run /mcp) to load it.
+Check it: openbase connect --check claude-code
+[exit 0, .030922169 s]
+
+$ openbase connect --check claude-code
+Claude Code: "openbase" in /home/user/.claude.json (stdio: /home/user/.local/bin/openbase mcp)
+ok: 45 tools; opened and released a browser session (92ceef49-5934-49f0-a6c4-54657f959232)
+[exit 0, 1.305912404 s]
+
+$ openbase down
+ Container openbase-openbase-1  Stopping
+ Container openbase-openbase-1  Stopped
+ Container openbase-openbase-1  Stopping
+ Container openbase-openbase-1  Stopped
+ Container openbase-openbase-1  Removing
+ Container openbase-openbase-1  Removed
+ Container openbase-postgres-1  Stopping
+ Container openbase-postgres-1  Stopped
+ Container openbase-postgres-1  Removing
+ Container openbase-postgres-1  Removed
+ Network openbase-sessions-openbase  Removing
+ Network openbase_backend  Removing
+ Network openbase_backend-search  Removing
+ Network openbase_backend  Removed
+ Network openbase-sessions-openbase  Removed
+ Network openbase_backend-search  Removed
+OpenBase stopped. Data is kept; openbase up starts it again.
+[exit 0, 1.325586256 s]
+
+QUICKSTART-RESULT fail=0

@@ -22,6 +22,10 @@ macOS and Linux (amd64, arm64):
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
+Installed as a normal user, the binary goes to `~/.local/bin`; if that is not
+on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`
+fixes it for this shell.
+
 The script is a release asset, so it comes from the same release as the
 binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
 later), checks it against the release's `SHA256SUMS` (it refuses to install
@@ -30,8 +34,7 @@ otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
 must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
 repository is public, releases also carry a build provenance attestation:
 `gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
-(`openbase_windows_<arch>.zip`) are on the release page; Homebrew:
-[packaging/homebrew](../packaging/homebrew/README.md).
+(`openbase_windows_<arch>.zip`) are on the release page.
 
 ## 2. Start OpenBase
 
@@ -69,6 +72,17 @@ running stack and the same key.
 the CLI, the next `up` moves the stack to the new release's compose file and
 images (images you chose with `--image` or `--browser-image` are kept); a CLI
 older than the stack refuses and says how to upgrade.
+
+Check that a browser session starts and acts the way an agent does:
+
+```sh
+openbase demo
+```
+
+It opens a session, fills a form the CLI serves to the browser, reads the
+result and closes the session, printing each step with its time (no internet or
+account needed; [sample output](demo/boot.txt)). A full run on a clean machine,
+from install to `openbase down`, is in [demo/quickstart.txt](demo/quickstart.txt).
 
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
 `openbase down --volumes` deletes it too. `--port`, `--image`,

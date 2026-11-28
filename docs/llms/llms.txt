@@ -1,10 +1,10 @@
 # OpenBase
 
-> Browsers for agents that work inside your users' logged-in accounts: one isolated Chromium per session, saved logins, session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
+> An open-source browser for AI agents: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
 
-OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion. Pre-release, Apache 2.0. Source: https://github.com/afterfault/openbase
+OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion. First release: v0.1.0. The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
 
-Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
+Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, `openbase demo`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
 
 ## Setup
 
