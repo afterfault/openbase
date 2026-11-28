@@ -38,8 +38,14 @@ type child struct {
 }
 
 func start(env []string, dir, binary string, args ...string) (*child, error) {
-	// Both executable paths are image-owned constants. No session input is a command.
-	prog, err := safeexec.Abs(binary)
+	// Both executable paths are image-owned constants. No session input is a
+	// command. A bare name ("chromium") is found on the image's PATH, as
+	// exec.Command did before.
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, err
+	}
+	prog, err := safeexec.Abs(path)
 	if err != nil {
 		return nil, err
 	}
