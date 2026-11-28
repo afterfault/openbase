@@ -142,8 +142,36 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	// with no record could be neither forked nor found.
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkpointTimeout)
 	defer cancel()
+	// The snapshot copies the agent, held requests and their timers
+	// included, and a fork would release them again: seal first, so the
+	// snapshot holds no pending action and no approval still on its way.
+	safe := r.Observe.SafeActions != nil
+	unseal := func() {
+		if !safe {
+			return
+		}
+		c, stop := context.WithTimeout(bg, 5*time.Second)
+		defer stop()
+		if err := s.sealHolds(c, r, false, ""); err != nil {
+			s.logger.Warn("safe-action holds stay sealed after a failed checkpoint", "session_id", id)
+		}
+	}
+	if safe {
+		c, stop := context.WithTimeout(bg, 10*time.Second)
+		err := s.sealHolds(c, r, true, "checkpoint")
+		stop()
+		if err != nil {
+			unseal()
+			s.mu.Lock()
+			l.checkpointing = false
+			signal(l)
+			s.mu.Unlock()
+			return store.Checkpoint{}, fmt.Errorf("%w: its safe-action holds could not be closed first", ErrCheckpointBusy)
+		}
+	}
 	snap, err := cp.Checkpoint(bg, l.sandbox)
 	if err != nil {
+		unseal()
 		s.mu.Lock()
 		l.checkpointing, l.inspect = false, true
 		signal(l)

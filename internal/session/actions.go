@@ -101,6 +101,39 @@ func (s *Service) DecideAction(ctx context.Context, r store.Session, id string, 
 	return rec, nil
 }
 
+// sealHolds seals (or, sealed false, unseals) the agent's safe-action book:
+// every pending action is rejected with by as the decider and new holds
+// are refused, so no copy of the agent can release a request later.
+func (s *Service) sealHolds(ctx context.Context, r store.Session, sealed bool, by string) error {
+	body, err := json.Marshal(contract.SealRequest{Sealed: sealed, By: by})
+	if err != nil {
+		return err
+	}
+	resp, err := s.agentRequest(ctx, r, http.MethodPost, contract.AgentPathSeal, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("agent seal returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// sealOnEnd seals a safe-action session's agent before the session is
+// recorded as ended, so no timer or late decision releases a request after
+// the end. An agent it cannot reach is gone or ending; the control plane
+// closes what that agent left pending.
+func (s *Service) sealOnEnd(ctx context.Context, id string) {
+	r, err := s.db.Lookup(ctx, id)
+	if err != nil || r.Observe.SafeActions == nil || r.AgentURL == "" {
+		return
+	}
+	if err := s.sealHolds(ctx, r, true, store.SessionEndDecider); err != nil {
+		s.logger.Warn("safe-action holds were not sealed before the session ended", "session_id", id, "error", err)
+	}
+}
+
 // ActionStored emits the webhooks for one stored safe-action record: held
 // when it first appears pending, decided when it first leaves pending.
 func (s *Service) ActionStored(project, before, after string, a contract.Action) {

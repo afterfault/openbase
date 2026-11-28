@@ -27,6 +27,23 @@ const (
 // answers the record, or 404 or 409 with it when it was already decided.
 const AgentPathActions = "/v1/actions"
 
+// AgentPathSeal (POST, SealRequest JSON) seals or unseals the agent's
+// safe-action book. The control plane seals it before a checkpoint, whose
+// fork would otherwise copy the held requests and their timers, and before
+// it ends the session, so no timer approves a request after the end. 409
+// means approved requests are still on their way to the browser.
+const AgentPathSeal = "/v1/x/seal"
+
+// SealRequest is the body of POST AgentPathSeal. Sealed rejects every
+// pending action, recording By as the decider, and refuses new holds until
+// a request with Sealed false, or a fork's rebind. By is checkpoint or
+// session_end; a checkpoint seal also waits for approved requests to reach
+// the browser, since a fork would inherit their tickets.
+type SealRequest struct {
+	Sealed bool   `json:"sealed"`
+	By     string `json:"by,omitempty"`
+}
+
 // SafeActions holds state-changing requests until they are approved
 // (docs/safe-actions.md). Nil, or mode off, holds nothing.
 type SafeActions struct {

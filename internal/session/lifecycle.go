@@ -271,6 +271,11 @@ func (s *Service) inspect(id string) (runtime.Instance, error) {
 func (s *Service) finish(l *live, container string, end ending) {
 	id := l.id
 	crash := s.crashReport(id, end)
+	if container != "" && l.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(l.ctx, 3*time.Second)
+		s.sealOnEnd(ctx, id)
+		cancel()
+	}
 	for l.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(l.ctx, 3*time.Second)
 		done, err := s.db.FinishOwned(ctx, id, s.replica, end.status, end.reason, end.detail)

@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Model-checks the safe-action protocol (spec/tla/SafeAction.tla) with TLC
+# (docs/safe-actions.md, "What is formally checked"). TLC checks the model,
+# not the Go code, so this runs when the model or this workflow changes.
+# spec/tla/check.sh downloads TLC and a JRE at pinned versions and checks
+# their SHA-256 before running anything.
+name: TLA+
+
+on:
+  pull_request:
+    paths:
+      - spec/tla/**
+      - .github/workflows/tla.yml
+  push:
+    branches: [main]
+    paths:
+      - spec/tla/**
+      - .github/workflows/tla.yml
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; runs on main finish.
+concurrency:
+  group: tla-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tla-check:
+    name: TLA+ model check (safe actions)
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run TLC on every model
+        env:
+          TLA_PINNED_JRE: "1"
+          TLA_CACHE: ${{ runner.temp }}/tla
+          TLA_HEAP: 3g
+        run: spec/tla/check.sh

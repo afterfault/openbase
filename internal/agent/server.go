@@ -156,7 +156,7 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(contract.AgentActivity{IdleMS: s.idleMS()})
 		return
 	}
-	if p := r.URL.EscapedPath(); p == contract.AgentPathActions || strings.HasPrefix(p, contract.AgentPathActions+"/") {
+	if p := r.URL.EscapedPath(); p == contract.AgentPathActions || p == contract.AgentPathSeal || strings.HasPrefix(p, contract.AgentPathActions+"/") {
 		if h := s.safeHold(); h != nil {
 			h.serve(w, r, p)
 		} else {

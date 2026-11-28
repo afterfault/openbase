@@ -858,6 +858,36 @@ func TestSafeActions(t *testing.T) {
 			t.Fatalf("held %+v", list)
 		}
 	})
+	// BugEndTimer (spec/tla/SafeAction.tla): a held request's timer could
+	// approve it after the session ended. The agent now rejects its holds
+	// before the end is recorded, at once, where the control plane's sweep
+	// takes its 30 s grace first.
+	t.Run("ending the session rejects its holds first", func(t *testing.T) {
+		s := f.create(t, key, obj(t, map[string]any{"keepAlive": true, "browserSettings": map[string]any{"safeActions": map[string]any{"mode": "hold", "timeoutMs": 600000, "onTimeout": "approve"}}}))
+		c := dial(t, s.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		seq := 0
+		p := safeOpen(t, c, &seq, shop.base+"/login?as=alice&next=/cart")
+		p.title("Cart")
+		p.click("#buy")
+		a := f.heldFor(t, key, s.ID, "/checkout")
+		f.release(t, key, s.ID)
+		deadline := time.Now().Add(15 * time.Second)
+		var got contract.Action
+		for {
+			f.json(ctx, "GET", "/v1/x/sessions/"+s.ID+"/actions/"+a.ID, key, "").expect(t, 200, &got)
+			if got.Status != "pending" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("still pending 15 s after the session ended: %+v", got)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if got.Status != "rejected" || got.DecidedBy != "session_end" || got.Outcome != "refused" {
+			t.Fatalf("closed as %+v, want rejected by the agent's seal", got)
+		}
+	})
 	t.Run("a hold left at session end is closed once", func(t *testing.T) {
 		s := f.create(t, key, obj(t, map[string]any{"keepAlive": true, "browserSettings": map[string]any{"safeActions": map[string]any{"mode": "hold", "timeoutMs": 600000}}}))
 		c := dial(t, s.ConnectURL)

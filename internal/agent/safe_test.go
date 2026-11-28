@@ -54,7 +54,7 @@ func newSignedSafeRig(t *testing.T, cfg contract.SafeActions, nav *contract.Navi
 		t.Fatalf("hold: %v", err)
 	}
 	r := &safeRig{f: f, h: h}
-	h.report = func(_ context.Context, rep contract.ActionReport) error {
+	h.report = func(_ context.Context, _ identity, rep contract.ActionReport) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.reports = append(r.reports, rep)
@@ -755,7 +755,7 @@ func TestSafeReportQueueKeepsEveryAction(t *testing.T) {
 	}
 	var mu sync.Mutex
 	got := map[string]string{}
-	h.report = func(_ context.Context, rep contract.ActionReport) error {
+	h.report = func(_ context.Context, _ identity, rep contract.ActionReport) error {
 		mu.Lock()
 		defer mu.Unlock()
 		got[rep.Action.ID] = rep.Action.Status

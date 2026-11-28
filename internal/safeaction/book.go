@@ -43,6 +43,13 @@ type Book struct {
 	actions map[string]*entry
 	order   []string
 	pending int
+	// sealed refuses every new hold (rejected as sealBy, with sealReason)
+	// until Unseal or Reset.
+	sealed     bool
+	sealBy     string
+	sealReason string
+	// releasing counts decisions whose Continue or Fail has not returned.
+	releasing int
 	// changed is closed and replaced whenever a record changes, for
 	// long-polling readers.
 	changed chan struct{}
@@ -81,6 +88,9 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 	switch {
 	case verdict == Block:
 		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome = contract.ActionBlocked, "policy", "refused"
+		e.rec.DecidedAt = &now
+	case b.sealed:
+		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, b.sealBy, "refused", b.sealReason
 		e.rec.DecidedAt = &now
 	case b.pending >= MaxPending:
 		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, "policy", "refused", "too many pending actions"
@@ -180,6 +190,7 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 		e.rec.Status = contract.ActionApproved
 	}
 	b.pending--
+	b.releasing++
 	if e.timer != nil {
 		e.timer.Stop()
 	}
@@ -191,6 +202,7 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 		err = e.release.Fail()
 	}
 	b.mu.Lock()
+	b.releasing--
 	switch {
 	case err != nil:
 		e.rec.Outcome = "gone"
@@ -250,10 +262,28 @@ func (b *Book) RejectAll(by, reason string) {
 	}
 }
 
-// Reset fails every pending request without a report and forgets all
-// records.
+// Seal rejects every pending action as by and refuses new holds the same
+// way until Unseal or Reset: nothing held now can be released later, by
+// any copy of the book.
+func (b *Book) Seal(by, reason string) {
+	b.mu.Lock()
+	b.sealed, b.sealBy, b.sealReason = true, clip(by, 64), clip(reason, 500)
+	b.mu.Unlock()
+	b.RejectAll(by, reason)
+}
+
+// Unseal lets Hold hold requests again.
+func (b *Book) Unseal() {
+	b.mu.Lock()
+	b.sealed = false
+	b.mu.Unlock()
+}
+
+// Reset fails every pending request without a report, forgets all records
+// and lifts a seal.
 func (b *Book) Reset() {
 	b.mu.Lock()
+	b.sealed = false
 	var held []*entry
 	for _, id := range b.order {
 		if e := b.actions[id]; e.rec.Status == contract.ActionPending {
@@ -283,6 +313,14 @@ func (b *Book) List(status string) []contract.Action {
 		}
 	}
 	return out
+}
+
+// Releasing is how many decided requests are still being continued or
+// failed.
+func (b *Book) Releasing() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.releasing
 }
 
 // Pending is how many held requests await a decision.
