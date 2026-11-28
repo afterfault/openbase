@@ -423,7 +423,11 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 	if r.upstream.Scheme == "socks5" {
 		err = socksConnect(c, r.upstream.User, addr)
 	} else {
-		c, err = httpConnect(c, r.upstream.User, addr)
+		// httpConnect returns a nil conn on failure; keep c to close it.
+		var hc net.Conn
+		if hc, err = httpConnect(c, r.upstream.User, addr); err == nil {
+			c = hc
+		}
 	}
 	if err != nil {
 		_ = c.Close()
