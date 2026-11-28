@@ -172,8 +172,9 @@ Chromium's HTTP cache on.
      nothing on it is cut. The site is learned from `Page.navigate` and
      `Target.createTarget` before Chromium sees the command, and from any
      top-level navigation the proxy intercepts (a link, a redirect, a
-     script; not a prefetch or an iframe). Plain-http pages are learned
-     from those commands only.
+     script, a popup or `window.open`; not a prefetch, a prerender or an
+     iframe). Plain-http requests carry no `Sec-Fetch` headers, so a
+     plain-http page is first-party only when a CDP command opened it.
   2. **Bot checks and hosts that refused the interceptor** are relayed
      untouched (below).
   3. **Third-party ad and tracker hosts** are refused at CONNECT with

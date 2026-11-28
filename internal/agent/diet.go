@@ -293,8 +293,10 @@ func siteOf(host string) string {
 }
 
 // topLevel reports a top-level page load the browser really makes: a
-// document navigation that is no prefetch or prerender. Iframes have their
-// own destination, so they never count.
+// document navigation that is no prefetch or prerender. Popups and
+// window.open count: they open a top-level page the agent can read, and
+// Chromium sends them as one. Iframes have their own destination, so they
+// never count.
 func topLevel(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Dest") == "document" && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 		r.Header.Get("Sec-Purpose") == "" && r.Header.Get("Purpose") == ""

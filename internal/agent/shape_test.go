@@ -324,8 +324,8 @@ func TestH2RewriterCopiesBrowser(t *testing.T) {
 	gw := newH2Writer()
 	_ = gw.fr.WriteSettings(http2.Setting{ID: 2, Val: 0}, http2.Setting{ID: 4, Val: 4 << 20})
 	_ = gw.fr.WriteWindowUpdate(0, 1<<30)
-	gw.headers(t, 1, goOrder("/", "0"), http2.PriorityParam{})
-	_ = gw.fr.WriteData(1, true, []byte("x"))
+	gw.headers(t, 3, goOrder("/", "0"), http2.PriorityParam{})
+	_ = gw.fr.WriteData(3, true, []byte("x"))
 	gw.headers(t, 5, goOrder("/app", "1", crumbs...), http2.PriorityParam{})
 	gw.headers(t, 7, goOrder("/other", "nope"), http2.PriorityParam{})
 
@@ -359,8 +359,8 @@ func TestH2RewriterCopiesBrowser(t *testing.T) {
 		t.Errorf("first priority %+v", p)
 	}
 	// The second request depended on the browser's stream 1, which is
-	// stream 1 here too; the third has no capture and keeps Go's fields.
-	if p := reqs[1].prio; p == nil || *p != (tlsprint.Priority{Exclusive: true, Stream: 1, Weight: 219}) || reqs[1].stream != 5 {
+	// stream 3 here; the third has no capture and keeps Go's fields.
+	if p := reqs[1].prio; p == nil || *p != (tlsprint.Priority{Exclusive: true, Stream: 3, Weight: 219}) || reqs[1].stream != 5 {
 		t.Errorf("second priority %+v stream %d", p, reqs[1].stream)
 	}
 	if got, want := reqs[2].fields, fieldsOf(goOrder("/other", "nope")); !slices.Equal(got, want[:len(want)-1]) || reqs[2].prio != nil {
@@ -426,5 +426,105 @@ func TestChromiumProfileMatchesImage(t *testing.T) {
 		if string(m[1]) != strconv.Itoa(chromiumProfileMajor) {
 			t.Errorf("%s pins Chromium %s; the handshake copy was checked against %d", f, m[1], chromiumProfileMajor)
 		}
+	}
+}
+
+// After the origin shrinks its header table, the next HEADERS block starts
+// with a dynamic table size update, as HPACK requires.
+func TestH2RewriterEmitsTableSizeUpdate(t *testing.T) {
+	var out bytes.Buffer
+	r := newH2Rewriter(&out, newH2Tap(), &sync.Map{})
+	var b bytes.Buffer
+	_ = http2.NewFramer(&b, nil).WriteSettings(http2.Setting{ID: 1, Val: 0})
+	r.observe(b.Bytes())
+	gw := newH2Writer()
+	gw.headers(t, 1, chromeFields("/"), http2.PriorityParam{})
+	if _, err := r.Write(gw.buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	var block []byte
+	sc := tlsprint.Scanner{Preface: true}
+	_ = sc.Feed(out.Bytes(), func(f tlsprint.Frame) error {
+		if f.Type == tlsprint.FrameHeaders {
+			block, _, _ = tlsprint.HeaderBlock(f)
+		}
+		return nil
+	})
+	if len(block) == 0 || block[0]&0xe0 != 0x20 {
+		t.Fatalf("block does not start with a table size update: % x", block[:min(len(block), 4)])
+	}
+	dec := hpack.NewDecoder(4096, func(hpack.HeaderField) {})
+	if _, err := dec.Write(block); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Of two captures of one URL, the one whose distinguishing fields match
+// the request is taken, whatever their order.
+func TestH2TapTakesMatchingCapture(t *testing.T) {
+	tap := newH2Tap()
+	img := fieldsOf(chromeFields("/a.png"))
+	pre := slices.Clone(img)
+	for i := range pre {
+		switch pre[i].Name {
+		case "sec-fetch-dest":
+			pre[i].Value = "empty"
+		case "priority":
+			pre[i].Value = "u=1"
+		}
+	}
+	tap.add(&h2Request{stream: 1, fields: pre})
+	tap.add(&h2Request{stream: 3, fields: img})
+	r := &http.Request{Method: "GET", Host: "fp.example.test", RequestURI: "/a.png", Header: http.Header{}}
+	for _, f := range img {
+		if f.Name[0] != ':' {
+			r.Header.Add(f.Name, f.Value)
+		}
+	}
+	if c := tap.take(r); c == nil || c.stream != 3 {
+		t.Fatalf("took %+v", c)
+	}
+	if c := tap.take(r); c == nil || c.stream != 1 {
+		t.Fatalf("fallback took %+v", c)
+	}
+}
+
+// At the cap the oldest capture goes, not the ones in flight.
+func TestH2TapEvictsOldest(t *testing.T) {
+	tap := newH2Tap()
+	for i := range maxPendingCaptures + 1 {
+		tap.add(&h2Request{stream: uint32(2*i + 1), fields: fieldsOf(chromeFields("/" + strconv.Itoa(i)))}) //nolint:gosec // small test numbers
+	}
+	if tap.count != maxPendingCaptures {
+		t.Fatalf("count %d", tap.count)
+	}
+	get := func(p string) *h2Request {
+		return tap.take(&http.Request{Method: "GET", Host: "fp.example.test", RequestURI: p, Header: http.Header{}})
+	}
+	if get("/0") != nil {
+		t.Error("oldest kept")
+	}
+	if get("/1") == nil || get("/"+strconv.Itoa(maxPendingCaptures)) == nil {
+		t.Error("in-flight capture dropped")
+	}
+}
+
+// A stream the server refused, or the browser reset, leaves no capture
+// for the browser's retry of the same URL to take.
+func TestH2TapDropsResetStreams(t *testing.T) {
+	br := newH2Writer()
+	_ = br.fr.WriteSettings()
+	br.headers(t, 1, chromeFields("/"), http2.PriorityParam{})
+	br.headers(t, 3, chromeFields("/x"), http2.PriorityParam{})
+	_ = br.fr.WriteRSTStream(3, http2.ErrCodeCancel)
+	tap := newH2Tap()
+	tap.feed(br.buf.Bytes())
+	var srv bytes.Buffer
+	_ = http2.NewFramer(&srv, nil).WriteRSTStream(1, http2.ErrCodeRefusedStream)
+	b := srv.Bytes()
+	tap.wrote(b[:5]) // in pieces, as the server may write
+	tap.wrote(b[5:])
+	if tap.count != 0 {
+		t.Fatalf("%d captures left", tap.count)
 	}
 }

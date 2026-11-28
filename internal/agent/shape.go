@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -123,6 +124,7 @@ func (c *shapedConn) Read(p []byte) (int, error) {
 // in order and its HEADERS priority.
 type h2Request struct {
 	stream uint32
+	seq    uint64 // arrival order, for evicting the oldest
 	prio   *tlsprint.Priority
 	fields []tlsprint.Field
 }
@@ -142,12 +144,20 @@ type h2Tap struct {
 	seen     bool // the first SETTINGS frame
 	pending  map[string][]*h2Request
 	count    int
+	next     uint64
 	broken   bool
+	// sent reads the server's frames to the browser, for streams it
+	// refused or reset before their handler took the capture.
+	sent       tlsprint.Scanner
+	sentBroken bool
 }
 
-// maxPendingCaptures bounds captures no handler took (a request the
-// server refused before its handler ran).
+// maxPendingCaptures bounds captures no handler took; past it the oldest
+// is dropped, never one just captured.
 const maxPendingCaptures = 512
+
+// frameRSTStream is HTTP/2's RST_STREAM frame type.
+const frameRSTStream = 0x3
 
 func newH2Tap() *h2Tap {
 	t := &h2Tap{sc: tlsprint.Scanner{Preface: true}, pending: map[string][]*h2Request{}}
@@ -176,6 +186,8 @@ func (t *h2Tap) frame(f tlsprint.Frame) error {
 		if f.Stream == 0 && t.window == 0 && len(f.Payload) == 4 {
 			t.window = binary.BigEndian.Uint32(f.Payload) & 0x7fffffff
 		}
+	case frameRSTStream:
+		t.drop(f.Stream) // the browser cancelled the request
 	case tlsprint.FrameHeaders, tlsprint.FrameContinuation:
 		b, prio, err := tlsprint.HeaderBlock(f)
 		if err != nil {
@@ -216,15 +228,98 @@ func (t *h2Tap) add(r *h2Request) {
 		return // trailers
 	}
 	if t.count >= maxPendingCaptures {
-		clear(t.pending)
-		t.count = 0
+		t.evictOldest()
 	}
+	t.next++
+	r.seq = t.next
 	k := method + " " + authority + " " + path
 	t.pending[k] = append(t.pending[k], r)
 	t.count++
 }
 
-// take returns the capture of r, the request the server just read.
+// evictOldest drops the capture that has waited longest.
+func (t *h2Tap) evictOldest() {
+	var key string
+	var at int
+	var seq uint64
+	for k, q := range t.pending {
+		for i, c := range q {
+			if seq == 0 || c.seq < seq {
+				key, at, seq = k, i, c.seq
+			}
+		}
+	}
+	if seq != 0 {
+		t.remove(key, at)
+	}
+}
+
+func (t *h2Tap) remove(k string, i int) {
+	q := t.pending[k]
+	if len(q) == 1 {
+		delete(t.pending, k)
+	} else {
+		t.pending[k] = slices.Delete(q, i, i+1)
+	}
+	t.count--
+}
+
+// drop forgets the capture of a stream that will never reach a handler.
+func (t *h2Tap) drop(stream uint32) {
+	for k, q := range t.pending {
+		for i, c := range q {
+			if c.stream == stream {
+				t.remove(k, i)
+				return
+			}
+		}
+	}
+}
+
+// wrote reads what the server sent the browser: a stream it reset
+// (REFUSED_STREAM, before its handler ran) is retried by the browser on a
+// new stream, so its capture must not wait for the retry's handler.
+func (t *h2Tap) wrote(p []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sentBroken {
+		return
+	}
+	if err := t.sent.Feed(p, func(f tlsprint.Frame) error {
+		if f.Type == frameRSTStream {
+			t.drop(f.Stream)
+		}
+		return nil
+	}); err != nil {
+		t.sentBroken = true
+	}
+}
+
+// matchFields are the fields that tell apart two captures of one URL (an
+// image and a preload of it, say): the server's request carries them as
+// the browser sent them.
+var matchFields = []string{"sec-fetch-dest", "sec-fetch-mode", "priority", "accept", "range", "purpose", "sec-purpose"}
+
+// matches reports whether the capture's distinguishing fields have the
+// values r arrived with.
+func (c *h2Request) matches(r *http.Request) bool {
+	for _, name := range matchFields {
+		var v []string
+		for _, f := range c.fields {
+			if f.Name == name {
+				v = append(v, f.Value)
+			}
+		}
+		if !slices.Equal(v, r.Header.Values(name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// take returns the capture of r, the request the server just read: of the
+// captures of its URL, the oldest whose distinguishing fields match, or
+// else the oldest.
 func (t *h2Tap) take(r *http.Request) *h2Request {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -233,13 +328,13 @@ func (t *h2Tap) take(r *http.Request) *h2Request {
 	if len(q) == 0 {
 		return nil
 	}
-	if len(q) == 1 {
-		delete(t.pending, k)
-	} else {
-		t.pending[k] = q[1:]
+	i := slices.IndexFunc(q, func(c *h2Request) bool { return c.matches(r) })
+	if i < 0 {
+		i = 0
 	}
-	t.count--
-	return q[0]
+	c := q[i]
+	t.remove(k, i)
+	return c
 }
 
 // h2Profile is the browser's connection-level HTTP/2 behaviour.
@@ -596,6 +691,14 @@ func (c *tapConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.tap.feed(p[:n])
+	}
+	return n, err
+}
+
+func (c *tapConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.tap.wrote(p[:n])
 	}
 	return n, err
 }

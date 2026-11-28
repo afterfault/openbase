@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,7 +62,6 @@ type mitmConn struct {
 	// hands each request's capture to the origin connection's rewriter.
 	tap    *h2Tap
 	shapes sync.Map
-	seq    atomic.Uint64
 	// newTransport builds the origin transport on the first request, when
 	// the browser's HTTP/2 SETTINGS have been read.
 	newTransport func() *http.Transport
@@ -433,7 +431,8 @@ func (m *mitm) serveHTTP(e *egress, w http.ResponseWriter, r *http.Request) {
 	shape := ""
 	if conn.tap != nil {
 		if c := conn.tap.take(r); c != nil {
-			shape = strconv.FormatUint(conn.seq.Add(1), 10)
+			// Unguessable, so no request can name another's capture.
+			shape = rand.Text()
 			conn.shapes.Store(shape, c)
 			defer conn.shapes.Delete(shape)
 		}
