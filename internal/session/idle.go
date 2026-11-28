@@ -132,6 +132,9 @@ func (s *Service) pauseSandbox(l *live, id, container string) bool {
 	}
 	done, err := s.db.Pause(ctx, id, s.replica)
 	if err != nil || !done {
+		if err != nil {
+			s.logger.Warn("idle sleep could not record the pause; thawing", "session_id", id, "error", err.Error())
+		}
 		s.unfreeze(p, id, container)
 		return false
 	}

@@ -88,8 +88,15 @@ func testIdleSleep(t *testing.T, f *stack) {
 	// An idle open connection: the sandbox freezes, and the next message
 	// thaws it and is answered.
 	waitPaused(true, 20*time.Second)
-	if r, err := f.db.Lookup(t.Context(), b.ID); err != nil || r.PausedAt == nil || r.Status != store.Running {
-		t.Fatalf("store does not show the pause: %+v %v", r.PausedAt, err)
+	// The sandbox freezes before the store records it: allow a round trip.
+	for wait := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		r, err := f.db.Lookup(t.Context(), b.ID)
+		if err == nil && r.PausedAt != nil && r.Status == store.Running {
+			break
+		}
+		if time.Now().After(wait) {
+			t.Fatalf("store does not show the pause: %+v %v", r.PausedAt, err)
+		}
 	}
 	cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
 	if paused() {
