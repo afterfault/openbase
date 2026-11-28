@@ -32,7 +32,10 @@ for var in OPENBASE_PORT OPENBASE_SMTP_PORT; do
 done
 export OPENBASE_PORT="${OPENBASE_PORT:-8080}" OPENBASE_SMTP_PORT="${OPENBASE_SMTP_PORT:-2525}"
 # Each run gets its own session network unless one is given, so teardown
-# never touches another stack's sessions.
+# never touches another stack's sessions. Only a network the run named itself
+# is swept on exit (with the session containers still attached to it).
+owns_network=0
+if [[ -z "${OPENBASE_SESSION_NETWORK:-}" ]]; then owns_network=1; fi
 export OPENBASE_SESSION_NETWORK="${OPENBASE_SESSION_NETWORK:-openbase-sessions-$tag}"
 # Whole-run deadline in seconds (builds, start-up and the suite), and the
 # suite's worker cap: memory on shared CI hosts is tight.
@@ -46,6 +49,58 @@ browser_image="openbase/browser:$tag"
 function_image="openbase/functions:$tag"
 server_image="openbase/openbase:$tag"
 project_label="label=com.docker.compose.project=$project"
+
+# sweep_sessions removes the session, warm-pool and function-job containers
+# OpenBase started on the run's own session network, the sandbox-debug log
+# reader and the function volumes labelled with that network, then the
+# network. They are not Compose's, so "compose down" leaves them (and then
+# cannot remove the network they hold), and a control plane killed mid-run
+# never removes them.
+sweep_sessions() {
+  local net="$OPENBASE_SESSION_NETWORK" ids
+  docker network inspect "$net" >/dev/null 2>&1 || return 0
+  ids="$( { docker ps -aq --filter "network=$net" --filter label=openbase.managed
+            docker ps -aq --filter "network=$net" --filter label=openbase.job
+            docker ps -aq --filter label=openbase.seccomp_log --filter "label=openbase.network=$net"; } | sort -u)"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086 # one container ID per word
+    docker rm -fv $ids >/dev/null || printf 'conformance-local: could not remove session containers on %s\n' "$net" >&2
+  fi
+  ids="$(docker volume ls -q --filter "label=openbase.network=$net")"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086 # one volume name per word
+    docker volume rm $ids >/dev/null || printf 'conformance-local: could not remove function volumes on %s\n' "$net" >&2
+  fi
+  docker network rm "$net" >/dev/null 2>&1 || {
+    if docker network inspect "$net" >/dev/null 2>&1; then printf 'conformance-local: could not remove network %s\n' "$net" >&2; fi
+  }
+}
+
+# --cleanup removes what a run with this OPENBASE_CI_TAG left behind after it
+# was killed before its own teardown ran (CI calls it in an always() step).
+if [[ "${1:-}" == --cleanup ]]; then
+  [[ -n "${OPENBASE_CI_TAG:-}" ]] || fail "--cleanup needs OPENBASE_CI_TAG"
+  docker compose -p "$project" -f "$compose_file" down -v --remove-orphans >/dev/null 2>&1 || true
+  for kind in container network volume; do
+    list_flags=(-q)
+    if [[ "$kind" == container ]]; then list_flags+=(-a); fi
+    ids="$(docker "$kind" ls "${list_flags[@]}" --filter "$project_label")" || fail "could not list ${kind}s of $project"
+    if [[ -n "$ids" ]]; then
+      if [[ "$kind" == container ]]; then
+        # shellcheck disable=SC2086
+        docker rm -fv $ids >/dev/null || true
+      else
+        # shellcheck disable=SC2086
+        docker "$kind" rm $ids >/dev/null || true
+      fi
+    fi
+  done
+  if (( owns_network )); then sweep_sessions; fi
+  for image in "$server_image" "$function_image" "$browser_image"; do
+    docker image rm "$image" >/dev/null 2>&1 || true
+  done
+  exit 0
+fi
 for kind in container network volume; do
   list_flags=(-q)
   if [[ "$kind" == container ]]; then list_flags+=(-a); fi
@@ -53,6 +108,9 @@ for kind in container network volume; do
     fail "could not check for existing resources for Compose project $project"
   [[ -z "$existing" ]] || fail "Compose project resources already exist: $project"
 done
+if (( owns_network )) && docker network inspect "$OPENBASE_SESSION_NETWORK" >/dev/null 2>&1; then
+  fail "session network already exists: $OPENBASE_SESSION_NETWORK"
+fi
 for image in "$browser_image" "$function_image" "$server_image"; do
   if docker image inspect "$image" >/dev/null 2>&1; then
     fail "test image tag already exists: $image"
@@ -79,7 +137,12 @@ cleanup() {
     kill -KILL -- "-$suite_pid" 2>/dev/null
   fi
   if (( started )); then
+    # Stop the control plane first so it starts no session while its
+    # sessions are swept.
+    "${compose[@]}" stop -t 20 openbase >/dev/null 2>&1
+    if (( owns_network )); then sweep_sessions; fi
     "${compose[@]}" down -v --remove-orphans || printf 'conformance-local: compose teardown failed\n' >&2
+    if (( owns_network )); then sweep_sessions; fi
   fi
   if (( built_server )); then
     docker image rm "$server_image" >/dev/null 2>&1 || {

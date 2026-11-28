@@ -60,7 +60,8 @@ func (a *API) storeObserve(w http.ResponseWriter, r *http.Request) {
 		fail(w, contract.ErrNotFound)
 		return
 	}
-	record, err := a.db.Lookup(r.Context(), id)
+	// A chunk for a project being deleted is refused before it is stored.
+	record, err := a.db.LookupUndeleted(r.Context(), id)
 	if err != nil {
 		fail(w, err)
 		return

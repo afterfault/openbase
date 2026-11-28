@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/afterfault/openbase/internal/contract"
 )
 
 // ReplayPage is one rendered page of a recorded session: an HLS playlist
@@ -127,13 +130,19 @@ func (s *Store) NextMP4(ctx context.Context) (ReplayPage, bool, error) {
 	return p, err == nil, err
 }
 
-// FinishMP4 records an MP4 render; an empty blob marks it failed.
+// FinishMP4 records an MP4 render; an empty blob marks it failed. A page that
+// is gone (its session's project was deleted, or retention removed it) is
+// contract.ErrNotFound: nothing records the blob, so the caller removes it.
 func (s *Store) FinishMP4(ctx context.Context, id string, idx int, blob string) error {
+	var tag pgconn.CommandTag
 	var err error
 	if blob == "" {
-		_, err = s.db.Exec(ctx, "UPDATE replay_pages SET mp4_status='FAILED' WHERE session_id=$1 AND idx=$2", id, idx)
+		tag, err = s.db.Exec(ctx, "UPDATE replay_pages SET mp4_status='FAILED' WHERE session_id=$1 AND idx=$2", id, idx)
 	} else {
-		_, err = s.db.Exec(ctx, "UPDATE replay_pages SET mp4_status='COMPLETED', mp4_blob=$3, mp4_completed_at=now() WHERE session_id=$1 AND idx=$2", id, idx, blob)
+		tag, err = s.db.Exec(ctx, "UPDATE replay_pages SET mp4_status='COMPLETED', mp4_blob=$3, mp4_completed_at=now() WHERE session_id=$1 AND idx=$2", id, idx, blob)
+	}
+	if err == nil && tag.RowsAffected() == 0 {
+		return contract.ErrNotFound
 	}
 	return err
 }

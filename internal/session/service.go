@@ -48,6 +48,8 @@ type Service struct {
 	live    map[string]*live
 	logs    *logBuffer
 	renders chan struct{}
+	// sweepJobs removes function job containers no lease keeps (OnProjectDelete).
+	sweepJobs func(context.Context) error
 
 	// Replica state (replicas.go): this process's name and nonce, sessions
 	// whose clients connect here while another replica owns them, and the
@@ -169,6 +171,9 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.wg.Go(s.listen)
 	s.wg.Go(s.sendClients)
 	s.wg.Go(s.recountLoop)
+	if s.cfg.SandboxDebug {
+		s.wg.Go(s.watchDenials)
+	}
 	return nil
 }
 

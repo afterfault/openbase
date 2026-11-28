@@ -66,7 +66,7 @@ func Problem(err error) (int, string) {
 	case errors.As(err, &p):
 	case errors.Is(err, contract.ErrUnauthorized):
 		p = problem{401, "unauthorized"}
-	case errors.Is(err, contract.ErrNotFound):
+	case errors.Is(err, contract.ErrNotFound), store.ProjectDeleted(err):
 		p = problem{404, "resource not found"}
 	case errors.Is(err, contract.ErrNotRunning):
 		p = problem{409, "session is not running"}
@@ -84,6 +84,12 @@ func Problem(err error) (int, string) {
 		p = problem{409, "context is in use by another session that persists it"}
 	case errors.Is(err, store.ErrWebhookLimit):
 		p = problem{400, "the project has reached its webhook endpoint limit (OPENBASE_WEBHOOK_MAX_ENDPOINTS)"}
+	case errors.Is(err, store.ErrProjectBusy):
+		p = problem{409, err.Error()}
+	case errors.Is(err, store.ErrDefaultProject):
+		p = problem{400, "the default project cannot be deleted; it holds OPENBASE_BOOTSTRAP_API_KEY"}
+	case errors.Is(err, session.ErrProjectEnding):
+		p = problem{503, err.Error()}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
 	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):

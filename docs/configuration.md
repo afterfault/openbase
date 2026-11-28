@@ -7,7 +7,7 @@
 | `OPENBASE_LISTEN_ADDR` | `127.0.0.1:8080` | Bind address for REST and WebSocket upgrades, e.g. `127.0.0.1:8090`. |
 | `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. Only session containers need to reach it: never publish it on a host port or a public Service (see [Internal listener](#internal-listener)). |
 | `OPENBASE_LIVE_ALLOWED_ORIGINS` | Unset | Comma-separated web origins (`https://app.example.com`) whose pages may open the live viewer's WebSocket in addition to the public URL's own origin. An `<iframe>` of `/live/{id}` connects from the public URL and needs no entry; list only custom viewers served elsewhere. Other origins get `403`. |
-| `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. |
+| `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. Sessions keep the URL of the replica that started them, so with several replicas use an address that reaches any live replica (a load-balanced Service), or a dead replica's sessions lose their callbacks (extensions, context saves) after adoption. |
 | `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. |
 | `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. Stagehand 4 requires this address to be reachable from its browser extension as well as the SDK client. |
 | `OPENBASE_DATABASE_URL` | Required | Postgres DSN, e.g. `postgres://openbase@127.0.0.1/openbase`. Compose uses its private Unix socket, as role `openbase_app`. |
@@ -19,6 +19,7 @@
 | `OPENBASE_RUNTIME` | `docker` | Session runtime driver: `docker`, `kubernetes` or `modal`. The `OPENBASE_K8S_*` settings for `kubernetes` are in [kubernetes.md](kubernetes.md), the `OPENBASE_MODAL_*` settings for `modal` in [runtimes/modal.md](runtimes/modal.md). |
 | `OPENBASE_DOCKER_RUNTIME` | `runc` | Installed OCI runtime, e.g. `runsc`. |
 | `OPENBASE_SECCOMP_PROFILE` | `images/browser/seccomp-chromium.json` in a checkout, `/etc/openbase/seccomp-chromium.json` in the server image | Path to the Docker seccomp JSON for every session, e.g. `/etc/openbase/chromium.json`. |
+| `OPENBASE_SANDBOX_DEBUG` | `false` | `true` reports every system call a session's seccomp profile refuses, in its session logs (`OpenBase.sandboxDenied`) and the control plane's log. Docker with `runc` only; other runtimes warn and ignore it. Debugging only. See [sandbox-debugging.md](sandbox-debugging.md). |
 | `OPENBASE_SESSION_MEMORY` | `2g` | Hard memory limit per sandbox. Swap is bounded to the same combined limit. Example `768m`. |
 | `OPENBASE_SESSION_CPUS` | `2` | CPU quota, including fractional cores, e.g. `1.5`. |
 | `OPENBASE_SESSION_PIDS` | `1024` | Maximum tasks per container, e.g. `512`. |

@@ -160,6 +160,15 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if err := tx.QueryRow(ctx, "SELECT concurrency,default_timeout FROM projects WHERE id=$1 FOR UPDATE", p.ProjectID).Scan(&limit, &timeout); err != nil {
 			return missing(err)
 		}
+		// A separate statement, so it sees a deletion that committed while
+		// this one waited for the project lock.
+		var deleting bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM project_deletions WHERE project_id=$1)", p.ProjectID).Scan(&deleting); err != nil {
+			return err
+		}
+		if deleting {
+			return contract.ErrNotFound
+		}
 		if p.IdempotencyKey != "" {
 			prior, e := session(tx.QueryRow(ctx, retryQuery, p.ProjectID, retryDigest(p.IdempotencyKey)))
 			if e == nil {
@@ -236,6 +245,13 @@ func (s *Store) Get(ctx context.Context, project, id string) (Session, error) {
 // Lookup resolves an already authenticated internal session identifier.
 func (s *Store) Lookup(ctx context.Context, id string) (Session, error) {
 	return session(s.db.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE id=$1", id))
+}
+
+// LookupUndeleted is Lookup, except that a session of a project whose
+// deletion has started is contract.ErrNotFound: links and uploads that carry
+// their own token, not an API key, stop working when the deletion starts.
+func (s *Store) LookupUndeleted(ctx context.Context, id string) (Session, error) {
+	return session(s.db.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE id=$1 AND NOT EXISTS (SELECT FROM project_deletions d WHERE d.project_id=sessions.project_id)", id))
 }
 
 func (s *Store) querySessions(ctx context.Context, where string, args ...any) ([]Session, error) {

@@ -132,9 +132,9 @@ container is labelled with the server's replica id. So several control planes
 can share one database: a server fails (`INTERNAL_ERROR`) and removes the
 containers of only work whose lease has lapsed, meaning its server died, and
 leaves other servers' running work alone. A server that shuts down cleanly fails
-its own running work at once. Browser sessions are not yet shared between
-servers: the session of a dead server's invocation keeps running until a server
-starts and adopts it, then ends at its own timeout.
+its own running work at once. The browser session of a dead server's invocation
+keeps running: another server adopts it after the replica lease, and it ends at
+its own timeout.
 
 ## Retention
 

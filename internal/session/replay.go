@@ -97,9 +97,22 @@ func (s *Service) renderNext() bool {
 		s.logger.Warn("MP4 render failed", "session_id", p.SessionID, "page", p.Index, "error", err.Error())
 	}
 	if s.ctx.Err() == nil {
-		_ = s.db.FinishMP4(s.ctx, p.SessionID, p.Index, blob)
+		s.finishMP4(p, blob)
 	}
 	return true
+}
+
+// finishMP4 records a page's MP4 render. When the record fails, the page is
+// gone (its project was deleted, or retention removed it), nothing names the
+// uploaded MP4, so it is removed.
+func (s *Service) finishMP4(p store.ReplayPage, blob string) {
+	err := s.db.FinishMP4(s.ctx, p.SessionID, p.Index, blob)
+	if err == nil || blob == "" {
+		return
+	}
+	if rmErr := s.blobs.Remove(context.WithoutCancel(s.ctx), blob); rmErr != nil {
+		s.logger.Warn("MP4 of a removed replay page not removed", "session_id", p.SessionID, "page", p.Index, "error", rmErr.Error())
+	}
 }
 
 // renderReplay turns a session's screencast frames into one HLS stream per page.

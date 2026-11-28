@@ -89,6 +89,7 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 			return nil, fmt.Errorf("functions: %w", err)
 		}
 		p.functions = m
+		svc.OnProjectDelete(m.SweepJobs)
 	}
 	var backend search.Backend
 	if cfg.SearchURL != "" {

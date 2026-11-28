@@ -97,7 +97,8 @@ func (a *API) replayPlaylist(w http.ResponseWriter, r *http.Request, p store.Pro
 
 // media authenticates a token-signed media request and returns its session.
 func (a *API) media(r *http.Request) (store.Session, error) {
-	record, err := a.db.Lookup(r.Context(), r.PathValue("id"))
+	// Links stop working once the project's deletion starts.
+	record, err := a.db.LookupUndeleted(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return record, err
 	}

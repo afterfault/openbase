@@ -207,6 +207,6 @@ func TestReplicaLeases(t *testing.T) {
 	if jobs()["invoke-"+onA.ID] != ownerA {
 		t.Fatal("replica a's own job container was removed")
 	}
-	// Sessions are not shared between replicas yet: the dead replica's
-	// session is adopted by the next server that starts (docs/functions.md).
+	// The dead replica's sessions are adopted by a live replica after the
+	// lease: TestReplicaKilledMidSession.
 }

@@ -41,6 +41,8 @@ type Driver struct {
 	c       *client.Client
 	cfg     config.Config
 	seccomp string
+	// debug: OPENBASE_SANDBOX_DEBUG under runc; the profile logs denials.
+	debug bool
 }
 
 // New validates the configured seccomp file before creating any sandbox.
@@ -59,7 +61,27 @@ func New(cfg config.Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Driver{c, cfg, string(b)}, nil
+	d := &Driver{c: c, cfg: cfg, seccomp: string(b)}
+	if cfg.SandboxDebug {
+		var daemonDefault string
+		if cfg.DockerRuntime == "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			info, err := c.Info(ctx, client.InfoOptions{})
+			cancel()
+			if err != nil {
+				_ = c.Close()
+				return nil, fmt.Errorf("docker info: %w", err)
+			}
+			daemonDefault = info.Info.DefaultRuntime
+		}
+		if d.debug = debugRuntime(cfg.DockerRuntime, daemonDefault); d.debug {
+			if d.seccomp, err = debugProfile(b); err != nil {
+				_ = c.Close()
+				return nil, fmt.Errorf("seccomp profile: %w", err)
+			}
+		}
+	}
+	return d, nil
 }
 
 // Close releases the Docker client transport.

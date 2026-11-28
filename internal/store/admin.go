@@ -22,7 +22,7 @@ type AdminProject struct {
 func (s *Store) AdminProjects(ctx context.Context) ([]AdminProject, error) {
 	rows, err := s.db.Query(ctx, "SELECT "+projectCols+`,
 		(SELECT count(*) FROM sessions s WHERE s.project_id=p.id AND s.status IN ('PENDING','RUNNING'))
-		FROM projects p ORDER BY p.created_at,p.id`)
+		FROM projects p WHERE `+notDeleting+` ORDER BY p.created_at,p.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (s *Store) AdminProjects(ctx context.Context) ([]AdminProject, error) {
 // UpdateProject changes the given project settings; nil leaves one unchanged.
 func (s *Store) UpdateProject(ctx context.Context, id string, name *string, concurrency, timeout *int) (Project, error) {
 	return project(s.db.QueryRow(ctx, `UPDATE projects p SET name=coalesce($2,name),concurrency=coalesce($3,concurrency),
-		default_timeout=coalesce($4,default_timeout),updated_at=now() WHERE id=$1 RETURNING `+projectCols, id, name, concurrency, timeout))
+		default_timeout=coalesce($4,default_timeout),updated_at=now() WHERE id=$1 AND `+notDeleting+" RETURNING "+projectCols, id, name, concurrency, timeout))
 }
 
 // APIKey describes a key without its secret.
@@ -55,7 +55,7 @@ type APIKey struct {
 // Keys lists a project's API keys.
 func (s *Store) Keys(ctx context.Context, project string) ([]APIKey, error) {
 	var ok bool
-	if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM projects WHERE id=$1)", project).Scan(&ok); err != nil {
+	if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM projects p WHERE p.id=$1 AND "+notDeleting+")", project).Scan(&ok); err != nil {
 		return nil, err
 	}
 	if !ok {
@@ -80,7 +80,7 @@ func (s *Store) Keys(ctx context.Context, project string) ([]APIKey, error) {
 // CreateKey stores a new key digest for a project.
 func (s *Store) CreateKey(ctx context.Context, project, name string, digest []byte) (APIKey, error) {
 	var k APIKey
-	err := s.db.QueryRow(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,id,$3 FROM projects WHERE id=$2 RETURNING id,project_id,name,created_at",
+	err := s.db.QueryRow(ctx, "INSERT INTO api_keys(digest,project_id,name) SELECT $1,p.id,$3 FROM projects p WHERE p.id=$2 AND "+notDeleting+" RETURNING id,project_id,name,created_at",
 		digest, project, name).Scan(&k.ID, &k.ProjectID, &k.Name, &k.CreatedAt)
 	return k, missing(err)
 }
@@ -96,5 +96,5 @@ func (s *Store) RevokeKey(ctx context.Context, id string) error {
 
 // ProjectByID returns one project.
 func (s *Store) ProjectByID(ctx context.Context, id string) (Project, error) {
-	return project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p WHERE p.id=$1", id))
+	return project(s.db.QueryRow(ctx, "SELECT "+projectCols+" FROM projects p WHERE p.id=$1 AND "+notDeleting, id))
 }

@@ -481,6 +481,29 @@ configured public URL, not the Host header, so DNS rebinding cannot pass it.
 - **Window size at parse time is an upstream race, not readiness.** Inline scripts on a page that commits to a fresh renderer can read `outerWidth`/`outerHeight` 0, because Chromium sends window screen rects to a new renderer in a separate IPC after the widget is created. It reproduces with plain Chromium and no OpenBase in front, and at readiness the window always has its size. The stealth case now notes a parse-time zero and fails only when the window still has no size after load.
 - **No spare blank target in pooled browsers.** Measured with `bench perf --only newtab` (3 runs, about 90 warm claims per arm; [benchmarks](benchmarks.md#a-blank-tab-made-ahead-in-pooled-browsers)). A target that already exists saves about 32 ms at p50 against `Target.createTarget` after the claim. But Chromium's initial `about:blank` page is already such a target, and a pre-made second one measured the same as it (0.0 ms, CI ±23 ms). Clients that open a new tab create their own target, so a spare would go unused.
 
+## 2026-11-26: project deletion
+
+- **Admin only, refused while busy unless forced.** Deleting a project ends customers' work, so it lives on the admin API, and a live session makes it `409` unless `force=true`. Forced, it revokes the keys and closes admission before releasing the sessions, so no new session can start while the old ones end.
+- **A recorded, resumable deletion instead of one transaction.** Blob storage cannot join a Postgres transaction, and releasing sessions waits for other replicas. So a `project_deletions` row (no foreign key; it outlives the project and is the audit record) holds the state: started, rows purged with the blob IDs they referenced, finished. Repeating the call resumes the step that was interrupted, and a missing blob counts as removed.
+- **The default project cannot be deleted.** It holds `OPENBASE_BOOTSTRAP_API_KEY`, which is reinstalled on every start; deleting it would come back half-made.
+- **Modal snapshots and function bundles are left.** Modal's Go SDK has no call to delete a memory snapshot; bundles are content-addressed and shared across projects, and their sweep already removes unreferenced ones.
+
+## 2026-11-26: a killed replica's sessions
+
+- **No new mechanism was needed; a real kill test was.** Adoption already re-attaches to running sandboxes, and any replica's gateway already serves any session. The new integration test kills a replica process with SIGKILL while it owns two sessions and their only clients: both clients reconnect through the survivor (one before adoption, one after), page state is intact, both sessions stay `RUNNING` past the reattach window and end `COMPLETED` when their clients leave.
+- **Agents' callback URL must be shared.** Agents keep the internal URL of the replica that started them. Kubernetes installs already use the internal Service; the configuration docs now say multi-replica installs need such an address, rather than adding a re-pointing protocol to the agent.
+
+## 2026-11-26: `OPENBASE_SANDBOX_DEBUG`
+
+- **The kernel's own seccomp log, read by a sidecar container.** `SECCOMP_FILTER_FLAG_LOG` makes the kernel write an audit record for every refused call, with no change to what the filter allows. The control plane may itself run in a container without `/dev/kmsg`, so the Docker runtime starts a reader from the browser image (`openbase-agent seccomp-log`) with only `CAP_SYSLOG`, no network and the host PID namespace, and maps each record's PID to a container through `/proc/<pid>/cgroup`. Only the installation's own sandboxes are reported; other containers' records are dropped.
+- **runc only, said plainly.** gVisor and kata answer system calls in their own kernels, and Kubernetes or Modal nodes' logs are out of reach, so those runtimes log a warning at start instead of pretending. The docs show runsc's own debug flags.
+- **`SCMP_ACT_LOG` records are reported too** (`OpenBase.sandboxAudited`), so a candidate profile can be tried in log-only form before it refuses anything: the tightening procedure in [sandbox-debugging.md](sandbox-debugging.md).
+- **Session logs, not a new endpoint.** Denials are entries in the session's existing CDP log under an `OpenBase.` method, with no response half, so they are never counted as steps.
+
+## 2026-11-26: a unique Docker network per conformance run
+
+- CI's conformance job names its compose project and session network after the run ID and attempt (`OPENBASE_CI_TAG=ci-<run>-<attempt>`), so two runs on one self-hosted runner, or a rerun after a cancelled job, never share or fight over a network. The script refuses to start if that network already exists, removes the sessions on it before `compose down`, and an `if: always()` step runs `conformance-local.sh --cleanup` with the same tag, so a cancelled or failed run leaves no containers, networks or images behind.
+
 ## Observability (Phase 1)
 
 - The session agent records through its own CDP connection, so recording keeps working whatever clients do and never shows up as a gateway client. Each page is attached with flattened sessions.

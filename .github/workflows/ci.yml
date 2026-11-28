@@ -119,19 +119,9 @@ jobs:
         with:
           node-version: 22
       # Runner hosts are recreated from a plain image (the burst runners each
-      # night), so the job brings what the tests need: ffmpeg for recordings
-      # and the pinned SearXNG image, which the tests inspect before use.
+      # night), so each job brings the host tools it needs; see the script.
       - name: Prepare host tools
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            if [ "$(id -u)" = 0 ]; then apt=apt-get; else apt="sudo -n apt-get"; fi
-            if ! { $apt update -q && DEBIAN_FRONTEND=noninteractive $apt install -y --no-install-recommends ffmpeg; }; then
-              echo "::error::ffmpeg is missing and could not be installed with $apt; the recording tests need it"
-              exit 1
-            fi
-          fi
-          ffmpeg -version | head -1
-          docker image inspect "$OPENBASE_TEST_SEARXNG_IMAGE" >/dev/null 2>&1 || docker pull "$OPENBASE_TEST_SEARXNG_IMAGE"
+        run: scripts/ci-host-prep.sh ffmpeg buildx searxng
       - name: Build browser image
         run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
       - name: Integration tests
@@ -168,10 +158,26 @@ jobs:
         with:
           node-version: 22
       - uses: astral-sh/setup-uv@v6
+      - name: Prepare host tools
+        run: scripts/ci-host-prep.sh buildx compose
       - name: Run conformance against a local stack
         env:
-          OPENBASE_CI_TAG: ci-${{ github.run_id }}
-        run: make conformance
+          # Unique per run and per re-run attempt: the Compose project, the
+          # images and the session network are all named after it.
+          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          # Free host ports, chosen by the OS: a stack left on the runner host by
+          # an earlier job (or the bench's) may still hold 8080 or 2525.
+          set -- $(python3 -c 'import socket
+          s = [socket.socket() for _ in range(2)]
+          for x in s: x.bind(("127.0.0.1", 0))
+          print(*[x.getsockname()[1] for x in s])')
+          OPENBASE_PORT=$1 OPENBASE_SMTP_PORT=$2 make conformance
+      - name: Remove the run's Docker resources
+        if: always()
+        env:
+          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: ./scripts/conformance-local.sh --cleanup
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -211,6 +217,8 @@ jobs:
         with:
           node-version: 22
       - uses: astral-sh/setup-uv@v6
+      - name: Prepare host tools
+        run: scripts/ci-host-prep.sh buildx
       - name: Build images and the CLI
         run: |
           echo "OPENBASE_HOME=$RUNNER_TEMP/openbase-home-$TAG" >> "$GITHUB_ENV"
@@ -301,6 +309,9 @@ jobs:
       BENCH_SERVER_IMAGE: openbase/openbase:ci-bench
       BENCH_KEEP_IMAGES: "1"
       OPENBASE_PORT: "18190"
+      # The compose file's test inbox would otherwise take 2525, which the
+      # conformance stack also defaults to.
+      OPENBASE_SMTP_PORT: "18194"
       FIX_HTTP_PORT: "18191"
       FIX_HTTPS_PORT: "18192"
       FIX_PROXY_PORT: "18193"
@@ -315,6 +326,8 @@ jobs:
       - name: Typecheck, lint and unit-test the bench
         working-directory: bench
         run: bun install --frozen-lockfile && bun run check && bun run test
+      - name: Prepare host tools
+        run: scripts/ci-host-prep.sh buildx compose
       - name: Start an OpenBase stack with the fixture server
         run: bench/scripts/stack.sh up
       - name: Deterministic suite (light subset, one retry per case)

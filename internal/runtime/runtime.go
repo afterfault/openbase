@@ -7,8 +7,10 @@ package runtime
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/seccomplog"
 )
 
 // Launch describes the trusted environment of one new browser.
@@ -131,6 +133,20 @@ type Runtime interface {
 // provide. Such a session is refused instead of started with less isolation
 // than it asked for.
 var ErrUnsupported = errors.New("unsupported by the session runtime")
+
+// Denial is a system call a session's sandbox refused (OPENBASE_SANDBOX_DEBUG).
+type Denial struct {
+	SessionID string
+	At        time.Time
+	seccomplog.Denial
+}
+
+// DenialLogger is a Runtime that can report what its sandboxes' seccomp
+// filters refuse. Denials runs until ctx ends; it returns an error wrapping
+// ErrUnsupported when the runtime's isolation keeps the denials out of reach.
+type DenialLogger interface {
+	Denials(ctx context.Context, notify func(Denial)) error
+}
 
 // Checkpointer is a Runtime that can snapshot a running sandbox's memory and
 // start copies of it (the experimental checkpoint and fork API).

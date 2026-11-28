@@ -34,6 +34,8 @@ type Options = {
   env?: Record<string, string>;
   suite?: string;
   publishInternal?: boolean;
+  networkExists?: boolean;
+  args?: string[];
 };
 
 function setup({
@@ -43,6 +45,7 @@ function setup({
   env = {},
   suite = defaultSuite,
   publishInternal = false,
+  networkExists = false,
 }: Options) {
   const dir = mkdtempSync(join(tmpdir(), "openbase-conformance-"));
   const bin = join(dir, "bin");
@@ -68,6 +71,8 @@ function setup({
       "setsid",
       "timeout",
       "sleep",
+      "sort",
+      "touch",
     ])
       symlinkSync(`/usr/bin/${tool}`, join(bin, tool));
     if (omit !== "node") symlinkSync(process.execPath, join(bin, "node"));
@@ -83,10 +88,18 @@ function setup({
         'echo "docker $*" >> "$COMMAND_LOG"',
         'case " $* " in',
         '  *" image inspect "*) exit 1 ;;',
+        // The session network exists once the stack is up (the control
+        // plane creates it), or before the run when NETWORK_EXISTS=1.
+        '  *" network inspect "*) [[ "$NETWORK_EXISTS" == 1 || -f "$COMMAND_LOG.net" ]] || exit 1 ;;',
+        '  *" network rm "*) rm -f "$COMMAND_LOG.net" ;;',
         '  *" config "*) echo "{\\"services\\":{\\"openbase\\":{\\"ports\\":[{\\"host_ip\\":\\"127.0.0.1\\",\\"published\\":\\"$OPENBASE_PORT\\",\\"target\\":8080}$EXTRA_PORT]}}}" ;;',
-        '  *" up "*) [[ "$FAIL_UP" == 0 ]] || exit 17 ;;',
+        '  *" up "*) [[ "$FAIL_UP" == 0 ]] || exit 17; touch "$COMMAND_LOG.net" ;;',
         '  *" projects create "*) echo second-project ;;',
         '  *" keys create "*) echo second-test-credential ;;',
+        // A sandbox-debug log reader and a function volume a killed control
+        // plane left on the session network.
+        '  *" ps -aq "*"label=openbase.seccomp_log"*) echo reader-1 ;;',
+        '  *" volume ls -q --filter label=openbase.network="*) echo fn-volume-1 ;;',
         "esac",
       ].join("\n"),
     );
@@ -107,6 +120,7 @@ function setup({
     SUITE_CHILD: join(dir, "suite-child"),
     OPENBASE_CI_TAG: "conformance-unit",
     FAIL_UP: failUp ? "1" : "0",
+    NETWORK_EXISTS: networkExists ? "1" : "0",
     EXTRA_PORT: publishInternal
       ? ',{"host_ip":"127.0.0.1","published":"18081","target":8081}'
       : "",
@@ -121,7 +135,7 @@ function setup({
 function run(options: Options = {}) {
   const { script, spawnEnv, readLog, cleanup, dir } = setup(options);
   try {
-    const result = spawnSync("/bin/bash", [script], {
+    const result = spawnSync("/bin/bash", [script, ...(options.args ?? [])], {
       encoding: "utf8",
       timeout: 20_000,
       env: spawnEnv,
@@ -190,6 +204,66 @@ test("tears down and preserves the suite exit code without printing credentials"
   expect(result.stdout + result.stderr + log).not.toMatch(
     /second-test-credential|ob_ci_/,
   );
+});
+
+test("removes the sessions on its own network before compose down", () => {
+  const { result, log } = run();
+  expect(result.status).toBe(42);
+  expect(log).toMatch(
+    /bunx vitest run[\s\S]*stop -t 20 openbase[\s\S]*docker ps -aq --filter network=openbase-sessions-conformance-unit --filter label=openbase.managed[\s\S]*docker network rm openbase-sessions-conformance-unit[\s\S]*down -v --remove-orphans/,
+  );
+});
+
+test("removes the log reader and function volumes on its network", () => {
+  const { result, log } = run();
+  expect(result.status).toBe(42);
+  expect(log).toMatch(
+    /docker ps -aq --filter label=openbase.seccomp_log --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker rm -fv reader-1[\s\S]*docker volume ls -q --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker volume rm fn-volume-1[\s\S]*docker network rm openbase-sessions-conformance-unit/,
+  );
+});
+
+test("never removes a session network it was given", () => {
+  const { result, log } = run({
+    env: { OPENBASE_SESSION_NETWORK: "obs-x" },
+  });
+  expect(result.status).toBe(42);
+  expect(log).not.toContain("network rm");
+  expect(log).not.toContain("network=obs-x --filter label");
+});
+
+test("refuses a session network that already exists", () => {
+  const { result, log } = run({ networkExists: true });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(
+    "session network already exists: openbase-sessions-conformance-unit",
+  );
+  expect(log).not.toContain("make image");
+});
+
+test("--cleanup removes a run's leftovers by its tag and builds nothing", () => {
+  const { result, log } = run({ networkExists: true, args: ["--cleanup"] });
+  expect(result.status).toBe(0);
+  expect(log).toMatch(
+    /-p openbase-conformance-conformance-unit -f \S+docker-compose\.yml down -v --remove-orphans/,
+  );
+  for (const kind of ["container ls -q -a", "network ls -q", "volume ls -q"])
+    expect(log).toContain(
+      `docker ${kind} --filter label=com.docker.compose.project=openbase-conformance-conformance-unit`,
+    );
+  expect(log).toContain("docker network rm openbase-sessions-conformance-unit");
+  for (const image of ["openbase", "functions", "browser"])
+    expect(log).toContain(`docker image rm openbase/${image}:conformance-unit`);
+  expect(log).not.toMatch(/make image|bunx vitest| up /);
+});
+
+test("--cleanup needs the run's tag", () => {
+  const { result, log } = run({
+    env: { OPENBASE_CI_TAG: "" },
+    args: ["--cleanup"],
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("--cleanup needs OPENBASE_CI_TAG");
+  expect(log).not.toContain(" rm ");
 });
 
 test("tears down a partially started stack and never starts the suite", () => {

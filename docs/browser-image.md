@@ -75,7 +75,9 @@ The seccomp profile starts with Moby's `seccomp/v0.1.0` default. It adds
 argument on s390, permits `unshare(CLONE_NEWUSER)`, and permits the kernel to
 evaluate `chroot`. Chromium uses its child user namespace to relinquish
 filesystem access. The outer container has zero effective capabilities.
-Moby's existing filters still govern `clone3`, `setns` and mounts.
+Moby's existing filters still govern `clone3`, `setns` and mounts. To see
+what the profile refuses in a running session, or to tighten it, see
+[sandbox-debugging.md](sandbox-debugging.md).
 [Moby default](https://github.com/moby/profiles/blob/seccomp/v0.1.0/seccomp/default.json)
 · [Chromium namespace sandbox](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/linux/services/namespace_sandbox.cc)
 · [Chromium filesystem sandbox](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/linux/services/credentials.cc)
