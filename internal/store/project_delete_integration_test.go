@@ -146,6 +146,12 @@ func TestProjectDeletion(t *testing.T) {
 		if _, err := s.AddCrashReport(ctx, project, sess.ID, store.CrashReport{SessionID: sess.ID}, 10); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := s.AddBotAuthKey(ctx, botAuthKey(t, project), 0, 0, 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SetBotAuthSettings(ctx, project, store.BotAuthSettings{SignatureAgent: "https://agent.test", Format: "cloudflare"}); err != nil {
+			t.Fatal(err)
+		}
 		return sess.ID, blobs
 	}
 	live, want := seed(id)

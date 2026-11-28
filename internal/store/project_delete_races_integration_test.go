@@ -180,6 +180,12 @@ func TestDeletingProjectRefusesWritesAndIsHidden(t *testing.T) {
 	if _, err := s.CreateSecret(ctx, id, "LATE", []byte("x")); !store.ProjectDeleted(err) {
 		t.Fatalf("CreateSecret: %v", err)
 	}
+	if _, err := s.AddBotAuthKey(ctx, botAuthKey(t, id), 0, 0, 10); !store.ProjectDeleted(err) {
+		t.Fatalf("AddBotAuthKey: %v", err)
+	}
+	if _, err := s.SetBotAuthSettings(ctx, id, store.BotAuthSettings{SignatureAgent: "https://agent.test", Format: "cloudflare"}); !store.ProjectDeleted(err) {
+		t.Fatalf("SetBotAuthSettings: %v", err)
+	}
 	list, err := s.AdminProjects(ctx)
 	if err != nil {
 		t.Fatal(err)
