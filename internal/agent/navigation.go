@@ -407,8 +407,9 @@ func (st *state) currentCDPFilter() *navpolicy.CDPFilter {
 // timing is the connection's wire timer, nil for none.
 func (st *state) cdpFilter(onDownload func(string), timing *connTiming) wsrelay.Filter {
 	return func(msg []byte) ([]byte, []byte) {
+		name := ""
 		if st != nil {
-			if name := cdpMethod(msg); name != "" {
+			if name = cdpMethod(msg); name != "" {
 				st.methods.add(name)
 			}
 			if t := timing.get(true); t != nil {
@@ -421,6 +422,9 @@ func (st *state) cdpFilter(onDownload func(string), timing *connTiming) wsrelay.
 		}
 		if download != "" && onDownload != nil {
 			onDownload(download)
+		}
+		if forward != nil && name != "" && st.egress != nil {
+			st.egress.noteNavigation(name, forward)
 		}
 		return forward, reply
 	}
