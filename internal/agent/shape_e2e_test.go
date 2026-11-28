@@ -274,7 +274,12 @@ func TestDietRefusesUnshapedH2Redial(t *testing.T) {
 			t.Fatalf("first request: %d", resp.StatusCode)
 		}
 	}
+	// The proxy answers the refused re-dial before the origin's Accept
+	// may have returned, so wait for the second connection to be recorded.
 	rec := origin.recorded()
+	for deadline := time.Now().Add(5 * time.Second); len(rec) < 2 && time.Now().Before(deadline); rec = origin.recorded() {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if len(rec) < 2 {
 		t.Fatalf("the origin was dialed %d times; the test needs a second connection", len(rec))
 	}
