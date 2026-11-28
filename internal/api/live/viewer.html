@@ -174,7 +174,8 @@
       const row = el("div", "row"), ok = el("button", "", "Approve"), no = el("button", "no", "Reject"), err = el("div", "err");
       const decide = async (verb) => {
         ok.disabled = no.disabled = true;
-        const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => null);
+        // An approval names the record this card shows; one that changed since is refused (409) and the panel shows it again.
+        const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(verb === "approve" ? { shownDigest: a.shownDigest || "" } : {}) }).catch(() => null);
         if (!res || (!res.ok && res.status !== 409)) { err.textContent = "Could not send the decision; try again"; ok.disabled = no.disabled = false; return; }
         seen = ""; poll(0);
       };
@@ -190,7 +191,7 @@
     if (res && res.ok) {
       const v = await res.json();
       canDecide = v.canDecide;
-      const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status));
+      const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status + (a.shownDigest || "")));
       if (key !== seen) {
         seen = key;
         const pending = list.filter((a) => a.status === "pending");

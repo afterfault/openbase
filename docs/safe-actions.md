@@ -196,14 +196,14 @@ Over 100 pending actions in one session, new ones are rejected at once
 - **API**:
   - `GET /v1/x/sessions/{id}/actions?status=pending&wait=30` lists actions, oldest first; `wait` (seconds, at most 60) long-polls until a record changes (with `status=pending`, it returns at once while any is pending). After the session ends the list comes from the stored copy.
   - `GET /v1/x/sessions/{id}/actions/{actionId}` and `.../screenshot`.
-  - `POST /v1/x/sessions/{id}/actions/{actionId}/approve` and `.../reject` (`{"reason": "..."}`).
+  - `POST /v1/x/sessions/{id}/actions/{actionId}/approve` and `.../reject` (`{"reason": "..."}`). An approve may name the record it approves, `{"shownDigest": "..."}` from the record as served; a record that changed since is refused with `409` ([receipts](receipts.md#what-an-approval-names)). A held request's fields are fixed once stored.
 - **Events**: webhooks `session.action.held` and `session.action.decided` carry the record (no screenshot). See [webhooks](webhooks.md).
 - **MCP**: `list_pending_actions`, `approve_action` (only with `mcpApprove: true`), `reject_action`.
 - **CLI**: `openbase actions list|show|approve|reject`.
 - **Receipts**: when the project has a Web Bot Auth key, each approval a person
   makes (API, live view or handoff link) gets a signed [receipt](receipts.md)
   once the site answers, with the order ID when one can be found:
-  `openbase receipts list|show|verify`.
+  `openbase receipts list|show|verify|delete`.
 - **Handoff page**: the pending-actions panel next to the live view shows each
   action's summary, fields and screenshot with Approve and Reject. A watch-only
   handoff link shows the panel but cannot decide.

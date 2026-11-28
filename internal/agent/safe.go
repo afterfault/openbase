@@ -29,18 +29,19 @@ import (
 
 // Safe-action limits of the CDP side.
 const (
-	safeTicketTTL    = 30 * time.Second // how long an approval waits for its browser-stage pause
-	safeDetailWait   = 600 * time.Millisecond
-	safeShotWait     = 2 * time.Second
-	safeShotMaxBytes = 1 << 20
-	safeReportQueue  = 512
-	safeSealWait     = 5 * time.Second  // how long a checkpoint seal waits for approved requests to reach the browser and records to be stored
-	safeReleaseWait  = 10 * time.Second // how long a Fetch continue or fail may take before the request counts as gone
-	safeSeenTTL      = 5 * time.Second  // how recent a click or submit must be to name a held request's element
-	safeResponseTTL  = 2 * time.Minute  // how long an approved request's response is awaited
-	safeResponseMax  = 4 << 20          // the most response body read for a receipt
-	safeBinding      = "__openbaseSafeSeen"
-	safeWorld        = "openbase-safe"
+	safeTicketTTL     = 30 * time.Second // how long an approval waits for its browser-stage pause
+	safeDetailWait    = 600 * time.Millisecond
+	safeShotWait      = 2 * time.Second
+	safeShotMaxBytes  = 1 << 20
+	safeReportQueue   = 512
+	safeSealWait      = 5 * time.Second  // how long a checkpoint seal waits for approved requests to reach the browser and records to be stored
+	safeReleaseWait   = 10 * time.Second // how long a Fetch continue or fail may take before the request counts as gone
+	safeSeenTTL       = 5 * time.Second  // how recent a click or submit must be to name a held request's element
+	safeResponseTTL   = 2 * time.Minute  // how long an approved request's response is awaited
+	safeResponseMax   = 4 << 20          // the most response body read for a receipt
+	safeCompressedMax = 32 << 10         // the most gzip or deflate bytes read for one (decoded, at most about 33 MB)
+	safeBinding       = "__openbaseSafeSeen"
+	safeWorld         = "openbase-safe"
 )
 
 // safeHold is safe-action mode at the CDP Fetch interceptor
@@ -266,7 +267,7 @@ func (h *safeHold) await(session, requestID, action string) {
 
 // responded reads the response of an approved request at its
 // response-stage pause, before it continues: the status, the Location, the
-// body (up to safeResponseMax, not for redirects) and the order ID in it,
+// body (when readable says it is small enough; not for redirects) and the order ID in it,
 // and adds them to the action (safeaction.Book.Complete). Any other
 // response is left alone.
 func (h *safeHold) responded(session string, v pausedRequest) {
@@ -278,7 +279,7 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 	if !ok || v.ResponseErrorReason != "" || v.ResponseStatusCode < 100 || v.ResponseStatusCode > 599 {
 		return
 	}
-	var location, ctype string
+	var location, ctype, encoding string
 	size := -1
 	for _, x := range v.ResponseHeaders {
 		switch strings.ToLower(x.Name) {
@@ -286,6 +287,8 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 			location = x.Value
 		case "content-type":
 			ctype = x.Value
+		case "content-encoding":
+			encoding = strings.ToLower(strings.TrimSpace(x.Value))
 		case "content-length":
 			if n, err := strconv.Atoi(strings.TrimSpace(x.Value)); err == nil {
 				size = n
@@ -295,7 +298,7 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 	var body []byte
 	read := false
 	redirect := v.ResponseStatusCode >= 300 && v.ResponseStatusCode < 400
-	if !redirect && size <= safeResponseMax {
+	if !redirect && readable(size, encoding) {
 		n := h.nav()
 		ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
 		var out struct {
@@ -320,6 +323,24 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 		c.OrderID = receipt.Text(c.OrderID, 64)
 	}
 	h.book.Complete(a.action, c)
+}
+
+// readable reports whether a response body is small enough to read for
+// its receipt before it is read: the browser hands over the decoded body
+// in one message, and one past the connection's read limit would end the
+// session. The size must be declared (Content-Length) and at most
+// safeResponseMax; a compressed body only as gzip or deflate, whose
+// decoded size is at most about 1,032 times the encoded one, with at most
+// safeCompressedMax encoded bytes. Any other body is not read: its
+// receipt has no order ID from the page text and says bodyRead false.
+func readable(size int, encoding string) bool {
+	switch encoding {
+	case "", "identity":
+		return size >= 0 && size <= safeResponseMax
+	case "gzip", "x-gzip", "deflate":
+		return size >= 0 && size <= safeCompressedMax
+	}
+	return false
 }
 
 // intercept classifies one request-stage pause. It reports whether it took

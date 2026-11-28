@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/receipt"
 )
 
@@ -51,7 +52,7 @@ func TestReceipts(t *testing.T) {
 			t.Fatalf("record has no request digest: %+v", a)
 		}
 		f.json(ctx, "PUT", "/v1/x/sessions/"+b.ID+"/actions/"+a.ID+"/choice", key, `{"store":"https://shop.example"}`).expect(t, 409, nil)
-		f.decideAction(t, key, b.ID, a.ID, "approve", "", 200)
+		f.approveShown(t, key, b.ID, a.ID)
 		p.title("Order placed")
 		if list := receipts(); len(list) != 0 {
 			t.Fatalf("receipts without a key: %+v", list)
@@ -79,7 +80,9 @@ func TestReceipts(t *testing.T) {
 		var sealed receipt.SealedChoice
 		f.json(ctx, "PUT", path, key, obj(t, map[string]any{"product": "Electric kettle", "store": shop.base, "url": shop.base + "/cart"})).expect(t, 201, &sealed)
 		f.json(ctx, "PUT", path, key, `{"store":"https://elsewhere.example"}`).expect(t, 409, nil)
-		f.decideAction(t, key, b.ID, a.ID, "approve", "", 200)
+		// An approval of anything but the record as shown is refused.
+		f.decideAction(t, key, b.ID, a.ID, "approve", `{"shownDigest":"sha256:0000"}`, 409)
+		f.approveShown(t, key, b.ID, a.ID)
 		p.title("Order placed")
 		safeEventually(t, "the receipt", func() bool { return len(receipts()) == 1 })
 		issued = receipts()[0]
@@ -155,7 +158,7 @@ func TestReceipts(t *testing.T) {
 		p.title("Cart")
 		p.click("#buy")
 		a = f.heldFor(t, key, b.ID, "/checkout")
-		f.decideAction(t, key, b.ID, a.ID, "approve", "", 200)
+		f.approveShown(t, key, b.ID, a.ID)
 		p.title("Order placed")
 		safeEventually(t, "the second receipt", func() bool { return len(receipts()) == 2 })
 		rc := receipts()[1].Receipt
@@ -168,5 +171,33 @@ func TestReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 		cliOut(t, "receipts", "verify", file, "--key", dir)
+		if err := run(ctx, []string{"receipts", "verify", file}, newOut()); err == nil {
+			t.Error("verify with no key to trust passed")
+		}
 	})
+
+	t.Run("an owner deletes a receipt", func(t *testing.T) {
+		gone := receipts()[0].Receipt.ID
+		if out := cliOut(t, "receipts", "delete", b.ID, gone); !strings.Contains(out, "Deleted receipt "+gone) {
+			t.Fatalf("delete: %s", out)
+		}
+		f.json(ctx, "GET", "/v1/x/sessions/"+b.ID+"/receipts/"+gone, key, "").expect(t, 404, nil)
+		f.json(ctx, "DELETE", "/v1/x/sessions/"+b.ID+"/receipts/"+gone, key, "").expect(t, 404, nil)
+		if list := receipts(); len(list) != 1 || list[0].Receipt.ID == gone {
+			t.Fatalf("after delete: %+v", list)
+		}
+	})
+}
+
+// approveShown approves an action as a client that shows it would: it
+// reads the record once its page details are in and approves with the
+// record's shown digest.
+func (f *stack) approveShown(t *testing.T, key, id, actionID string) contract.Action {
+	t.Helper()
+	var a contract.Action
+	safeEventually(t, "the action's page details", func() bool {
+		f.json(t.Context(), "GET", "/v1/x/sessions/"+id+"/actions/"+actionID, key, "").expect(t, 200, &a)
+		return a.PageURL != "" && a.ShownDigest != ""
+	})
+	return f.decideAction(t, key, id, actionID, "approve", `{"shownDigest":"`+a.ShownDigest+`"}`, 200)
 }

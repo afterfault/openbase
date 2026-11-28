@@ -107,7 +107,12 @@ type Action struct {
 	// body, salted (receipt.RequestDigest). The salt is RequestSalt, which
 	// only the agent's reports carry.
 	RequestDigest string `json:"requestDigest,omitempty"`
-	RequestSalt   []byte `json:"-"`
+	// ShownDigest is the control plane's digest of the record as it is
+	// shown to an approver (docs/receipts.md). A client that shows a record
+	// passes it back with its approval, and an approval of a record that
+	// changed since is refused. Never stored, never set by the agent.
+	ShownDigest string `json:"shownDigest,omitempty"`
+	RequestSalt []byte `json:"-"`
 	// Completion is what the site answered an approved request, once the
 	// response arrived (docs/receipts.md).
 	Completion *ActionCompletion `json:"completion,omitempty"`

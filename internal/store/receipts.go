@@ -67,9 +67,11 @@ func (s *Store) Confirm(ctx context.Context, session, action string, choice, con
 	return out, err
 }
 
-// Unconfirm takes back an approval that did not reach the agent (another
-// decision came first, or the agent could not be reached): the
-// confirmation goes, and a choice taken from the page with it.
+// Unconfirm takes back an approval the agent refused (another decision
+// came first, or it holds no such action): the confirmation goes, and a
+// choice taken from the page with it. An approval whose fate is unknown
+// (the call failed) is never taken back, so no choice can be sealed
+// after the request may have been sent.
 func (s *Store) Unconfirm(ctx context.Context, session, action string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE receipts SET confirmation=NULL,
@@ -92,6 +94,19 @@ func (s *Store) IssueReceipt(ctx context.Context, session, action, id string, sa
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// DeleteReceipt removes one signed receipt of a session, with its salt.
+// contract.ErrNotFound when the session has no such receipt.
+func (s *Store) DeleteReceipt(ctx context.Context, session, id string) error {
+	tag, err := s.db.Exec(ctx, "DELETE FROM receipts WHERE session_id=$1 AND id=$2", session, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return missing(pgx.ErrNoRows)
+	}
+	return nil
 }
 
 // Receipts returns a session's signed receipts, oldest first.

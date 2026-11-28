@@ -73,6 +73,26 @@ type shownRecord struct {
 	RequestDigest  string                  `json:"requestDigest"`
 }
 
+// shownDigest is the digest of what an approver is shown of x; "" when
+// it cannot be computed.
+func shownDigest(x contract.Action) string {
+	d, err := receipt.DigestOf(shownOf(x))
+	if err != nil {
+		return ""
+	}
+	return d
+}
+
+// withShown is x as the API serves it, with its shown digest.
+func withShown(x contract.Action) contract.Action {
+	x.ShownDigest = shownDigest(x)
+	return x
+}
+
+// errShownChanged refuses an approval of a record that is not the one the
+// approver was shown.
+var errShownChanged = problem{http.StatusConflict, "the action is not what was shown: its record changed or differs from the stored one; read it again and decide on what it shows now"}
+
 func shownOf(x contract.Action) shownRecord {
 	return shownRecord{Method: x.Method, URL: x.URL, Host: x.Host, ResourceType: x.ResourceType, Headers: x.Headers, HeadersOmitted: x.HeadersOmitted,
 		Body: x.Body, FrameURL: x.FrameURL, PageURL: x.PageURL, Element: x.Element, Summary: x.Summary, Warnings: x.Warnings, RequestDigest: x.RequestDigest}
@@ -82,6 +102,7 @@ func (a *API) receiptRoutes(m *http.ServeMux) {
 	for pattern, fn := range map[string]endpoint{
 		"GET /v1/x/sessions/{id}/receipts":                  a.listReceipts,
 		"GET /v1/x/sessions/{id}/receipts/{receiptId}":      a.getReceipt,
+		"DELETE /v1/x/sessions/{id}/receipts/{receiptId}":   a.deleteReceipt,
 		"PUT /v1/x/sessions/{id}/actions/{actionId}/choice": a.putChoice,
 	} {
 		m.HandleFunc(pattern, a.secured(fn))
@@ -115,6 +136,24 @@ func (a *API) getReceipt(w http.ResponseWriter, r *http.Request, p store.Project
 		return err
 	}
 	write(w, 200, raw)
+	return nil
+}
+
+// deleteReceipt removes one receipt, for an owner whose retention rules
+// say a receipt goes before its project does. It answers 204.
+func (a *API) deleteReceipt(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	id := r.PathValue("receiptId")
+	if !receiptIDPattern.MatchString(id) {
+		return contract.ErrNotFound
+	}
+	if err := a.db.DeleteReceipt(r.Context(), record.ID, id); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -255,46 +294,105 @@ func originOf(raw string) string {
 }
 
 // pageProduct is the product a held request names in its body, for a
-// choice taken from the page: a field named product, item, sku or the
-// like.
+// choice taken from the page: a field named product, item or sku. Fields
+// such as name or title often hold the buyer's details, so they never
+// count, and a value that looks personal is left out: a receipt is kept
+// until its project is deleted.
 func pageProduct(b *contract.ActionBody) string {
 	if b == nil {
 		return ""
 	}
-	for _, want := range []string{"product", "product_id", "productid", "item", "item_id", "sku", "title", "name"} {
+	for _, want := range []string{"product", "product_id", "productid", "item", "item_id", "sku"} {
 		for _, f := range b.Fields {
 			if !f.Masked && strings.EqualFold(f.Name, want) {
-				return receipt.Text(f.Value, 512)
+				v := receipt.Text(f.Value, 512)
+				if personal(v) {
+					return ""
+				}
+				return v
 			}
 		}
 	}
 	return ""
 }
 
-// confirmReceipt records a person's approval for the receipt before the
-// decision reaches the agent, sealing a choice taken from the page when
-// the agent sealed none. It reports whether it recorded one; it never
-// stops the approval.
-func (a *API) confirmReceipt(ctx context.Context, record store.Session, id, by string) bool {
-	if !receiptDecider(by) {
-		return false
+var (
+	emailLike   = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
+	phoneLike   = regexp.MustCompile(`^\+?[\d\s().-]{7,}$`)
+	addressLike = regexp.MustCompile(`(?i)\b\d+[a-z]?\s+(?:[a-z0-9.'-]+\s+){0,4}(?:st|street|rd|road|ave|avenue|blvd|boulevard|ln|lane|dr|drive|ct|court|way|pl|place|sq|square|hwy|highway|terrace|close|crescent)\b`)
+)
+
+// personal reports whether v looks like personal data: an email address,
+// a phone or card number (seven or more digits with only separators), or
+// a street address.
+func personal(v string) bool {
+	if emailLike.MatchString(v) || addressLike.MatchString(v) {
+		return true
 	}
-	x, err := a.heldAction(ctx, record, id)
-	if err != nil || x.Status != contract.ActionPending || x.RequestDigest == "" {
-		return false
+	digits := 0
+	for _, c := range v {
+		if c >= '0' && c <= '9' {
+			digits++
+		}
+	}
+	return digits >= 7 && phoneLike.MatchString(v)
+}
+
+// pageURL is the page a choice was taken from, as origin and path only:
+// its query and fragment often carry personal or session data. "" when
+// it is not an http(s) URL.
+func pageURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return receipt.Text(u.Scheme+"://"+strings.ToLower(u.Host)+u.EscapedPath(), 2048)
+}
+
+// confirmReceipt checks an approval against the record the approver was
+// shown (its shown digest) and records it for the receipt before the
+// decision reaches the agent, sealing a choice taken from the page when
+// the agent sealed none. The record is the stored one: the agent's live
+// record is stored first, and the stored request never changes after
+// (store.ErrActionChanged), so the receipt describes what was shown. It
+// returns errShownChanged when the live or stored record is not what was
+// shown; otherwise it reports whether it recorded an approval and never
+// stops one.
+func (a *API) confirmReceipt(ctx context.Context, record store.Session, id, by, shown string) (bool, error) {
+	live, err := a.heldAction(ctx, record, id)
+	if err != nil || live.Status != contract.ActionPending {
+		return false, nil // the decision call reports it
+	}
+	if shownDigest(live) != shown {
+		return false, errShownChanged
+	}
+	live.SessionID = record.ID
+	before, after, err := a.db.PutSafeAction(ctx, record.ID, live, nil, actionLimit)
+	if errors.Is(err, store.ErrActionChanged) {
+		return false, errShownChanged
+	}
+	if err != nil {
+		return false, nil
+	}
+	a.service.ActionStored(record.ProjectID, before, after, live)
+	x, err := a.db.SafeAction(ctx, record.ID, id)
+	if err != nil || x.Status != contract.ActionPending {
+		return false, nil
+	}
+	if shownDigest(x) != shown {
+		return false, errShownChanged
+	}
+	if !receiptDecider(by) || x.RequestDigest == "" {
+		return false, nil
 	}
 	signer, err := a.receiptKey(ctx, record, "", "")
 	if err != nil {
 		if !errors.Is(err, errNoReceiptKey) {
 			slog.Warn("receipt key unavailable", "session", record.ID, "error", err)
 		}
-		return false
+		return false, nil
 	}
 	at := now()
-	shown, err := receipt.DigestOf(shownOf(x))
-	if err != nil {
-		return false
-	}
 	c := confirmation{By: by, At: receipt.FormatTime(at), Summary: receipt.Text(x.Summary, 512), ShownDigest: shown, Method: x.Method,
 		Origin: originOf(x.URL), RequestDigest: x.RequestDigest, HeldAt: receipt.FormatTime(x.CreatedAt.Truncate(time.Millisecond)),
 		KeyID: signer.keyID, SignatureAgent: signer.agent}
@@ -302,7 +400,7 @@ func (a *API) confirmReceipt(ctx context.Context, record store.Session, id, by s
 		c.Before = receipt.Digest(shot)
 	}
 	if c.Origin == "" {
-		return false
+		return false, nil
 	}
 	shop := originOf(x.PageURL)
 	if shop == "" {
@@ -310,28 +408,26 @@ func (a *API) confirmReceipt(ctx context.Context, record store.Session, id, by s
 	}
 	page := receipt.ChoiceRecord{Session: record.ID, ActionID: id, SealedAt: c.At, Source: receipt.SourcePage,
 		Product: pageProduct(x.Body), Store: shop, Agent: receipt.Agent{SignatureAgent: signer.agent}}
-	if originOf(x.PageURL) != "" {
-		page.URL = receipt.Text(x.PageURL, 2048)
-	}
+	page.URL = pageURL(x.PageURL)
 	sealed, err := receipt.SealChoice(signer.priv, page)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	choice, err := json.Marshal(sealed)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	conf, err := json.Marshal(c)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	if _, err := a.db.Confirm(ctx, record.ID, id, choice, conf); err != nil {
 		if !errors.Is(err, store.ErrConfirmed) {
 			slog.Warn("receipt confirmation not stored", "session", record.ID, "action", id, "error", err)
 		}
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // issueReceipt signs and stores the receipt of an approved action once its
@@ -365,10 +461,12 @@ func (a *API) issueReceipt(ctx context.Context, record store.Session, v contract
 	held, _ := receipt.ParseTime(c.HeldAt)
 	sealed, _ := receipt.ParseTime(choice.Record.SealedAt)
 	// The hold and the response are timed by the agent's clock, the rest by
-	// this one's; clamping keeps the order a verifier checks.
+	// this one's: issuedAt is always this clock's, and the agent's times
+	// are clamped into the order a verifier checks, so a skewed sandbox
+	// clock can neither post-date a receipt nor break its order.
+	issued := now()
 	held = minTime(held, sealed)
-	completed := maxTime(x.Completion.At.UTC().Truncate(time.Millisecond), confirmed)
-	issued := maxTime(now(), completed)
+	completed := minTime(maxTime(x.Completion.At.UTC().Truncate(time.Millisecond), confirmed), issued)
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	e, err := receipt.Sign(signer.priv, receipt.Receipt{

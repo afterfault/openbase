@@ -33,25 +33,57 @@ Receipts need three things:
    with that key and names the project's key directory, so verifiers find the
    key the same way sites do. Without a key, approvals work as before and no
    receipt is issued.
-3. A person's approval: through the API, the live view or a handoff link.
-   Timeout approvals (`onTimeout: approve`) and MCP approvals get no receipt,
-   because no person confirmed them.
+3. A person's approval: through the API, the live view or a handoff link,
+   naming the record the person was shown (below). Timeout approvals
+   (`onTimeout: approve`) and MCP approvals get no receipt, because no person
+   confirmed them.
 
 The receipt is issued once the approved request has an answer from the site,
-and is stored with the session. It is kept after the session ends and is not
-removed by retention; deleting the project deletes it.
+and is stored with the session. By default it is kept after the session ends
+and is not removed by retention; deleting the project deletes it. An owner
+whose own retention rules say otherwise deletes receipts one at a time
+(`DELETE .../receipts/{receiptId}`, `openbase receipts delete`).
+
+## What an approval names
+
+Every action record the API serves (`GET .../actions`, `GET .../actions/{actionId}`,
+the live view) carries `shownDigest`: the control plane's digest of that record
+as an approver is shown it, the same value a receipt signs as
+`confirmation.shown.digest`. A client that shows a record passes it back:
+
+```sh
+curl -X POST "$OPENBASE_URL/v1/x/sessions/$SESSION/actions/$ACTION/approve" \
+  -H "X-BB-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"shownDigest": "sha256:..."}'
+```
+
+The control plane compares it with the agent's live record and with its own
+stored record and answers `409` when either differs: the record changed after
+it was shown (its page details arrived, say, or the sandbox swapped the
+request), so read it again and decide on what it shows now. A held request's
+fields (method, URL, headers, body, request digest) are fixed once stored, and
+its page details (page and frame URL, element) can be added once, never
+changed; a report that changes them is refused. The receipt describes the
+stored record, which is the one the person was shown.
+
+The live view and `openbase actions approve` send it: `actions show` prints it,
+`actions approve --shown DIGEST` approves only that record, and without
+`--shown` the command reads the record and approves what it read. An approval
+without `shownDigest` still works, as before, but gets no receipt.
 
 ```sh
 openbase receipts list SESSION_ID
 openbase receipts show SESSION_ID RECEIPT_ID --out receipt.json
 openbase receipts verify receipt.json --key directory.json     # offline
-openbase receipts verify receipt.json                          # fetch the receipt's key directory
+openbase receipts verify receipt.json --expect-agent https://bots.example.com/.well-known/http-message-signatures-directory
+openbase receipts delete SESSION_ID RECEIPT_ID
 ```
 
 API:
 
 - `GET /v1/x/sessions/{id}/receipts` answers `{"receipts": [...]}`, oldest first.
 - `GET /v1/x/sessions/{id}/receipts/{receiptId}` answers one receipt.
+- `DELETE /v1/x/sessions/{id}/receipts/{receiptId}` deletes one receipt (`204`).
 - `PUT /v1/x/sessions/{id}/actions/{actionId}/choice` seals the agent's choice for a
   pending action (below).
 
@@ -71,9 +103,14 @@ signed choice record. A second `PUT`, a `PUT` for an action that is no longer
 pending, or one for a project without an active key answers `409`.
 
 When the agent seals nothing, OpenBase seals one from the page at the moment
-the person confirms: `store` is the page's origin, `url` the page URL, and
-`product` the first form field named like a product (`product`, `item`, `sku` and
-similar), with `source: "page"`.
+the person confirms, with `source: "page"`: `store` is the page's origin, `url`
+the page's origin and path (never its query or fragment, which often carry
+personal or session data), and `product` the first form field named `product`,
+`product_id`, `item`, `item_id` or `sku`. Fields such as `name` or `title` often
+hold the buyer's details and never count, and a value that looks personal (an
+email address, a phone or card number, a street address) is left out, so
+`product` is empty. A receipt is kept until its project is deleted, so it
+holds no personal data the agent did not put in its own sealed choice.
 
 Either way the choice is signed **before the approval is passed to the
 browser**, so before the request reaches the site and before anything the site
@@ -139,11 +176,15 @@ with the same key.
 | `result.orderId`, `result.orderIdSource` | The order or confirmation ID and where it was found (`json`, `location` or `text`); both absent when none was found |
 | `choice.record` | The sealed choice: `version` (`openbase.choice/v0`), `session`, `actionId`, `sealedAt`, `source` (`agent` or `page`), `product`, `store`, `url`, `agent` |
 | `choice.signature` | Its signature, by the same key |
-| `proof.before` | SHA-256 of the screenshot taken when the request was held (absent without one); the screenshot is at `GET .../actions/{actionId}/screenshot` |
+| `proof.before` | SHA-256 of the screenshot taken when the request was held (absent without one). It is a commitment, valid on its own: the screenshot is at `GET .../actions/{actionId}/screenshot` while the session's retention keeps it, and once it is deleted the digest still verifies and still proves what a later-produced copy must hash to |
 | `proof.after` | The response digest (below) |
 
 Times are UTC with milliseconds, `2026-12-01T10:00:05.000Z`, and must satisfy
-`heldAt <= sealedAt <= confirmation.at <= completedAt <= issuedAt`.
+`heldAt <= sealedAt <= confirmation.at <= completedAt <= issuedAt`. `issuedAt`,
+`confirmation.at` and an agent choice's `sealedAt` come from the control plane's
+clock; `heldAt` and `completedAt` from the sandbox's, clamped into that order
+(`completedAt` is never later than `issuedAt`), so a skewed sandbox clock can
+neither post-date a receipt nor break its order.
 
 **Request digest.** `sha256:` and the hex SHA-256 of
 `"openbase-request-v0\n" || salt || method || 0x00 || url || 0x00 || body`, with a
@@ -153,16 +194,24 @@ open the commitment to someone who holds the request.
 
 **Response digest.** `sha256:` and the hex SHA-256 of
 `"openbase-response-v0\n" || status || 0x00 || location || 0x00 || body`, the status
-in decimal. The body is the response body when the browser could read it (not a
-redirect, at most 4 MiB); otherwise it is empty.
+in decimal. The body is the response body when the browser could read it; otherwise it is
+empty. It is read only when the response declares its size (`Content-Length`)
+before it is read: at most 4 MiB, or for a gzip or deflate body at most 32 KiB
+encoded (whose decoded size is bounded). A redirect, a body of unknown size, a
+larger one or another encoding is not read, so reading it can never end the
+session.
 
 **Order ID.** Looked for in this order: a JSON body's `orderId`, `orderNumber`,
-`confirmationNumber` and similar keys (top level or under `order`, `confirmation`,
-`booking`, `data`, `result`); the redirect's query (`?order=...`) or path
-(`/orders/ID`, `/confirmation/ID`, `/thank-you/ID`); then the page text ("Order #1001",
-"Confirmation number: AB-77"). An ID is 1 to 64 letters, digits, `-` or `_`, with at
-least one digit. A site whose answer matches none of these gets a receipt
-without an order ID.
+`confirmationNumber`, `order` and similar keys (top level or under `order`,
+`confirmation`, `booking`, `data`, `result`); the redirect's query (`?order=...`,
+`?orderId=...` and the same names) or path (`/orders/ID`, `/confirmation/ID`,
+`/thank-you/ID`); then the page text, first with a qualifier ("Order #1001",
+"Confirmation number: AB-77"), then with a colon alone ("Order: 1001"). An ID is 1 to
+64 letters, digits, `-` or `_`, with at least one digit. A count is not an ID
+("Order: 2 items", "Reservation: 7 nights", "Booking #2 of 3"), nor is a status
+word or a value that looks like an access token or session ID (16 or more
+characters, all hex with letters, or mixed upper and lower case with digits). With
+no confident match the receipt has no order ID.
 
 ## Verifying
 
@@ -175,15 +224,22 @@ without an order ID.
    `keyid`, and the key was valid (`nbf`, `exp`) when the receipt was issued and the
    choice sealed.
 
-Keys come from:
+The key must come from something the caller trusts, one of:
 
 - `--key FILE`: a JWK or a key directory saved earlier (offline, no network);
 - `--directory URL`: a key directory to fetch;
-- otherwise the receipt's `agent.signatureAgent`, fetched over https with no redirects.
+- `--expect-agent URL`: the Signature-Agent the caller expects; the receipt must
+  name exactly it (`agent.signatureAgent`, ignoring a trailing `/`), and its key
+  directory is fetched over https with no redirects.
 
-A key that was revoked or rotated out is no longer in the live directory, so
-verify old receipts offline with a copy of the directory saved while the key was
-published. `--json` prints the verified receipt.
+With none of them the receipt is not valid. A receipt's own
+`agent.signatureAgent` proves nothing by itself: anyone can sign a receipt
+with their own key and name their own directory. `--expect-agent` may be given
+with `--key` or `--directory` too. A key that was revoked or rotated out is no
+longer in the live directory, so verify old receipts offline with a copy of the
+directory saved while the key was published. `--json` prints
+`{"valid": true, ...}` with the verified receipt, or `{"valid": false, "reason":
+...}`; an invalid receipt exits with status 1 either way.
 
 The verifier is the Go package `internal/receipt`: standard library only, no
 OpenBase imports, so it can move into its own module.
@@ -277,27 +333,55 @@ same `sig`. `go test ./internal/receipt -run TestVector` checks all three files.
 
 ## Trust model
 
-- **The control plane signs**, with the project key, after it has recorded the
-  person's confirmation and before it passes the approval to the browser. The
-  sandbox reports the answer; the control plane checks that the request it
-  reports is the one that was approved (same request digest, same decider)
-  before signing. A receipt is issued at most once per action.
+The control plane signs, with the project key. The sandbox (the agent
+running in the session's browser) holds the request and reports what the
+site answered. A compromised sandbox can lie in its reports, so a receipt
+separates what the control plane checked from what it took on the sandbox's
+word.
+
+| Field | Checked by the control plane | The sandbox's word |
+|---|---|---|
+| `confirmation.by`, `confirmation.at` | Recorded by the control plane when the person's approval arrived, before it was passed on | |
+| `confirmation.shown` | The stored record the approval named (`shownDigest`), unchanged since it was stored | The record's content: what the sandbox reported it held |
+| `action.method`, `action.origin`, `action.requestDigest` | Taken from the stored record; the sandbox's report of the response must name the same request digest and decider | That the request the browser sent is the one the digest commits to |
+| `action.heldAt` | Clamped to no later than `sealedAt` | The time |
+| `choice` (agent) | Sealed and timed by the control plane, only while the action was pending and before any approval was recorded | |
+| `choice` (page) | Sealed by the control plane at approval, from the stored record | The page URL and form fields it reported |
+| `result.status`, `result.orderId`, `proof.after` | Well formed | All of it: the site's answer as the sandbox read it |
+| `result.completedAt` | Clamped between `confirmation.at` and `issuedAt` | The time |
+| `proof.before` | | The screenshot it took |
+| `issuedAt`, `id`, `agent` | Set by the control plane | |
+
 - **What a receipt proves**: that the operator holding the project key stated
-  these facts and committed to them at signing time. It does not prove the site
-  fulfilled the order, and a site's answer is only as truthful as the site.
+  these facts and committed to them at signing time, with the split above. It
+  does not prove the site fulfilled the order, and a site's answer is only as
+  truthful as the site and the sandbox that read it.
 - **What it does not prove**: that a human, rather than a program holding the
   project's API key, pressed approve. `confirmation.by` says which channel was
   used; handoff links name the person's link.
+- **A failed approval stays recorded.** When the call that passes an approval
+  to the sandbox fails, the sandbox may have sent the request, so the approval
+  is kept and no choice can be sealed after it. Only a definite refusal (the
+  action was already decided, or is gone) takes it back.
+- **One receipt per action**, issued at most once.
 - **Online verification lasts as long as the key is published.** Save the
   directory alongside receipts that must outlive a key rotation.
+
+**Proof hashes and verify proofs.** `proof.before` and `proof.after` are the
+hold screenshot's and the response's digests, not links to a
+[verify](verify.md) proof: a verify proof is a folder written on the caller's
+side (attached to a pull request, say), never stored with the session, so the
+control plane has no proof to link. The proof's `manifest.json` names the
+session it ran in, so the link runs the other way: from a proof to its session
+and that session's receipts.
 
 ## Limits
 
 - Only requests held by safe-action mode get receipts. Requests a rule allows
   or that safe-action mode does not hold are not covered.
-- A response the browser cannot read (a download, a body over 4 MiB, a
-  redirect body) is digested without its body, and its order ID can come only
-  from the Location header.
+- A response whose body is not read (a redirect, a body of unknown size, over
+  4 MiB, or compressed past 32 KiB or with another encoding) is digested
+  without its body, and its order ID can come only from the Location header.
 - The order ID is found by pattern, not by understanding the page. A page that
   shows an unrelated number next to "order #" may give a wrong ID; a page that
   phrases it differently gives none.

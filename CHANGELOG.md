@@ -11,9 +11,14 @@ All notable changes to OpenBase. Each release's notes are also in
   site answers: who approved it and when, what they were shown, the request,
   the order ID when one is found, and the agent's choice, sealed before the
   request left the browser. Signed with the project's Web Bot Auth key.
-- `GET /v1/x/sessions/{id}/receipts`, `PUT .../actions/{actionId}/choice` and
-  `openbase receipts list|show|verify`; verify works offline with a saved key.
-  See [docs/receipts.md](docs/receipts.md).
+- `GET /v1/x/sessions/{id}/receipts`, `DELETE .../receipts/{receiptId}`,
+  `PUT .../actions/{actionId}/choice` and `openbase receipts list|show|verify|delete`;
+  verify needs a key you trust (`--key`, `--directory` or `--expect-agent`) and
+  works offline with a saved key. See [docs/receipts.md](docs/receipts.md).
+- Action records carry `shownDigest`. An approval that passes it back is refused
+  (`409`) when the record changed since it was shown, and a held request's
+  fields are fixed once stored. The live view and `openbase actions approve`
+  send it (`actions approve --shown DIGEST`).
 
 ## v0.1.0 (first release)
 

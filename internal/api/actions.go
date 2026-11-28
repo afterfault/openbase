@@ -47,6 +47,8 @@ func actionProblem(err error) error {
 		return problem{http.StatusNotFound, err.Error()}
 	case errors.Is(err, store.ErrActionLimit):
 		return problem{http.StatusRequestEntityTooLarge, err.Error()}
+	case errors.Is(err, store.ErrActionChanged):
+		return problem{http.StatusConflict, err.Error()}
 	}
 	return err
 }
@@ -72,12 +74,20 @@ func (a *API) actions(r *http.Request, record store.Session) ([]contract.Action,
 		}
 		wait = n
 	}
+	var list []contract.Action
+	var err error
 	if record.Status == store.Running {
-		if list, err := a.service.Actions(r.Context(), record, status, wait); err == nil {
-			return list, nil
+		list, err = a.service.Actions(r.Context(), record, status, wait)
+	}
+	if record.Status != store.Running || err != nil {
+		if list, err = a.db.SafeActions(r.Context(), record.ID, status); err != nil {
+			return nil, err
 		}
 	}
-	return a.db.SafeActions(r.Context(), record.ID, status)
+	for i := range list {
+		list[i] = withShown(list[i])
+	}
+	return list, nil
 }
 
 func (a *API) listActions(w http.ResponseWriter, r *http.Request, p store.Project) error {
@@ -106,7 +116,7 @@ func (a *API) getAction(w http.ResponseWriter, r *http.Request, p store.Project)
 		if list, err := a.service.Actions(r.Context(), record, "", 0); err == nil {
 			for _, x := range list {
 				if x.ID == id {
-					write(w, 200, x)
+					write(w, 200, withShown(x))
 					return nil
 				}
 			}
@@ -116,7 +126,7 @@ func (a *API) getAction(w http.ResponseWriter, r *http.Request, p store.Project)
 	if err != nil {
 		return err
 	}
-	write(w, 200, x)
+	write(w, 200, withShown(x))
 	return nil
 }
 
@@ -156,19 +166,35 @@ func (a *API) decideAction(decision string) endpoint {
 // decide sends one decision and answers with the record: 200 when this
 // call made the decision, 409 when it was already made.
 func (a *API) decide(w http.ResponseWriter, r *http.Request, record store.Session, decision, by string) error {
-	var v struct{ Reason string }
+	var v struct {
+		Reason      string `json:"reason"`
+		ShownDigest string `json:"shownDigest"`
+	}
 	if err := body(w, r, &v, true); err != nil {
 		return err
 	}
 	if len(v.Reason) > 500 {
 		return bad("reason accepts at most 500 bytes")
 	}
+	if len(v.ShownDigest) > 128 {
+		return bad("shownDigest accepts at most 128 bytes")
+	}
 	id := r.PathValue("actionId")
 	// A person's approval is recorded for the receipt before it reaches
 	// the agent, which may report the response at once.
-	confirmed := decision == "approve" && actionID.MatchString(id) && a.confirmReceipt(r.Context(), record, id, by)
+	confirmed := false
+	if decision == "approve" && actionID.MatchString(id) && v.ShownDigest != "" {
+		ok, err := a.confirmReceipt(r.Context(), record, id, by, v.ShownDigest)
+		if err != nil {
+			return err
+		}
+		confirmed = ok
+	}
 	rec, err := a.service.DecideAction(r.Context(), record, id, contract.ActionDecision{Decision: decision, Reason: v.Reason, By: by})
-	if confirmed && (err != nil || rec.DecidedBy != by) {
+	// Only a definite refusal takes the approval back: when the call failed
+	// the agent may have sent the request, so the approval stays recorded
+	// and no choice can be sealed after it.
+	if confirmed && (errors.Is(err, session.ErrActionDecided) || errors.Is(err, contract.ErrNotFound) || (err == nil && rec.DecidedBy != by)) {
 		_ = a.db.Unconfirm(r.Context(), record.ID, id)
 	}
 	if errors.Is(err, session.ErrActionDecided) {
