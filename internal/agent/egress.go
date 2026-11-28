@@ -56,8 +56,12 @@ type egress struct {
 	// counts what the diet refused.
 	mitm      *mitm
 	dietStats dietStats
-	lookup    func(ctx context.Context, host string) ([]netip.Addr, error)
-	dialer    net.Dialer
+	// learned holds hosts that answered an intercepted page with a
+	// challenge or failed the interceptor's handshake; their tunnels are
+	// relayed untouched from then on, for the life of the sandbox.
+	learned sync.Map // host -> struct{}
+	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
+	dialer  net.Dialer
 	// loopback reports whether a developer tunnel listens on a loopback port
 	// (tunnel.go). Nil allows none.
 	loopback func(port int) bool
@@ -632,7 +636,7 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if rules := e.rules.Load(); rules.diet != "" && rules.plain != nil && r.Header.Get("Upgrade") == "" {
-		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain)
+		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain, nil)
 		return
 	}
 	upstream, rules, err := e.dial(r.Context(), hostPort(r.URL), false)
@@ -703,10 +707,27 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rules.diet != "" && e.mitm != nil {
-		e.intercept(client, buf.Reader, upstream, r.Host, rules)
-		return
+		if !e.passThrough(r.Host) {
+			e.intercept(client, buf.Reader, upstream, r.Host, rules)
+			return
+		}
+		e.dietStats.passed.Add(1)
 	}
 	splice(client, upstream, buf.Reader)
+}
+
+// passThrough reports whether a diet session's tunnel to addr is relayed
+// untouched instead of intercepted.
+func (e *egress) passThrough(addr string) bool {
+	host, err := navpolicy.Host(hostOnly(addr))
+	if err != nil {
+		return false
+	}
+	if passHost(host) {
+		return true
+	}
+	_, ok := e.learned.Load(host)
+	return ok
 }
 
 func splice(client, upstream net.Conn, pending io.Reader) {

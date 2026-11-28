@@ -532,13 +532,14 @@ type dietReport struct {
 	Mode         string           `json:"mode"`
 	Blocked      map[string]int64 `json:"blocked"`
 	AbortedBytes int64            `json:"abortedBytes"`
+	Passthrough  int64            `json:"passthrough"`
 }
 
 func (e *egress) usage() usageReport {
 	u := usageReport{ProxyBytes: e.bytes.Load(), EgressBytes: e.all.Load()}
 	blocked, aborted := e.dietStats.snapshot()
 	if mode := e.rules.Load().diet; mode != "" || len(blocked) > 0 {
-		u.Diet = &dietReport{Mode: mode, Blocked: blocked, AbortedBytes: aborted}
+		u.Diet = &dietReport{Mode: mode, Blocked: blocked, AbortedBytes: aborted, Passthrough: e.dietStats.passed.Load()}
 	}
 	return u
 }

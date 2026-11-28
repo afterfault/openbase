@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,11 +193,23 @@ func TestDietStrictBlocksImages(t *testing.T) {
 
 func TestDietOriginCertificateFailure(t *testing.T) {
 	origin := dietOrigin(t)
-	// The origin's CA is not trusted: the browser's handshake fails rather
-	// than the interceptor vouching for an unverified server.
-	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent})
+	// The origin's CA is not trusted by the interceptor: the tunnel is
+	// relayed untouched, so the browser checks the origin's certificate
+	// itself. A browser that does not trust it fails, rather than the
+	// interceptor vouching for an unverified server.
+	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent})
 	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.err == nil {
 		t.Fatalf("untrusted origin was served: %+v", g)
+	}
+	// A browser that trusts it (Chromium fetches missing intermediates the
+	// interceptor cannot) gets the origin's own certificate.
+	direct := x509.NewCertPool()
+	direct.AddCert(origin.Certificate())
+	if g := fetch(dietClient(proxy, direct), origin.URL+"/", "document"); g.err != nil || g.status != 200 || g.issuer == "OpenBase session diet CA" {
+		t.Fatalf("handshake fallback: %+v", g)
+	}
+	if e.dietStats.passed.Load() == 0 {
+		t.Fatal("fallback not counted")
 	}
 	// ignoreCertificateErrors carries through to the origin.
 	_, proxy, pool = dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent, IgnoreCertificateErrors: true})
@@ -410,6 +423,98 @@ func TestDietUpstreamFailureHidesCredentials(t *testing.T) {
 			if strings.Contains(string(b), secret) || strings.Contains(string(b), "dXNlcjpzM2NyM3Q") {
 				t.Fatalf("diet %q: password in the answer: %q", diet, b)
 			}
+		}
+	}
+}
+
+// challengeOrigin refuses pages to clients whose ClientHello offers
+// anything but P-384 (the interceptor's Go defaults), and serves them to
+// the test's "browser", which offers only P-384: a stand-in for a bot check
+// that judges the client by its handshake.
+func challengeOrigin(t *testing.T) *httptest.Server {
+	t.Helper()
+	var hellos sync.Map // remote addr -> bool (browser)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if b, _ := hellos.Load(r.RemoteAddr); b != true {
+			http.Error(w, "Just a moment...", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "<title>real page</title>")
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		hellos.Store(h.Conn.RemoteAddr().String(), len(h.SupportedCurves) == 1 && h.SupportedCurves[0] == tls.CurveP384)
+		return nil, nil
+	}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDietChallengedPagePassesThrough(t *testing.T) {
+	origin := challengeOrigin(t)
+	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	pool.AddCert(origin.Certificate())
+	for _, h2 := range []bool{true, false} {
+		tr := &http.Transport{Proxy: http.ProxyURL(proxy), ForceAttemptHTTP2: h2,
+			TLSClientConfig: &tls.Config{RootCAs: pool, CurvePreferences: []tls.CurveID{tls.CurveP384}}}
+		if !h2 {
+			tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		c := &http.Client{Transport: tr}
+		// A subresource refused through the interceptor is returned as is
+		// and teaches nothing.
+		if g := fetch(c, origin.URL+"/x.js", "script"); g.status != 403 || g.issuer != "OpenBase session diet CA" {
+			t.Fatalf("h2=%v subresource: %+v", h2, g)
+		}
+		// The page is redirected to itself once and then fetched over an
+		// untouched tunnel with the browser's own handshake.
+		g := fetch(c, origin.URL+"/page", "document")
+		if g.err != nil || g.status != 200 || g.issuer == "OpenBase session diet CA" {
+			t.Fatalf("h2=%v challenged page: %+v", h2, g)
+		}
+		if g := fetch(c, origin.URL+"/x.js", "script"); g.status != 200 || g.issuer == "OpenBase session diet CA" {
+			t.Fatalf("h2=%v learned host still intercepted: %+v", h2, g)
+		}
+		e.learned.Clear()
+		tr.CloseIdleConnections()
+	}
+	if e.dietStats.passed.Load() < 4 {
+		t.Fatalf("passed %d", e.dietStats.passed.Load())
+	}
+}
+
+func TestDietChallengeDoesNotLoop(t *testing.T) {
+	// A site that refuses everyone is redirected once, then its refusal is
+	// returned: the second answer comes over the untouched tunnel.
+	origin := challengeOrigin(t)
+	_, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	pool.AddCert(origin.Certificate())
+	redirects := 0
+	c := dietClient(proxy, pool)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { redirects++; return nil }
+	if g := fetch(c, origin.URL+"/page", "document"); g.status != 403 || redirects != 1 || g.issuer == "OpenBase session diet CA" {
+		t.Fatalf("refused page: %+v after %d redirects", g, redirects)
+	}
+	// POST is never replayed.
+	req, _ := http.NewRequest(http.MethodPost, origin.URL+"/form", strings.NewReader("a=1"))
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	resp, err := dietClient(proxy, pool).Do(req)
+	if err != nil || resp.StatusCode != 403 {
+		t.Fatalf("POST: %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestPassHostSpellings(t *testing.T) {
+	for host, want := range map[string]bool{
+		"challenges.cloudflare.com": true, "js.hcaptcha.com": true, "geo.captcha-delivery.com": true,
+		"cloudflare.com": false, "evilhcaptcha.com": false, "hcaptcha.com.example.net": false, "": false,
+	} {
+		if passHost(host) != want {
+			t.Errorf("passHost(%q) = %v", host, !want)
 		}
 	}
 }

@@ -27,9 +27,24 @@ var adHosts = []string{
 	"confiant-integrations.net", "quantcast.com", "parsely.com", "parse.ly",
 }
 
+// passHosts are never intercepted: bot-check and captcha services that
+// judge the client by its own TLS handshake, so a challenge they serve
+// can only be passed with Chromium's handshake. Their tunnels are relayed
+// untouched (and still counted). Sites that challenge the interceptor are
+// learned at run time instead (egress.learned).
+var passHosts = []string{
+	"challenges.cloudflare.com", "captcha-delivery.com", "datadome.co", "perimeterx.net", "px-cdn.net",
+	"px-cloud.net", "pxchk.net", "hcaptcha.com", "arkoselabs.com", "funcaptcha.com", "recaptcha.net",
+}
+
+// passHost reports whether host is, or is under, a passHosts entry.
+func passHost(host string) bool { return underAny(host, passHosts) }
+
 // adHost reports whether host is, or is under, an adHosts entry.
-func adHost(host string) bool {
-	for _, d := range adHosts {
+func adHost(host string) bool { return underAny(host, adHosts) }
+
+func underAny(host string, list []string) bool {
+	for _, d := range list {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
 		}

@@ -204,6 +204,13 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 	}
 	var originConn *tls.Conn
 	var offered []string
+	// Everything the TLS server reads from the browser is kept, and its
+	// writes can be muted, so a tunnel whose origin refuses the
+	// interceptor's handshake can still be relayed untouched: the
+	// browser's own ClientHello is replayed to a fresh origin connection
+	// and the browser never sees the failed attempt.
+	rec := &recordingConn{Conn: client, r: pending}
+	fallback := false
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		for _, p := range hello.SupportedProtos {
 			if p == "h2" || p == "http/1.1" {
@@ -215,6 +222,10 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 		// fails the browser's handshake instead of being hidden.
 		originConn = tls.Client(upstream, m.origin(host, offered, rules.insecure))
 		if err := originConn.HandshakeContext(hello.Context()); err != nil {
+			if !rec.over {
+				fallback = true
+				rec.muted.Store(true)
+			}
 			return nil, err
 		}
 		leaf, err := m.cert(host)
@@ -227,10 +238,15 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 		}
 		return c, nil
 	}}
-	browser := tls.Server(&buffered{Conn: client, r: pending}, cfg)
+	browser := tls.Server(rec, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err = browser.HandshakeContext(ctx)
 	cancel()
+	if err != nil && fallback {
+		_ = upstream.Close()
+		e.passOn(client, rec, pending, addr, host, rules)
+		return
+	}
 	if err != nil {
 		_ = browser.Close()
 		_ = upstream.Close()
@@ -275,6 +291,62 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 	<-conn.done
 }
 
+// passOn relays a tunnel whose origin refused the interceptor's handshake
+// untouched: a new origin connection, through the same destination checks,
+// gets the browser's recorded ClientHello and everything after it. The host
+// is learned, so its later tunnels are not intercepted at all. Chromium
+// then checks the origin's certificate itself, as with no diet.
+func (e *egress) passOn(client net.Conn, rec *recordingConn, pending io.Reader, addr, host string, rules *egressRules) {
+	e.learned.Store(host, struct{}{})
+	e.dietStats.passed.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	upstream, err := e.dialWith(ctx, rules, addr, true)
+	cancel()
+	if err != nil {
+		_ = client.Close()
+		return
+	}
+	defer upstream.Close() //nolint:errcheck // per tunnel
+	if _, err := upstream.Write(rec.buf); err != nil {
+		_ = client.Close()
+		return
+	}
+	splice(client, upstream, pending)
+}
+
+// recordingConn is the browser side of an intercepted tunnel during the
+// TLS handshake: it keeps the bytes read (up to maxRecorded) and can drop
+// writes, so the handshake can be handed to the origin untouched.
+type recordingConn struct {
+	net.Conn
+	r     io.Reader
+	buf   []byte
+	over  bool
+	muted atomic.Bool
+}
+
+// maxRecorded bounds the replay buffer; a ClientHello is a few KiB.
+const maxRecorded = 64 << 10
+
+func (c *recordingConn) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if !c.over {
+		if len(c.buf)+n > maxRecorded {
+			c.over, c.buf = true, nil
+		} else {
+			c.buf = append(c.buf, p[:n]...)
+		}
+	}
+	return n, err
+}
+
+func (c *recordingConn) Write(p []byte) (int, error) {
+	if c.muted.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
 // serveHTTP relays one intercepted request to its origin.
 func (m *mitm) serveHTTP(e *egress, w http.ResponseWriter, r *http.Request) {
 	conn, _ := r.Context().Value(mitmKey{}).(*mitmConn)
@@ -293,7 +365,33 @@ func (m *mitm) serveHTTP(e *egress, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
-	e.dietServe(w, r, conn.rules, "https", conn.addr, conn.transport)
+	e.dietServe(w, r, conn.rules, "https", conn.addr, conn.transport, e.learn)
+}
+
+// learn records host as one whose tunnels are relayed untouched. It reports
+// false when the host was already learned, so a page is retried once.
+func (e *egress) learn(host string) bool {
+	_, had := e.learned.LoadOrStore(host, struct{}{})
+	return !had
+}
+
+// errChallenged replaces an intercepted page the origin refused.
+var errChallenged = errors.New("origin challenged the interceptor")
+
+// challenged reports whether resp is a refused top-level page: a GET or
+// HEAD document answered 403, 429 or 503, the answers of bot checks that
+// judge the client by its TLS and HTTP/2 handshake. A site that refuses
+// every client costs one extra round trip and loses the diet for its host;
+// a site that only refuses the interceptor loads.
+func challenged(r *http.Request, resp *http.Response) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || fetchDest(r) != "document" {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	}
+	return false
 }
 
 func hostOnly(hostport string) string {
@@ -304,7 +402,12 @@ func hostOnly(hostport string) string {
 }
 
 // dietServe applies the session's diet to one request and relays the rest.
-func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egressRules, scheme, addr string, rt http.RoundTripper) {
+//
+// learn is set for intercepted TLS: a page the origin refuses (challenged)
+// is answered with a redirect to itself and the connection is closed, after
+// learn marks the host, so the browser fetches it again over a tunnel the
+// proxy relays untouched, with Chromium's own handshake.
+func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egressRules, scheme, addr string, rt http.RoundTripper, learn func(string) bool) {
 	host := rules.dietHost(r, addr)
 	if reason := dietRequest(rules.diet, r, host); reason != "" {
 		e.dietStats.block(reason, 0)
@@ -323,6 +426,10 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ModifyResponse: func(resp *http.Response) error {
+			if learn != nil && host != "" && challenged(r, resp) && learn(host) {
+				e.dietStats.passed.Add(1)
+				return errChallenged
+			}
 			if reason := dietResponse(rules.diet, resp.Request, resp); reason != "" {
 				return &dietCut{reason: reason, declared: resp.ContentLength}
 			}
@@ -332,6 +439,17 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if errors.Is(err, errChallenged) {
+				// Connection: close makes the HTTP/1.1 server close the
+				// connection and the HTTP/2 server send GOAWAY, so the
+				// redirect is fetched over a new tunnel.
+				w.Header().Set("Location", "https://"+r.Host+r.URL.RequestURI())
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Connection", "close")
+				w.Header().Set("X-OpenBase-Diet", "passthrough")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
 			var cut *dietCut
 			if errors.As(err, &cut) {
 				e.dietStats.block(cut.reason, cut.declared)

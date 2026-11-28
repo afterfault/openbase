@@ -169,7 +169,7 @@ func (f *stack) dietLoad(t *testing.T, target, mode, proxy string) map[string]an
 		}
 		row["egressBytes"], row["proxyBytes"] = last.EgressBytes, last.ProxyBytes
 		if last.Diet != nil {
-			row["blocked"], row["abortedBytes"] = last.Diet.Blocked, last.Diet.AbortedBytes
+			row["blocked"], row["abortedBytes"], row["passthrough"] = last.Diet.Blocked, last.Diet.AbortedBytes, last.Diet.Passthrough
 		}
 	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)

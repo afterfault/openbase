@@ -202,6 +202,7 @@ type bandwidthView struct {
 		Mode         string
 		Blocked      map[string]int64
 		AbortedBytes int64
+		Passthrough  int64
 	}
 }
 

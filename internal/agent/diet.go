@@ -32,6 +32,9 @@ type dietStats struct {
 	mu      sync.Mutex
 	blocked map[string]int64
 	aborted atomic.Int64
+	// passed counts tunnels relayed untouched although a diet is on
+	// (passHosts, and hosts learned to challenge the interceptor).
+	passed atomic.Int64
 }
 
 func (s *dietStats) block(reason string, declared int64) {

@@ -471,6 +471,7 @@ func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
 			Mode         string           `json:"mode"`
 			Blocked      map[string]int64 `json:"blocked"`
 			AbortedBytes int64            `json:"abortedBytes"`
+			Passthrough  int64            `json:"passthrough"`
 		} `json:"diet"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&v) != nil || v.ProxyBytes < 0 || v.EgressBytes < 0 {
@@ -479,7 +480,7 @@ func (a *API) reportUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	var diet []byte
 	if d := v.Diet; d != nil {
-		if len(d.Mode) > 16 || len(d.Blocked) > 32 || d.AbortedBytes < 0 {
+		if len(d.Mode) > 16 || len(d.Blocked) > 32 || d.AbortedBytes < 0 || d.Passthrough < 0 {
 			fail(w, bad("invalid usage report"))
 			return
 		}
