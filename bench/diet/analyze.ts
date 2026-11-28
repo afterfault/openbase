@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Summarises a diet bench run: bun bench/diet/analyze.ts <rows.jsonl>
 // Pairs each URL's direct "off" and "agent" loads, keeps pairs where both
 // loaded, and reports per-URL and aggregate wire-byte reduction, DOM checks,

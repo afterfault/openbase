@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Does CDP Fetch interception make Chromium download cached subresources again?
 // Starts a local fixture server (cacheable subresources), drives a Chromium
 // whose CDP port is given, loads the page twice in fresh tabs under each mode
