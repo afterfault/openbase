@@ -21,13 +21,14 @@ curl -s -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" -H 'Content-Type: applica
 
 ## Deleting a project
 
-`DELETE /v1/x/admin/projects/{id}` removes a project and everything stored for it: sessions and their logs, recordings, replays, downloads, HAR files and resource maps, contexts, crash reports, stats, runs, inboxes, MCP artifacts, visual baselines, extensions, labels, navigation policies, checkpoints and API keys, in Postgres and blob storage.
+`DELETE /v1/x/admin/projects/{id}` removes a project and everything stored for it: sessions and their logs, recordings, replays, downloads, HAR files and resource maps, contexts, crash reports, stats, runs, inboxes, MCP artifacts, visual baselines, extensions, labels, navigation policies, checkpoints, Web Bot Auth signing keys and settings, and API keys, in Postgres and blob storage.
 
 - Without `force=true` it refuses with `409` while any session is `PENDING` or `RUNNING` and changes nothing. With `force=true` it first revokes the project's keys and closes admission, fails its unfinished function builds and invocations and removes their containers, then releases every live session (ending them as a release does, whichever replica runs them), waits up to 30 s for their sandboxes to go (removing any left after that) and only then deletes.
 - Once it starts, nothing can be added to the project: a database trigger refuses new rows of every kind (keys, sessions, contexts, labels, secrets, webhooks, functions and the rest) with `404`, including writes that were already in flight. The project is gone from listings, edits, key lists and admission, and its replay and recording links stop working.
 - It runs to the end even if the client disconnects, deleting rows in committed batches. It is idempotent: repeating the call resumes a deletion that was interrupted (a restart, a `503`) where it stopped, or returns `204` when it is done. An unknown project is `404`.
 - The default project (the one that holds `OPENBASE_BOOTSTRAP_API_KEY`) cannot be deleted.
 - Each deletion is audit-logged in the control plane's log (`audit: project deletion started` or `resumed`, `audit: project deleted` with the counts, and `audit: project deletion refused` for a `409` or `400`), naming the admin key's client address, and kept as a row in `project_deletions` (project ID and name, forced, live sessions ended, start and finish times, every row removed, cascaded ones included).
+- The metering ledger (`usage_events`) keeps its rows for the project and its sessions: it is append-only by design, and holds only IDs, event kinds, times and counts.
 - Modal memory snapshots behind checkpoints are not deleted: Modal's SDK has no call for it, so they stay until Modal expires them. Function bundles are content-addressed and shared, and are left to the function blob sweep.
 
 ```sh

@@ -211,9 +211,16 @@ func TestProjectDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	// Nothing in any table still names the project or its session.
+	// Nothing in any table still names the project or its session, except
+	// the deletion's own audit row and the metering ledger: usage_events is
+	// append-only (its triggers refuse DELETE) and holds only IDs, kinds,
+	// times and counts, so it keeps what was metered for the project.
+	var metered int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM usage_events WHERE project_id=$1", id).Scan(&metered); err != nil || metered == 0 {
+		t.Fatalf("usage_events rows for the deleted project: %d %v", metered, err)
+	}
 	rows, err := conn.Query(ctx, `SELECT table_name,column_name FROM information_schema.columns
-		WHERE table_schema='public' AND column_name IN ('project_id','session_id') AND table_name<>'project_deletions'`)
+		WHERE table_schema='public' AND column_name IN ('project_id','session_id') AND table_name NOT IN ('project_deletions','usage_events')`)
 	if err != nil {
 		t.Fatal(err)
 	}
