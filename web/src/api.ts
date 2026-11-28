@@ -85,6 +85,34 @@ export type NetworkEntry = {
   errorText?: string;
 };
 export type NavigationViolation = { at: string; kind: string; source: string; target: string; rule?: string };
+export type ExitUsage = {
+  sessionId: string;
+  bytesSent: number;
+  bytesReceived: number;
+  connections: number;
+  refused: number;
+  activeConnections: number;
+  lastUsedAt: string;
+};
+export type Exit = {
+  id: string;
+  name: string;
+  paired: boolean;
+  online: boolean;
+  paused: boolean;
+  pausedOnMachine: boolean;
+  maxConnections: number;
+  maxBytesPerSec: number;
+  activeConnections: number;
+  address?: string;
+  connectedAt?: string;
+  createdAt: string;
+  pairedAt?: string;
+  pairingExpiresAt?: string;
+  usage: ExitUsage[];
+  pairingCode?: string;
+};
+export type ExitChange = { paused?: boolean; maxConnections?: number; maxBytesPerSec?: number };
 export type FileDownload = { id: string; filename: string; size: number; sessionId: string; createdAt: string };
 
 export type Fn = { id: string; name: string; createdAt: string; updatedAt: string };
@@ -133,6 +161,12 @@ export const api = {
     json<{ violations: NavigationViolation[]; dropped: number }>("/v1/x/sessions/" + id + "/navigation-violations", { project }),
   functions: (project: string) => json<{ data: Fn[]; total: number }>("/v1/functions?limit=100", { project }),
   invocations: (project: string) => json<{ results: Invocation[]; total: number }>("/v1/x/functions/invocations?limit=50", { project }),
+  exits: (project: string) => json<Exit[]>("/v1/x/exits", { project }),
+  createExit: (project: string, name: string) => json<Exit>("/v1/x/exits", { project, method: "POST", body: JSON.stringify({ name }) }),
+  updateExit: (project: string, id: string, v: ExitChange) =>
+    json<Exit>("/v1/x/exits/" + id, { project, method: "PATCH", body: JSON.stringify(v) }),
+  exitPairingCode: (project: string, id: string) => json<Exit>("/v1/x/exits/" + id + "/pairing-code", { project, method: "POST" }),
+  deleteExit: (project: string, id: string) => json<void>("/v1/x/exits/" + id, { project, method: "DELETE" }),
   files: (project: string, id: string) => json<{ data: FileDownload[] } | FileDownload[]>("/v1/downloads?sessionId=" + id, { project }),
 };
 export type RunCost = { usd?: number; inputTokens?: number; outputTokens?: number };

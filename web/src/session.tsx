@@ -347,6 +347,7 @@ const kindLabel: Record<string, string> = {
   domain: "Domain",
   url: "URL",
   private_network: "Private network",
+  exit: "Home exit",
   download: "Download",
 };
 const sourceLabel: Record<string, string> = { proxy: "Proxy", browser: "Browser", download: "Download check" };

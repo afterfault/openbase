@@ -100,7 +100,11 @@ func (a *API) SessionParams(ctx context.Context, p store.Project, raw json.RawMe
 	if err != nil {
 		return store.CreateParams{}, err
 	}
-	return v.params(a.cfg, p, nav)
+	in, err := v.params(a.cfg, p, nav)
+	if err != nil {
+		return in, err
+	}
+	return in, a.checkExit(ctx, p.ID, v)
 }
 
 // ---- Fetch ----

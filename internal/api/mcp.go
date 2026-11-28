@@ -61,6 +61,9 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	if err != nil {
 		return store.Session{}, err
 	}
+	if err := a.checkExit(ctx, p.ID, v); err != nil {
+		return store.Session{}, err
+	}
 	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	return a.service.Create(ctx, in)
 }

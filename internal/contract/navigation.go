@@ -63,6 +63,10 @@ const (
 	ViolationURL            = "url"
 	ViolationPrivateNetwork = "private_network"
 	ViolationDownload       = "download"
+	// ViolationExit: the session's home exit could not carry a connection
+	// (offline, paused, deleted, or it refused the destination); the
+	// connection failed rather than leave from the server's address.
+	ViolationExit = "exit"
 
 	SourceProxy    = "proxy"
 	SourceBrowser  = "browser"

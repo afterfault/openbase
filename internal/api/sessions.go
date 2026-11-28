@@ -70,6 +70,9 @@ type createRequest struct {
 	// no client connection or CDP command the sandbox is frozen, and the next connection or
 	// message thaws it. 0 or absent: never.
 	IdleTimeoutSec *int
+	// Egress is an OpenBase extension: egress.exit names the project's home
+	// exit (openbase exit) that carries the session's web traffic.
+	Egress *struct{ Exit string }
 }
 
 // params validates a create request. nav is the project's navigation
@@ -152,6 +155,9 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	}
 	egress, err := egressParams(cfg, v.Proxies, b.AllowedDomains, b.IgnoreCertificateErrors, navigation, b.Diet)
 	if err != nil {
+		return in, err
+	}
+	if egress, err = exitParam(cfg, egress, v.Egress); err != nil {
 		return in, err
 	}
 	if egress != nil {
@@ -281,6 +287,9 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 	}
 	in, err := v.params(a.cfg, p, nav)
 	if err != nil {
+		return err
+	}
+	if err := a.checkExit(r.Context(), p.ID, v); err != nil {
 		return err
 	}
 	if in.BotAuth, err = a.botAuthParams(r.Context(), p.ID, v.BrowserSettings.BotAuth); err != nil {

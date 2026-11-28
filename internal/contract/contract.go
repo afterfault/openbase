@@ -371,6 +371,10 @@ type Egress struct {
 	// Diet is the session's bandwidth diet (browserSettings.diet): "" for
 	// off, "agent" or "strict". A diet makes the proxy terminate TLS.
 	Diet string `json:"diet,omitempty"`
+	// Exit names the project's home exit (openbase exit) that carries every
+	// connection of the session; the server's own address is never used, so
+	// when the exit cannot carry a connection it fails. Empty: no exit.
+	Exit string `json:"exit,omitempty"`
 }
 
 // ProxyRoute sends hosts matching DomainPattern (a regular expression matched

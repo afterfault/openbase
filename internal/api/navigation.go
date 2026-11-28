@@ -165,7 +165,7 @@ var errViolation = errors.New("invalid navigation violation")
 
 func checkViolation(x contract.NavigationViolation) error {
 	switch x.Kind {
-	case contract.ViolationDomain, contract.ViolationURL, contract.ViolationPrivateNetwork, contract.ViolationDownload:
+	case contract.ViolationDomain, contract.ViolationURL, contract.ViolationPrivateNetwork, contract.ViolationDownload, contract.ViolationExit:
 	default:
 		return bad(errViolation.Error() + ": unknown kind")
 	}
