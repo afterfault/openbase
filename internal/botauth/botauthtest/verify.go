@@ -10,11 +10,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 // Message is a captured HTTP message: a request, or the directory response
@@ -73,7 +74,7 @@ func Dir() string {
 // Verify runs the verifier on in.
 func Verify(t testing.TB, in Input) Result {
 	t.Helper()
-	bun, err := exec.LookPath("bun")
+	bun, err := safeexec.Fixed("bun")
 	if err != nil {
 		t.Fatal("the Web Bot Auth verifier needs bun on PATH")
 	}
@@ -82,7 +83,7 @@ func Verify(t testing.TB, in Input) Result {
 		if _, err := os.Stat(filepath.Join(dir, "node_modules", "web-bot-auth")); err == nil {
 			return
 		}
-		cmd := exec.CommandContext(t.Context(), bun, "install", "--frozen-lockfile") // #nosec G204 -- fixed arguments.
+		cmd := bun.Command(t.Context(), "install", "--frozen-lockfile")
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("bun install for the verifier: %v: %s", err, out)
@@ -92,7 +93,7 @@ func Verify(t testing.TB, in Input) Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), bun, "run", "verify.ts") // #nosec G204 -- fixed arguments.
+	cmd := bun.Command(t.Context(), "run", "verify.ts")
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(raw)
 	var stderr bytes.Buffer

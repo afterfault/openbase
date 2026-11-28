@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // Request is one change to one client's configuration.
@@ -93,31 +95,13 @@ func Plan(r Request) (Change, error) {
 
 // insideProject refuses a project file that resolves (through a symlink in
 // the project) to a place outside the project's root.
+// A dangling symlink counts as where it points, since writing would create
+// its target (safefile.Inside).
 func insideProject(dir, p string) error {
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	if err := safefile.Inside(dir, p); errors.Is(err, safefile.ErrOutside) {
+		return fmt.Errorf("%s leads outside the project %s; openbase connect does not follow it there, nothing was changed", p, dir)
+	} else if err != nil {
 		return err
-	}
-	target, rest := p, ""
-	for {
-		resolved, err := filepath.EvalSymlinks(target)
-		if err == nil {
-			target = filepath.Join(resolved, rest)
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		parent := filepath.Dir(target)
-		if parent == target {
-			break
-		}
-		rest = filepath.Join(filepath.Base(target), rest)
-		target = parent
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%s leads to %s, outside the project %s; openbase connect does not follow it there, nothing was changed", p, target, dir)
 	}
 	return nil
 }
@@ -252,63 +236,14 @@ func Apply(c Change, secret bool, now time.Time) (string, error) {
 		if !bytes.Equal(current, c.Before) {
 			return "", fmt.Errorf("%s changed while openbase connect was running; run it again", c.Path)
 		}
-		if backup, err = writeBackup(path, current, mode, now); err != nil {
+		if backup, err = safefile.Backup(path, ".openbase-backup-", current, mode, now); err != nil {
 			return "", fmt.Errorf("could not back up %s: %w", c.Path, err)
 		}
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // a tool's config folder, like ~/.cursor
 		return "", err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".openbase-connect-*")
-	if err != nil {
-		return backup, err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err = tmp.Chmod(mode); err == nil {
-		_, err = tmp.Write(c.After)
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	return backup, err
+	return backup, safefile.WriteAtomic(path, c.After, mode)
 }
-
-// writeBackup creates path.openbase-backup-<time>[-n] with O_EXCL, so it
-// never writes through a file or symlink that is already there.
-func writeBackup(path string, data []byte, mode fs.FileMode, now time.Time) (string, error) {
-	stamp := path + ".openbase-backup-" + now.UTC().Format("20060102T150405Z")
-	for i := 1; i < 1000; i++ {
-		name := stamp
-		if i > 1 {
-			name = fmt.Sprintf("%s-%d", stamp, i)
-		}
-		if beforeBackup != nil {
-			beforeBackup(name)
-		}
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) //nolint:gosec // next to the user's own file
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		_, err = f.Write(data)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			_ = os.Remove(name)
-			return "", err
-		}
-		return name, nil
-	}
-	return "", errors.New("too many backups with the same time")
-}
-
-// beforeBackup is a test hook, called with each name just before it is created.
-var beforeBackup func(name string)
 
 // Lookup reads the named server back from the client's file.
 func Lookup(r Request) (Server, string, error) {

@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/version"
 )
 
@@ -40,8 +40,10 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Check starts the server the way an MCP client would (the command with its
 // environment, or the URL with its headers), lists its tools and opens and
-// releases one browser session through it.
-func Check(ctx context.Context, s Server) (CheckResult, error) {
+// releases one browser session through it. A stdio server runs prog, which
+// the caller chose (safeexec): Check never runs a command just because a
+// config file names it.
+func Check(ctx context.Context, s Server, prog safeexec.Program) (CheckResult, error) {
 	var res CheckResult
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -52,7 +54,10 @@ func Check(ctx context.Context, s Server) (CheckResult, error) {
 			Transport: headerTransport{headers: s.Headers, base: http.DefaultTransport},
 		}}
 	} else {
-		cmd := exec.CommandContext(ctx, s.Command, s.Args...) // #nosec G204 -- the command the user's own tool would start
+		if prog.IsZero() {
+			return res, errors.New("no program was chosen to run this server")
+		}
+		cmd := prog.Command(ctx, s.Args...)
 		cmd.Env = os.Environ()
 		for k, v := range s.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)

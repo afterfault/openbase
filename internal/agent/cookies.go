@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/afterfault/openbase/internal/safefile"
+
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 )
 
@@ -68,7 +70,7 @@ func writeSessionCookies(profile string, keep []cdpCookie) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(profile, sessionCookies), b, 0600)
+	return safefile.WriteSecret(filepath.Join(profile, sessionCookies), b)
 }
 
 func restoreSessionCookies(ctx context.Context, endpoint, profile string) error {

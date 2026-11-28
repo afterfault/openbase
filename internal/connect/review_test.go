@@ -294,15 +294,11 @@ func TestBackupExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	victim := filepath.Join(t.TempDir(), "victim")
-	planted := false
-	beforeBackup = func(name string) {
-		if !planted {
-			planted = true
-			_ = os.Symlink(victim, name)
-		}
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	if err := os.Symlink(victim, p+".openbase-backup-20261128T100000Z"); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { beforeBackup = nil }()
-	b, err := Apply(plan(t, Request{Client: c, Env: e, Name: "openbase", Server: stdioServer}), false, time.Now())
+	b, err := Apply(plan(t, Request{Client: c, Env: e, Name: "openbase", Server: stdioServer}), false, now)
 	if err != nil || !strings.HasSuffix(b, "-2") {
 		t.Fatalf("backup %q %v", b, err)
 	}
@@ -325,13 +321,19 @@ func TestProjectSymlinkOutside(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outsideDir, "mcp.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, link := range []string{"file", "dir"} {
+	for _, link := range []string{"file", "dir", "dangling"} {
 		dir := t.TempDir()
 		var err error
-		if link == "file" {
+		switch link {
+		case "file":
 			_ = os.MkdirAll(filepath.Join(dir, ".cursor"), 0o700)
 			err = os.Symlink(outside, filepath.Join(dir, ".cursor", "mcp.json"))
-		} else {
+		case "dangling":
+			// A link to a file that does not exist yet: writing it would
+			// create the file outside the project.
+			_ = os.MkdirAll(filepath.Join(dir, ".cursor"), 0o700)
+			err = os.Symlink(filepath.Join(outsideDir, "new.json"), filepath.Join(dir, ".cursor", "mcp.json"))
+		default:
 			err = os.Symlink(outsideDir, filepath.Join(dir, ".cursor"))
 		}
 		if err != nil {

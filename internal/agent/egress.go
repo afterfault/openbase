@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/hostmatch"
 	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/netguard"
 )
@@ -89,7 +90,7 @@ type liveConn struct {
 type egressRules struct {
 	routes  []route
 	allow   []netip.Prefix
-	domains []string
+	domains *hostmatch.List
 	nav     *navpolicy.Policy
 	policy  *contract.NavigationPolicy
 	filter  *navpolicy.CDPFilter
@@ -177,12 +178,18 @@ func compileRules(cfg *contract.Egress) (*egressRules, error) {
 		}
 		e.allow = append(e.allow, p.Masked())
 	}
-	for _, d := range cfg.AllowedDomains {
-		host, err := navpolicy.Host(strings.TrimPrefix(d, "*."))
-		if err != nil {
-			return nil, fmt.Errorf("invalid allowed domain %q", d)
+	if len(cfg.AllowedDomains) > 0 {
+		// "*.example.com" has always meant example.com and its subdomains
+		// here, the same as "example.com".
+		trimmed := make([]string, len(cfg.AllowedDomains))
+		for i, d := range cfg.AllowedDomains {
+			trimmed[i] = strings.TrimPrefix(strings.TrimSpace(d), "*.")
 		}
-		e.domains = append(e.domains, host)
+		domains, err := hostmatch.Compile(trimmed, hostmatch.Options{BareCoversSubdomains: true})
+		if err != nil {
+			return nil, fmt.Errorf("invalid allowed domains: %w", err)
+		}
+		e.domains = domains
 	}
 	nav, err := navpolicy.Compile(cfg.Navigation)
 	if err != nil {
@@ -238,16 +245,13 @@ func (e *egress) denied(ip netip.Addr) bool {
 }
 
 // domainAllowed applies browserSettings.allowedDomains to a canonical host.
+// No allowedDomains setting means no domain restriction; a set list matches
+// only its hosts (hostmatch fails closed on anything it cannot read).
 func (e *egressRules) domainAllowed(host string) bool {
-	if len(e.domains) == 0 {
+	if e.domains == nil {
 		return true
 	}
-	for _, d := range e.domains {
-		if host == d || strings.HasSuffix(host, "."+d) {
-			return true
-		}
-	}
-	return false
+	return e.domains.Match(host)
 }
 
 func (e *egressRules) match(host string) route {
@@ -316,7 +320,7 @@ func (e *egress) mapFloor(raw string) (kind, rule string, ok bool) {
 		return contract.ViolationDomain, "allowedDomains", false
 	}
 	ip, err := netip.ParseAddr(host)
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if hostmatch.Under(host, "localhost") {
 		ip, err = netip.AddrFrom4([4]byte{127, 0, 0, 1}), nil
 	}
 	if err == nil && e.denied(ip) {

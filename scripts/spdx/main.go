@@ -22,9 +22,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 func main() {
@@ -37,7 +38,11 @@ func main() {
 }
 
 func run(ctx context.Context, fix bool, out io.Writer) error {
-	top, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+	git, err := safeexec.Fixed("git")
+	if err != nil {
+		return err
+	}
+	top, err := git.Command(ctx, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return fmt.Errorf("find the repository root: %w", err)
 	}
@@ -66,7 +71,11 @@ func run(ctx context.Context, fix bool, out io.Writer) error {
 // listFiles returns tracked files plus untracked ones that are not ignored,
 // so a new file is checked before it is committed. Paths use forward slashes.
 func listFiles(ctx context.Context, root string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	git, err := safeexec.Fixed("git")
+	if err != nil {
+		return nil, err
+	}
+	cmd := git.Command(ctx, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = root
 	b, err := cmd.Output()
 	if err != nil {

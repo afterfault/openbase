@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -23,6 +22,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+
+	"github.com/afterfault/openbase/internal/safefile"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
@@ -324,7 +327,7 @@ func (st *state) preferences(locale string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(file, b, 0600)
+	return safefile.WriteSecret(file, b)
 }
 
 // installCertificates trusts the session's CA certificates in Chromium's NSS
@@ -341,7 +344,11 @@ func (st *state) installCertificates(ctx context.Context, env []string) error {
 	certutil := func(args ...string) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/usr/bin/certutil", append([]string{"-d", "sql:" + db}, args...)...) // #nosec G204 -- fixed binary, agent-owned paths.
+		bin, err := safeexec.Abs("/usr/bin/certutil")
+		if err != nil {
+			return err
+		}
+		cmd := bin.Command(ctx, append([]string{"-d", "sql:" + db}, args...)...) // agent-owned paths
 		cmd.Env = env
 		return cmd.Run()
 	}
@@ -350,7 +357,7 @@ func (st *state) installCertificates(ctx context.Context, env []string) error {
 	}
 	for i, pem := range pems {
 		file := filepath.Join(st.work, "ca-"+strconv.Itoa(i)+".pem")
-		if err := os.WriteFile(file, []byte(pem), 0600); err != nil {
+		if err := safefile.WriteSecret(file, []byte(pem)); err != nil {
 			return err
 		}
 		if err := certutil("-A", "-t", "C,,", "-n", "openbase-ca-"+strconv.Itoa(i), "-i", file); err != nil {

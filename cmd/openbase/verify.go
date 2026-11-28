@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 
+	"github.com/afterfault/openbase/internal/safeexec"
+
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/verify"
 )
 
@@ -115,7 +117,11 @@ func verifyCommand(ctx context.Context, args []string, out io.Writer) error {
 		o.Env[name] = v
 	}
 	if o.SHA == "" {
-		b, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
+		git, err := safeexec.Fixed("git")
+		if err != nil {
+			return fail(verifyUsageOK, errors.New("git is not installed; pass --sha"))
+		}
+		b, err := git.Command(ctx, "rev-parse", "HEAD").Output()
 		if err != nil {
 			return fail(verifyUsageOK, errors.New("not in a git checkout; pass --sha"))
 		}
@@ -194,7 +200,7 @@ func verifyComment(args []string, out io.Writer) error {
 		return &exitError{verifyUsageOK, "openbase verify comment: " + err.Error()}
 	}
 	if file != "" {
-		return os.WriteFile(file, []byte(md), 0o644) // #nosec G306 -- a PR comment, published
+		return safefile.WriteAtomic(file, []byte(md), 0o644) // a PR comment, published
 	}
 	_, err = io.WriteString(out, md)
 	return err

@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/dockertest"
+
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/coder/websocket"
@@ -58,6 +60,16 @@ type stack struct {
 func cleanup(t *testing.T, args ...string) {
 	t.Helper()
 	t.Cleanup(func() {
+		// Containers and networks can already be going away; dockertest
+		// treats that as removed instead of failing the test.
+		switch {
+		case args[0] == "rm":
+			dockertest.RemoveContainers(t, args[len(args)-1])
+			return
+		case len(args) > 2 && args[0] == "network" && args[1] == "rm":
+			dockertest.RemoveNetworks(t, args[2:]...)
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if out, err := command(ctx, "", nil, "", "docker", args...); err != nil {

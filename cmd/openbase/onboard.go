@@ -13,11 +13,12 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/cookies"
@@ -131,19 +132,22 @@ func apiClient() (*login.Client, error) {
 
 // openBrowser shows a URL in the user's default browser.
 func openBrowser(ctx context.Context, u string) error {
-	var cmd *exec.Cmd
+	name, args := "xdg-open", []string{u}
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.CommandContext(ctx, "open", u) // #nosec G204 -- fixed opener; the URL is one argument, no shell
+		name = "open"
 	case "windows":
-		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", u) // #nosec G204 -- fixed opener, no shell
+		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", u}
 	default:
 		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 			return errors.New("no display")
 		}
-		cmd = exec.CommandContext(ctx, "xdg-open", u) // #nosec G204 -- fixed opener; the URL is one argument, no shell
 	}
-	return cmd.Start()
+	opener, err := safeexec.Fixed(name)
+	if err != nil {
+		return err
+	}
+	return opener.Command(ctx, args...).Start() // the URL is one argument, no shell
 }
 
 func loginCommand(ctx context.Context, args []string, out io.Writer, in io.Reader) error {

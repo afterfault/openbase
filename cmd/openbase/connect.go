@@ -10,12 +10,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/connect"
@@ -226,7 +227,8 @@ func selfPath() (string, error) {
 	if err != nil {
 		resolved = self
 	}
-	if p, err := exec.LookPath("openbase"); err == nil {
+	if p, err := safeexec.OptIn("openbase", "the openbase on PATH"); err == nil {
+		p := p.Path()
 		if abs, err := filepath.Abs(p); err == nil {
 			if r, err := filepath.EvalSymlinks(abs); err == nil && r == resolved {
 				return abs, nil
@@ -380,7 +382,20 @@ func connectCheck(ctx context.Context, req connect.Request, command string, out 
 		how = "Streamable HTTP: " + s.URL
 	}
 	_, _ = fmt.Fprintf(out, "%s: %q in %s (%s)\n", req.Client.Name, req.Name, path, how)
-	r, err := connect.Check(ctx, s)
+	var prog safeexec.Program
+	if !s.HTTP() {
+		// User scope: the user's own config. Project scope: only the entry
+		// that matched the binary chosen above (Matches), never what the
+		// repository's file names.
+		why := "the user's own " + req.Client.Name + " configuration"
+		if req.Project {
+			why = "the openbase binary openbase connect writes into project files"
+		}
+		if prog, err = safeexec.OptIn(s.Command, why); err != nil {
+			return fmt.Errorf("check failed: %w", err)
+		}
+	}
+	r, err := connect.Check(ctx, s, prog)
 	if err != nil {
 		return fmt.Errorf("check failed: %w", err)
 	}

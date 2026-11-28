@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/dockertest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -61,22 +63,7 @@ func command(t *testing.T, args ...string) string {
 // progress" or "No such container", and the container is waited out instead.
 func removeContainer(t *testing.T, id string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		out, err := exec.CommandContext(ctx, "docker", "rm", "-fv", id).CombinedOutput()
-		cancel()
-		msg := string(out)
-		switch {
-		case err == nil, strings.Contains(msg, "No such container"):
-			return
-		case !strings.Contains(msg, "already in progress"):
-			t.Fatalf("docker rm: %v: %s", err, out)
-		case time.Now().After(deadline):
-			t.Fatalf("container %s still being removed: %s", id, out)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	dockertest.RemoveContainers(t, id)
 }
 func cli(t *testing.T, args ...string) string {
 	t.Helper()
@@ -161,7 +148,7 @@ func newStackOn(t *testing.T, network string) *stack {
 		}
 		network, _ := exec.CommandContext(ctx, "docker", "network", "ls", "-q", "--filter", "name=^"+f.network+"$").Output()
 		if len(bytes.TrimSpace(network)) != 0 {
-			command(t, "network", "rm", f.network)
+			dockertest.RemoveNetworks(t, f.network)
 		}
 	})
 	f.start(t)
@@ -451,7 +438,7 @@ func TestControlPlane(t *testing.T) {
 		if command(t, "inspect", "-f", "{{.State.Running}}", "openbase-session-"+b.ID) != "true" {
 			t.Fatal("shutdown stopped the browser")
 		}
-		command(t, "rm", "-fv", "openbase-session-"+lost.ID)
+		dockertest.RemoveContainers(t, "openbase-session-"+lost.ID)
 		orphan := command(t, "run", "-d", "--network", f.network, "--label", "openbase.managed=true", "--label", "openbase.session_id="+uuid.NewString(), "--label", "openbase.network="+f.network, "--entrypoint", "sleep", "postgres:17", "90")
 		f.start(t)
 		f.waitStatus(t, lost, store.Failed, contract.FailureLost, 5*time.Second)

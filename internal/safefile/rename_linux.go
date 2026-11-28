@@ -3,21 +3,22 @@
 
 //go:build linux
 
-package verify
+package safefile
 
 import (
 	"errors"
-	"fmt"
+	"io/fs"
 
 	"golang.org/x/sys/unix"
 )
 
-// renameNew renames a folder to a path that must not exist, atomically:
-// RENAME_NOREPLACE fails instead of replacing anything created meanwhile.
-func renameNew(from, to string) error {
+// RenameNew renames from to the path to, which must not exist. On Linux
+// RENAME_NOREPLACE makes the check and the rename one step; it returns an
+// error wrapping fs.ErrExist when to appeared meanwhile.
+func RenameNew(from, to string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 	if errors.Is(err, unix.EEXIST) {
-		return fmt.Errorf("%s appeared while the check ran; the proof is not written", to)
+		return &fs.PathError{Op: "rename", Path: to, Err: fs.ErrExist}
 	}
 	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) {
 		return renameChecked(from, to)

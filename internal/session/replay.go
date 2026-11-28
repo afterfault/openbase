@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+
+	"github.com/afterfault/openbase/internal/safefile"
 
 	"github.com/google/uuid"
 
@@ -207,7 +210,7 @@ func (s *Service) collectFrames(ctx context.Context, id, work string) ([]*frameP
 			if fr.URL != "" {
 				p.url = fr.URL
 			}
-			if err := os.WriteFile(filepath.Join(p.dir, fmt.Sprintf("f%06d.jpg", len(p.stamps))), img, 0o600); err != nil {
+			if err := safefile.Create(filepath.Join(p.dir, fmt.Sprintf("f%06d.jpg", len(p.stamps))), img, 0o600); err != nil {
 				_ = f.Close()
 				return nil, err
 			}
@@ -238,7 +241,11 @@ func concatList(stamps []float64) string {
 var segmentLine = regexp.MustCompile(`^seg(\d{4})\.ts$`)
 
 func (s *Service) ffmpeg(ctx context.Context, dir string, args ...string) error {
-	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y"}, args...)...) // #nosec G204 -- operator-configured binary, fixed arguments
+	prog, err := safeexec.OptIn(s.cfg.FFmpeg, "OPENBASE_FFMPEG")
+	if err != nil {
+		return err
+	}
+	cmd := prog.Command(ctx, append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y"}, args...)...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -256,7 +263,7 @@ func (s *Service) ffmpeg(ctx context.Context, dir string, args ...string) error 
 // segments. The playlist keeps local segment names; the API rewrites them.
 func (s *Service) encodePage(ctx context.Context, p *framePage) (store.ReplayPage, error) {
 	var rp store.ReplayPage
-	if err := os.WriteFile(filepath.Join(p.dir, "list.txt"), []byte(concatList(p.stamps)), 0o600); err != nil {
+	if err := safefile.WriteAtomic(filepath.Join(p.dir, "list.txt"), []byte(concatList(p.stamps)), 0o600); err != nil {
 		return rp, err
 	}
 	err := s.ffmpeg(ctx, p.dir, "-f", "concat", "-safe", "0", "-i", "list.txt",
@@ -305,7 +312,7 @@ func (s *Service) renderMP4(ctx context.Context, p store.ReplayPage) (string, er
 			return "", err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(work, "index.m3u8"), []byte(p.Playlist), 0o600); err != nil {
+	if err := safefile.WriteAtomic(filepath.Join(work, "index.m3u8"), []byte(p.Playlist), 0o600); err != nil {
 		return "", err
 	}
 	if err := s.ffmpeg(ctx, work, "-allowed_extensions", "ALL", "-i", "index.m3u8", "-c", "copy", "-movflags", "+faststart", "out.mp4"); err != nil {
@@ -330,7 +337,7 @@ func (s *Service) copyBlob(ctx context.Context, id, path string) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600) // #nosec G304 -- path inside our temp dir
+	out, err := safefile.CreateFile(path, 0o600) // inside our temp dir
 	if err != nil {
 		return err
 	}

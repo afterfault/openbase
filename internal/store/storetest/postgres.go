@@ -9,11 +9,12 @@ package storetest
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/dockertest"
+	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/google/uuid"
 )
@@ -23,21 +24,19 @@ func Postgres(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	ctx := t.Context()
 	name := "openbase-a-pg-" + uuid.NewString()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--detach", "--rm", "--name", name, // #nosec G204 -- fixture name is a generated UUID.
+	docker, err := safeexec.Fixed("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := docker.Command(ctx, "run", "--detach", "--rm", "--name", name,
 		"-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:17")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("start disposable Postgres: %v: %s", err, out)
 	}
-	t.Cleanup(func() {
-		// A shared, busy Docker host can take well over 15 s to remove a
-		// container; a removal cut short fails the test and leaks the fixture.
-		c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if out, err := exec.CommandContext(c, "docker", "rm", "-fv", name).CombinedOutput(); err != nil { // #nosec G204 -- removes this test fixture only.
-			t.Errorf("remove fixture: %v: %s", err, out)
-		}
-	})
-	out, err := exec.CommandContext(ctx, "docker", "port", name, "5432/tcp").Output() // #nosec G204 -- queries this test fixture only.
+	// The container runs with --rm, so Docker may already be removing it;
+	// dockertest waits that out instead of failing.
+	t.Cleanup(func() { dockertest.RemoveContainers(t, name) })
+	out, err := docker.Command(ctx, "port", name, "5432/tcp").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

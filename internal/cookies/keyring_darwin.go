@@ -9,8 +9,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os/exec"
 	"path/filepath"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 func defaultProfile(home, browser string) (string, error) {
@@ -28,7 +29,11 @@ func keyring(ctx context.Context, src Source) (Decrypter, error) {
 	if src.Browser == "chromium" {
 		service = "Chromium Safe Storage"
 	}
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-w", "-s", service).Output()
+	security, err := safeexec.Fixed("security")
+	if err != nil {
+		return nil, err
+	}
+	out, err := security.Command(ctx, "find-generic-password", "-w", "-s", service).Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return nil, errors.New("could not read " + service + " from the Keychain (access denied or Chrome not set up)")
 	}

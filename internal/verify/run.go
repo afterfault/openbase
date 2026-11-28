@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 // ErrFailed is returned when a claim failed; the proof folder was written.
@@ -1046,7 +1048,14 @@ func (x *runner) script(ctx context.Context, i int, s *Script) ([]string, error)
 		_ = logFile.Close()
 		_ = os.Remove(logFile.Name())
 	}()
-	cmd := exec.CommandContext(ctx, s.Run[0], s.Run[1:]...) // #nosec G204 -- runs only with --allow-scripts; argv, no shell
+	if !x.o.AllowScripts {
+		return nil, errors.New("script steps run only with --allow-scripts")
+	}
+	prog, err := safeexec.OptIn(s.Run[0], "--allow-scripts")
+	if err != nil {
+		return nil, err
+	}
+	cmd := prog.Command(ctx, s.Run[1:]...) // argv, no shell
 	cmd.Dir = filepath.Dir(x.o.CheckPath)
 	for _, k := range scriptEnv {
 		if v, ok := os.LookupEnv(k); ok {

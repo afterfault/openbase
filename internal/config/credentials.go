@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // Credentials are the server URL and API key openbase up saves, so later
@@ -50,21 +52,7 @@ func SaveCredentials(c Credentials) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".credentials-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err = tmp.Chmod(0o600); err == nil {
-		_, err = tmp.Write(append(b, '\n'))
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
+	return safefile.WriteSecret(p, append(b, '\n'))
 }
 
 // LoadCredentials reads the saved credentials; ok is false when there are none.

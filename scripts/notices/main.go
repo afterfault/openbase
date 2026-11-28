@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // vendored are third-party files kept in this repository. Each is included
@@ -54,7 +57,7 @@ func main() {
 		_, _ = os.Stdout.Write(buf.Bytes())
 		return
 	}
-	if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil { //nolint:gosec // a notices file is public
+	if err := safefile.WriteAtomic(*out, buf.Bytes(), 0o644); err != nil { // a notices file is public
 		_, _ = fmt.Fprintln(os.Stderr, "notices:", err)
 		os.Exit(1)
 	}
@@ -188,7 +191,11 @@ func licenseFiles(dir string) ([]string, error) {
 func listDeps(ctx context.Context, pkgs []string, goos string) ([]module, string, []string, error) {
 	const format = `{{.ImportPath}}{{with .Module}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{"\t"}}{{.Main}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`
 	args := append([]string{"list", "-deps", "-f", format}, pkgs...)
-	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // the go tool, with package patterns from the build
+	goTool, err := safeexec.Fixed("go")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	cmd := goTool.Command(ctx, args...)
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -223,7 +230,11 @@ func listDeps(ctx context.Context, pkgs []string, goos string) ([]module, string
 }
 
 func goEnv(ctx context.Context, key string) (string, error) {
-	b, err := exec.CommandContext(ctx, "go", "env", key).Output() //nolint:gosec // key is a constant at every call site
+	goTool, err := safeexec.Fixed("go")
+	if err != nil {
+		return "", err
+	}
+	b, err := goTool.Command(ctx, "env", key).Output()
 	if err != nil {
 		return "", fmt.Errorf("go env %s: %w", key, err)
 	}

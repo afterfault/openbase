@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afterfault/openbase/internal/dockertest"
+
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -170,7 +172,7 @@ func TestBotAuth(t *testing.T) {
 	// site is a different host, not just a different port.
 	other := network + "-b"
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=botauth", other)
-	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", other).Run() })
+	t.Cleanup(func() { dockertest.RemoveNetworks(t, other) })
 	gwB := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", other)
 	siteA, siteB, seen := botSites(t, gwA, gwB)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gwA+"/32,"+gwB+"/32")

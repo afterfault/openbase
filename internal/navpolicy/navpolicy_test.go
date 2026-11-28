@@ -345,3 +345,18 @@ func TestWebSocketRules(t *testing.T) {
 		t.Error("nil policy")
 	}
 }
+
+func TestAllowedDomainsRefusePublicSuffixes(t *testing.T) {
+	for _, d := range []string{"*.co.uk", "co.uk", "*.github.io", "com", "*.CO.UK."} {
+		if _, err := Compile(&contract.NavigationPolicy{Layers: []contract.NavigationRules{{AllowedDomains: []string{d}}}}); err == nil || !strings.Contains(err.Error(), "public suffix") {
+			t.Errorf("allowedDomains %q: %v", d, err)
+		}
+		// Blocking a whole suffix is broad in the safe direction.
+		if _, err := Compile(&contract.NavigationPolicy{Layers: []contract.NavigationRules{{BlockedDomains: []string{d}}}}); err != nil {
+			t.Errorf("blockedDomains %q: %v", d, err)
+		}
+	}
+	if _, err := Compile(&contract.NavigationPolicy{Layers: []contract.NavigationRules{{AllowedDomains: []string{"*.example.co.uk", "user.github.io"}}}}); err != nil {
+		t.Error(err)
+	}
+}

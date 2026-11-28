@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package dockertest removes the Docker containers and networks tests
+// create, treating "already gone" as success. On a busy host a container
+// started with --rm, or one the control plane is reaping, is often being
+// removed at the moment a cleanup removes it too: Docker then answers
+// "removal of container ... is already in progress" or "No such container",
+// and tests that read that as a failure flaked (bug class 10). Use it for
+// every Docker cleanup in tests; see docs/guardrails.md.
+package dockertest
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+)
+
+// Outcome is how a removal's output reads.
+type Outcome int
+
+const (
+	// Failed: a real error.
+	Failed Outcome = iota
+	// Removed: removed now, or already gone.
+	Removed
+	// Retry: another removal is in progress, or a network still has
+	// endpoints that are going away; wait and try again.
+	Retry
+)
+
+// Classify reads docker's output and error for a "docker rm" or "docker
+// network rm".
+func Classify(out string, err error) Outcome {
+	if err == nil {
+		return Removed
+	}
+	switch o := strings.ToLower(out); {
+	case strings.Contains(o, "no such container"), strings.Contains(o, "no such network"), strings.Contains(o, "not found"):
+		return Removed
+	case strings.Contains(o, "already in progress"), strings.Contains(o, "has active endpoints"):
+		return Retry
+	}
+	return Failed
+}
+
+// Wait is how long a removal keeps retrying.
+const Wait = 2 * time.Minute
+
+// RemoveContainers force-removes containers and their volumes, waiting out
+// removals already in progress. Failures are reported with t.Errorf, so it
+// can run inside t.Cleanup.
+func RemoveContainers(t testing.TB, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		remove(t, "container "+id, "rm", "-fv", id)
+	}
+}
+
+// RemoveNetworks removes networks, waiting for their endpoints to go.
+func RemoveNetworks(t testing.TB, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		remove(t, "network "+n, "network", "rm", n)
+	}
+}
+
+func remove(t testing.TB, what string, args ...string) {
+	t.Helper()
+	docker, err := safeexec.Fixed("docker")
+	if err != nil {
+		t.Errorf("remove %s: %v", what, err)
+		return
+	}
+	deadline := time.Now().Add(Wait)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		out, err := docker.Command(ctx, args...).CombinedOutput()
+		cancel()
+		switch Classify(string(out), err) {
+		case Removed:
+			return
+		case Failed:
+			t.Errorf("remove %s: %v: %s", what, err, out)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("remove %s: still in progress after %s: %s", what, Wait, out)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}

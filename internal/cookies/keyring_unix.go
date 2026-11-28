@@ -9,8 +9,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os/exec"
 	"path/filepath"
+
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 func defaultProfile(home, browser string) (string, error) {
@@ -29,7 +30,8 @@ func keyring(ctx context.Context, src Source) (Decrypter, error) {
 		app = "chromium"
 	}
 	return &CBC{Iterations: 1, V10: func() ([]byte, error) { return LinuxV10Password, nil }, V11: func() ([]byte, error) {
-		out, err := exec.CommandContext(ctx, "secret-tool", "lookup", "application", app).Output()
+		tool, _ := safeexec.Fixed("secret-tool") // when missing, the zero Program fails below
+		out, err := tool.Command(ctx, "lookup", "application", app).Output()
 		if err != nil || len(bytes.TrimSpace(out)) == 0 {
 			return nil, errors.New("the profile's cookies are protected by the desktop keyring; install secret-tool (libsecret-tools) and unlock the keyring")
 		}

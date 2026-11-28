@@ -6,10 +6,11 @@ package browser
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // Frame is one screencast image written to disk.
@@ -37,7 +38,7 @@ func (s *frameSink) add(jpeg []byte, ts float64) {
 		at = time.Unix(0, int64(ts*1e9))
 	}
 	p := filepath.Join(s.dir, fmt.Sprintf("f%06d.jpg", len(s.frames)))
-	if err := os.WriteFile(p, jpeg, 0o600); err != nil {
+	if err := safefile.Create(p, jpeg, 0o600); err != nil {
 		s.err = err
 		return
 	}
