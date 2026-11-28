@@ -46,7 +46,7 @@ func leaks(out string, raw []byte) string {
 		strings.ToUpper(hex.EncodeToString(raw)),
 		base64.StdEncoding.EncodeToString(raw),
 		base64.RawURLEncoding.EncodeToString(raw),
-		strings.Trim(fmt.Sprint(raw), "[]"),
+		strings.Trim(fmt.Sprintf("%d", raw), "[]"),
 		string(raw[:len(raw)/2]),
 	} {
 		if form != "" && strings.Contains(out, form) {

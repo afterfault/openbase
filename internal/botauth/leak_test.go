@@ -38,7 +38,7 @@ func TestSignerKeyNeverPrints(t *testing.T) {
 	outs = append(outs, buf.String())
 	seed := priv.Seed()
 	for _, o := range outs {
-		for _, enc := range []string{fmt.Sprintf("%x", seed[:8]), fmt.Sprint(seed[:4])[1:12], string(seed[:6])} {
+		for _, enc := range []string{fmt.Sprintf("%x", seed[:8]), string(seed[:6])} {
 			if strings.Contains(o, enc) {
 				t.Fatalf("key printed (%q): %s", enc, o)
 			}

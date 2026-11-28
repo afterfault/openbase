@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Afterfault
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// Package navpolicy validates and evaluates navigation policies: the domain
+// and URL rules a session's browser is held to. The API validates with it, the
+// session agent's proxy and CDP interceptor enforce with it, and the gateway
+// uses it to vet client commands that rewrite request URLs.
 package navpolicy
 
 import (

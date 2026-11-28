@@ -50,6 +50,7 @@ lint:
 	@test -z "$$(gofmt -l $$(git ls-files '*.go'))" || (gofmt -l $$(git ls-files '*.go'); echo 'gofmt needed'; exit 1)
 	go vet ./...
 	golangci-lint run ./...
+	go run ./scripts/guardrails
 
 fmt:
 	gofmt -w $$(git ls-files '*.go')

@@ -7,18 +7,42 @@ linters:
   enable:
     - bodyclose
     - errorlint
+    - forbidigo
     - gosec
     - misspell
     - noctx
+    - nolintlint
     - revive
     - unconvert
   settings:
     gosec:
       excludes:
         - G104 # covered by errcheck
+    # Guardrails (docs/guardrails.md): each rule names the package that
+    # replaces the banned call. To keep one call, write
+    # //nolint:forbidigo // <why it is safe here>; nolintlint refuses a bare one.
+    forbidigo:
+      analyze-types: true
+      exclude-godoc-examples: true
+      forbid:
+        - pattern: ^os\.(WriteFile|Create|OpenFile)$
+          pkg: ^os$
+          msg: "bug class 5: write files with internal/safefile (WriteAtomic, WriteSecret for keys, Create, Root) so writes are atomic, exclusive where they must be, 0600 for secrets and never follow a symlink out of the root"
+        - pattern: ^exec\.Command(Context)?$
+          pkg: ^os/exec$
+          msg: "bug class 1: start programs with internal/safeexec (Fixed, Abs or OptIn) so a config file or a PATH entry cannot choose what runs"
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      # Test files are excluded from some linters, so their directives look unused.
+      allow-unused: true
   exclusions:
     rules:
       - path: _test\.go
-        linters: [gosec, noctx]
+        linters: [gosec, noctx, forbidigo]
+      - path: ^internal/safefile/
+        linters: [forbidigo]
+      - path: ^internal/safeexec/
+        linters: [forbidigo]
 formatters:
   enable: [gofmt, goimports]

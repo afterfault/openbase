@@ -23,11 +23,11 @@ import (
 type Outcome int
 
 const (
-	// Failed: a real error.
+	// Failed is a real error.
 	Failed Outcome = iota
-	// Removed: removed now, or already gone.
+	// Removed means removed now, or already gone.
 	Removed
-	// Retry: another removal is in progress, or a network still has
+	// Retry means another removal is in progress, or a network still has
 	// endpoints that are going away; wait and try again.
 	Retry
 )
