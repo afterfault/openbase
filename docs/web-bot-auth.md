@@ -207,8 +207,7 @@ CORS.
   current private key over the authenticated internal listener and keeps it in
   memory only, so per-request signing adds no network round trip. Code that
   escaped Chromium's sandbox and the container could read it while the session
-  runs. Rotate or revoke a key you think exposed. The reasoning is in
-  [DECISIONS.md](DECISIONS.md).
+  runs. Rotate or revoke a key you think exposed.
 - **One clock.** Signatures use the sandbox's clock. Hosts should run NTP:
   verifiers allow little skew, and a 60-second signature lifetime leaves
   little room.

@@ -40,8 +40,8 @@ make conformance        # full stack plus the conformance suite
   an option, and record it in `spec/COVERAGE.md`.
 - **No secrets in the repo.** Keys come from environment variables only. Never
   log an API key, signing key or agent token; tests check this.
-- **Keep docs true.** If behavior changes, update `docs/`, `spec/COVERAGE.md`
-  and, for design decisions, `docs/DECISIONS.md` in the same pull request.
+- **Keep docs true.** If behavior changes, update `docs/` and `spec/COVERAGE.md`
+  in the same pull request.
 
 ### Go conventions
 
@@ -68,8 +68,7 @@ the bun runtime. Python uses uv.
    write files with `internal/safefile`, start programs with
    `internal/safeexec`, match hosts with `internal/hostmatch` and keep keys in
    `internal/secret` values.
-5. Update the docs the change affects, including `spec/COVERAGE.md` and, for
-   design decisions, `docs/DECISIONS.md`.
+5. Update the docs the change affects, including `spec/COVERAGE.md`.
 6. Open a pull request using the template. Paste the test commands you ran and
    their output.
 
