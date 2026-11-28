@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# The dogfood check (.github/workflows/verify.yml). serve.py puts the fixture
+# page and the dashboard on one origin the session can reach.
+name: Fixture form and dashboard sign-in
+viewport: {width: 1280, height: 800}
+notShown:
+  - Browsers other than the session's Chromium
+  - Dashboard pages after the project list
+steps:
+  - claim: The fixture page opens
+    goto: /fixture/
+  - expect: {selector: h1, text: Sign up for updates}
+  - screenshot: fixture-form
+  - claim: An empty email is refused before anything is sent
+    click: "button[type=submit]"
+  - expect: {selector: "#status", text: Enter an email address}
+  - claim: Submitting the form shows the confirmation (JavaScript only)
+    fill: {selector: "#email", value: ada@example.com}
+  - click: "button[type=submit]"
+  - expect: {selector: "#status", text: "Thanks, ada@example.com"}
+  - screenshot: fixture-done
+
+  - claim: The dashboard asks for the admin key
+    goto: /dashboard/
+  - expect: {selector: "input[type=password]"}
+  - screenshot: dashboard-sign-in
+  - claim: A wrong admin key is refused
+    fill: {selector: "input[type=password]", value: not-the-admin-key}
+  - click: "button[type=submit]"
+  - expect: {selector: p.error}
+  - screenshot: dashboard-wrong-key
+  - claim: The admin key signs in and the project list shows
+    fill: {selector: "input[type=password]", env: OPENBASE_ADMIN_KEY}
+  - click: "button[type=submit]"
+  - expect: {selector: h1, text: Projects}
+  - expect: {selector: "a[href^='#/p/']"}
+  - expect: {selector: "input[type=password]", absent: true}
+  - screenshot: dashboard-projects

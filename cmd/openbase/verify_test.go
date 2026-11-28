@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func verifyExit(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var out bytes.Buffer
+	err := run(t.Context(), append([]string{"verify"}, args...), &out)
+	var ee *exitError
+	switch {
+	case err == nil:
+		return 0, out.String()
+	case errors.As(err, &ee):
+		return ee.code, out.String() + ee.msg
+	default:
+		return -1, err.Error()
+	}
+}
+
+func checkFile(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "check.yml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The exit statuses that don't need a running server.
+func TestVerifyExitCodes(t *testing.T) {
+	t.Setenv("OPENBASE_URL", "http://127.0.0.1:1")
+	t.Setenv("OPENBASE_API_KEY", "ob_test_not_a_real_key_000000")
+	good := checkFile(t, "name: a\nurl: http://127.0.0.1:1/\nsteps: [{goto: /}]")
+	sha := []string{"--sha", "0123456789abcdef0123456789abcdef01234567"}
+	out := filepath.Join(t.TempDir(), "proof")
+	for name, tc := range map[string]struct {
+		args []string
+		code int
+	}{
+		"no check file":         {nil, verifyUsageOK},
+		"two check files":       {[]string{good, good}, verifyUsageOK},
+		"unknown flag":          {[]string{good, "--nope"}, verifyUsageOK},
+		"missing file":          {[]string{filepath.Join(t.TempDir(), "missing.yml")}, verifyUsageOK},
+		"invalid check":         {[]string{checkFile(t, "name: a\nsteps: [{goto: /, click: x}]")}, verifyUsageOK},
+		"scripts not allowed":   {append([]string{checkFile(t, "name: a\nurl: http://x.test/\nsteps: [{script: {run: [true]}}]")}, sha...), verifyUsageOK},
+		"env not allowed":       {append([]string{checkFile(t, "name: a\nurl: http://x.test/\nsteps: [{fill: {selector: '#a', env: HOME}}]")}, sha...), verifyUsageOK},
+		"env allowed, unset":    {append([]string{good, "--env", "OPENBASE_VERIFY_UNSET_X"}, sha...), verifyUsageOK},
+		"other origin":          {append([]string{checkFile(t, "name: a\nurl: http://x.test/\nsteps: [{goto: 'http://y.test/'}]")}, sha...), verifyUsageOK},
+		"bad allow-origin":      {append([]string{good, "--allow-origin", "https://*.x.test"}, sha...), verifyUsageOK},
+		"bad sha":               {[]string{good, "--sha", "HEAD; rm -rf /"}, verifyUsageOK},
+		"no url":                {append([]string{checkFile(t, "name: a\nsteps: [{goto: /}]")}, sha...), verifyUsageOK},
+		"server unreachable":    {append([]string{good, "--out", out}, sha...), verifyNoRun},
+		"comment without proof": {[]string{"comment", "--id", "x"}, verifyUsageOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, msg := verifyExit(t, tc.args...)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, msg)
+			}
+			if strings.Contains(msg, "ob_test_not_a_real_key") {
+				t.Fatalf("the API key is in the output: %s", msg)
+			}
+		})
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a run that could not start left a proof folder")
+	}
+	// --json reports failures as JSON too.
+	code, msg := verifyExit(t, append([]string{good, "--json", "--out", out}, sha...)...)
+	var r struct {
+		OK       bool   `json:"ok"`
+		ExitCode int    `json:"exitCode"`
+		Error    string `json:"error"`
+	}
+	if code != verifyNoRun || json.Unmarshal([]byte(strings.SplitN(msg, "\n", 2)[0]), &r) != nil || r.OK || r.ExitCode != verifyNoRun || r.Error == "" {
+		t.Fatalf("--json failure: %d %s", code, msg)
+	}
+	// An existing --out is never written into.
+	if err := os.Mkdir(out, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := verifyExit(t, append([]string{good, "--out", out}, sha...)...); code != verifyNoRun || !strings.Contains(msg, "exists") {
+		t.Fatalf("existing --out: %d %s", code, msg)
+	}
+}

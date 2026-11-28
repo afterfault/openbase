@@ -1,0 +1,287 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
+name: OpenBase verify
+description: >-
+  Run a check file in a real OpenBase browser session, upload the proof folder
+  (screenshots, timings, console errors, failed requests, manifest) and post
+  the claims table on the pull request.
+inputs:
+  server-url:
+    description: OpenBase API URL, such as https://openbase.example.com
+    required: true
+  api-key:
+    description: OpenBase API key (pass a secret)
+    required: true
+  check:
+    description: Path to the check file (YAML or JSON), relative to the workspace
+    required: true
+  target-url:
+    description: URL to check (a preview deploy, for example). Defaults to the check file's url
+    required: false
+    default: ""
+  sha:
+    description: Commit the proof is for. Defaults to the pull request head, else the pushed commit
+    required: false
+    default: ""
+  allow-origins:
+    description: Other origins goto steps may open, one per line
+    required: false
+    default: ""
+  env:
+    description: >-
+      Names of environment variables fill steps may type, one per line. Set
+      their values in this step's env, from secrets
+    required: false
+    default: ""
+  allow-scripts:
+    description: Run the check's script steps (they run on the runner with the session's CDP URL)
+    required: false
+    default: "false"
+  export-recording:
+    description: Save the session's recorded events (recording.json) in the proof
+    required: false
+    default: "false"
+  artifact-name:
+    description: Name of the uploaded proof artifact; screenshot artifacts are named after it
+    required: false
+    default: openbase-proof
+  comment:
+    description: Post or update the pull request comment (needs pull-requests write)
+    required: false
+    default: "true"
+  comment-id:
+    description: Tells this check's comment apart from others on the same pull request (default artifact-name)
+    required: false
+    default: ""
+  comment-author:
+    description: Login whose comment is updated; change it when github-token is not the Actions token
+    required: false
+    default: github-actions[bot]
+  github-token:
+    description: Token for the comment
+    required: false
+    default: ${{ github.token }}
+  version:
+    description: openbase release to install (a tag such as v0.4.0, or latest). Ignored when openbase-bin is set
+    required: false
+    default: latest
+  openbase-bin:
+    description: Path to an openbase binary to use instead of installing one
+    required: false
+    default: ""
+  fail-on-failure:
+    description: Fail the step when a claim fails or the check could not run
+    required: false
+    default: "true"
+outputs:
+  exit-code:
+    description: "openbase verify's exit status: 0 passed, 1 a claim failed, 2 bad check or flags, 3 could not run, 4 proof refused"
+    value: ${{ steps.run.outputs.exit-code }}
+  proof-dir:
+    description: Folder the proof was written to
+    value: ${{ steps.run.outputs.proof-dir }}
+  artifact-url:
+    description: Where the proof folder can be downloaded
+    value: ${{ steps.proof.outputs.artifact-url }}
+runs:
+  using: composite
+  steps:
+    - name: Install openbase
+      id: install
+      shell: bash
+      env:
+        OPENBASE_BIN: ${{ inputs.openbase-bin }}
+        OPENBASE_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ -n "$OPENBASE_BIN" ]; then
+          [ -x "$OPENBASE_BIN" ] || { echo "::error::openbase-bin is not an executable"; exit 1; }
+          bin=$(realpath "$OPENBASE_BIN")
+        else
+          dir="$RUNNER_TEMP/openbase-verify-bin"
+          mkdir -p "$dir"
+          OPENBASE_INSTALL_DIR="$dir" sh "$GITHUB_ACTION_PATH/../../../scripts/install.sh"
+          bin="$dir/openbase"
+        fi
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Run openbase verify
+      id: run
+      shell: bash
+      env:
+        OPENBASE_URL: ${{ inputs.server-url }}
+        OPENBASE_API_KEY: ${{ inputs.api-key }}
+        OB_BIN: ${{ steps.install.outputs.bin }}
+        OB_CHECK: ${{ inputs.check }}
+        OB_TARGET: ${{ inputs.target-url }}
+        OB_SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+        OB_ORIGINS: ${{ inputs.allow-origins }}
+        OB_ENV: ${{ inputs.env }}
+        OB_SCRIPTS: ${{ inputs.allow-scripts }}
+        OB_RECORDING: ${{ inputs.export-recording }}
+        OB_ARTIFACT: ${{ inputs.artifact-name }}
+      run: |
+        set -uo pipefail
+        if ! [[ "$OB_ARTIFACT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]; then
+          echo "::error::artifact-name may hold letters, digits, dot, dash and underscore only"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "::add-mask::$OPENBASE_API_KEY"
+        out="$RUNNER_TEMP/openbase-proof-$OB_ARTIFACT"
+        rm -rf "$out"
+        args=("$OB_CHECK" --out "$out" --sha "$OB_SHA" --json)
+        if [ -n "$OB_TARGET" ]; then args+=(--url "$OB_TARGET"); fi
+        while IFS= read -r o; do
+          o="${o//[[:space:]]/}"
+          if [ -n "$o" ]; then args+=(--allow-origin "$o"); fi
+        done <<< "$OB_ORIGINS"
+        while IFS= read -r e; do
+          e="${e//[[:space:]]/}"
+          if [ -n "$e" ]; then args+=(--env "$e"); fi
+        done <<< "$OB_ENV"
+        if [ "$OB_SCRIPTS" = true ]; then args+=(--allow-scripts); fi
+        if [ "$OB_RECORDING" = true ]; then args+=(--export-recording); fi
+        result="$RUNNER_TEMP/openbase-verify-$OB_ARTIFACT.json"
+        "$OB_BIN" verify "${args[@]}" > "$result"
+        code=$?
+        cat "$result"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -f "$out/manifest.json" ]; then
+          echo "proof-dir=$out" >> "$GITHUB_OUTPUT"
+        fi
+        # Screenshots are also uploaded one by one, so the comment can link
+        # each of them; at most six.
+        n=0
+        shots="$RUNNER_TEMP/openbase-shots-$OB_ARTIFACT"
+        rm -rf "$shots"
+        mkdir -p "$shots"
+        for f in "$out"/*.png; do
+          if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
+          n=$((n + 1))
+          if [ "$n" -gt 6 ]; then break; fi
+          cp "$f" "$shots/$OB_ARTIFACT-$(basename "$f")"
+          echo "shot$n=$shots/$OB_ARTIFACT-$(basename "$f")" >> "$GITHUB_OUTPUT"
+        done
+
+    - name: Upload the proof folder
+      id: proof
+      if: steps.run.outputs.proof-dir != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.proof-dir }}
+        if-no-files-found: error
+        overwrite: true
+    - id: shot1
+      if: steps.run.outputs.shot1 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot1 }}
+        archive: false
+        overwrite: true
+    - id: shot2
+      if: steps.run.outputs.shot2 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot2 }}
+        archive: false
+        overwrite: true
+    - id: shot3
+      if: steps.run.outputs.shot3 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot3 }}
+        archive: false
+        overwrite: true
+    - id: shot4
+      if: steps.run.outputs.shot4 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot4 }}
+        archive: false
+        overwrite: true
+    - id: shot5
+      if: steps.run.outputs.shot5 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot5 }}
+        archive: false
+        overwrite: true
+    - id: shot6
+      if: steps.run.outputs.shot6 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.shot6 }}
+        archive: false
+        overwrite: true
+
+    - name: Write the proof comment
+      if: steps.run.outputs.proof-dir != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        OB_BIN: ${{ steps.install.outputs.bin }}
+        OB_DIR: ${{ steps.run.outputs.proof-dir }}
+        OB_ARTIFACT: ${{ inputs.artifact-name }}
+        OB_ID: ${{ inputs.comment-id || inputs.artifact-name }}
+        OB_COMMENT: ${{ inputs.comment }}
+        OB_AUTHOR: ${{ inputs.comment-author }}
+        ARTIFACT_URL: ${{ steps.proof.outputs.artifact-url }}
+        SHOT1: ${{ steps.run.outputs.shot1 }} ${{ steps.shot1.outputs.artifact-url }}
+        SHOT2: ${{ steps.run.outputs.shot2 }} ${{ steps.shot2.outputs.artifact-url }}
+        SHOT3: ${{ steps.run.outputs.shot3 }} ${{ steps.shot3.outputs.artifact-url }}
+        SHOT4: ${{ steps.run.outputs.shot4 }} ${{ steps.shot4.outputs.artifact-url }}
+        SHOT5: ${{ steps.run.outputs.shot5 }} ${{ steps.shot5.outputs.artifact-url }}
+        SHOT6: ${{ steps.run.outputs.shot6 }} ${{ steps.shot6.outputs.artifact-url }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        id=$(printf '%s' "$OB_ID" | tr '[:upper:]' '[:lower:]')
+        if ! [[ "$id" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+          echo "::error::comment-id may hold letters, digits, dot, dash and underscore only"
+          exit 1
+        fi
+        links=()
+        for shot in "$SHOT1" "$SHOT2" "$SHOT3" "$SHOT4" "$SHOT5" "$SHOT6"; do
+          read -r path url <<< "$shot" || true
+          if [ -z "${path:-}" ] || [ -z "${url:-}" ]; then continue; fi
+          name=$(basename "$path")
+          links+=(--link "${name#"$OB_ARTIFACT-"}=$url")
+        done
+        body="$RUNNER_TEMP/openbase-comment-$OB_ARTIFACT.md"
+        args=(--proof "$OB_DIR" --id "$id" --out "$body")
+        if [ -n "$ARTIFACT_URL" ]; then args+=(--artifact-url "$ARTIFACT_URL"); fi
+        "$OB_BIN" verify comment "${args[@]}" "${links[@]}"
+        cat "$body" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$OB_COMMENT" != true ] || [ -z "$PR" ]; then
+          exit 0
+        fi
+        if [ "$HEAD_REPO" != "$REPO" ]; then
+          echo "::notice::Pull requests from forks get a read-only token, so the proof is in the job summary only."
+          exit 0
+        fi
+        marker="<!-- openbase-verify:$id -->"
+        existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" |
+          jq -s -r --arg m "$marker" --arg a "$OB_AUTHOR" \
+            '[.[][] | select(.user.login == $a and .user.type == "Bot" and (.body | startswith($m + "\n")))] | first | .id // empty')
+        if [ -n "$existing" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F "body=@$body" > /dev/null
+        else
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
+        fi
+
+    - name: Result
+      if: inputs.fail-on-failure == 'true'
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+        0) ;;
+        1) echo "::error::a claim failed; the proof shows which"; exit 1 ;;
+        *) echo "::error::openbase verify exited ${CODE:-without running}"; exit 1 ;;
+        esac
