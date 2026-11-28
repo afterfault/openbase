@@ -78,6 +78,7 @@ type checkpointStore interface {
 // tests.
 type forkState struct {
 	starts sync.Map // session ID to forkSource
+	seeds  sync.Map // session ID to the contract.Seed of a live fork
 	db     checkpointStore
 	create func(context.Context, store.CreateParams) (store.Session, error)
 }

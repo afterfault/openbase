@@ -145,6 +145,17 @@ var errPoolEmpty = errors.New("warm pool is empty")
 // startSandbox gets a session its sandbox: a warm claim when a pool matches,
 // else a cold start. path records which, and why a pool was bypassed.
 func (s *Service) startSandbox(ctx context.Context, r store.Session, l runtime.Launch) (runtime.Instance, string, error) {
+	i, path, err := s.startOrClaim(ctx, r, l)
+	// The seed leaves the map once the sandbox has it, not when Create
+	// returns.
+	if seed, ok := s.fork.seeds.LoadAndDelete(r.ID); ok && err == nil {
+		err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
+		path = "fork:" + path
+	}
+	return i, path, err
+}
+
+func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.Launch) (runtime.Instance, string, error) {
 	if f, ok := s.fork.starts.Load(r.ID); ok {
 		i, err := s.restore(ctx, r, l, f.(forkSource))
 		return i, "fork", err
@@ -312,9 +323,16 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		}
 	}
 	for id, inst := range instances {
-		if !known[id] {
-			_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
+		if known[id] {
+			continue
 		}
+		// A claim renames its sandbox before it deletes the row, so a
+		// sandbox listed before a claim and read without a row after it is
+		// a session's now: look again before removing it.
+		if cur, err := s.rt.Inspect(ctx, inst.ID); err != nil || cur.Pool == "" {
+			continue
+		}
+		_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
 	}
 	live := -1
 	for _, c := range p.cfg {

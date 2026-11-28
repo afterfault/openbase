@@ -118,8 +118,8 @@ func (a *API) deleteContext(w http.ResponseWriter, r *http.Request, p store.Proj
 	if err != nil {
 		return err
 	}
-	if id != "" {
-		_ = a.blobs.Remove(r.Context(), id)
+	for _, b := range id {
+		_ = a.blobs.Remove(r.Context(), b)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -428,6 +428,8 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.Copy(w, f)
 	})
+	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/cookies", a.serveCookies)
+	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/cookies", a.storeCookies)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/usage", a.reportUsage)
 	m.HandleFunc("GET /internal/v1/sessions/{sessionId}/alive", a.alive)
 	m.HandleFunc("PUT /internal/v1/sessions/{sessionId}/observe/{kind}", a.storeObserve)
@@ -457,6 +459,73 @@ func (a *API) stateInternal(m *http.ServeMux) {
 		}
 		write(w, 200, map[string]string{"status": "stored"})
 	})
+}
+
+// serveCookies gives a starting session's agent its context's cookie
+// checkpoint.
+func (a *API) serveCookies(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("sessionId")
+	if !a.signer.VerifyAgent(id, bearer(r)) {
+		fail(w, contract.ErrUnauthorized)
+		return
+	}
+	record, err := a.db.Lookup(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !record.Live() {
+		fail(w, contract.ErrNotFound)
+		return
+	}
+	jar, err := a.service.OpenCookies(r.Context(), record)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(jar)
+}
+
+// storeCookies keeps a running persisting session's cookie checkpoint. 409:
+// the session does not hold its context's writer lease (or saves only what
+// its client confirms).
+func (a *API) storeCookies(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("sessionId")
+	if !a.signer.VerifyAgent(id, bearer(r)) {
+		fail(w, contract.ErrUnauthorized)
+		return
+	}
+	record, err := a.db.Lookup(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	lost := problem{http.StatusConflict, "session does not hold its context's writer lease"}
+	if record.Status != store.Running || record.ContextID == "" || !record.ContextPersist {
+		fail(w, lost)
+		return
+	}
+	if ok, err := a.db.ContextSaveAllowed(r.Context(), id); err != nil || !ok {
+		fail(w, lost)
+		return
+	}
+	jar, err := io.ReadAll(io.LimitReader(r.Body, session.CookieJarLimit+1))
+	if err != nil {
+		fail(w, bad("invalid cookie checkpoint"))
+		return
+	}
+	switch err := a.service.StoreCookies(r.Context(), record, jar); {
+	case errors.Is(err, session.ErrCookieJar):
+		fail(w, bad(err.Error()))
+	case errors.Is(err, contract.ErrNotFound):
+		fail(w, lost)
+	case err != nil:
+		fail(w, err)
+	default:
+		write(w, 200, map[string]string{"status": "stored"})
+	}
 }
 
 // alive answers a sandbox agent's heartbeat: 200 while its session is live,

@@ -73,7 +73,7 @@ func parseAgent(get func(string) string) (Agent, error) {
 			return Agent{}, errors.New("invalid self-connect settings")
 		}
 	}
-	if len(c.Browser.CACertificates) > 20 || (c.Browser.Context != nil && c.Browser.Context.ArchiveURL == "") {
+	if len(c.Browser.CACertificates) > 20 || (c.Browser.Context != nil && c.Browser.Context.ArchiveURL == "" && c.Browser.Context.CookiesURL == "") {
 		return Agent{}, errors.New("invalid context or certificate settings")
 	}
 	if c.Browser.StartTimeoutMS < 0 {

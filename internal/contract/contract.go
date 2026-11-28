@@ -8,10 +8,13 @@
 package contract
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -157,6 +160,11 @@ const (
 	// restored copy of a session's agent the identity of a new session: the
 	// experimental fork of a checkpoint.
 	AgentPathRebind = "/v1/x/rebind"
+	// AgentPathSnapshot (GET) returns the browser's Seed for a live fork.
+	AgentPathSnapshot = "/v1/x/snapshot"
+	// AgentPathSeed (POST, Seed JSON, current token) writes a fork's state
+	// into the browser once; it waits for Chromium to be ready.
+	AgentPathSeed = "/v1/x/seed"
 )
 
 // TunnelTarget is the body of PUT AgentPathTunnels + port.
@@ -226,7 +234,9 @@ type SessionConfig struct {
 	SelfConnect *SelfConnect `json:"selfConnect,omitempty"`
 	// State track: a saved profile to restore before launch, and PEM CA
 	// certificates to trust (proxySettings.caCertificates).
-	Context        *ContextRef `json:"context,omitempty"`
+	Context *ContextRef `json:"context,omitempty"`
+	// Checkpoint uploads the cookie jar while a persisting session runs.
+	Checkpoint     *Checkpoint `json:"checkpoint,omitempty"`
 	CACertificates []string    `json:"caCertificates,omitempty"`
 	// Egress sends all browser traffic through the agent's proxy (platform
 	// track). Nil leaves Chromium on direct connections.
@@ -375,7 +385,52 @@ type ProxyRoute struct {
 // ContextRef points the agent at a saved browser profile, a tar stream served by
 // the control plane's internal listener to this session's agent token.
 type ContextRef struct {
-	ArchiveURL string `json:"archiveUrl"`
+	// ArchiveURL serves the saved profile tar; empty when only a cookie
+	// checkpoint was ever saved.
+	ArchiveURL string `json:"archiveUrl,omitempty"`
+	// CookiesURL serves the context's cookie checkpoint, newer than the
+	// profile: the agent replaces the profile's cookies with it after launch.
+	CookiesURL string `json:"cookiesUrl,omitempty"`
+}
+
+// Checkpoint makes a persisting session's agent upload its cookie jar (PUT,
+// JSON, agent token) to CookiesURL whenever it changes.
+type Checkpoint struct {
+	CookiesURL string `json:"cookiesUrl"`
+}
+
+// MaxSeedTabs bounds the tabs a fork copies.
+const MaxSeedTabs = 32
+
+// Seed is a running session's login state as a live fork copies it: the
+// cookie jar (Storage.getCookies' list) and each open tab.
+type Seed struct {
+	Cookies json.RawMessage `json:"cookies,omitempty"`
+	Tabs    []SeedTab       `json:"tabs"`
+}
+
+// SeedTab is one tab: its URL, its origin's localStorage and the tab's
+// sessionStorage, as key/value pairs.
+type SeedTab struct {
+	URL     string      `json:"url"`
+	Local   [][2]string `json:"local,omitempty"`
+	Session [][2]string `json:"session,omitempty"`
+}
+
+// Validate bounds a seed from another sandbox before it is used.
+func (s Seed) Validate() error {
+	if len(s.Tabs) > MaxSeedTabs {
+		return errors.New("too many tabs")
+	}
+	if c := bytes.TrimSpace(s.Cookies); len(c) > 0 && c[0] != '[' {
+		return errors.New("cookies must be a list")
+	}
+	for _, t := range s.Tabs {
+		if len(t.URL) > 8<<10 || len(t.Local)+len(t.Session) > 10000 || strings.ContainsAny(t.URL, "\x00\r\n") {
+			return errors.New("invalid tab")
+		}
+	}
+	return nil
 }
 
 // SelfConnect describes the session's public connect endpoint so the agent can

@@ -33,6 +33,7 @@ type cdpCookie struct {
 	SourceScheme string          `json:"sourceScheme,omitempty"`
 	SourcePort   int             `json:"sourcePort,omitempty"`
 	PartitionKey json.RawMessage `json:"partitionKey,omitempty"`
+	Expires      float64         `json:"expires,omitempty"`
 	Session      bool            `json:"session,omitempty"`
 }
 
@@ -53,10 +54,16 @@ func saveSessionCookies(endpoint, profile string) error {
 	keep := res.Cookies[:0]
 	for _, c := range res.Cookies {
 		if c.Session {
-			c.Session = false
+			c.Session, c.Expires = false, 0
 			keep = append(keep, c)
 		}
 	}
+	return writeSessionCookies(profile, keep)
+}
+
+// writeSessionCookies stores session cookies in the profile, where the
+// keep-list saves them with the context.
+func writeSessionCookies(profile string, keep []cdpCookie) error {
 	b, err := json.Marshal(keep)
 	if err != nil {
 		return err
@@ -78,10 +85,5 @@ func restoreSessionCookies(ctx context.Context, endpoint, profile string) error 
 	if err := json.Unmarshal(b, &list); err != nil || len(list) == 0 {
 		return err
 	}
-	conn, err := wsrelay.Dial(ctx, endpoint, "", nil)
-	if err != nil {
-		return err
-	}
-	defer conn.CloseNow() //nolint:errcheck // private connection
-	return call(ctx, conn, 1, "Storage.setCookies", map[string]any{"cookies": list}, nil)
+	return setCookieJar(ctx, endpoint, list, false)
 }

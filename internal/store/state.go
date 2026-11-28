@@ -81,10 +81,26 @@ func (s *Store) TouchContext(ctx context.Context, project, id string) (Context, 
 	return scanContext(s.db.QueryRow(ctx, "UPDATE contexts SET updated_at=now() WHERE project_id=$1 AND id=$2 AND NOT deleted RETURNING "+contextCols, project, id))
 }
 
-// DeleteContext marks a context deleted and returns its blob for removal. A
-// context held by a live persisting session cannot be deleted.
-func (s *Store) DeleteContext(ctx context.Context, project, id string) (string, error) {
+// leaseHeldOn is true while the writer lease of the context with id ref is
+// held: its holder is a live session whose lease has not expired (a lock
+// from a replica older than leases has none and counts as held), or a
+// session that ended in the last five minutes and may still be saving.
+// saveState releases that lock once the save is done.
+func leaseHeldOn(ref string) string {
+	return `EXISTS (SELECT FROM contexts c JOIN sessions s ON s.id=c.locked_by
+	WHERE c.id=` + ref + ` AND ((s.status IN ('PENDING','RUNNING') AND coalesce(c.lease_expires_at,'infinity') > now())
+		OR s.ended_at > now()-interval '5 minutes'))`
+}
+
+// leaseHeld is leaseHeldOn for context $1.
+var leaseHeld = leaseHeldOn("$1")
+
+// DeleteContext marks a context deleted and returns its blobs (the profile
+// and any cookie checkpoint) for removal. A context whose writer lease is
+// held cannot be deleted.
+func (s *Store) DeleteContext(ctx context.Context, project, id string) ([]string, error) {
 	var blob string
+	var blobs []string
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var holder string
 		if err := tx.QueryRow(ctx, "SELECT coalesce(blob_id,''),coalesce(locked_by,'') FROM contexts WHERE project_id=$1 AND id=$2 AND NOT deleted FOR UPDATE", project, id).Scan(&blob, &holder); err != nil {
@@ -92,17 +108,27 @@ func (s *Store) DeleteContext(ctx context.Context, project, id string) (string, 
 		}
 		if holder != "" {
 			var live bool
-			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM sessions WHERE id=$1 AND status IN ('PENDING','RUNNING'))", holder).Scan(&live); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT "+leaseHeld, id).Scan(&live); err != nil {
 				return err
 			}
 			if live {
 				return ErrContextInUse
 			}
 		}
-		_, err := tx.Exec(ctx, "UPDATE contexts SET deleted=true,blob_id=NULL,locked_by=NULL,updated_at=now() WHERE id=$1", id)
+		var journal string
+		if err := tx.QueryRow(ctx, "SELECT coalesce(journal_blob_id,'') FROM contexts WHERE id=$1", id).Scan(&journal); err != nil {
+			return err
+		}
+		if journal != "" {
+			blobs = append(blobs, journal)
+		}
+		_, err := tx.Exec(ctx, "UPDATE contexts SET deleted=true,blob_id=NULL,journal_blob_id=NULL,journal_at=NULL,locked_by=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1", id)
 		return err
 	})
-	return blob, err
+	if blob != "" {
+		blobs = append(blobs, blob)
+	}
+	return blobs, err
 }
 
 // ContextSummary is a context as openbase contexts list shows it.
@@ -118,7 +144,7 @@ type ContextSummary struct {
 // only those with the given name.
 func (s *Store) Contexts(ctx context.Context, project string, name *string, limit int) ([]ContextSummary, error) {
 	rows, err := s.db.Query(ctx, "SELECT "+contextCols+`,blob_id IS NOT NULL,
-		EXISTS (SELECT FROM sessions s WHERE s.id=contexts.locked_by AND s.status IN ('PENDING','RUNNING'))
+		`+leaseHeldOn("contexts.id")+`
 		FROM contexts WHERE project_id=$1 AND NOT deleted AND ($2::text IS NULL OR name=$2)
 		ORDER BY updated_at DESC,id LIMIT $3`, project, name, limit)
 	if err != nil {
@@ -143,30 +169,90 @@ func (s *Store) ContextBlob(ctx context.Context, id string) (string, error) {
 	return blob, missing(err)
 }
 
-// SaveContext swaps in a newly written profile and returns the replaced blob.
-// It succeeds only while the saving session still holds the context.
-func (s *Store) SaveContext(ctx context.Context, id, session, blob string) (string, error) {
+// SaveContext swaps in a newly written profile and returns the blobs it
+// replaced: the previous profile and the cookie checkpoint, which the new
+// profile supersedes. It succeeds only while the saving session still holds
+// the context.
+func (s *Store) SaveContext(ctx context.Context, id, session, blob string) ([]string, error) {
+	var old, journal string
+	// The row is locked before the replaced blobs are read, so a save that
+	// waited on another write returns that write's blobs for removal.
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT coalesce(blob_id,''),coalesce(journal_blob_id,'') FROM contexts WHERE id=$1 AND locked_by=$2 AND NOT deleted FOR UPDATE",
+			id, session).Scan(&old, &journal); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE contexts SET blob_id=$2,journal_blob_id=NULL,journal_at=NULL,updated_at=now() WHERE id=$1", id, blob)
+		return err
+	})
+	if err != nil {
+		return nil, missing(err)
+	}
+	return nonEmpty(old, journal), nil
+}
+
+// SaveCookies stores a cookie checkpoint for a context and returns the one it
+// replaced. It succeeds only while session holds the context's writer lease
+// and still runs, so a checkpoint that arrives after the session ended (and
+// after its clean save) is refused.
+func (s *Store) SaveCookies(ctx context.Context, id, session, blob string) (string, error) {
 	var old string
-	err := s.db.QueryRow(ctx, `WITH prev AS (SELECT coalesce(blob_id,'') AS blob FROM contexts WHERE id=$1)
-		UPDATE contexts SET blob_id=$3,updated_at=now() WHERE id=$1 AND locked_by=$2 AND NOT deleted RETURNING (SELECT blob FROM prev)`, id, session, blob).Scan(&old)
-	return old, missing(err)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT coalesce(c.journal_blob_id,'') FROM contexts c"+
+			" WHERE c.id=$1 AND c.locked_by=$2 AND NOT c.deleted AND c.lease_expires_at > now()"+
+			" AND EXISTS (SELECT FROM sessions s WHERE s.id=$2 AND s.status='RUNNING') FOR UPDATE OF c", id, session).Scan(&old); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE contexts SET journal_blob_id=$2,journal_at=now() WHERE id=$1", id, blob)
+		return err
+	})
+	if err != nil {
+		return "", missing(err)
+	}
+	return old, nil
+}
+
+// ContextJournal returns a context's cookie checkpoint, or "" when its
+// profile is current.
+func (s *Store) ContextJournal(ctx context.Context, id string) (string, error) {
+	var blob string
+	err := s.db.QueryRow(ctx, "SELECT coalesce(journal_blob_id,'') FROM contexts WHERE id=$1 AND NOT deleted", id).Scan(&blob)
+	return blob, missing(err)
+}
+
+// RenewContextLeases extends the writer leases of the live sessions replica
+// owns. It runs with every replica heartbeat.
+func (s *Store) RenewContextLeases(ctx context.Context, replica string, lease time.Duration) error {
+	_, err := s.db.Exec(ctx, `UPDATE contexts c SET lease_expires_at=now()+$2*interval '1 second'
+		FROM sessions s WHERE s.id=c.locked_by AND s.owner=$1 AND s.status IN ('PENDING','RUNNING')`, replica, seconds(lease))
+	return err
+}
+
+func nonEmpty(ids ...string) []string {
+	out := ids[:0]
+	for _, id := range ids {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // UnlockContexts releases the contexts a session held for persisting.
 func (s *Store) UnlockContexts(ctx context.Context, session string) error {
-	_, err := s.db.Exec(ctx, "UPDATE contexts SET locked_by=NULL WHERE locked_by=$1", session)
+	_, err := s.db.Exec(ctx, "UPDATE contexts SET locked_by=NULL,lease_expires_at=NULL WHERE locked_by=$1", session)
 	return err
 }
 
 // UnlockStale releases locks held by sessions that already ended, for example
-// after a control-plane restart reconciled them as lost. A session saves its
-// context after it is marked ended (within two minutes), so a lock stays with
-// a session that ended in the last five minutes; releasing it then would fail
-// that save.
+// after a control-plane restart reconciled them as lost, and leases that
+// expired because no replica renewed them. A session saves its context after
+// it is marked ended (within two minutes), so a lock stays with a session
+// that ended in the last five minutes; releasing it then would fail that save.
 func (s *Store) UnlockStale(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, `UPDATE contexts c SET locked_by=NULL WHERE locked_by IS NOT NULL
-		AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by
-			AND (s.status IN ('PENDING','RUNNING') OR s.ended_at > now()-interval '5 minutes'))`)
+	_, err := s.db.Exec(ctx, `UPDATE contexts c SET locked_by=NULL,lease_expires_at=NULL WHERE locked_by IS NOT NULL
+		AND (c.lease_expires_at < now()-interval '5 minutes' OR NOT EXISTS (SELECT FROM sessions s WHERE s.id=c.locked_by
+			AND (s.status IN ('PENDING','RUNNING') OR s.ended_at > now()-interval '5 minutes')))`)
 	return err
 }
 

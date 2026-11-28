@@ -80,6 +80,9 @@ func (s *Service) heartbeat() {
 		switch {
 		case err == nil && ok:
 			last = time.Now()
+			if err := s.db.RenewContextLeases(ctx, s.replica, s.contextLease()); err != nil && ctx.Err() == nil {
+				s.logger.Warn("context lease renewal will retry", "error", err.Error())
+			}
 		case err == nil:
 			// Our row was reaped or taken over: others may run our sessions.
 			s.fence("replica row lost")
@@ -428,3 +431,8 @@ func (s *Service) recordStartPath(id, path string) {
 	defer cancel()
 	_ = s.db.SetStartPath(ctx, id, path)
 }
+
+// contextLease is how long a persisting session's context writer lease lasts
+// between renewals: six replica leases, so a replica that died has its
+// sessions adopted (and their leases renewed) long before they expire.
+func (s *Service) contextLease() time.Duration { return 6 * s.cfg.Replica.Lease }

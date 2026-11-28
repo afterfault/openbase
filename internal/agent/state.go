@@ -105,7 +105,9 @@ func (st *state) restoreProfile(ctx context.Context) error {
 		return err
 	}
 	ref := st.cfg.Browser.Context
-	if ref == nil {
+	// No archive: a context whose only state is a cookie checkpoint, taken
+	// before a session that never saved cleanly was killed.
+	if ref == nil || ref.ArchiveURL == "" {
 		return nil
 	}
 	target, err := st.controlURL(ref.ArchiveURL)
@@ -177,6 +179,50 @@ func untar(src io.Reader, dest string) error {
 	}
 }
 
+// keepTop and keepDefault are the profile entries a saved context stores: a
+// keep-list, so files a new Chromium adds (component downloads, models,
+// shader caches) are left out until they are named here. Everything else is
+// rebuilt on launch. Directories keep their contents, minus skipProfile.
+var (
+	keepTop     = set("Local State", "First Run", "Default", sessionCookies)
+	keepDefault = set(
+		// Cookies: the profile root on Linux (Chromium 156), Network/ on
+		// other platforms. Network state: HSTS, network hints, trust
+		// tokens, reporting and NEL.
+		"Network", "Cookies", "Cookies-journal", "TransportSecurity", "Network Persistent State",
+		"Trust Tokens", "Trust Tokens-journal", "Reporting and NEL", "Reporting and NEL-journal",
+		// Site storage.
+		"Local Storage", "Session Storage", "IndexedDB", "WebStorage", "Service Worker", "File System", "databases",
+		"shared_proto_db", "Local Extension Settings", "Sync Extension Settings", "Extension State",
+		// Settings, saved logins and form data, history and the open tabs.
+		"Preferences", "Secure Preferences", "Login Data", "Login Data-journal",
+		"Login Data For Account", "Login Data For Account-journal", "Web Data", "Web Data-journal",
+		"History", "History-journal", "Favicons", "Favicons-journal", "Sessions", "Sessions_Encrypted", "Bookmarks",
+	)
+)
+
+func set(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// keepProfile reports whether rel, relative to the user-data-dir, is on the
+// keep-list (or inside a kept directory).
+func keepProfile(rel string) bool {
+	top, rest, nested := strings.Cut(rel, "/")
+	if !keepTop[top] {
+		return false
+	}
+	if top != "Default" || !nested {
+		return true
+	}
+	first, _, _ := strings.Cut(rest, "/")
+	return keepDefault[first]
+}
+
 // skipProfile names profile entries that are caches, locks or per-process
 // state. They are rebuilt on launch and would only bloat the saved context.
 func skipProfile(rel string, d fs.DirEntry) bool {
@@ -207,7 +253,7 @@ func writeProfile(w io.Writer, dir string) error {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skipProfile(rel, d) {
+		if !keepProfile(rel) || skipProfile(rel, d) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

@@ -31,7 +31,7 @@ func admitState(ctx context.Context, tx pgx.Tx, p CreateParams) error {
 		}
 		if p.ContextPersist && holder != "" {
 			var live bool
-			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM sessions WHERE id=$1 AND status IN ('PENDING','RUNNING'))", holder).Scan(&live); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT "+leaseHeld, p.ContextID).Scan(&live); err != nil {
 				return err
 			}
 			if live {

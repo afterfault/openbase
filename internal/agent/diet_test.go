@@ -656,3 +656,44 @@ func TestDietSavedBytesWereNotFetched(t *testing.T) {
 		}
 	}
 }
+
+// An upstream proxy that accepts the connection but refuses CONNECT (or hangs
+// up) gets the browser an error answer; the failed tunnel is closed without a
+// nil-pointer panic. CI run 46121122614 hit this when the "dead" port above
+// was reused by another listener.
+func TestDietUpstreamRefusesConnect(t *testing.T) {
+	for name, answer := range map[string]string{"502": "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", "hang-up": ""} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = bufio.NewReader(c).ReadString('\n')
+				_, _ = io.WriteString(c, answer)
+				_ = c.Close()
+			}
+		}()
+		for _, diet := range []string{"", dietAgent} {
+			_, proxy, _ := dietProxy(t, &contract.Egress{Diet: diet, Routes: []contract.ProxyRoute{{Server: "http://" + ln.Addr().String(), Trusted: true}}})
+			for _, raw := range []string{"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n", "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n"} {
+				c, err := net.Dial("tcp", proxy.Host)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.WriteString(c, raw)
+				_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+				status, _ := bufio.NewReader(c).ReadString('\n')
+				_ = c.Close()
+				if !strings.HasPrefix(status, "HTTP/1.1 ") || strings.HasPrefix(status, "HTTP/1.1 200") {
+					t.Fatalf("%s, diet %q %q: answered %q", name, diet, raw[:8], status)
+				}
+			}
+		}
+	}
+}
