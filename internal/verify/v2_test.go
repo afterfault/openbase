@@ -4,10 +4,13 @@
 package verify
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/secret"
 )
@@ -500,5 +504,28 @@ func TestScanRechecks(t *testing.T) {
 	_, err = st.scan(s, false)
 	if !errors.As(err, &r) || len(r.Reasons) != 19 {
 		t.Fatalf("after a new secret, every file holding it: %v", err)
+	}
+}
+
+func TestAPIErrors(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	x := &runner{o: Options{Base: slow.URL, HTTP: &http.Client{Timeout: 100 * time.Millisecond}}}
+	if _, err := x.api(t.Context(), http.MethodPost, "/v1/sessions", map[string]any{}, nil); err == nil || !strings.Contains(err.Error(), "did not answer POST /v1/sessions in time") {
+		t.Fatalf("a server that does not answer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := x.api(ctx, http.MethodGet, "/v1/sessions", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled call: %v", err)
+	}
+	x.o.Base = "http://127.0.0.1:1"
+	if _, err := x.api(t.Context(), http.MethodGet, "/v1/sessions", nil, nil); err == nil || !strings.Contains(err.Error(), "could not reach OpenBase") {
+		t.Fatalf("no server: %v", err)
 	}
 }

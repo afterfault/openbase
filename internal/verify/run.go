@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -948,6 +949,13 @@ func (x *runner) api(ctx context.Context, method, path string, body, dst any) (i
 	}
 	res, err := x.o.HTTP.Do(req)
 	if err != nil {
+		var ne net.Error
+		switch {
+		case ctx.Err() != nil:
+			return 0, ctx.Err()
+		case errors.As(err, &ne) && ne.Timeout():
+			return 0, fmt.Errorf("OpenBase at %s did not answer %s %s in time", MaskURL(x.o.Base), method, path)
+		}
 		return 0, fmt.Errorf("could not reach OpenBase at %s (is the server URL right?)", MaskURL(x.o.Base))
 	}
 	defer func() { _ = res.Body.Close() }()
