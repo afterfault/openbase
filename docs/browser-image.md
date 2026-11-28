@@ -164,16 +164,39 @@ Chromium's HTTP cache on.
   The image's managed policy sets `CommandLineFlagSecurityWarningsEnabled`
   to false, so headful Chromium shows no "unsupported flag" bar for the
   pin; that bar would take height from the page and break the viewport.
-  With a diet on, the proxy completes the origin's TLS handshake first,
-  verifying it against the image's CA bundle plus
-  `proxySettings.caCertificates` (or not, with `ignoreCertificateErrors`),
-  then answers Chromium with a leaf for the same host signed by that CA,
-  offering the protocol the origin chose (HTTP/2 or HTTP/1.1). WebSockets
-  pass through. With the diet off, nothing is intercepted.
-- **Hosts it never intercepts.** Origins see Go's TLS and HTTP/2 client
-  instead of Chromium's, and OpenBase does not imitate Chromium's handshake.
-  Instead, bot-check and captcha services (Cloudflare challenges, DataDome,
-  PerimeterX, hCaptcha, Arkose, reCAPTCHA) are relayed untouched, and an
+  With the diet off, nothing is intercepted. With a diet on, each CONNECT
+  goes one of four ways:
+  1. **The page's own site connects directly.** A host on the same site
+     (registrable domain, or the same IP literal) as a top-level page the
+     session opened is relayed untouched, with Chromium's own TLS, and
+     nothing on it is cut. The site is learned from `Page.navigate` and
+     `Target.createTarget` before Chromium sees the command, and from any
+     top-level navigation the proxy intercepts (a link, a redirect, a
+     script; not a prefetch or an iframe). Plain-http pages are learned
+     from those commands only.
+  2. **Bot checks and hosts that refused the interceptor** are relayed
+     untouched (below).
+  3. **Third-party ad and tracker hosts** are refused at CONNECT with
+     `403`, before anything is dialed.
+  4. **Every other third-party host is intercepted**, because the diet must
+     change what it serves. The proxy completes the origin's TLS handshake
+     first, verifying it against the image's CA bundle plus
+     `proxySettings.caCertificates` (or not, with `ignoreCertificateErrors`),
+     then answers Chromium with a leaf for the same host signed by that CA,
+     offering the protocol the origin chose (HTTP/2 or HTTP/1.1). WebSockets
+     pass through.
+- **What origins see on intercepted hosts.** The proxy's connection sends
+  the origin the ClientHello Chromium sent the proxy (through uTLS, with the
+  extensions reshuffled per connection as Chromium does), and on HTTP/2
+  Chromium's SETTINGS, connection window, header order and HEADERS priority
+  for each request. The copy comes from the sandbox's own Chromium, so it
+  only ever matches the Chromium the image ships; a test compares the two
+  handshakes field by field (`TestFingerprintMatchesChromium`). HTTP/1.1
+  header order and HPACK indexing are Go's. A ClientHello uTLS cannot copy is
+  relayed untouched instead of being replaced by Go's.
+- **Hosts it never intercepts.** Bot-check and captcha services (Cloudflare
+  challenges, DataDome, PerimeterX, hCaptcha, Arkose, reCAPTCHA) are relayed
+  untouched, and an
   intercepted page that answers 403, 429 or 503 teaches the agent its host:
   the page is answered with a redirect to itself on a closed connection, so
   Chromium fetches it again over a tunnel the proxy relays untouched, with its
@@ -197,16 +220,19 @@ Chromium's HTTP cache on.
   counted at its dial (TLS included), next to `proxyBytes` for upstream
   proxies. The agent reports both, with blocked requests per reason and the
   upstream bytes of cut responses that were never fetched, every 10 seconds
-  and at the end. That figure is the `Content-Length` beyond the 256 KiB an
-  origin may send per stream before the proxy reads (its HTTP/2 receive
-  window), so it is a lower bound: bytes already in flight are counted as
+  and at the end. That figure is the `Content-Length` beyond what an origin
+  may send per stream before the proxy reads: Chromium's HTTP/2 stream window
+  (6 MiB on Chromium 156), which the proxy copies, or 256 KiB on HTTP/1.1. It
+  is a lower bound: bytes already in flight are counted as
   carried, and a request blocked before it was sent saves an unknown amount;
   `GET /v1/x/sessions/{id}/bandwidth` returns them.
 - **Upstream proxies.** A diet works through `proxies`; the upstream sees the
   same CONNECTs as without one.
-- **Costs.** On hosts it intercepts, origins see Go's TLS and HTTP/2
-  fingerprint, and some bot defences still challenge it (see the benchmark's
-  breakage row); an origin certificate error is a
+- **Costs.** Nothing on the page's own site is cut, so the savings come
+  from third-party hosts; some bot defences may still challenge intercepted
+  hosts (see the benchmark's breakage row); a top-level page on an ad host
+  that the proxy learns of only from its document request (a link click) is
+  refused at CONNECT; an origin certificate error is a
   failed handshake in the page, not Chromium's interstitial; TLS client
   certificates are not supported. Pages lose web fonts, video and large
   images, so use it for reading and extraction. Measured savings:

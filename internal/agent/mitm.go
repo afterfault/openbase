@@ -316,12 +316,13 @@ func (e *egress) intercept(client net.Conn, pending *bufio.Reader, upstream net.
 					return nil, err
 				}
 				c := newShapedConn(u, conn)
-				if conn.tap != nil && c.h2 == nil {
-					// The browser speaks HTTP/2 to the interceptor; an origin
-					// connection on HTTP/1.1 could not carry its requests as
-					// the browser sent them.
+				if h2 := u.ConnectionState().NegotiatedProtocol == "h2"; h2 != (conn.tap != nil) {
+					// The origin connection must speak the protocol the
+					// browser speaks to the interceptor: HTTP/1.1 could not
+					// carry the browser's HTTP/2 requests as it sent them, and
+					// HTTP/2 without the browser's frames would show Go's.
 					_ = u.Close()
-					return nil, errors.New("origin connection did not negotiate h2")
+					return nil, errors.New("origin connection negotiated another protocol than the browser")
 				}
 				return c, nil
 			},
@@ -426,7 +427,7 @@ func (m *mitm) serveHTTP(e *egress, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
-	if r.Header.Get("Sec-Fetch-Dest") == "document" {
+	if topLevel(r) {
 		e.noteSite(conn.host)
 	}
 	shape := ""
@@ -452,7 +453,7 @@ var errChallenged = errors.New("origin challenged the interceptor")
 
 // challenged reports whether resp is a refused top-level page: a GET or
 // HEAD document answered 403, 429 or 503, the answers of bot checks that
-// judge the client by its TLS and HTTP/2 handshake. A site that refuses
+// judge the client by its connection. A site that refuses
 // every client costs one extra round trip and loses the diet for its host;
 // a site that only refuses the interceptor loads.
 func challenged(r *http.Request, resp *http.Response) bool {
@@ -496,6 +497,9 @@ func (e *egress) dietServe(w http.ResponseWriter, r *http.Request, rules *egress
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Del("Proxy-Connection")
 			pr.Out.Header.Del("Proxy-Authorization")
+			// Only the proxy names a capture: a page's own hint could take
+			// another request's shape or reach the origin.
+			pr.Out.Header.Del(shapeHeader)
 			if shape != "" {
 				pr.Out.Header.Set(shapeHeader, shape)
 			}

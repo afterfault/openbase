@@ -33,10 +33,10 @@ const (
 // element keeps its place on the page without the bytes.
 const dietImageCap = 256 << 10
 
-// dietStreamWindow is the most body an origin can have sent for one
-// response before the diet cuts it: the per-stream HTTP/2 receive window
-// the interceptor grants (Go's default is 4 MiB). On HTTP/1.1, closing the
-// connection stops the transfer; the same allowance is assumed.
+// dietStreamWindow is the most body an origin is assumed to have sent for
+// one response before the diet cuts it on HTTP/1.1, where closing the
+// connection stops the transfer. On HTTP/2 the origin connection grants the
+// browser's own stream window instead (h2Profile.streamWindow).
 const dietStreamWindow = 256 << 10
 
 // dietStats counts what the diet refused, by reason, and the upstream bytes
@@ -290,6 +290,14 @@ func siteOf(host string) string {
 		return s
 	}
 	return host
+}
+
+// topLevel reports a top-level page load the browser really makes: a
+// document navigation that is no prefetch or prerender. Iframes have their
+// own destination, so they never count.
+func topLevel(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Dest") == "document" && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		r.Header.Get("Sec-Purpose") == "" && r.Header.Get("Purpose") == ""
 }
 
 // noteSite records host's site as one the session opened as a top-level

@@ -126,6 +126,9 @@ func fetch(c *http.Client, target, dest string) got {
 	if dest != "" {
 		req.Header.Set("Sec-Fetch-Dest", dest)
 	}
+	if dest == "document" {
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return got{err: err}
@@ -814,5 +817,112 @@ func TestDietRefusesAdHostsAtConnect(t *testing.T) {
 	e.noteSite("doubleclick.net")
 	if e.dietRoute("doubleclick.net:443") != routeFirstParty {
 		t.Error("first-party ad host refused")
+	}
+}
+
+// dietConnect sends one CONNECT through the proxy and returns the answer's
+// status and diet reason.
+func dietConnect(t *testing.T, proxy *url.URL, host string) (int, string) {
+	t.Helper()
+	raw, err := net.Dial("tcp", proxy.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close() //nolint:errcheck // test
+	_, _ = io.WriteString(raw, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatalf("%s: %v", host, err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("X-OpenBase-Diet")
+}
+
+// The egress policy judges an ad host before the diet refuses it, so its
+// refusals are reported and offline mode hears of the attempt.
+func TestDietAdRefusalKeepsPolicy(t *testing.T) {
+	e, proxy, _ := dietProxy(t, &contract.Egress{Allow: []string{"0.0.0.0/0"}, AllowedDomains: []string{"example.com"}, Diet: dietAgent})
+	s := &sink{}
+	e.report = s.add
+	for _, host := range []string{"other.test:443", "doubleclick.net:443", "doubleclick.net:0"} {
+		if status, reason := dietConnect(t, proxy, host); status != http.StatusForbidden || reason != "" {
+			t.Errorf("%s: %d %q", host, status, reason)
+		}
+	}
+	if got := s.list(); len(got) != 3 {
+		t.Errorf("reported %+v", got)
+	}
+	if blocked, _ := e.dietStats.snapshot(); blocked["ads"] != 0 {
+		t.Errorf("diet counted refusals the policy made: %v", blocked)
+	}
+	var heard []string
+	e.onOffline = func(addr string) { heard = append(heard, addr) }
+	e.offline.Store(true)
+	_, _ = dietConnect(t, proxy, "doubleclick.net:443")
+	if len(heard) != 1 {
+		t.Errorf("offline heard %v", heard)
+	}
+}
+
+// Only a page the browser really opens makes its site first-party: not a
+// prefetch, a prerender or an iframe.
+func TestDietPrefetchDoesNotMakeSiteFirstParty(t *testing.T) {
+	origin := dietOrigin(t)
+	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	c := dietClient(proxy, pool)
+	for _, h := range []map[string]string{
+		{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Purpose": "prefetch"},
+		{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Purpose": "prefetch;prerender"},
+		{"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate"},
+		{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "no-cors"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/", nil)
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if e.firstParty("127.0.0.1") {
+			t.Fatalf("%v made the site first-party", h)
+		}
+	}
+}
+
+// A hint the page sets itself never reaches the origin or names a capture;
+// the proxy's own does.
+func TestDietDropsPageShapeHint(t *testing.T) {
+	seen := make(chan string, 2)
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get(shapeHeader)
+	}))
+	t.Cleanup(origin.Close)
+	e, err := newEgress(&contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(origin.URL)
+	for _, shape := range []string{"", "9"} {
+		r := httptest.NewRequest(http.MethodGet, origin.URL+"/x", nil)
+		r.Header.Set(shapeHeader, "1")
+		e.dietServe(httptest.NewRecorder(), r, e.rules.Load(), "http", u.Host, http.DefaultTransport, dietStreamWindow, shape, nil)
+		if got := <-seen; got != shape {
+			t.Errorf("shape %q: origin saw %q", shape, got)
+		}
+	}
+}
+
+func TestTopLevel(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "https://a.test/", nil)
+	r.Header.Set("Sec-Fetch-Dest", "document")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	if !topLevel(r) {
+		t.Error("navigation not top-level")
+	}
+	r.Header.Set("Purpose", "prefetch")
+	if topLevel(r) {
+		t.Error("prefetch counted")
 	}
 }

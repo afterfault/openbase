@@ -128,18 +128,39 @@ only author so far, so it can relicense; the plain-words guide is
   bytes on the wire at the proxy's dial, per cold page load, diet off against
   agent. Revisit if Chromium stops honouring the SPKI flag or a site class
   breaks under interception that a domain-only diet would not.
-- **Interception shows Go's TLS and HTTP/2 fingerprint to origins.** The
-  proxy is a Go client, so a dieted session no longer looks like Chromium on
-  the wire. That is why the diet is opt-in and off by default, and documented
-  as a cost. Measured in the first Sprint 1 bench: 5 of 46 public pages that
-  loaded without a diet showed a bot challenge with it.
-- **2026-11-28: pass challenged hosts through instead of imitating
-  Chromium.** No TLS fingerprint mimicry (uTLS or similar): it is an arms race
-  with bot defences and makes OpenBase look like something it is not. Instead
-  bot-check and captcha hosts are never intercepted, and a host whose page
-  refuses the interceptor (403, 429, 503) is relayed untouched for the rest of
-  the session, losing the diet there. Measured over three runs: 2 to 4 of 46
-  pages still break with the diet (benchmarks), so the diet stays opt-in.
+- **Interception first showed Go's TLS and HTTP/2 fingerprint to origins.**
+  The proxy is a Go client, so a dieted session no longer looked like
+  Chromium on the wire. Measured in the first Sprint 1 bench: 5 of 46 public
+  pages that loaded without a diet showed a bot challenge with it. Relaying
+  challenged hosts untouched (below) left 2 to 4 of 46 pages broken per run.
+- **2026-11-28: direct connections first, then the shipped Chromium's own
+  handshake (owner's decision, replacing "no TLS mimicry").** With a diet on:
+  - The page's own site (the registrable domain, or the same IP, of every
+    top-level page the session opened) connects directly: its tunnels are
+    relayed untouched, with Chromium's own TLS, and nothing on them is cut.
+  - Third-party hosts on the ad and tracker list are refused at CONNECT,
+    before anything is dialed.
+  - TLS is terminated only for the other third-party hosts, because only
+    there must the diet change content: refuse prefetches, fonts, media and
+    tracks and cut large images (strict: all images) by type and size.
+    Documents, scripts, `fetch`/XHR and POST responses still pass whole.
+  - On those connections the proxy sends the origin the ClientHello the
+    browser sent the proxy (through uTLS), and on HTTP/2 the browser's
+    SETTINGS, connection window, header order and HEADERS priority.
+    Bot-check, captcha and SSO hosts are still never intercepted, and a host
+    that refuses the interceptor is still relayed untouched.
+
+  Limits: the copy is taken from the Chromium in the sandbox at run time, so
+  it can only ever match the Chromium the image ships (no profile of desktop
+  Chrome, another browser or another OS exists in the code).
+  `TestFingerprintMatchesChromium` compares the full ClientHello (JA4
+  included) and HTTP/2 preface of that Chromium with the proxy's and fails on
+  any identifying difference; `TestChromiumProfileMatchesImage` fails when
+  the image pins another Chromium major, so an upgrade reruns the
+  comparison. Web Bot Auth signing is unchanged: requests are still signed in
+  the browser, and the proxy passes the signature headers as they were sent.
+  OpenBase solves no challenges or CAPTCHAs and forges no cookies or tokens.
+  HTTP/1.1 header order and HPACK indexing choices are Go's, not Chromium's.
 - **2026-11-28: the ad list blocks tracker hostnames, third-party only.**
   Analytics vendors are listed by their tracker hosts, not their whole domain,
   and a request is blocked only when it is third-party, so a vendor's own app
