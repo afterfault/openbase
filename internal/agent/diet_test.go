@@ -6,18 +6,24 @@ package agent
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -98,8 +104,12 @@ func dietProxy(t *testing.T, cfg *contract.Egress, roots ...string) (*egress, *u
 	return e, u, pool
 }
 
+// dietClient is the tests' browser. The proxy's origin connections copy
+// the browser's HTTP/2 windows; this one grants dietStreamWindow per
+// stream, so a cut response lets at most that much arrive.
 func dietClient(proxy *url.URL, pool *x509.CertPool) *http.Client {
-	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}}
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true,
+		HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: dietStreamWindow}}}
 }
 
 type got struct {
@@ -430,16 +440,15 @@ func TestDietUpstreamFailureHidesCredentials(t *testing.T) {
 	}
 }
 
-// challengeOrigin refuses pages to clients whose ClientHello offers
-// anything but P-384 (the interceptor's Go defaults), and serves them to
-// the test's "browser", which offers only P-384: a stand-in for a bot check
-// that judges the client by its handshake.
+// challengeOrigin refuses pages to clients that present no client
+// certificate, and serves them to the test's "browser", which presents
+// one: a stand-in for a check the interceptor cannot pass even with the
+// browser's handshake copied, since it never holds the browser's keys.
 func challengeOrigin(t *testing.T) *httptest.Server {
 	t.Helper()
-	var hellos sync.Map // remote addr -> bool (browser)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if b, _ := hellos.Load(r.RemoteAddr); b != true {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 			http.Error(w, "Just a moment...", http.StatusForbidden)
 			return
 		}
@@ -447,22 +456,36 @@ func challengeOrigin(t *testing.T) *httptest.Server {
 	})
 	srv := httptest.NewUnstartedServer(mux)
 	srv.EnableHTTP2 = true
-	srv.TLS = &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-		hellos.Store(h.Conn.RemoteAddr().String(), len(h.SupportedCurves) == 1 && h.SupportedCurves[0] == tls.CurveP384)
-		return nil, nil
-	}}
+	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// clientCert is a self-signed certificate for the challenge test's browser.
+func clientCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "browser"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func TestDietChallengedPagePassesThrough(t *testing.T) {
 	origin := challengeOrigin(t)
 	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
 	pool.AddCert(origin.Certificate())
+	cert := clientCert(t)
 	for _, h2 := range []bool{true, false} {
 		tr := &http.Transport{Proxy: http.ProxyURL(proxy), ForceAttemptHTTP2: h2,
-			TLSClientConfig: &tls.Config{RootCAs: pool, CurvePreferences: []tls.CurveID{tls.CurveP384}}}
+			TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}}}
 		if !h2 {
 			tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 		}
@@ -482,6 +505,7 @@ func TestDietChallengedPagePassesThrough(t *testing.T) {
 			t.Fatalf("h2=%v learned host still intercepted: %+v", h2, g)
 		}
 		e.learned.Clear()
+		e.sites.Clear()
 		tr.CloseIdleConnections()
 	}
 	if e.dietStats.passed.Load() < 4 {
@@ -695,5 +719,100 @@ func TestDietUpstreamRefusesConnect(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSiteOf(t *testing.T) {
+	for host, want := range map[string]string{
+		"www.example.co.uk": "example.co.uk", "cdn.example.co.uk": "example.co.uk", "example.com": "example.com",
+		"a.b.github.io": "b.github.io", "127.0.0.1": "127.0.0.1", "[::1]": "::1", "localhost": "localhost",
+	} {
+		if got := siteOf(host); got != want {
+			t.Errorf("siteOf(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestNoteNavigation(t *testing.T) {
+	e := &egress{}
+	e.noteNavigation("Page.navigate", []byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://www.example.co.uk/x"}}`))
+	e.noteNavigation("Target.createTarget", []byte(`{"id":2,"method":"Target.createTarget","params":{"url":"http://[2001:db8::1]:8080/"}}`))
+	e.noteNavigation("Page.navigate", []byte(`{"id":3,"method":"Page.navigate","params":{"url":"data:text/html,hi"}}`))
+	e.noteNavigation("Runtime.evaluate", []byte(`{"id":4,"method":"Runtime.evaluate","params":{"url":"https://other.test/"}}`))
+	for host, want := range map[string]bool{"cdn.example.co.uk": true, "example.co.uk": true, "[2001:db8::1]": true,
+		"example.com": false, "other.test": false, "co.uk": false} {
+		if got := e.firstParty(host); got != want {
+			t.Errorf("firstParty(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+// A first-party host is never intercepted: the browser's tunnel goes to
+// the origin untouched, so its own certificate is seen and nothing is cut.
+func TestDietFirstPartyConnectsDirectly(t *testing.T) {
+	origin := dietOrigin(t)
+	e, proxy, _ := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	e.noteSite("127.0.0.1")
+	direct := x509.NewCertPool()
+	direct.AddCert(origin.Certificate())
+	c := dietClient(proxy, direct)
+	for _, p := range []string{"/", "/font.woff2", "/big.jpg"} {
+		if g := fetch(c, origin.URL+p, "font"); g.err != nil || g.status != 200 || g.issuer == "OpenBase session diet CA" {
+			t.Errorf("%s: %+v", p, g)
+		}
+	}
+	if blocked, _ := e.dietStats.snapshot(); len(blocked) != 0 || e.dietStats.passed.Load() == 0 {
+		t.Errorf("blocked %v passed %d", blocked, e.dietStats.passed.Load())
+	}
+}
+
+// A page opened through the interceptor makes its site first-party: the
+// next tunnel to it is relayed untouched.
+func TestDietDocumentMakesSiteFirstParty(t *testing.T) {
+	origin := dietOrigin(t)
+	e, proxy, pool := dietProxy(t, &contract.Egress{Allow: []string{"127.0.0.0/8"}, Diet: dietAgent}, pemOf(origin.Certificate()))
+	pool.AddCert(origin.Certificate())
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/", "document"); g.status != 200 || g.issuer != "OpenBase session diet CA" {
+		t.Fatalf("page: %+v", g)
+	}
+	if g := fetch(dietClient(proxy, pool), origin.URL+"/font.woff2", "font"); g.status != 200 || g.issuer == "OpenBase session diet CA" {
+		t.Fatalf("after the page: %+v", g)
+	}
+	if !e.firstParty("127.0.0.1") {
+		t.Fatal("site not recorded")
+	}
+}
+
+// Third-party ad and tracker hosts are refused at CONNECT, before any
+// lookup or dial.
+func TestDietRefusesAdHostsAtConnect(t *testing.T) {
+	e, proxy, _ := dietProxy(t, &contract.Egress{Allow: []string{"0.0.0.0/0"}, Diet: dietAgent})
+	e.lookup = func(context.Context, string) ([]netip.Addr, error) {
+		t.Error("looked up an ad host")
+		return nil, errors.New("no")
+	}
+	for _, host := range []string{"doubleclick.net:443", "stats.g.doubleclick.net:443"} {
+		raw, err := net.Dial("tcp", proxy.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(raw, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: http.MethodConnect})
+		_ = raw.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", host, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-OpenBase-Diet") != "ads" {
+			t.Fatalf("%s: %v", host, resp)
+		}
+	}
+	if blocked, _ := e.dietStats.snapshot(); blocked["ads"] != 2 {
+		t.Errorf("blocked %v", blocked)
+	}
+	// The same host as the page's own site is first-party and not refused.
+	e.noteSite("doubleclick.net")
+	if e.dietRoute("doubleclick.net:443") != routeFirstParty {
+		t.Error("first-party ad host refused")
 	}
 }

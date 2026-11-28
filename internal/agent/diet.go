@@ -4,10 +4,12 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -47,14 +49,17 @@ type dietStats struct {
 	// (notFetched). Refused requests and undeclared lengths add nothing.
 	aborted atomic.Int64
 	// passed counts tunnels relayed untouched although a diet is on
-	// (passHosts, and hosts learned to challenge the interceptor).
+	// (first-party hosts, passHosts, and hosts learned to challenge the
+	// interceptor).
 	passed atomic.Int64
 }
 
 // notFetched is the part of a cut response that the origin cannot have
-// sent yet: its declared length past dietStreamWindow.
-func notFetched(resp *http.Response) int64 {
-	return max(0, resp.ContentLength-dietStreamWindow)
+// sent yet: its declared length past window, the most the origin may send
+// before the proxy reads (the stream window on HTTP/2, dietStreamWindow
+// otherwise).
+func notFetched(resp *http.Response, window int64) int64 {
+	return max(0, resp.ContentLength-window)
 }
 
 func (s *dietStats) block(reason string, saved int64) {
@@ -232,4 +237,96 @@ func (c *cappedBody) Read(p []byte) (int, error) {
 func dietBlocked(w http.ResponseWriter, reason string) {
 	w.Header().Set("X-OpenBase-Diet", reason)
 	http.Error(w, "Blocked by the OpenBase bandwidth diet", http.StatusForbidden)
+}
+
+// Which tunnels the diet terminates. With a diet on, a CONNECT goes one of
+// four ways (dietRoute):
+//
+//   - first-party: the host is on the same site (registrable domain, or the
+//     same IP literal) as a top-level page the session opened. Relayed
+//     untouched, with Chromium's own TLS: the page and its own hosts are
+//     never intercepted, so nothing on them is cut.
+//   - pass: passHosts (bot checks, challenge pages) and hosts learned to
+//     refuse the interceptor. Relayed untouched.
+//   - refuse: any other host on the ad and tracker list (adHosts). Refused
+//     at CONNECT with 403, before anything is dialed.
+//   - intercept: every other third-party host. TLS is terminated so the
+//     diet can refuse prefetches, fonts and media, cut large images (and,
+//     strict, all images), with the origin connection copying Chromium's
+//     handshake (shape.go). Documents, scripts, fetch and XHR responses
+//     and every POST pass whole (cuttable).
+const (
+	routeIntercept = iota
+	routeFirstParty
+	routePass
+	routeRefuse
+)
+
+func (e *egress) dietRoute(addr string) int {
+	host, err := navpolicy.Host(hostOnly(addr))
+	if err != nil {
+		return routeIntercept
+	}
+	switch {
+	case e.firstParty(host):
+		return routeFirstParty
+	case e.passThrough(addr):
+		return routePass
+	case adHost(host):
+		return routeRefuse
+	}
+	return routeIntercept
+}
+
+// siteOf is a host's site for the first-party test: its registrable
+// domain (eTLD+1), or the host itself for an IP literal or a name with no
+// registrable domain.
+func siteOf(host string) string {
+	host = strings.Trim(host, "[]")
+	if _, err := netip.ParseAddr(host); err == nil {
+		return host
+	}
+	if s, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return s
+	}
+	return host
+}
+
+// noteSite records host's site as one the session opened as a top-level
+// page, for the rest of the sandbox's life.
+func (e *egress) noteSite(host string) { e.sites.Store(siteOf(host), struct{}{}) }
+
+func (e *egress) firstParty(host string) bool {
+	_, ok := e.sites.Load(siteOf(host))
+	return ok
+}
+
+// noteNavigation records the site of a page a CDP client opens
+// (Page.navigate, Target.createTarget) before the command reaches
+// Chromium, so the page's own hosts connect directly from its first
+// request. Pages opened another way (a link, a redirect, a script) are
+// learned from their document request (serveHTTP).
+func (e *egress) noteNavigation(method string, msg []byte) {
+	if method != "Page.navigate" && method != "Target.createTarget" {
+		return
+	}
+	var m struct {
+		Params struct {
+			URL string `json:"url"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(msg, &m) != nil {
+		return
+	}
+	u, err := url.Parse(m.Params.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return
+	}
+	h := u.Hostname()
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	if host, err := navpolicy.Host(h); err == nil {
+		e.noteSite(host)
+	}
 }

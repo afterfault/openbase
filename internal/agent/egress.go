@@ -60,8 +60,11 @@ type egress struct {
 	// challenge or failed the interceptor's handshake; their tunnels are
 	// relayed untouched from then on, for the life of the sandbox.
 	learned sync.Map // host -> struct{}
-	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
-	dialer  net.Dialer
+	// sites holds the sites of the top-level pages the session opened;
+	// their hosts connect directly (dietRoute).
+	sites  sync.Map // site -> struct{}
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+	dialer net.Dialer
 	// loopback reports whether a developer tunnel listens on a loopback port
 	// (tunnel.go). Nil allows none.
 	loopback func(port int) bool
@@ -639,8 +642,8 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if rules := e.rules.Load(); rules.diet != "" && rules.plain != nil && r.Header.Get("Upgrade") == "" {
-		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain, nil)
+	if rules := e.rules.Load(); rules.diet != "" && rules.plain != nil && r.Header.Get("Upgrade") == "" && !e.firstPartyURL(r.URL) {
+		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain, dietStreamWindow, "", nil)
 		return
 	}
 	upstream, rules, err := e.dial(r.Context(), hostPort(r.URL), false)
@@ -684,6 +687,11 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
+	if rules := e.rules.Load(); rules.diet != "" && e.mitm != nil && e.dietRoute(r.Host) == routeRefuse {
+		e.dietStats.block("ads", 0)
+		dietBlocked(w, "ads")
+		return
+	}
 	upstream, rules, err := e.dial(r.Context(), r.Host, true)
 	if err != nil {
 		e.refuse(w, err)
@@ -711,7 +719,7 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rules.diet != "" && e.mitm != nil {
-		if !e.passThrough(r.Host) {
+		if e.dietRoute(r.Host) == routeIntercept {
 			e.intercept(client, buf.Reader, upstream, r.Host, rules)
 			return
 		}
@@ -720,8 +728,19 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 	splice(client, upstream, buf.Reader)
 }
 
-// passThrough reports whether a diet session's tunnel to addr is relayed
-// untouched instead of intercepted.
+// firstPartyURL reports a plain-http request to a first-party host, which a
+// diet session relays untouched.
+func (e *egress) firstPartyURL(u *url.URL) bool {
+	h := u.Hostname()
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	host, err := navpolicy.Host(h)
+	return err == nil && e.firstParty(host)
+}
+
+// passThrough reports whether a diet session's tunnel to addr goes to a
+// passHost or a learned host.
 func (e *egress) passThrough(addr string) bool {
 	host, err := navpolicy.Host(hostOnly(addr))
 	if err != nil {
