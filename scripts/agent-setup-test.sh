@@ -19,7 +19,8 @@ usage="usage: agent-setup-test.sh HTTP_PORT API_PORT SMTP_PORT SERVER_IMAGE BROW
 http_port=${1:?$usage} api_port=${2:?$usage} smtp_port=${3:?$usage}
 server_image=${4:?$usage} browser_image=${5:?$usage}
 tag=${AGENT_SETUP_TEST_TAG:-local}
-stack=agent-setup-$tag
+# A stack name is at most 31 characters and CI tags are longer, so use a checksum of the tag.
+stack=agent-setup-$(printf %s "$tag" | cksum | cut -d" " -f1)
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")
 image=openbase-agentsetup:$tag
