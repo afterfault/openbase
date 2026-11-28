@@ -447,46 +447,55 @@ where robots.txt allows it. Summary per run:
 `OPENBASE_DIET_BENCH=rows.jsonl OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:dev go test -tags integration -run '^TestDietBench$' -timeout 70m ./cmd/openbase`.
 
 Three runs back to back on host `vps-do-blr1` (8 vCPU, shared), commit
-17bde88 (tracker hostnames, third-party only; challenged hosts relayed
-untouched), image `sha256:a4c35aafb07a`. Raw rows (each has host, commit and
-image digest): [run 1](../bench/diet/runs/2026-11-28-vps-do-blr1-run1.jsonl),
-[run 2](../bench/diet/runs/2026-11-28-vps-do-blr1-run2.jsonl),
-[run 3](../bench/diet/runs/2026-11-28-vps-do-blr1-run3.jsonl).
+b1f1d80 (first-party hosts connected directly, third-party ad and tracker
+hosts refused at CONNECT, other hosts intercepted with an origin connection
+that copies Chromium's handshake), image `sha256:75981758141f`. Raw rows
+(each has host, commit and image digest):
+[run 1](../bench/diet/runs/2026-11-28-vps-do-blr1-g3-run1.jsonl),
+[run 2](../bench/diet/runs/2026-11-28-vps-do-blr1-g3-run2.jsonl),
+[run 3](../bench/diet/runs/2026-11-28-vps-do-blr1-g3-run3.jsonl).
 
 | | Run 1 | Run 2 | Run 3 |
 | --- | --- | --- | --- |
-| Loaded in both modes (of 46 that load without a diet) | 44 | 44 | 44 |
-| Aggregate reduction, all pairs | 46.8% | 46.3% | 48.4% |
-| Aggregate without nasa.gov (the heaviest page, 38 MB off) | 42.1% | 41.6% | 42.6% |
-| Aggregate without the three heaviest (nasa, cnn, wired) | 34.4% | 34.5% | 38.1% |
-| Per-URL reduction p25 / median / p75 | 14.4 / 36.0 / 45.8% | 16.5 / 36.1 / 48.0% | 18.8 / 36.5 / 48.4% |
-| Broken by the diet | 2: microsoft.com (navigation timeout), economist.com (challenge) | 3: microsoft.com, ikea.com (challenge), nytimes.com (55% of the text) | 4: ikea.com, economist.com, microsoft.com (empty page), nytimes.com (55% of the text) |
+| Loaded in both modes (of those that load without a diet) | 44 of 44 | 42 of 43 | 43 of 43 |
+| Aggregate reduction, all pairs | 20.3% | 21.1% | 22.8% |
+| Per-URL reduction p25 / median / p75 | 2.0 / 14.5 / 32.2% | 1.6 / 11.9 / 34.0% | 1.7 / 15.4 / 34.5% |
+| DOM checks passed | 44/44 | 42/42 | 42/43 |
+| Broken by the diet | 0 | 1: microsoft.com (403 on the page itself) | 1: microsoft.com (still loading after 30 s, 20 characters of text) |
 
-The two "without" rows use the 43 pages that paired in all three runs; pooled over the runs (mean bytes per page) the
-aggregate is 47.3%, 42.1% without nasa.gov, and the median 36.1%.
-
-- **The 45% target is met only in aggregate, and only because of one page.**
-  nasa.gov's video and images are a seventh of all bytes; without it no run
-  reaches 45%, and the median page saves about 36%. Pages heavy with video,
-  web fonts and ads save the most (nasa, spiegel, cnn: over 70%); text pages
-  with small images (Wikipedia, GitHub, docs) save almost nothing, as nothing
-  on them is blocked. G3 is therefore **partial** on bytes as well as breakage.
-- **Breakage is not zero.** Relaying hosts that challenge the interceptor
-  fixed apnews and forbes and, in one run of three, ikea; economist and ikea
-  still get a Cloudflare challenge in two of three runs, microsoft.com does
-  not finish loading with the diet in any run, and nytimes.com rendered about
-  half its text in two runs. Broken pages are left out of the byte sums. This
-  is why the diet is opt-in.
+- **Breakage is down to 0 or 1 page per run; the saving is lower.** The
+  page's own site is no longer intercepted, so nothing on it is cut: its
+  fonts, video and large images now load whole. What the diet still saves
+  comes from third-party hosts (ads and trackers refused, other sites'
+  fonts, media and large images cut). Pages heavy with ads and embedded
+  video save 35 to 70%; text pages and pages whose weight is their own
+  images save little. The per-URL median is 12 to 15%, against 36% when
+  every host was intercepted. G3 stays **partial** on bytes.
+- **microsoft.com is the one page that broke, in two runs of three.** Both
+  times the page's own document went over a direct connection with
+  Chromium's own TLS (nothing on microsoft.com was intercepted). In a
+  separate check of three pages one at a time, in both orders, microsoft.com
+  answered 403 to sessions without a diet as well, in two of four loads; it
+  is the site refusing this host, not something the diet changed.
+- Pages that fail in both modes are left out: stackoverflow.com and
+  allrecipes.com (Cloudflare challenge), arstechnica.com (403), and pages
+  whose session without a diet ended early (apnews, cnn, target).
 - Saved bytes (`diet.abortedBytes`) are upstream bytes the diet kept from
   being fetched (a lower bound), not the declared sizes of cut responses.
-- Through a real upstream proxy (5 URLs x 2 modes, run 1), the session's
+- Through a real upstream proxy (5 URLs x 2 modes), the session's
   `proxyBytes` equals `egressBytes` and is 0.999 to 1.002 of what the proxy
   itself carried.
 - The HTTP cache stays on with the diet: `TestDiet` loads a page twice and
   checks the origin saw no second request for cacheable files.
-- The first run (2026-11-27, commit 226b5b6, before pass-through:
-  [rows](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)) measured 47.1% in
-  aggregate, median 34.9%, with 5 of 46 pages broken.
+- Earlier runs intercepted every host but challenge pages. At 17bde88
+  ([run 1](../bench/diet/runs/2026-11-28-vps-do-blr1-run1.jsonl),
+  [run 2](../bench/diet/runs/2026-11-28-vps-do-blr1-run2.jsonl),
+  [run 3](../bench/diet/runs/2026-11-28-vps-do-blr1-run3.jsonl)) they saved
+  46.3 to 48.4% in aggregate, median 36.0 to 36.5%, with 2 to 4 pages broken
+  per run (microsoft.com, economist.com and ikea.com challenged, nytimes.com
+  short of text). At 226b5b6
+  ([rows](../bench/diet/runs/2026-11-27-vps-do-blr1.jsonl)): 47.1%, median
+  34.9%, 5 of 46 broken.
 
 ## Warm claim at core Sprint 2
 
