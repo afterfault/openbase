@@ -44,6 +44,10 @@
   .act button.no:hover, .act button.no:focus-visible { background:#55393c; }
   .act button[disabled] { opacity:.5; cursor:default; }
   .act .err { color:#f0c9c9; font-size:12px; }
+  .act .warn { color:#f0d9a0; font-size:12px; font-weight:600; }
+  .act details { font-size:12px; }
+  .act summary { cursor:pointer; color:var(--muted); }
+  .act pre { margin:0; font-size:12px; white-space:pre-wrap; word-break:break-all; }
 </style>
 </head>
 <body>
@@ -138,12 +142,22 @@
     }
     const c = el("div", "act");
     c.append(el("div", "sum", a.summary), el("div", "req", a.method + " " + a.url));
-    const fields = (a.body && a.body.fields) || [];
+    // Everything an approval sends: warnings, every body field (the first
+    // 8 open, the rest one click away), the body text and every header.
+    for (const w of a.warnings || []) c.append(el("div", "warn", "Warning: it " + w));
+    const pairs = (list, name, value) => { const dl = el("dl"); for (const x of list) dl.append(el("dt", "", x[name]), el("dd", "", x[value])); return dl; };
+    const more = (label, node) => { const d = el("details"); d.append(el("summary", "", label), node); return d; };
+    const body = a.body, fields = (body && body.fields) || [];
     if (fields.length) {
-      const dl = el("dl");
-      for (const f of fields.slice(0, 8)) dl.append(el("dt", "", f.name), el("dd", "", f.value));
-      c.append(dl);
+      c.append(pairs(fields.slice(0, 8), "name", "value"));
+      if (fields.length > 8) c.append(more((fields.length - 8) + " more field" + (fields.length > 9 ? "s" : ""), pairs(fields.slice(8), "name", "value")));
     }
+    if (body && body.text) c.append(more("Body text (" + body.kind + ")", el("pre", "", body.text)));
+    if (body && !fields.length && !body.text && body.bytes) c.append(el("div", "meta", "Body: " + body.bytes + " bytes, " + body.kind + ", not shown"));
+    if (body && body.fieldsOmitted) c.append(el("div", "warn", body.fieldsOmitted + " more fields are sent that the preview does not show"));
+    if (body && body.trailingData) c.append(el("div", "warn", "The body has data the preview did not decode: the site may read more than shown"));
+    const headers = a.headers || [];
+    if (headers.length) c.append(more(headers.length + " headers" + (a.headersOmitted ? " (and " + a.headersOmitted + " not shown)" : ""), pairs(headers, "name", "value")));
     if (a.element) c.append(el("div", "meta", "clicked " + a.element));
     if (a.hasScreenshot) {
       const img = el("img");
@@ -152,7 +166,10 @@
       img.onclick = () => img.classList.toggle("big");
       c.append(img);
     }
-    if (a.expiresAt) c.append(el("div", "meta", "Rejected automatically at " + new Date(a.expiresAt).toLocaleTimeString() + " unless decided"));
+    if (a.expiresAt) {
+      const sent = a.onTimeout === "approve";
+      c.append(el("div", sent ? "warn" : "meta", (sent ? "Approved and sent automatically at " : "Rejected automatically at ") + new Date(a.expiresAt).toLocaleTimeString() + " unless decided"));
+    }
     if (canDecide) {
       const row = el("div", "row"), ok = el("button", "", "Approve"), no = el("button", "no", "Reject"), err = el("div", "err");
       const decide = async (verb) => {

@@ -133,3 +133,13 @@ func TestBookOnTimeoutApprove(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestHoldRecordsOnTimeout(t *testing.T) {
+	for on, want := range map[string]string{"": "reject", "reject": "reject", "approve": "approve"} {
+		b, _ := book(t, contract.SafeActions{Mode: "hold", OnTimeout: on})
+		rec := b.Hold(post(), Hold, "s", &fakeRelease{})
+		if rec.OnTimeout != want {
+			t.Errorf("onTimeout %q: record says %q", on, rec.OnTimeout)
+		}
+	}
+}

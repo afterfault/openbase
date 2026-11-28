@@ -42,6 +42,7 @@ const srv = http.createServer((q, s) => {
     if (route === "POST /api/cart" || route === "DELETE /api/cart") { state.cart.push(q.method + " " + raw); s.setHeader("content-type", "application/json"); s.setHeader("access-control-allow-origin", "*"); return s.end(JSON.stringify({ items: state.cart.length })); }
     if (route === "GET /search") { state.searches.push(u.searchParams.get("q")); return html("Search", "<h1 id=done>Results for " + esc(u.searchParams.get("q")) + "</h1>"); }
     if (route === "GET /unsubscribe") { state.unsubscribed++; return html("Unsubscribed", "<h1 id=done>You are unsubscribed</h1>"); }
+    if (route === "GET /subresources") return html("Subresources", "<link rel=prefetch href='/unsubscribe?via=prefetch'><link rel=stylesheet href='/unsubscribe?via=css'><img src='/unsubscribe?via=img'><script src='/unsubscribe?via=script'></script>");
     if (route === "GET /meta") return html("Redirecting", "<meta http-equiv=refresh content='0;url=/unsubscribe'>");
     if (route === "GET /unload") return html("Leaving", "<h1>Bye page</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/beacon', 'bye ' + location.search))</script>");
     if (route === "GET /worker") return html("Worker", "<script>const w = new Worker('/worker.js'); w.onmessage = (e) => { document.title = e.data }</script>");

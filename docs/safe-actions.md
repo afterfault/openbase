@@ -53,7 +53,9 @@ POST /v1/sessions
 | `mode` | `off` (default), `hold` (pause and wait for a decision) or `block` (fail every state-changing request at once, and record it). |
 | `rules` | Up to 100 rules, checked in order before the built-in classification; the first match wins. Each has `action` (`allow`, `hold` or `block`), optional `methods` (empty means any method) and an optional `url` pattern in the [navigation-policy pattern syntax](navigation-policies.md) (`*://host/path*`, `https://*.example.com/*`), matched after the same canonicalisation (case, trailing dot, escapes, dot segments). A pattern without a port matches every port of its host; write the port (`https://host:443/*`) to allow only that one. A rule needs a method list, a URL, or both. |
 | `timeoutMs` | How long a held request waits for a decision: 1000 to 3600000, default 120000. |
-| `onTimeout` | `reject` (default) or `approve`. |
+| `onTimeout` | `reject` (default) or `approve`. Every pending record carries it, and the panel, MCP and CLI say which one will happen. |
+| `screenshots` | `true` (default) takes a screenshot of the page with each held request; `false` takes none (see [What a pending action shows](#what-a-pending-action-shows)). |
+| `mcpApprove` | `false` (default): MCP's `approve_action` refuses, so an agent driving the session over MCP cannot approve its own held requests; it can list and reject them. `true` lets it approve. |
 
 The same object is accepted by the SDK's `browserSettings` pass-through and MCP `session_create` (`safeActions`); `openbase term --safe-actions hold|block`
 sets the mode for a terminal session.
@@ -84,8 +86,16 @@ This covers, with one mechanism:
 **A GET with side effects cannot be detected.** Some sites log you out, unsubscribe
 or confirm an action on a plain link. Nothing in the request says so. Name those
 URLs in a `hold` rule (`{"action":"hold","methods":["GET"],"url":"*://mail.test/unsubscribe*"}`).
-A rule applies to every way a GET is made, including a `<meta http-equiv=refresh>`
-and links in popups.
+A rule applies to every way a GET is made: links, a `<meta http-equiv=refresh>`,
+popups, and subresources (images, scripts, stylesheets, `<link rel=prefetch>`).
+A rule that can hold a GET, HEAD or OPTIONS request makes the interceptor pause
+every request type (see [How it works](#how-it-works)).
+
+**Method overrides.** A request whose `X-HTTP-Method-Override`, `X-HTTP-Method`
+or `X-Method-Override` header, or `_method` query parameter, asks the site to
+treat it as another method is classified as the stricter of the two, and the
+record carries a warning saying so. A client's `Fetch.continueRequest` that adds
+one of those headers is refused (see below).
 
 ## Channels that cannot be held
 
@@ -97,12 +107,13 @@ that alters it fails the build instead of going unnoticed.
 | WebSocket messages | Chromium's Fetch interception never pauses a WebSocket handshake, `Network.setBlockedURLs` and the `URLBlocklist` policy do not stop it, and a CSP header added at the response stage is not applied to documents. The egress proxy sees `wss` only as a CONNECT tunnel, the same as `https`. | Refuse the host with a navigation policy (`blockedDomains`), or use a strict resource map (no socket leaves the sandbox). |
 | FedCM identity requests | Chromium cannot select them in a Fetch filter, so with safe-action mode as the only reason to intercept they are not paused. | Refuse the identity provider's host with a navigation policy. |
 | WebRTC data channels | Peer connections use UDP or a TURN relay, not HTTP requests. Non-proxied UDP is already disabled. | Same: refuse the TURN host. |
-| Requests released when the agent's own CDP connection drops | Chromium continues paused requests when the client that paused them disconnects. The connection is loopback inside the sandbox; it drops only if the agent process dies or hits an internal error. | The agent then ends the session at once (`browser_crashed`), as it already does for navigation policies. The request that was held at that moment may have been sent. |
+| Requests released when the agent's own CDP connection drops | Chromium continues paused requests when the client that paused them disconnects. The connection is loopback inside the sandbox; it drops only if the agent process dies or hits an internal error. A page cannot drop it: the interceptor's connection never enables `Runtime` or `Page`, so no console message or page event reaches it, and the click watcher runs on a connection of its own (a page that floods that one costs only element labels). A page can still exhaust its browser's memory (a console message of tens of megabytes can be enough within a small session memory limit): Chromium is then killed and the session ends as a crash, and its paused requests die with it. | The agent then ends the session at once (`browser_crashed`), as it already does for navigation policies. The request that was held at that moment may have been sent. |
 
 Speculation rules (prefetch and prerender) are turned off by the image's managed
-policy. A `<link rel=prefetch>` is still fetched, as a GET that safe-action mode
-does not pause (Chromium cannot select the Prefetch type in a Fetch filter), so a
-GET hold rule does not reach it; navigation policies still check it.
+policy. A `<link rel=prefetch>` is still fetched, as a GET. Without a GET hold
+rule it is not paused (Chromium cannot select the Prefetch type in a Fetch
+filter); with one, every request is paused and the rule holds it. Navigation
+policies check it either way.
 
 ## What a pending action shows
 
@@ -137,15 +148,27 @@ GET hold rule does not reach it; navigation policies still check it.
   (`password`, `token`, `cvv`, `card_number`...) are masked, and so is any value that looks like
   a payment card number (13 to 19 digits that pass the Luhn check), whatever its
   name. Other bodies show their type and size and, for text, a masked excerpt.
-  At most 50 fields and 2 KB of preview are kept.
+  At most 50 fields and 2 KB of preview are kept; `fieldsOmitted` counts the
+  fields left out, and the summary says "and N more fields". A JSON body with
+  more after its first value, or a form body containing `;` (which some servers
+  also split on), sets `trailingData`, shown as a warning: the server may read
+  fields the preview does not list.
+- **What is not shown**: `headersOmitted` counts headers past the listed ones,
+  and `warnings` lists what the request asks of the site beyond its method and
+  URL (a method override, say). The live panel shows every listed field and
+  header (behind "N more"); MCP's text lists them all.
 - **Initiator**: the frame and top-level page URLs, the resource type, and the
   focused element when the request was made (tag, label or text, read in an
   isolated world the page cannot see). The JavaScript stack is not captured: it
   needs the Network domain on every target, which would cost every session in
   safe mode on every request.
 - **Screenshot**: a JPEG of the page, taken when the request was held, served
-  separately (`.../screenshot`). Requests from service workers and closing tabs have
-  none.
+  separately (`.../screenshot`) and kept for the retention period. It shows the
+  page as it looks, so what is typed in it, a card number included, is in the
+  picture: the masking above covers the record, not the screenshot. A held
+  navigation suspends the page's scripts, so values cannot be hidden before the
+  capture. Set `"screenshots": false` to take none. Requests from service
+  workers and closing tabs have none.
 - **Summary**: one deterministic sentence built from the above. No model is called.
 
 ## Deciding
@@ -157,6 +180,7 @@ GET hold rule does not reach it; navigation policies still check it.
 | Timeout | As reject, or as approve with `onTimeout: approve`. | `rejected` or `approved`, `decidedBy: timeout` |
 | Block (mode or rule) | Fails at once. | `blocked` |
 | Page closed first | Nothing: the request was already gone. | `gone` |
+| Session ended first (closed, failed, lost, or its replica died) | Nothing: the browser is gone. | `rejected`, or `gone` with `onTimeout: approve` (the request can no longer be sent); `decidedBy: session_end`. The control plane closes these about 30 seconds after the session ends and sends `session.action.decided` once for each. |
 
 A decision is made exactly once. The pending record moves to its final state under
 a lock, and only the call that moved it sends `Fetch.continueRequest` or
@@ -174,7 +198,7 @@ Over 100 pending actions in one session, new ones are rejected at once
   - `GET /v1/x/sessions/{id}/actions/{actionId}` and `.../screenshot`.
   - `POST /v1/x/sessions/{id}/actions/{actionId}/approve` and `.../reject` (`{"reason": "..."}`).
 - **Events**: webhooks `session.action.held` and `session.action.decided` carry the record (no screenshot). See [webhooks](webhooks.md).
-- **MCP**: `list_pending_actions`, `approve_action`, `reject_action`.
+- **MCP**: `list_pending_actions`, `approve_action` (only with `mcpApprove: true`), `reject_action`.
 - **CLI**: `openbase actions list|show|approve|reject`.
 - **Handoff page**: the pending-actions panel next to the live view shows each
   action's summary, fields and screenshot with Approve and Reject. A watch-only
@@ -193,17 +217,20 @@ one place (`navigator.paused` in `internal/agent/navigation.go`):
 4. **Outgoing headers hook** (`navigator.outgoing`). [Web Bot Auth](web-bot-auth.md) signing plugs in here when a session signs. It runs on every request that is about to continue to the network, held-then-approved ones included, after the decision, so a signature covers the request as approved.
 5. **Continue.**
 
-**What is paused.** With safe-action mode as the only reason to intercept, the
-interceptor pauses only the resource types that can carry a write
+**What is paused.** With safe-action mode as the only reason to intercept, and
+no rule that can hold a GET, HEAD or OPTIONS request, the interceptor pauses
+only the resource types that can carry a write
 (`safeaction.PausedTypes`: Document, XHR, Fetch, Ping, EventSource,
 CSPViolationReport, Other). Chromium accepts no other write-capable type in a
 Fetch filter: WebSocket, Prefetch, SignedExchange and FedCM are refused there. Images, fonts,
 stylesheets, scripts, media, text tracks, manifests and CORS preflights are
 always GET, HEAD or OPTIONS, so they are never paused and Chromium's HTTP cache
-serves them as usual. The cost of that: a `hold` rule for a GET path does not
-reach an image or script request (a tracking-pixel "unsubscribe", say). A
-navigation policy with URL rules, or a resource map, still pauses every request,
-as it must.
+serves them as usual. A rule that can hold those methods (a `hold` or `block`
+rule with GET, HEAD or OPTIONS, or with no methods) makes it pause every
+request, so the rule also reaches an image, script, stylesheet or prefetch (a
+tracking-pixel "unsubscribe", say); each request then takes one loopback round
+trip. A navigation policy with URL rules, or a resource map, also pauses every
+request, as it must.
 
 **Where the hold logic lives.** The state machine (records, the one decision,
 the timeout, the limits) is `safeaction.Book` in `internal/safeaction`, which
@@ -223,7 +250,8 @@ Clients cannot get around the hold through CDP: interception IDs belong to the
 agent's session, so `Fetch.continueRequest` from a client fails ("Fetch domain is not
 enabled"), and the agent's session IDs are not visible to clients. In hold or block
 mode the CDP filter also refuses a client's `Fetch.continueRequest` or
-`Network.continueInterceptedRequest` that rewrites a request's `url`, `method` or `postData`, so
+`Network.continueInterceptedRequest` that rewrites a request's `url`, `method` or `postData`,
+or adds a method-override header, so
 a request the client intercepts itself cannot be turned into a different one after
 approval.
 
@@ -240,8 +268,6 @@ request.
 
 ## Attack surface
 
-| Attempt | Result | Test |
-|---|---|---|
 Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_integration_test.go`).
 
 | Attempt | Result | Test |
@@ -254,7 +280,10 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
 | Popup (`window.open`) POST | Held | `bypasses/popup` |
 | 307 redirect of an approved POST to another URL | Held again | `bypasses/redirect` |
 | Meta refresh to a side-effecting GET | Held when a rule names it, passes otherwise (documented) | `form_GET_passes_unless_a_rule_holds_it` |
-| Prefetch / prerender | Speculation rules off by policy; `<link rel=prefetch>` runs, GET only, not paused | `bypasses/prefetch` |
+| Image, stylesheet, script or prefetch GET to a held path | Held when a rule names it | `a_GET_hold_rule_covers_every_resource_type` |
+| Prefetch / prerender | Speculation rules off by policy; `<link rel=prefetch>` runs, GET only, not paused without a GET rule | `bypasses/prefetch` |
+| Method override (header or `_method`) | Classified as the stricter method, with a warning | `TestMethodOverride` (unit) |
+| Hold still pending when the session ends | Closed once by the control plane | `a_hold_left_at_session_end_is_closed_once`, `TestSafeActionsClosedAtSessionEnd` |
 | Client releases the agent's paused request over CDP | Refused | `bypasses/cdp_release` |
 | Client rewrites its own intercepted request | Refused by the CDP filter | `TestCDPFilterSafeActions` (unit) |
 | Double approve, approve racing timeout | One send, then 409 | `approve_is_idempotent`, `TestBookOneDecision`, `TestSafeHoldApproveOnce` (unit) |
@@ -272,7 +301,10 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
   so `timeoutMs` is the bound.
 - A session with idle sleep (`idleTimeoutSec`) is not paused while any request is
   held: a frozen sandbox could not take the decision or run the timeout. The
-  idle clock starts again once every hold is decided.
+  idle clock starts again once every hold is decided. Holds keep it awake for at
+  most 65 minutes (the longest `timeoutMs` and a margin) after a client's last
+  activity, so a page that keeps making held requests cannot keep it awake
+  forever.
 - While a navigation (a form post, a link that posts) is held, its tab does not
   answer script commands: Chromium suspends the renderer until the request is
   decided. Screenshots and the browser's own target info still work, which is

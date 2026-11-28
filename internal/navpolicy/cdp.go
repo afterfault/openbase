@@ -291,6 +291,9 @@ func (f *CDPFilter) command(msg []byte, depth int, download *string) ([]byte, *R
 					return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: SafeActionRule}}, nil
 				}
 			}
+			if overridesMethod(params["headers"]) {
+				return nil, &Refusal{Decision: Decision{Kind: contract.ViolationURL, Rule: SafeActionRule}}, nil
+			}
 		}
 		raw, ok := params["url"]
 		if f.policy == nil || !ok {
@@ -406,4 +409,34 @@ func object(b []byte) (map[string]json.RawMessage, error) {
 		return nil, errMalformed
 	}
 	return m, nil
+}
+
+// overridesMethod reports whether continue-request headers ask the site to
+// treat the request as another method (X-HTTP-Method-Override and the like),
+// which would turn a request safe-action mode let through into one it holds.
+// Fetch passes headers as a list of name/value pairs, the older Network
+// domain as an object.
+func overridesMethod(raw json.RawMessage) bool {
+	var names []string
+	var list []struct{ Name string }
+	var obj map[string]json.RawMessage
+	switch {
+	case len(raw) == 0:
+		return false
+	case json.Unmarshal(raw, &list) == nil:
+		for _, h := range list {
+			names = append(names, h.Name)
+		}
+	case json.Unmarshal(raw, &obj) == nil:
+		for k := range obj {
+			names = append(names, k)
+		}
+	}
+	for _, n := range names {
+		switch strings.ToLower(strings.TrimSpace(n)) {
+		case "x-http-method-override", "x-http-method", "x-method-override":
+			return true
+		}
+	}
+	return false
 }

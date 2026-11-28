@@ -87,7 +87,10 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 		e.rec.DecidedAt = &now
 	default:
 		exp := now.Add(b.policy.Timeout)
-		e.rec.ExpiresAt = &exp
+		e.rec.ExpiresAt, e.rec.OnTimeout = &exp, "reject"
+		if b.policy.OnTimeout == Allow {
+			e.rec.OnTimeout = "approve"
+		}
 		b.pending++
 		id := e.rec.ID
 		e.timer = time.AfterFunc(b.policy.Timeout, func() {

@@ -4,6 +4,7 @@
 package safeaction
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -183,7 +184,7 @@ func TestBodyLimits(t *testing.T) {
 }
 
 func TestHeaders(t *testing.T) {
-	h := Headers(map[string]string{"Cookie": "sid=1", "Authorization": "Bearer x", "X-Csrf-Token": "t", "Content-Type": "application/json",
+	h, _ := Headers(map[string]string{"Cookie": "sid=1", "Authorization": "Bearer x", "X-Csrf-Token": "t", "Content-Type": "application/json",
 		"Referer": "https://shop.test/cart?token=abc&page=2"})
 	got := map[string]string{}
 	for _, x := range h {
@@ -269,5 +270,97 @@ func TestClassifyCanonicalURLs(t *testing.T) {
 	// A URL Go cannot parse is held, never allowed.
 	if v, _ := p.Classify("POST", "https://analytics.test/%zz"); v != Hold {
 		t.Errorf("unparsable URL = %v, want hold", v)
+	}
+}
+
+// Review of PR #30: the approver sees what is approved.
+func TestPreviewCountsWhatItLeavesOut(t *testing.T) {
+	var parts []string
+	for i := 0; i < 60; i++ {
+		parts = append(parts, fmt.Sprintf("f%02d=v", i))
+	}
+	b := Body(map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, true, []byte(strings.Join(parts, "&")))
+	if len(b.Fields) != maxFields || b.FieldsOmitted != 10 || !b.Truncated {
+		t.Fatalf("fields %d omitted %d", len(b.Fields), b.FieldsOmitted)
+	}
+	if s := Summary(contract.Action{Method: "POST", URL: "https://shop.test/x", Body: b}); !strings.Contains(s, "and 55 more fields") {
+		t.Fatalf("summary %q", s)
+	}
+	h := map[string]string{}
+	for i := 0; i < maxHeaders+3; i++ {
+		h[fmt.Sprintf("X-H%02d", i)] = "v"
+	}
+	if list, omitted := Headers(h); len(list) != maxHeaders || omitted != 3 {
+		t.Fatalf("headers %d omitted %d", len(list), omitted)
+	}
+	j := Body(map[string]string{"Content-Type": "application/json"}, true, []byte(`{"a":1}{"amount":9}`))
+	if j.Kind != "json" || !j.TrailingData {
+		t.Fatalf("trailing json %+v", j)
+	}
+	if j := Body(map[string]string{"Content-Type": "application/json"}, true, []byte(`{"a":1} `)); j.TrailingData {
+		t.Fatalf("whitespace flagged %+v", j)
+	}
+	if f := Body(map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, true, []byte("a=1;amount=9")); !f.TrailingData {
+		t.Fatalf("semicolon form %+v", f)
+	}
+}
+
+func TestMethodOverride(t *testing.T) {
+	p := compile(t, contract.SafeActions{Mode: "hold", Rules: []contract.SafeRule{{Action: "allow", Methods: []string{"POST"}, URL: "https://shop.test/analytics"}}})
+	for _, c := range []struct {
+		method, url string
+		h           map[string]string
+		want        Verdict
+		warn        bool
+	}{
+		{"GET", "https://shop.test/a", nil, Allow, false},
+		{"GET", "https://shop.test/a", map[string]string{"x-http-method-override": "delete"}, Hold, true},
+		{"GET", "https://shop.test/a", map[string]string{"X-Method-Override": "PUT"}, Hold, true},
+		{"GET", "https://shop.test/a?_method=DELETE", nil, Hold, true},
+		{"POST", "https://shop.test/analytics", map[string]string{"X-HTTP-Method": "DELETE"}, Hold, true},
+		{"POST", "https://shop.test/analytics", map[string]string{"X-HTTP-Method": "POST"}, Allow, false},
+		{"GET", "https://shop.test/a", map[string]string{"X-HTTP-Method-Override": "HEAD"}, Allow, true},
+	} {
+		v, _, w := p.ClassifyRequest(c.method, c.url, c.h)
+		if v != c.want || (len(w) > 0) != c.warn {
+			t.Errorf("%s %s %v: %v %v", c.method, c.url, c.h, v, w)
+		}
+	}
+	s := Summary(contract.Action{Method: "GET", URL: "https://shop.test/a", Warnings: []string{"asks the site to treat it as DELETE (method override)"}})
+	if !strings.Contains(s, "treat it as DELETE") {
+		t.Fatalf("summary %q", s)
+	}
+}
+
+func TestHoldsSafeMethods(t *testing.T) {
+	for rules, want := range map[string]bool{
+		"":                   false,
+		"allow GET":          false,
+		"hold POST":          false,
+		"hold GET":           true,
+		"block HEAD":         true,
+		"hold any":           true,
+		"allow any,hold PUT": false,
+	} {
+		var c contract.SafeActions
+		c.Mode = "hold"
+		for _, r := range strings.Split(rules, ",") {
+			if r == "" {
+				continue
+			}
+			action, method, _ := strings.Cut(r, " ")
+			rule := contract.SafeRule{Action: action, URL: "https://shop.test/*"}
+			if method != "any" {
+				rule.Methods = []string{method}
+			}
+			c.Rules = append(c.Rules, rule)
+		}
+		if got := compile(t, c).HoldsSafeMethods(); got != want {
+			t.Errorf("%q: %v", rules, got)
+		}
+	}
+	var none *Policy
+	if none.HoldsSafeMethods() {
+		t.Fatal("nil policy")
 	}
 }

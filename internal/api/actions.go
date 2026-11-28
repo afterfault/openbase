@@ -280,10 +280,23 @@ func checkAction(v contract.ActionReport) error {
 		return bad("invalid safe-action report: times")
 	case len(x.Method) == 0 || len(x.Method) > 32 || len(x.URL) > 8192 || len(x.Summary) > 4096 || len(x.Element) > 512 || len(x.Reason) > 1024:
 		return bad("invalid safe-action report: field too long")
+	case len(x.Warnings) > 8 || x.HeadersOmitted < 0 || x.Body != nil && x.Body.FieldsOmitted < 0:
+		return bad("invalid safe-action report: too many warnings")
+	case tooLong(x.Warnings, 512):
+		return bad("invalid safe-action report: warning too long")
 	case len(v.Screenshot) > 1<<20:
 		return bad("invalid safe-action report: screenshot larger than 1 MiB")
 	case len(v.Screenshot) > 0 && (len(v.Screenshot) < 3 || v.Screenshot[0] != 0xFF || v.Screenshot[1] != 0xD8 || v.Screenshot[2] != 0xFF):
 		return bad("invalid safe-action report: screenshot is not a JPEG")
 	}
 	return nil
+}
+
+func tooLong(list []string, n int) bool {
+	for _, s := range list {
+		if len(s) > n {
+			return true
+		}
+	}
+	return false
 }

@@ -60,6 +60,8 @@ type Policy struct {
 	rules     []rule
 	Timeout   time.Duration
 	OnTimeout Verdict // Allow (approve) or Block (reject)
+	// Screenshots is whether each held request gets a screenshot.
+	Screenshots bool
 }
 
 func bad(format string, args ...any) error {
@@ -78,8 +80,8 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 	out.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
 	switch out.Mode {
 	case "", contract.SafeOff:
-		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" {
-			return nil, bad(".mode must be hold or block when rules, timeoutMs or onTimeout are set")
+		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" || c.MCPApprove || c.Screenshots != nil {
+			return nil, bad(".mode must be hold or block when rules, timeoutMs, onTimeout, mcpApprove or screenshots are set")
 		}
 		return nil, nil
 	case contract.SafeHold, contract.SafeBlock:
@@ -155,7 +157,7 @@ func Compile(c *contract.SafeActions) (*Policy, error) {
 	if err != nil || n == nil {
 		return nil, err
 	}
-	p := &Policy{block: n.Mode == contract.SafeBlock, Timeout: time.Duration(n.TimeoutMS) * time.Millisecond, OnTimeout: Block}
+	p := &Policy{block: n.Mode == contract.SafeBlock, Timeout: time.Duration(n.TimeoutMS) * time.Millisecond, OnTimeout: Block, Screenshots: n.Screenshots == nil || *n.Screenshots}
 	if n.OnTimeout == "approve" {
 		p.OnTimeout = Allow
 	}
@@ -229,4 +231,43 @@ func (p *Policy) Classify(method, raw string) (v Verdict, rule string) {
 		v = Block
 	}
 	return v, rule
+}
+
+// ClassifyRequest is Classify for a request with its headers: one that asks
+// the server to treat it as another method (MethodOverride) gets the
+// stricter verdict of the two, and a warning naming the override.
+func (p *Policy) ClassifyRequest(method, raw string, h map[string]string) (v Verdict, rule string, warnings []string) {
+	v, rule = p.Classify(method, raw)
+	m := MethodOverride(h, raw)
+	if p == nil || !Network(raw) || m == "" || m == strings.ToUpper(method) {
+		return v, rule, nil
+	}
+	if ov, orule := p.Classify(m, raw); ov > v {
+		v, rule = ov, orule
+	}
+	return v, rule, []string{"asks the site to treat it as " + m + " (method override)"}
+}
+
+// HoldsSafeMethods reports whether a rule can hold or block a GET, HEAD or
+// OPTIONS request. Those can be any resource type (an image, a script, a
+// stylesheet, a prefetch), so the interceptor then pauses every request,
+// not only PausedTypes.
+func (p *Policy) HoldsSafeMethods() bool {
+	if p == nil {
+		return false
+	}
+	for _, r := range p.rules {
+		if r.verdict == Allow {
+			continue
+		}
+		if len(r.methods) == 0 {
+			return true
+		}
+		for _, m := range r.methods {
+			if slices.Contains(safeMethods, m) {
+				return true
+			}
+		}
+	}
+	return false
 }

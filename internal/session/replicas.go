@@ -265,6 +265,7 @@ func (s *Service) leaderSweep(ctx context.Context) {
 		if err := s.db.ReapReplicas(work, s.cfg.Replica.Lease); err != nil && work.Err() == nil {
 			s.logger.Warn("replica reaping will retry")
 		}
+		s.closeEndedHolds(work)
 		cancel()
 	}
 }

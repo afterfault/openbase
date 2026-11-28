@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
@@ -109,5 +110,24 @@ func (s *Service) ActionStored(project, before, after string, a contract.Action)
 		s.emit(project, EventActionHeld, data)
 	case after != contract.ActionPending && after != before && (before == "" || before == contract.ActionPending):
 		s.emit(project, EventActionDecided, data)
+	}
+}
+
+// holdCloseGrace is how long after a session ends its agent's last
+// safe-action reports may still land before the control plane closes what
+// is left pending.
+const holdCloseGrace = 30 * time.Second
+
+// closeEndedHolds closes the holds sessions left pending when they ended,
+// however they ended (released, failed, lost with their replica), and sends
+// each one's decided webhook. The agent cannot be relied on for this: it
+// may be gone with its reports still queued.
+func (s *Service) closeEndedHolds(ctx context.Context) {
+	closed, err := s.db.CloseEndedSafeActions(ctx, holdCloseGrace, 200)
+	for _, c := range closed {
+		s.ActionStored(c.Project, contract.ActionPending, c.Action.Status, c.Action)
+	}
+	if err != nil && ctx.Err() == nil {
+		s.logger.Warn("closing ended sessions' safe actions will retry")
 	}
 }

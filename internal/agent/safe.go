@@ -50,8 +50,21 @@ type safeHold struct {
 	mu      sync.Mutex // guards n, tickets and seen
 	tickets map[string][]time.Time
 	seen    map[string]seenEvent // the last click or submit per CDP session
-	reports chan contract.ActionReport
-	shots   chan struct{}
+	// watcher is the click watcher's own CDP connection (nil when it could
+	// not connect or was lost) and watched maps its sessions to the
+	// interceptor's. A page can flood a connection that enables Runtime
+	// (a huge console message); losing this one loses element labels only.
+	watcher *cdpMux
+	watched map[string]string
+	reports chan queuedReport
+	// overflow keeps the newest report per action while reports is full,
+	// so a burst never loses a record (overflowOrder is oldest first), and
+	// gen is bumped by reset so a forked sandbox sends none of its parent's.
+	overflow      map[string]queuedReport
+	overflowOrder []string
+	gen           uint64
+	kick          chan struct{}
+	shots         chan struct{}
 	// report sends one record to the control plane; tests replace it.
 	report func(context.Context, contract.ActionReport) error
 }
@@ -61,8 +74,8 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 	if err != nil || p == nil {
 		return nil, err
 	}
-	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]time.Time{}, seen: map[string]seenEvent{},
-		reports: make(chan contract.ActionReport, safeReportQueue), shots: make(chan struct{}, 2)}
+	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]time.Time{}, seen: map[string]seenEvent{}, watched: map[string]string{},
+		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
 	h.report = h.post
 	return h, nil
@@ -75,6 +88,46 @@ func (h *safeHold) bind(n *navigator) {
 		h.n = n
 		h.mu.Unlock()
 	}
+}
+
+// connectWatcher opens the click watcher's connection. Failing, or losing
+// it later, costs only element labels.
+func (h *safeHold) connectWatcher(ctx context.Context, cdpEndpoint string) {
+	if h == nil {
+		return
+	}
+	conn, err := wsrelay.Dial(ctx, cdpEndpoint, "", nil)
+	if err != nil {
+		h.st.log.Warn("safe-action click watcher could not connect; held requests get no element label")
+		return
+	}
+	conn.SetReadLimit(64 << 20)
+	m := &cdpMux{conn: conn, pending: map[int]chan cdpReply{}}
+	m.events = func(session, method string, params json.RawMessage) {
+		var v struct{ Name, Payload string }
+		if method != "Runtime.bindingCalled" || json.Unmarshal(params, &v) != nil || v.Name != safeBinding {
+			return
+		}
+		h.mu.Lock()
+		target := h.watched[session]
+		h.mu.Unlock()
+		if target != "" {
+			h.saw(target, v.Payload)
+		}
+	}
+	h.mu.Lock()
+	h.watcher = m
+	h.mu.Unlock()
+	go func() {
+		err := m.read(ctx)
+		_ = conn.CloseNow()
+		h.mu.Lock()
+		h.watcher = nil
+		h.mu.Unlock()
+		if ctx.Err() == nil {
+			h.st.log.Warn("safe-action click watcher connection lost; held requests get no element label", "error_type", fmt.Sprintf("%T", err))
+		}
+	}()
 }
 
 func (h *safeHold) nav() *navigator {
@@ -150,7 +203,7 @@ func (h *safeHold) addTicket(key string) {
 // intercept classifies one request-stage pause. It reports whether it took
 // the request (held or failed it); false sends it on.
 func (h *safeHold) intercept(session string, v pausedRequest) bool {
-	verdict, rule := h.policy.Classify(v.Request.Method, v.Request.URL)
+	verdict, rule, warnings := h.policy.ClassifyRequest(v.Request.Method, v.Request.URL, v.Request.Headers)
 	if verdict == safeaction.Allow {
 		return false
 	}
@@ -160,10 +213,11 @@ func (h *safeHold) intercept(session string, v pausedRequest) bool {
 		// reaching the browser session's backstop.
 		return false
 	}
+	headers, omitted := safeaction.Headers(v.Request.Headers)
 	rec := h.book.Hold(contract.Action{SessionID: h.st.who().ID, Method: strings.ToUpper(v.Request.Method),
 		URL: safeaction.URL(v.Request.URL), Host: safeaction.Host(v.Request.URL), ResourceType: v.ResourceType,
-		Headers: safeaction.Headers(v.Request.Headers), Body: safeaction.Body(v.Request.Headers, v.Request.HasPostData, requestBody(v)),
-		Rule: rule}, verdict, session, cdpRelease{h: h, session: session, v: v, key: key})
+		Headers: headers, HeadersOmitted: omitted, Body: safeaction.Body(v.Request.Headers, v.Request.HasPostData, requestBody(v)),
+		Rule: rule, Warnings: warnings}, verdict, session, cdpRelease{h: h, session: session, v: v, key: key})
 	if rec.Status == contract.ActionPending {
 		go h.details(rec.ID, session, v.FrameID)
 	}
@@ -210,7 +264,7 @@ func (h *safeHold) details(id, session, frame string) {
 			}
 		}()
 	}
-	if page != "" {
+	if page != "" && h.policy.Screenshots {
 		wg.Add(1)
 		go func() { defer wg.Done(); shot = h.screenshot(n, page) }()
 	}
@@ -308,17 +362,33 @@ const send = (e) => { try { ` + safeBinding + `(JSON.stringify({e: d(e), u: loca
 addEventListener('click', (ev) => { const t = ev.target; send(t && t.closest ? (t.closest('button,a,input,select,summary,label,[role=button],[onclick]') || t) : t); }, true);
 addEventListener('submit', (ev) => send(ev.submitter || ev.target), true); })()`
 
-// watch installs the click and submit watcher on a page or frame session,
-// before the target runs.
-func (h *safeHold) watch(n *navigator, session string) {
+// watch installs the click and submit watcher on a page or frame target,
+// before it runs, over the watcher's own connection: bindings reach a
+// connection only while Page and Runtime are enabled on it, and Runtime
+// also brings every console message, which a page can make larger than a
+// connection takes. The interceptor's connection never enables Runtime, so
+// a page cannot drop it (and with it the session).
+func (h *safeHold) watch(n *navigator, session, target string) {
+	h.mu.Lock()
+	m := h.watcher
+	h.mu.Unlock()
+	if m == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
-	// Bindings reach this connection only while Page and Runtime are
-	// enabled on it; the recorder enables Runtime on every page already.
-	_ = n.mux.call(ctx, session, "Page.enable", map[string]any{}, nil)
-	_ = n.mux.call(ctx, session, "Runtime.enable", map[string]any{}, nil)
-	_ = n.mux.call(ctx, session, "Runtime.addBinding", map[string]any{"name": safeBinding, "executionContextName": safeWorld}, nil)
-	_ = n.mux.call(ctx, session, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": watchSource, "worldName": safeWorld, "runImmediately": true}, nil)
+	var out struct{ SessionID string }
+	if err := m.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target, "flatten": true}, &out); err != nil || out.SessionID == "" {
+		return
+	}
+	h.mu.Lock()
+	h.watched[out.SessionID] = session
+	h.mu.Unlock()
+	w := out.SessionID
+	_ = m.call(ctx, w, "Page.enable", map[string]any{}, nil)
+	_ = m.call(ctx, w, "Runtime.enable", map[string]any{}, nil)
+	_ = m.call(ctx, w, "Runtime.addBinding", map[string]any{"name": safeBinding, "executionContextName": safeWorld}, nil)
+	_ = m.call(ctx, w, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": watchSource, "worldName": safeWorld, "runImmediately": true}, nil)
 }
 
 // saw keeps the watcher's latest report for session.
@@ -373,6 +443,11 @@ func (h *safeHold) detached(session string) {
 		h.book.Detach(session)
 		h.mu.Lock()
 		delete(h.seen, session)
+		for w, s := range h.watched {
+			if s == session {
+				delete(h.watched, w)
+			}
+		}
 		h.mu.Unlock()
 	}
 }
@@ -386,9 +461,59 @@ func (h *safeHold) reset() {
 	h.book.Reset()
 	h.mu.Lock()
 	h.tickets = map[string][]time.Time{}
+	h.gen++
+	h.overflow = map[string]queuedReport{}
+	h.overflowOrder = nil
 	h.mu.Unlock()
 	for len(h.reports) > 0 {
 		<-h.reports
+	}
+}
+
+// queuedReport is a report and the book generation it belongs to.
+type queuedReport struct {
+	gen uint64
+	r   contract.ActionReport
+}
+
+// current reports whether q belongs to the book as it is now.
+func (h *safeHold) current(q queuedReport) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return q.gen == h.gen
+}
+
+// popOverflow takes the oldest overflowed report.
+func (h *safeHold) popOverflow() (queuedReport, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.overflowOrder) == 0 {
+		return queuedReport{}, false
+	}
+	id := h.overflowOrder[0]
+	h.overflowOrder = h.overflowOrder[1:]
+	q := h.overflow[id]
+	delete(h.overflow, id)
+	return q, true
+}
+
+// next is the next report to send: the queue first, then the overflow.
+func (h *safeHold) next(ctx context.Context) (queuedReport, bool) {
+	select {
+	case q := <-h.reports:
+		return q, true
+	default:
+	}
+	if q, ok := h.popOverflow(); ok {
+		return q, true
+	}
+	select {
+	case <-ctx.Done():
+		return queuedReport{}, false
+	case q := <-h.reports:
+		return q, true
+	case <-h.kick:
+		return h.next(ctx)
 	}
 }
 
@@ -396,10 +521,28 @@ func (h *safeHold) reset() {
 func (h *safeHold) list(status string) []contract.Action { return h.book.List(status) }
 
 func (h *safeHold) enqueue(r contract.ActionReport) {
+	h.mu.Lock()
+	q := queuedReport{gen: h.gen, r: r}
+	_, waiting := h.overflow[r.Action.ID]
+	h.mu.Unlock()
+	if !waiting {
+		select {
+		case h.reports <- q:
+			return
+		default:
+		}
+	}
+	// Full, or an older report of this action is already waiting (sending
+	// this one first would let the older one land last): keep the newest.
+	h.mu.Lock()
+	if _, ok := h.overflow[r.Action.ID]; !ok {
+		h.overflowOrder = append(h.overflowOrder, r.Action.ID)
+	}
+	h.overflow[r.Action.ID] = q
+	h.mu.Unlock()
 	select {
-	case h.reports <- r:
+	case h.kick <- struct{}{}:
 	default:
-		h.st.log.Warn("safe-action report queue full; record kept in the agent only", "action", r.Action.ID)
 	}
 }
 
@@ -407,27 +550,26 @@ func (h *safeHold) enqueue(r contract.ActionReport) {
 // few times; the agent's own list stays authoritative while it runs.
 func (h *safeHold) run(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		q, ok := h.next(ctx)
+		if !ok {
 			return
-		case r := <-h.reports:
-			wait := 250 * time.Millisecond
-			for attempt := 0; ; attempt++ {
-				err := h.report(ctx, r)
-				if err == nil || ctx.Err() != nil {
-					break
-				}
-				if attempt == 4 {
-					h.st.log.Warn("safe-action record could not be reported", "action", r.Action.ID, "error", err)
-					break
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(wait):
-				}
-				wait *= 2
+		}
+		wait := 250 * time.Millisecond
+		for attempt := 0; h.current(q); attempt++ {
+			err := h.report(ctx, q.r)
+			if err == nil || ctx.Err() != nil {
+				break
 			}
+			if attempt == 4 {
+				h.st.log.Warn("safe-action record could not be reported", "action", q.r.Action.ID, "error", err)
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait *= 2
 		}
 	}
 }
@@ -439,13 +581,20 @@ func (h *safeHold) flush(ctx context.Context) error {
 	}
 	var errs []error
 	for {
+		var q queuedReport
 		select {
-		case r := <-h.reports:
-			if err := h.report(ctx, r); err != nil {
-				errs = append(errs, err)
-			}
+		case q = <-h.reports:
 		default:
-			return errors.Join(errs...)
+			var ok bool
+			if q, ok = h.popOverflow(); !ok {
+				return errors.Join(errs...)
+			}
+		}
+		if !h.current(q) {
+			continue
+		}
+		if err := h.report(ctx, q.r); err != nil {
+			errs = append(errs, err)
 		}
 	}
 }

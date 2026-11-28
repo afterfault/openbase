@@ -44,8 +44,9 @@ func Host(raw string) string {
 }
 
 // Headers lists request headers sorted by name, with credential and
-// secret-looking values masked and long values cut.
-func Headers(h map[string]string) []contract.ActionHeader {
+// secret-looking values masked and long values cut, and counts the ones
+// past the limit.
+func Headers(h map[string]string) (list []contract.ActionHeader, omitted int) {
 	names := make([]string, 0, len(h))
 	for k := range h {
 		names = append(names, k)
@@ -54,7 +55,7 @@ func Headers(h map[string]string) []contract.ActionHeader {
 	out := make([]contract.ActionHeader, 0, min(len(names), maxHeaders))
 	for _, k := range names {
 		if len(out) == maxHeaders {
-			break
+			return out, len(names) - maxHeaders
 		}
 		v := h[k]
 		switch {
@@ -67,7 +68,27 @@ func Headers(h map[string]string) []contract.ActionHeader {
 		}
 		out = append(out, contract.ActionHeader{Name: k, Value: v})
 	}
-	return out
+	return out, 0
+}
+
+// overrideHeaders ask a server to treat a request as another method.
+var overrideHeaders = []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
+
+// MethodOverride is the method a request asks the server to use instead of
+// its own, upper cased: a method-override header, or a _method query
+// parameter; "" when it asks for none.
+func MethodOverride(h map[string]string, raw string) string {
+	for _, n := range overrideHeaders {
+		if v := strings.TrimSpace(header(h, n)); v != "" {
+			return strings.ToUpper(clip(v, 32))
+		}
+	}
+	if u, err := url.Parse(raw); err == nil {
+		if v := strings.TrimSpace(u.Query().Get("_method")); v != "" {
+			return strings.ToUpper(clip(v, 32))
+		}
+	}
+	return ""
 }
 
 func header(h map[string]string, name string) string {
@@ -109,6 +130,10 @@ func Body(headers map[string]string, present bool, body []byte) *contract.Action
 		if d.Decode(&v) == nil {
 			b.Kind = "json"
 			walk(b, "", v)
+			// Anything after the first value (a second object, say) is not
+			// in the fields, and a server may read it.
+			var rest json.RawMessage
+			b.TrailingData = d.Decode(&rest) != io.EOF
 			break
 		}
 		fallthrough
@@ -129,6 +154,9 @@ func Body(headers map[string]string, present bool, body []byte) *contract.Action
 }
 
 func form(b *contract.ActionBody, body []byte) {
+	// Some servers also split pairs on ";": the preview splits on "&" only,
+	// so a ";" is flagged.
+	b.TrailingData = strings.Contains(string(body), ";")
 	for _, pair := range strings.Split(string(body), "&") {
 		if pair == "" {
 			continue
@@ -210,8 +238,9 @@ func walk(b *contract.ActionBody, path string, v any) bool {
 	}
 }
 
-// add appends a field, masking it when its name or value looks secret. It
-// reports false once the preview is full.
+// add appends a field, masking it when its name or value looks secret. Past
+// the preview's limits it only counts the field in FieldsOmitted. It
+// reports whether to go on (always: the count covers every field).
 func add(b *contract.ActionBody, name, value string) bool {
 	leaf := name
 	if i := strings.LastIndexAny(leaf, ".]"); i >= 0 && i+1 < len(leaf) {
@@ -222,7 +251,8 @@ func add(b *contract.ActionBody, name, value string) bool {
 	}
 	if len(b.Fields) >= maxFields || used(b) > maxPreviewSum {
 		b.Truncated = true
-		return false
+		b.FieldsOmitted++
+		return true
 	}
 	v := maskCards(clip(value, maxValue))
 	if len(v) < len(value) {
@@ -235,7 +265,8 @@ func add(b *contract.ActionBody, name, value string) bool {
 func addMasked(b *contract.ActionBody, name string) bool {
 	if len(b.Fields) >= maxFields {
 		b.Truncated = true
-		return false
+		b.FieldsOmitted++
+		return true
 	}
 	b.Fields = append(b.Fields, contract.ActionField{Name: clip(name, maxValue), Value: redact.Mask, Masked: true})
 	return true
@@ -339,7 +370,7 @@ func Summary(a contract.Action) string {
 				names = append(names, n)
 			}
 			s += " with " + list(names)
-			if extra := len(a.Body.Fields) - len(names); extra > 0 {
+			if extra := len(a.Body.Fields) - len(names) + a.Body.FieldsOmitted; extra > 0 {
 				s += fmt.Sprintf(" and %d more field%s", extra, plural(extra))
 			}
 		case a.Body.Kind == "unavailable":
@@ -352,6 +383,9 @@ func Summary(a contract.Action) string {
 		s += ", from " + a.Element
 	}
 	s += "."
+	for _, w := range a.Warnings {
+		s += " It " + w + "."
+	}
 	if a.Rule != "" {
 		s += " Matched " + a.Rule + "."
 	}

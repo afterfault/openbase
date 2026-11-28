@@ -57,20 +57,18 @@ func (s *Server) actionTools() {
 			var b strings.Builder
 			var out result
 			for _, a := range list {
-				fmt.Fprintf(&b, "%s %s %s %s\n  %s\n", a.ID, a.Status, a.Method, a.URL, a.Summary)
-				if a.ExpiresAt != nil && a.Status == contract.ActionPending {
-					fmt.Fprintf(&b, "  rejected automatically in %s unless decided\n", time.Until(*a.ExpiresAt).Round(time.Second))
-				}
-				if a.Status != contract.ActionPending && a.DecidedBy != "" {
-					fmt.Fprintf(&b, "  decided by %s%s\n", a.DecidedBy, reasonText(a.Reason))
-				}
+				b.WriteString(actionText(a, time.Now()))
 				if a.HasScreenshot && a.Status == contract.ActionPending && len(out.images) < 3 {
 					if shot, err := s.d.DB.SafeActionScreenshot(ctx, r.ID, a.ID); err == nil {
 						out.images = append(out.images, image{data: shot, mime: "image/jpeg"})
 					}
 				}
 			}
-			b.WriteString("decide with approve_action or reject_action actionId=...")
+			if r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove {
+				b.WriteString("decide with approve_action or reject_action actionId=...")
+			} else {
+				b.WriteString("refuse with reject_action actionId=...; approving is for a person (live view, API or CLI) in this session")
+			}
 			out.text = b.String()
 			return out, nil
 		})
@@ -83,6 +81,9 @@ func (s *Server) actionTools() {
 			}
 			if len(in.Reason) > 500 {
 				return result{}, errors.New("reason accepts at most 500 bytes")
+			}
+			if decision == "approve" && r.Observe.SafeActions != nil && !r.Observe.SafeActions.MCPApprove {
+				return result{}, errMCPApproveOff
 			}
 			a, err := s.d.Sessions.DecideAction(ctx, r, in.ActionID, contract.ActionDecision{Decision: decision, Reason: in.Reason, By: "mcp"})
 			switch {
@@ -105,8 +106,57 @@ func (s *Server) actionTools() {
 			return textf("rejected %s: the page got a blocked-request error and nothing was sent", a.ID), nil
 		}
 	}
-	add(s, &sdk.Tool{Name: "approve_action", Description: "Release one held request exactly as the page made it. Ask the user first unless they told you to approve this kind of action.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}}, decide("approve"))
+	add(s, &sdk.Tool{Name: "approve_action", Description: "Release one held request exactly as the page made it. Off unless the session was created with safeActions.mcpApprove; ask the user first even then.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}}, decide("approve"))
 	add(s, &sdk.Tool{Name: "reject_action", Description: "Refuse one held request: it is never sent and the page sees a blocked-request error.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(false)}}, decide("reject"))
+}
+
+// errMCPApproveOff refuses approve_action: the MCP client is usually the
+// agent the hold guards against, and a page can write text it reads.
+var errMCPApproveOff = errors.New("approve_action is off for this session, so the agent cannot approve its own actions: ask a person to approve it in the live view, the API or the CLI (or create the session with browserSettings.safeActions.mcpApprove)")
+
+// actionText is one action as list_pending_actions shows it: everything the
+// approver approves, headers (secrets masked) and body fields included, and
+// what happens at the timeout.
+func actionText(a contract.Action, now time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s %s %s\n  %s\n", a.ID, a.Status, a.Method, a.URL, a.Summary)
+	for _, w := range a.Warnings {
+		fmt.Fprintf(&b, "  WARNING: it %s\n", w)
+	}
+	if a.Status == contract.ActionPending {
+		for _, h := range a.Headers {
+			fmt.Fprintf(&b, "  header %s: %s\n", h.Name, h.Value)
+		}
+		if a.HeadersOmitted > 0 {
+			fmt.Fprintf(&b, "  %d more headers not shown\n", a.HeadersOmitted)
+		}
+		if x := a.Body; x != nil {
+			fmt.Fprintf(&b, "  body: %s, %d bytes\n", x.Kind, x.Bytes)
+			for _, f := range x.Fields {
+				fmt.Fprintf(&b, "  field %s = %s\n", f.Name, f.Value)
+			}
+			if x.Text != "" {
+				fmt.Fprintf(&b, "  text %q\n", x.Text)
+			}
+			if x.FieldsOmitted > 0 {
+				fmt.Fprintf(&b, "  %d more fields not shown (preview limit)\n", x.FieldsOmitted)
+			}
+			if x.TrailingData {
+				b.WriteString("  WARNING: the body has data the preview did not decode; the site may read more than shown\n")
+			}
+		}
+	}
+	if a.ExpiresAt != nil && a.Status == contract.ActionPending {
+		what := "rejected"
+		if a.OnTimeout == "approve" {
+			what = "APPROVED and sent"
+		}
+		fmt.Fprintf(&b, "  %s automatically in %s unless decided\n", what, a.ExpiresAt.Sub(now).Round(time.Second))
+	}
+	if a.Status != contract.ActionPending && a.DecidedBy != "" {
+		fmt.Fprintf(&b, "  decided by %s%s\n", a.DecidedBy, reasonText(a.Reason))
+	}
+	return b.String()
 }
 
 func reasonText(r string) string {

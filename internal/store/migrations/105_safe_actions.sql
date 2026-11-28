@@ -13,3 +13,4 @@ CREATE TABLE safe_actions (
     PRIMARY KEY (session_id, id)
 );
 CREATE INDEX safe_actions_order ON safe_actions (session_id, seq);
+CREATE INDEX safe_actions_pending ON safe_actions (session_id) WHERE status = 'pending';

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/safeaction"
 )
 
 // Idle sleep must not freeze a sandbox while a client awaits a command's
@@ -145,16 +146,23 @@ func (s *api) awaited() bool {
 	return busy
 }
 
+// holdAwakeLimit is how long after a client's last activity held requests
+// keep the sandbox awake: one hold's longest timeout and a margin, so a
+// page that keeps making held requests cannot keep it awake forever.
+const holdAwakeLimit = safeaction.MaxTimeout + 5*time.Minute
+
 // idleMS is how long no client has been active: 0 while a command is
-// outstanding or a held request awaits a decision (a frozen sandbox could
-// not take the decision or run its timeout), else the time since a client
-// last connected or sent one.
+// outstanding or, for up to holdAwakeLimit after the client's last activity,
+// while a held request awaits a decision (a frozen sandbox could not take
+// the decision or run its timeout); else the time since a client last
+// connected or sent one.
 func (s *api) idleMS() int64 {
 	if s.awaited() {
 		return 0
 	}
-	if h := s.safeHold(); h != nil && h.book.Pending() > 0 {
+	idle := max(time.Since(time.Unix(0, s.lastCDP.Load())).Milliseconds(), 0)
+	if h := s.safeHold(); h != nil && h.book.Pending() > 0 && idle < holdAwakeLimit.Milliseconds() {
 		return 0
 	}
-	return max(time.Since(time.Unix(0, s.lastCDP.Load())).Milliseconds(), 0)
+	return idle
 }

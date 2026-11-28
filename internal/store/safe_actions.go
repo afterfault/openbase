@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -114,4 +115,101 @@ func (s *Store) SafeActionScreenshot(ctx context.Context, session, id string) ([
 	var b []byte
 	err := s.db.QueryRow(ctx, "SELECT screenshot FROM safe_actions WHERE session_id=$1 AND id=$2 AND screenshot IS NOT NULL", session, id).Scan(&b)
 	return b, missing(err)
+}
+
+// ClosedAction is a hold a session's end closed: the session's project and
+// the record as stored.
+type ClosedAction struct {
+	Project string
+	Action  contract.Action
+}
+
+// Who and why for holds closed by a session's end.
+const (
+	SessionEndDecider = "session_end"
+	sessionEndReason  = "the session ended before a decision"
+)
+
+// CloseEndedSafeActions decides the holds still pending in sessions that
+// ended more than grace ago, at most limit sessions per call: rejected, or
+// gone when the session's onTimeout is approve (an ended session cannot send
+// the request). It runs under the same per-session lock as PutSafeAction, so
+// each record leaves pending once, here or by a report, and returns the
+// records it moved for the decided webhook. The grace lets the agent's own
+// last reports land first.
+func (s *Store) CloseEndedSafeActions(ctx context.Context, grace time.Duration, limit int) ([]ClosedAction, error) {
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT a.session_id, s.project_id, coalesce(s.observe_options->'safeActions'->>'onTimeout','')
+		FROM safe_actions a JOIN sessions s ON s.id=a.session_id
+		WHERE a.status='pending' AND s.ended_at IS NOT NULL AND s.ended_at < now()-make_interval(secs => $1)
+		LIMIT $2`, grace.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	type ended struct{ session, project, onTimeout string }
+	var sessions []ended
+	for rows.Next() {
+		var e ended
+		if err := rows.Scan(&e.session, &e.project, &e.onTimeout); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		sessions = append(sessions, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []ClosedAction
+	for _, e := range sessions {
+		status := contract.ActionRejected
+		if e.onTimeout == "approve" {
+			status = contract.ActionGone
+		}
+		err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('safe-actions'), hashtext($1))", e.session); err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, "SELECT record FROM safe_actions WHERE session_id=$1 AND status='pending' ORDER BY seq FOR UPDATE", e.session)
+			if err != nil {
+				return err
+			}
+			var list []contract.Action
+			for rows.Next() {
+				var raw []byte
+				var a contract.Action
+				if err := rows.Scan(&raw); err != nil {
+					rows.Close()
+					return err
+				}
+				if err := json.Unmarshal(raw, &a); err != nil {
+					rows.Close()
+					return err
+				}
+				list = append(list, a)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			now := time.Now().UTC()
+			for _, a := range list {
+				a.SessionID = e.session
+				a.Status, a.Outcome, a.DecidedBy, a.Reason = status, "gone", SessionEndDecider, sessionEndReason
+				a.DecidedAt, a.UpdatedAt = &now, now
+				rec, err := json.Marshal(a)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, "UPDATE safe_actions SET status=$3, record=$4, updated_at=$5 WHERE session_id=$1 AND id=$2", e.session, a.ID, status, rec, now); err != nil {
+					return err
+				}
+				out = append(out, ClosedAction{Project: e.project, Action: a})
+			}
+			return nil
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }

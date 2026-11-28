@@ -428,6 +428,9 @@ func TestCDPFilterSafeActions(t *testing.T) {
 	}{
 		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1"}}`, false},
 		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","headers":[]}}`, false},
+		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","headers":[{"name":"Accept","value":"*/*"}]}}`, false},
+		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","headers":[{"name":"X-HTTP-Method-Override","value":"DELETE"}]}}`, true},
+		{`{"id":1,"method":"Network.continueInterceptedRequest","params":{"interceptionId":"1","headers":{"x-method-override":"POST"}}}`, true},
 		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","method":"POST"}}`, true},
 		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","postData":"YT0x"}}`, true},
 		{`{"id":1,"method":"Fetch.continueRequest","params":{"requestId":"1","url":"https://shop.test/buy"}}`, true},
@@ -632,10 +635,32 @@ func TestSafeWatcherIsIsolated(t *testing.T) {
 		t.Fatalf("watcher not installed: binding %v script %v", binding, script)
 	}
 	// A binding call from another context name never lands.
-	r.f.send("S1", "Runtime.bindingCalled", map[string]any{"name": "somethingElse", "payload": `{"e":"button \"Cancel\"","u":"https://shop.test/"}`})
+	r.f.sendExtra(0, "W-T1", "Runtime.bindingCalled", map[string]any{"name": "somethingElse", "payload": `{"e":"Cancel button","u":"https://shop.test/"}`})
 	time.Sleep(50 * time.Millisecond)
 	if _, ok := r.h.lastSeen("S1"); ok {
 		t.Fatal("a foreign binding call was taken as a click")
+	}
+	// The watcher runs on its own connection, attached to the target, and
+	// its reports name the interceptor's session; the interceptor's own
+	// connection never enables Runtime (review of PR #30: a page's huge
+	// console message dropped it, and the session with it).
+	r.f.sendExtra(0, "W-T1", "Runtime.bindingCalled", map[string]any{"name": safeBinding, "payload": `{"e":"Buy button","u":"https://shop.test/"}`})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if e, ok := r.h.lastSeen("S1"); ok && e.Element == "Buy button" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the watcher's click did not land")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, c := range r.f.calls {
+		if c.Method == "Runtime.enable" && c.Session == "S1" {
+			t.Fatal("Runtime enabled on the interceptor's connection")
+		}
 	}
 }
 
@@ -703,10 +728,87 @@ func TestSafeHoldKeepsSessionAwake(t *testing.T) {
 	if idle := s.idleMS(); idle != 0 {
 		t.Fatalf("a hold is pending: idle %d ms, want 0", idle)
 	}
+	// Holds keep it awake for holdAwakeLimit after the client's last
+	// activity, no longer (review of PR #30: a page making held requests
+	// kept a sandbox awake forever).
+	s.lastCDP.Store(time.Now().Add(-holdAwakeLimit - time.Minute).UnixNano())
+	if idle := s.idleMS(); idle < holdAwakeLimit.Milliseconds() {
+		t.Fatalf("past the awake limit: idle %d ms", idle)
+	}
+	s.lastCDP.Store(time.Now().Add(-time.Hour).UnixNano())
 	if _, err := r.h.decide(a.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
 		t.Fatal(err)
 	}
 	if idle := s.idleMS(); idle < 3_000_000 {
 		t.Fatalf("after the decision: idle %d ms", idle)
+	}
+}
+
+// A burst larger than the report queue keeps the newest record of every
+// action (review of PR #30: a full queue dropped records), and a reset
+// (a fork) sends none of what was queued before it.
+func TestSafeReportQueueKeepsEveryAction(t *testing.T) {
+	st := newState(config.Agent{ID: "ses_safe", Token: "tok"}, t.TempDir())
+	h, err := newSafeHold(context.Background(), st, &contract.SafeActions{Mode: "hold"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	got := map[string]string{}
+	h.report = func(_ context.Context, rep contract.ActionReport) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got[rep.Action.ID] = rep.Action.Status
+		return nil
+	}
+	n := safeReportQueue + 50
+	for i := 0; i < n; i++ {
+		h.enqueue(contract.ActionReport{Action: contract.Action{ID: fmt.Sprint("act_", i), Status: "pending"}})
+	}
+	// A later report of an overflowed action replaces the waiting one.
+	last := fmt.Sprint("act_", n-1)
+	h.enqueue(contract.ActionReport{Action: contract.Action{ID: last, Status: "rejected"}})
+	if err := h.flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n || got[last] != "rejected" {
+		t.Fatalf("reported %d of %d, last %q", len(got), n, got[last])
+	}
+	got = map[string]string{}
+	for i := 0; i < n; i++ {
+		h.enqueue(contract.ActionReport{Action: contract.Action{ID: fmt.Sprint("old_", i)}})
+	}
+	h.reset()
+	h.enqueue(contract.ActionReport{Action: contract.Action{ID: "new"}})
+	if err := h.flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["new"] != "" {
+		t.Fatalf("after reset reported %v", len(got))
+	}
+}
+
+// screenshots: false takes none (review of PR #30: a screenshot shows what
+// is typed on the page, a card number included, and is stored).
+func TestSafeScreenshotsOff(t *testing.T) {
+	off := false
+	for _, want := range []bool{true, false} {
+		cfg := contract.SafeActions{Mode: "hold"}
+		if !want {
+			cfg.Screenshots = &off
+		}
+		r := newSafeRig(t, cfg, nil, nil)
+		r.pause("S1", "r1", "POST", "https://shop.test/checkout", "card=4111111111111111")
+		r.held(t, 1)
+		time.Sleep(300 * time.Millisecond)
+		took := false
+		r.f.mu.Lock()
+		for _, c := range r.f.calls {
+			took = took || c.Method == "Page.captureScreenshot"
+		}
+		r.f.mu.Unlock()
+		if took != want {
+			t.Fatalf("screenshots %v: took one %v", want, took)
+		}
 	}
 }

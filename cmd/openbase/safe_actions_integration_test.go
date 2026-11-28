@@ -858,4 +858,112 @@ func TestSafeActions(t *testing.T) {
 			t.Fatalf("held %+v", list)
 		}
 	})
+	t.Run("a hold left at session end is closed once", func(t *testing.T) {
+		s := f.create(t, key, obj(t, map[string]any{"keepAlive": true, "browserSettings": map[string]any{"safeActions": map[string]any{"mode": "hold", "timeoutMs": 600000}}}))
+		c := dial(t, s.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		seq := 0
+		p := safeOpen(t, c, &seq, shop.base+"/login?as=alice&next=/cart")
+		p.title("Cart")
+		p.click("#buy")
+		a := f.heldFor(t, key, s.ID, "/checkout")
+		f.release(t, key, s.ID)
+		// The control plane closes it, without the agent, within its grace
+		// and one sweep.
+		deadline := time.Now().Add(2 * time.Minute)
+		var got contract.Action
+		for {
+			f.json(ctx, "GET", "/v1/x/sessions/"+s.ID+"/actions/"+a.ID, key, "").expect(t, 200, &got)
+			if got.Status != "pending" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("still pending after the session ended: %+v", got)
+			}
+			time.Sleep(time.Second)
+		}
+		if got.Status != "rejected" && got.Status != "gone" || got.DecidedAt == nil || got.DecidedBy == "" {
+			t.Fatalf("closed as %+v", got)
+		}
+		count := func() int {
+			n := 0
+			for _, h := range shop.state(t).Hooks {
+				if strings.Contains(h.Body, `"session.action.decided"`) && strings.Contains(h.Body, a.ID) {
+					n++
+				}
+			}
+			return n
+		}
+		safeEventually(t, "the decided webhook", func() bool { return count() > 0 })
+		time.Sleep(25 * time.Second) // a sweep later
+		if n := count(); n != 1 {
+			t.Fatalf("%d decided webhooks, want 1", n)
+		}
+	})
+	// Review of PR #30: a page's huge console message could drop the
+	// agent's interceptor connection, which had Runtime enabled for the
+	// click watcher, and so end the session; the watcher now has its own
+	// connection (TestSafeWatcherIsIsolated checks the interceptor's never
+	// enables Runtime). 20 MB, because in the test stack's memory limit a
+	// 65 MB message gets Chromium itself killed for memory first.
+	t.Run("a console flood keeps the session and its hold", func(t *testing.T) {
+		s := f.create(t, key, obj(t, map[string]any{"browserSettings": map[string]any{"safeActions": map[string]any{"mode": "hold"}}}))
+		defer f.release(t, key, s.ID)
+		c := dial(t, s.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		seq := 0
+		before := len(shop.state(t).Orders)
+		p := safeOpen(t, c, &seq, shop.base+"/login?as=alice&next=/cart")
+		p.title("Cart")
+		p.click("#buy")
+		a := f.heldFor(t, key, s.ID, "/checkout")
+		q := safeOpen(t, c, &seq, shop.base+"/search?q=x")
+		defer func() {
+			if t.Failed() {
+				var sess map[string]any
+				f.json(ctx, "GET", "/v1/sessions/"+s.ID, key, "").expect(t, 200, &sess)
+				t.Logf("session %v", sess)
+			}
+		}()
+		if v, ok := q.eval("console.log('x'.repeat(20*1024*1024)); 'logged'"); !ok || !strings.Contains(v, "logged") {
+			var sess map[string]any
+			f.json(ctx, "GET", "/v1/sessions/"+s.ID, key, "").expect(t, 200, &sess)
+			t.Fatalf("flood eval: %v %.80s; session %v", ok, v, sess)
+		}
+		time.Sleep(8 * time.Second)
+		var sess map[string]any
+		f.json(ctx, "GET", "/v1/sessions/"+s.ID, key, "").expect(t, 200, &sess)
+		if st, _ := sess["status"].(string); !strings.EqualFold(st, "running") {
+			t.Fatalf("session after the flood: %v", sess["status"])
+		}
+		var got contract.Action
+		f.json(ctx, "GET", "/v1/x/sessions/"+s.ID+"/actions/"+a.ID, key, "").expect(t, 200, &got)
+		if got.Status != "pending" {
+			t.Fatalf("hold after the flood: %+v", got)
+		}
+		f.decideAction(t, key, s.ID, a.ID, "reject", "", 200)
+		if n := len(shop.state(t).Orders); n != before {
+			t.Fatalf("orders %d, want %d", n, before)
+		}
+	})
+	t.Run("a GET hold rule covers every resource type", func(t *testing.T) {
+		before := shop.state(t).Unsubscribed
+		c, seq := newConn(t)
+		// The page stays loading while its subresources are held.
+		p := safeOpen(t, c, seq, shop.base+"/subresources")
+		for _, via := range []string{"via=img", "via=css", "via=script"} {
+			a := f.heldFor(t, key, b.ID, via)
+			if a.Method != "GET" || a.Rule != "rules[1]" {
+				t.Fatalf("%s held as %+v", via, a)
+			}
+			f.decideAction(t, key, b.ID, a.ID, "reject", "", 200)
+		}
+		// The prefetch starts once the page has loaded.
+		a := f.heldFor(t, key, b.ID, "via=prefetch")
+		f.decideAction(t, key, b.ID, a.ID, "reject", "", 200)
+		if n := shop.state(t).Unsubscribed; n != before {
+			t.Fatalf("a held subresource reached the site: %d unsubscribes, want %d", n, before)
+		}
+		p.close()
+	})
 }

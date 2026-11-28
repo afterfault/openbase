@@ -34,6 +34,12 @@ type SafeActions struct {
 	Rules     []SafeRule `json:"rules,omitempty"`
 	TimeoutMS int64      `json:"timeoutMs,omitempty"`
 	OnTimeout string     `json:"onTimeout,omitempty"`
+	// MCPApprove lets MCP clients approve held actions. Off by default:
+	// the MCP client is usually the agent the hold guards against.
+	MCPApprove bool `json:"mcpApprove,omitempty"`
+	// Screenshots (default true) takes a screenshot of the page with each
+	// held request. It shows what is on screen, typed values included.
+	Screenshots *bool `json:"screenshots,omitempty"`
 }
 
 // SafeRule overrides the built-in classification for matching requests.
@@ -48,27 +54,35 @@ type SafeRule struct {
 // Action is one held (or blocked) request as people and clients see it.
 // Secrets in the URL, headers and body are masked before it is built.
 type Action struct {
-	ID            string         `json:"id"`
-	SessionID     string         `json:"sessionId,omitempty"`
-	Status        string         `json:"status"`
-	Method        string         `json:"method"`
-	URL           string         `json:"url"`
-	Host          string         `json:"host"`
-	ResourceType  string         `json:"resourceType,omitempty"`
-	Headers       []ActionHeader `json:"headers,omitempty"`
-	Body          *ActionBody    `json:"body,omitempty"`
-	FrameURL      string         `json:"frameUrl,omitempty"`
-	PageURL       string         `json:"pageUrl,omitempty"`
-	Element       string         `json:"element,omitempty"`
-	Summary       string         `json:"summary"`
-	Rule          string         `json:"rule,omitempty"`
-	HasScreenshot bool           `json:"hasScreenshot"`
-	CreatedAt     time.Time      `json:"createdAt"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
-	ExpiresAt     *time.Time     `json:"expiresAt,omitempty"`
-	DecidedAt     *time.Time     `json:"decidedAt,omitempty"`
-	DecidedBy     string         `json:"decidedBy,omitempty"`
-	Reason        string         `json:"reason,omitempty"`
+	ID           string         `json:"id"`
+	SessionID    string         `json:"sessionId,omitempty"`
+	Status       string         `json:"status"`
+	Method       string         `json:"method"`
+	URL          string         `json:"url"`
+	Host         string         `json:"host"`
+	ResourceType string         `json:"resourceType,omitempty"`
+	Headers      []ActionHeader `json:"headers,omitempty"`
+	// HeadersOmitted counts the headers past the record's limit (40).
+	HeadersOmitted int         `json:"headersOmitted,omitempty"`
+	Body           *ActionBody `json:"body,omitempty"`
+	FrameURL       string      `json:"frameUrl,omitempty"`
+	PageURL        string      `json:"pageUrl,omitempty"`
+	Element        string      `json:"element,omitempty"`
+	Summary        string      `json:"summary"`
+	Rule           string      `json:"rule,omitempty"`
+	HasScreenshot  bool        `json:"hasScreenshot"`
+	CreatedAt      time.Time   `json:"createdAt"`
+	UpdatedAt      time.Time   `json:"updatedAt"`
+	ExpiresAt      *time.Time  `json:"expiresAt,omitempty"`
+	// OnTimeout is what happens to a pending action at ExpiresAt: approve
+	// (the request is sent) or reject.
+	OnTimeout string `json:"onTimeout,omitempty"`
+	// Warnings are what the request asks of the site beyond its method and
+	// URL, for the approver: a method override, say.
+	Warnings  []string   `json:"warnings,omitempty"`
+	DecidedAt *time.Time `json:"decidedAt,omitempty"`
+	DecidedBy string     `json:"decidedBy,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
 	// Outcome says what happened to the request after the decision: sent,
 	// failed (the page saw an error), or gone (the page closed first).
 	Outcome string `json:"outcome,omitempty"`
@@ -89,6 +103,11 @@ type ActionBody struct {
 	Fields      []ActionField `json:"fields,omitempty"`
 	Text        string        `json:"text,omitempty"`
 	Truncated   bool          `json:"truncated,omitempty"`
+	// FieldsOmitted counts the fields past the preview's limits.
+	FieldsOmitted int `json:"fieldsOmitted,omitempty"`
+	// TrailingData says the body goes on past what the preview decoded
+	// (a second JSON value), which a server may read differently.
+	TrailingData bool `json:"trailingData,omitempty"`
 }
 
 // ActionField is one decoded form or JSON field.

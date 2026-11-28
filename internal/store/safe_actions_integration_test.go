@@ -94,3 +94,82 @@ func TestSafeActionRecords(t *testing.T) {
 		t.Fatalf("purge left %d %v", len(left), err)
 	}
 }
+
+// The holds a session leaves pending when it ends, cleanly or not, are
+// closed by the control plane, once, without the agent's help (review of
+// PR #30: they stayed pending forever).
+func TestSafeActionsClosedAtSessionEnd(t *testing.T) {
+	s, _ := storetest.Postgres(t)
+	ctx := t.Context()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := auth.NewAPIKey()
+	if err := s.Bootstrap(ctx, auth.Digest(key), 4); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Authenticate(ctx, auth.Digest(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func(onTimeout string) string {
+		t.Helper()
+		r, _, err := s.Admit(ctx, store.CreateParams{ProjectID: p.ID, Region: "us-west-2",
+			Observe: store.ObserveOptions{SafeActions: &contract.SafeActions{Mode: contract.SafeHold, TimeoutMS: 60000, OnTimeout: onTimeout}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	put := func(session, id, status string) {
+		t.Helper()
+		a := contract.Action{ID: id, Status: status, Method: "POST", URL: "https://shop.test/checkout", Summary: "s", CreatedAt: now, UpdatedAt: now}
+		if _, _, err := s.PutSafeAction(ctx, session, a, nil, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended, approving, running := admit("reject"), admit("approve"), admit("reject")
+	put(ended, "act_00000000000a", contract.ActionPending)
+	put(ended, "act_00000000000b", contract.ActionApproved)
+	put(approving, "act_00000000000c", contract.ActionPending)
+	put(running, "act_00000000000d", contract.ActionPending)
+	for _, id := range []string{ended, approving} {
+		if _, err := s.Finish(ctx, id, store.Failed, contract.FailureLost, "lost"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.CloseEndedSafeActions(ctx, time.Hour, 100); err != nil || len(got) != 0 {
+		t.Fatalf("closed inside the grace: %+v %v", got, err)
+	}
+	got, err := s.CloseEndedSafeActions(ctx, 0, 100)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("closed %+v %v", got, err)
+	}
+	byID := map[string]store.ClosedAction{}
+	for _, c := range got {
+		byID[c.Action.ID] = c
+	}
+	if c := byID["act_00000000000a"]; c.Project != p.ID || c.Action.Status != contract.ActionRejected || c.Action.DecidedBy != store.SessionEndDecider || c.Action.DecidedAt == nil || c.Action.SessionID != ended {
+		t.Fatalf("reject session %+v", c)
+	}
+	if c := byID["act_00000000000c"]; c.Action.Status != contract.ActionGone || c.Action.Outcome != "gone" {
+		t.Fatalf("approve session %+v", c)
+	}
+	if again, err := s.CloseEndedSafeActions(ctx, 0, 100); err != nil || len(again) != 0 {
+		t.Fatalf("closed twice: %+v %v", again, err)
+	}
+	if a, _ := s.SafeAction(ctx, ended, "act_00000000000a"); a.Status != contract.ActionRejected || a.DecidedBy != store.SessionEndDecider {
+		t.Fatalf("stored %+v", a)
+	}
+	if a, _ := s.SafeAction(ctx, ended, "act_00000000000b"); a.Status != contract.ActionApproved {
+		t.Fatalf("decided record changed: %+v", a)
+	}
+	if a, _ := s.SafeAction(ctx, running, "act_00000000000d"); a.Status != contract.ActionPending {
+		t.Fatalf("running session's hold closed: %+v", a)
+	}
+	// A late agent report changes nothing: decisions are final.
+	if _, after, err := s.PutSafeAction(ctx, ended, contract.Action{ID: "act_00000000000a", Status: contract.ActionApproved, Method: "POST", URL: "https://shop.test/x", Summary: "s", CreatedAt: now, UpdatedAt: now}, nil, 10); err != nil || after != contract.ActionRejected {
+		t.Fatalf("late report %q %v", after, err)
+	}
+}

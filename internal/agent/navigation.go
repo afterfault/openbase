@@ -124,6 +124,10 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 			n.hooks.lost(err)
 		}
 	}()
+	// Bound before interception starts, so the first paused request finds
+	// its navigator.
+	safe.bind(n)
+	safe.connectWatcher(ctx, cdpEndpoint)
 	setup := func() error {
 		if n.block || n.max > 0 {
 			behavior := "default"
@@ -150,7 +154,6 @@ func applyInterception(ctx context.Context, cdpEndpoint string, p *contract.Navi
 		_ = conn.CloseNow()
 		return fmt.Errorf("navigation policy: %w", err)
 	}
-	safe.bind(n)
 	return nil
 }
 
@@ -179,11 +182,6 @@ func (n *navigator) event(session, method string, params json.RawMessage) {
 			if n.safe != nil {
 				go n.safe.detached(v.SessionID)
 			}
-		}
-	case "Runtime.bindingCalled":
-		var v struct{ Name, Payload string }
-		if n.safe != nil && json.Unmarshal(params, &v) == nil && v.Name == safeBinding {
-			n.safe.saw(session, v.Payload)
 		}
 	case "Fetch.requestPaused":
 		var v pausedRequest
@@ -225,12 +223,19 @@ func (n *navigator) patterns() []map[string]string {
 		// HTTP cache keeps serving them; docs/safe-actions.md, "What is
 		// held"). Signing: the hosts it may sign for. Chromium pauses a
 		// request matching both once.
-		if n.safe != nil {
+		// A hold or block rule for GET can match any resource type, so it
+		// pauses every request.
+		switch {
+		case n.safe != nil && n.safe.policy.HoldsSafeMethods():
+			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+		case n.safe != nil:
 			for _, typ := range safeaction.PausedTypes {
 				patterns = append(patterns, map[string]string{"urlPattern": "*", "resourceType": typ, "requestStage": "Request"})
 			}
+			patterns = append(patterns, n.sign.patterns()...)
+		default:
+			patterns = append(patterns, n.sign.patterns()...)
 		}
-		patterns = append(patterns, n.sign.patterns()...)
 	}
 	if n.pin.recording() {
 		patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Response"})
@@ -256,7 +261,7 @@ func (n *navigator) attach(session, target, kind string, waiting bool) {
 		_ = n.mux.call(n.ctx, session, "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil)
 	}
 	if n.safe != nil && (kind == "page" || kind == "iframe") {
-		n.safe.watch(n, session)
+		n.safe.watch(n, session, target)
 	}
 	if waiting {
 		_ = n.mux.call(n.ctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)

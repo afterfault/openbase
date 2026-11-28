@@ -24,6 +24,8 @@ func TestCheckAction(t *testing.T) {
 		"method":     func(r *contract.ActionReport) { r.Action.Method = "" },
 		"url":        func(r *contract.ActionReport) { r.Action.URL = strings.Repeat("a", 9000) },
 		"summary":    func(r *contract.ActionReport) { r.Action.Summary = strings.Repeat("a", 5000) },
+		"warnings":   func(r *contract.ActionReport) { r.Action.Warnings = make([]string, 9) },
+		"warning":    func(r *contract.ActionReport) { r.Action.Warnings = []string{strings.Repeat("a", 600)} },
 		"screenshot": func(r *contract.ActionReport) { r.Screenshot = []byte("<svg onload=alert(1)>") },
 		"big": func(r *contract.ActionReport) {
 			r.Screenshot = append([]byte{0xFF, 0xD8, 0xFF}, make([]byte, 1<<20)...)
