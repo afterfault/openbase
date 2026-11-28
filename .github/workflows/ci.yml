@@ -165,7 +165,14 @@ jobs:
           # Unique per run and per re-run attempt: the Compose project, the
           # images and the session network are all named after it.
           OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
-        run: make conformance
+        run: |
+          # Free host ports, chosen by the OS: a stack left on the runner host by
+          # an earlier job (or the bench's) may still hold 8080 or 2525.
+          set -- $(python3 -c 'import socket
+          s = [socket.socket() for _ in range(2)]
+          for x in s: x.bind(("127.0.0.1", 0))
+          print(*[x.getsockname()[1] for x in s])')
+          OPENBASE_PORT=$1 OPENBASE_SMTP_PORT=$2 make conformance
       - name: Remove the run's Docker resources
         if: always()
         env:
@@ -302,6 +309,9 @@ jobs:
       BENCH_SERVER_IMAGE: openbase/openbase:ci-bench
       BENCH_KEEP_IMAGES: "1"
       OPENBASE_PORT: "18190"
+      # The compose file's test inbox would otherwise take 2525, which the
+      # conformance stack also defaults to.
+      OPENBASE_SMTP_PORT: "18194"
       FIX_HTTP_PORT: "18191"
       FIX_HTTPS_PORT: "18192"
       FIX_PROXY_PORT: "18193"
