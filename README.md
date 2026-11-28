@@ -27,9 +27,9 @@ raw CDP, so existing agent code only changes its base URL.
 - **Holds before irreversible steps.** Safe-action mode pauses a state-changing
   request in the browser until a person or a policy approves it
   ([safe actions](docs/safe-actions.md)).
-- **Lighter page loads.** The bandwidth diet drops prefetches, trackers, fonts,
-  media and large images for reading and extraction work
-  ([bandwidth diet](docs/browser-image.md#bandwidth-diet)).
+- **Lighter page loads.** The bandwidth diet refuses ad and tracker hosts and
+  drops other sites' prefetches, fonts, media and large images; the page's own
+  site loads untouched ([bandwidth diet](docs/browser-image.md#bandwidth-diet)).
 
 OpenBase identifies agents honestly. It does **not** do fingerprint spoofing,
 CAPTCHA solving or bot evasion.
@@ -90,6 +90,7 @@ code at OpenBase. The full walkthrough is [docs/quickstart.md](docs/quickstart.m
 | Safe actions: hold a request until someone approves | [safe-actions](docs/safe-actions.md) |
 | Web Bot Auth: signed agent identity | [web-bot-auth](docs/web-bot-auth.md) |
 | Verify: proof that a change works | [verify](docs/verify.md) |
+| Guardrails: bug classes the code makes hard to write | [guardrails](docs/guardrails.md) |
 | Bandwidth diet: lighter page loads | [browser-image](docs/browser-image.md#bandwidth-diet), [measured savings](docs/benchmarks.md#bandwidth-diet) |
 | MCP server and tools | [mcp](docs/mcp.md) |
 | Docker, Kubernetes or Modal | [choosing a runtime](docs/choosing-a-runtime.md), [kubernetes](docs/kubernetes.md) |
