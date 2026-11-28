@@ -218,10 +218,10 @@ runs:
         overwrite: true
 
     - name: Write the proof comment
+      id: comment
       if: steps.run.outputs.proof-dir != ''
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.github-token }}
         OB_BIN: ${{ steps.install.outputs.bin }}
         OB_DIR: ${{ steps.run.outputs.proof-dir }}
         OB_ARTIFACT: ${{ inputs.artifact-name }}
@@ -264,15 +264,37 @@ runs:
           echo "::notice::Pull requests from forks get a read-only token, so the proof is in the job summary only."
           exit 0
         fi
-        marker="<!-- openbase-verify:$id -->"
-        existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" |
-          jq -s -r --arg m "$marker" --arg a "$OB_AUTHOR" \
-            '[.[][] | select(.user.login == $a and .user.type == "Bot" and (.body | startswith($m + "\n")))] | first | .id // empty')
-        if [ -n "$existing" ]; then
-          gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F "body=@$body" > /dev/null
-        else
-          gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
-        fi
+        {
+          echo "body=$body"
+          echo "marker=<!-- openbase-verify:$id -->"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Post or update the pull request comment
+      if: steps.comment.outputs.body != ''
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        BODY_FILE: ${{ steps.comment.outputs.body }}
+        MARKER: ${{ steps.comment.outputs.marker }}
+        AUTHOR: ${{ inputs.comment-author }}
+        PR: ${{ github.event.pull_request.number }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          // One comment per check: the newest run's proof replaces the last one.
+          // Only a Bot comment by the expected author that starts with the
+          // marker counts, so text a contributor writes can't redirect it.
+          const fs = require("fs");
+          const body = fs.readFileSync(process.env.BODY_FILE, "utf8");
+          const { owner, repo } = context.repo;
+          const issue_number = Number(process.env.PR);
+          const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+          const mine = comments.find((c) => c.user && c.user.type === "Bot" && c.user.login === process.env.AUTHOR &&
+            (c.body || "").startsWith(process.env.MARKER + "\n"));
+          if (mine) {
+            await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+          } else {
+            await github.rest.issues.createComment({ owner, repo, issue_number, body });
+          }
 
     - name: Result
       if: inputs.fail-on-failure == 'true'
