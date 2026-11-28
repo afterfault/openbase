@@ -63,9 +63,12 @@ func TestIdleCountsOutstandingCommands(t *testing.T) {
 	defer agent.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(agent.URL, "http"), nil)
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(agent.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 	defer c.CloseNow() //nolint:errcheck // test
 	replies := make(chan int64, 4)

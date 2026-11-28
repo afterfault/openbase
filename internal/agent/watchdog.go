@@ -137,7 +137,7 @@ func reaperEnabled(dir string) bool {
 	if os.Getpid() == 1 || os.Getppid() != 1 {
 		return false
 	}
-	comm, err := os.ReadFile(filepath.Join(dir, "1", "comm")) // #nosec G304 -- init's /proc entry
+	comm, err := os.ReadFile(filepath.Join(dir, "1", "comm")) // #nosec G304 G703 -- init's /proc entry, a fixed path under dir
 	return err == nil && strings.TrimSpace(string(comm)) == "tini"
 }
 
