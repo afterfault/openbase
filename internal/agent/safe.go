@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,12 +16,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/receipt"
 	"github.com/afterfault/openbase/internal/safeaction"
 )
 
@@ -34,6 +37,8 @@ const (
 	safeSealWait     = 5 * time.Second  // how long a checkpoint seal waits for approved requests to reach the browser and records to be stored
 	safeReleaseWait  = 10 * time.Second // how long a Fetch continue or fail may take before the request counts as gone
 	safeSeenTTL      = 5 * time.Second  // how recent a click or submit must be to name a held request's element
+	safeResponseTTL  = 2 * time.Minute  // how long an approved request's response is awaited
+	safeResponseMax  = 4 << 20          // the most response body read for a receipt
 	safeBinding      = "__openbaseSafeSeen"
 	safeWorld        = "openbase-safe"
 )
@@ -49,9 +54,12 @@ type safeHold struct {
 	n       *navigator
 	ctx     context.Context
 	now     func() time.Time
-	mu      sync.Mutex // guards n, tickets and seen
-	tickets map[string][]time.Time
-	seen    map[string]seenEvent // the last click or submit per CDP session
+	mu      sync.Mutex // guards n, tickets, awaiting and seen
+	tickets map[string][]ticket
+	// awaiting maps an approved request's paused session and request ID
+	// to its action, until its response arrives (docs/receipts.md).
+	awaiting map[string]awaited
+	seen     map[string]seenEvent // the last click or submit per CDP session
 	// watcher is the click watcher's own CDP connection (nil when it could
 	// not connect or was lost) and watched maps its sessions to the
 	// interceptor's. A page can flood a connection that enables Runtime
@@ -85,7 +93,7 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 	if err != nil || p == nil {
 		return nil, err
 	}
-	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]time.Time{}, seen: map[string]seenEvent{}, watched: map[string]string{},
+	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{},
 		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, newest: map[string]uint64{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
 	h.report = h.post
@@ -153,21 +161,26 @@ type cdpRelease struct {
 	session string
 	v       pausedRequest
 	key     string
+	id      string // the action's, set by Bind before the book stores it
 }
 
-func (r cdpRelease) Continue() error {
+// Bind is called by the book with the action's ID before it is stored.
+func (r *cdpRelease) Bind(id string) { r.id = id }
+
+func (r *cdpRelease) Continue() error {
 	if r.session != "" {
 		// The browser session pauses the same request once more; the
 		// ticket lets it through there.
-		r.h.addTicket(r.key)
+		r.h.addTicket(r.key, r.id)
 	}
 	n := r.h.nav()
 	ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
 	defer cancel()
-	return n.proceed(ctx, r.session, r.v)
+	r.h.await(r.session, r.v.RequestID, r.id)
+	return n.proceed(ctx, r.session, r.v, true)
 }
 
-func (r cdpRelease) Fail() error {
+func (r *cdpRelease) Fail() error {
 	n := r.h.nav()
 	ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
 	defer cancel()
@@ -181,39 +194,132 @@ func ticketKey(v pausedRequest) string {
 	return v.FrameID + "\x00" + strings.ToUpper(v.Request.Method) + "\x00" + v.Request.URL + "\x00" + hex.EncodeToString(sum[:8])
 }
 
-// useTicket consumes one approval of key made at a target's own stage.
-func (h *safeHold) useTicket(key string) bool {
+// ticket is one approval made at a target's own stage, for the browser
+// stage's pause of the same request.
+type ticket struct {
+	at     time.Time
+	action string
+}
+
+// useTicket consumes one approval of key made at a target's own stage and
+// returns the action it approved.
+func (h *safeHold) useTicket(key string) (string, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.now()
 	list := h.tickets[key]
-	for len(list) > 0 && now.Sub(list[0]) > safeTicketTTL {
+	for len(list) > 0 && now.Sub(list[0].at) > safeTicketTTL {
 		list = list[1:]
 	}
 	if len(list) == 0 {
 		delete(h.tickets, key)
-		return false
+		return "", false
 	}
+	t := list[0]
 	if list = list[1:]; len(list) == 0 {
 		delete(h.tickets, key)
 	} else {
 		h.tickets[key] = list
 	}
-	return true
+	return t.action, true
 }
 
-func (h *safeHold) addTicket(key string) {
+func (h *safeHold) addTicket(key, action string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.tickets) > safeaction.RecordLimit {
 		now := h.now()
 		for k, list := range h.tickets {
-			if now.Sub(list[len(list)-1]) > safeTicketTTL {
+			if now.Sub(list[len(list)-1].at) > safeTicketTTL {
 				delete(h.tickets, k)
 			}
 		}
 	}
-	h.tickets[key] = append(h.tickets[key], h.now())
+	h.tickets[key] = append(h.tickets[key], ticket{at: h.now(), action: action})
+}
+
+// awaited is an approved request whose response a receipt needs.
+type awaited struct {
+	action string
+	at     time.Time
+}
+
+// await asks for the response of a request released at session (each
+// stage that continues an approved request asks for it; the first
+// response counts).
+func (h *safeHold) await(session, requestID, action string) {
+	if action == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	if len(h.awaiting) > safeaction.RecordLimit {
+		for k, a := range h.awaiting {
+			if now.Sub(a.at) > safeResponseTTL {
+				delete(h.awaiting, k)
+			}
+		}
+	}
+	h.awaiting[session+"\x00"+requestID] = awaited{action: action, at: now}
+}
+
+// responded reads the response of an approved request at its
+// response-stage pause, before it continues: the status, the Location, the
+// body (up to safeResponseMax, not for redirects) and the order ID in it,
+// and adds them to the action (safeaction.Book.Complete). Any other
+// response is left alone.
+func (h *safeHold) responded(session string, v pausedRequest) {
+	key := session + "\x00" + v.RequestID
+	h.mu.Lock()
+	a, ok := h.awaiting[key]
+	delete(h.awaiting, key)
+	h.mu.Unlock()
+	if !ok || v.ResponseErrorReason != "" || v.ResponseStatusCode < 100 || v.ResponseStatusCode > 599 {
+		return
+	}
+	var location, ctype string
+	size := -1
+	for _, x := range v.ResponseHeaders {
+		switch strings.ToLower(x.Name) {
+		case "location":
+			location = x.Value
+		case "content-type":
+			ctype = x.Value
+		case "content-length":
+			if n, err := strconv.Atoi(strings.TrimSpace(x.Value)); err == nil {
+				size = n
+			}
+		}
+	}
+	var body []byte
+	read := false
+	redirect := v.ResponseStatusCode >= 300 && v.ResponseStatusCode < 400
+	if !redirect && size <= safeResponseMax {
+		n := h.nav()
+		ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
+		var out struct {
+			Body          string
+			Base64Encoded bool
+		}
+		if n.mux.call(ctx, session, "Fetch.getResponseBody", map[string]any{"requestId": v.RequestID}, &out) == nil && len(out.Body) <= safeResponseMax*2 {
+			b := []byte(out.Body)
+			var err error
+			if out.Base64Encoded {
+				b, err = base64.StdEncoding.DecodeString(out.Body)
+			}
+			if err == nil && len(b) <= safeResponseMax {
+				body, read = b, true
+			}
+		}
+		cancel()
+	}
+	c := contract.ActionCompletion{At: h.now(), Status: v.ResponseStatusCode, ResponseDigest: receipt.ResponseDigest(v.ResponseStatusCode, location, body), BodyRead: read}
+	if redirect || read {
+		c.OrderID, c.OrderIDSource = receipt.OrderID(ctype, location, body)
+		c.OrderID = receipt.Text(c.OrderID, 64)
+	}
+	h.book.Complete(a.action, c)
 }
 
 // intercept classifies one request-stage pause. It reports whether it took
@@ -224,16 +330,25 @@ func (h *safeHold) intercept(session string, v pausedRequest) bool {
 		return false
 	}
 	key := ticketKey(v)
-	if session == "" && h.useTicket(key) {
-		// Approved at the target's own stage; this is the same request
-		// reaching the browser session's backstop.
-		return false
+	if session == "" {
+		if action, ok := h.useTicket(key); ok {
+			// Approved at the target's own stage; this is the same request
+			// reaching the browser session's backstop.
+			n := h.nav()
+			h.await(session, v.RequestID, action)
+			_ = n.proceed(n.ctx, session, v, true)
+			return true
+		}
 	}
 	headers, omitted := safeaction.Headers(v.Request.Headers)
-	rec := h.book.Hold(contract.Action{SessionID: h.st.who().ID, Method: strings.ToUpper(v.Request.Method),
+	salt := make([]byte, receipt.SaltBytes)
+	_, _ = rand.Read(salt)
+	method, raw := strings.ToUpper(v.Request.Method), requestBody(v)
+	rec := h.book.Hold(contract.Action{SessionID: h.st.who().ID, Method: method,
 		URL: safeaction.URL(v.Request.URL), Host: safeaction.Host(v.Request.URL), ResourceType: v.ResourceType,
-		Headers: headers, HeadersOmitted: omitted, Body: safeaction.Body(v.Request.Headers, v.Request.HasPostData, requestBody(v)),
-		Rule: rule, Warnings: warnings}, verdict, session, cdpRelease{h: h, session: session, v: v, key: key})
+		Headers: headers, HeadersOmitted: omitted, Body: safeaction.Body(v.Request.Headers, v.Request.HasPostData, raw),
+		Rule: rule, Warnings: warnings, RequestDigest: receipt.RequestDigest(salt, method, v.Request.URL, raw), RequestSalt: salt},
+		verdict, session, &cdpRelease{h: h, session: session, v: v, key: key})
 	if rec.Status == contract.ActionPending {
 		go h.details(rec.ID, session, v.FrameID)
 	}
@@ -491,7 +606,8 @@ func (h *safeHold) resetAs(rebind func()) {
 	if rebind != nil {
 		rebind()
 	}
-	h.tickets = map[string][]time.Time{}
+	h.tickets = map[string][]ticket{}
+	h.awaiting = map[string]awaited{}
 	h.gen++
 	h.overflow = map[string]queuedReport{}
 	h.overflowOrder = nil
@@ -791,8 +907,8 @@ func (h *safeHold) drained(ctx context.Context) error {
 		h.mu.Lock()
 		now, live, unsent := h.now(), 0, h.unsent
 		for _, list := range h.tickets {
-			for _, at := range list {
-				if now.Sub(at) <= safeTicketTTL {
+			for _, t := range list {
+				if now.Sub(t.at) <= safeTicketTTL {
 					live++
 				}
 			}

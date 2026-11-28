@@ -296,7 +296,11 @@ type pausedRequest struct {
 func (n *navigator) paused(session string, v pausedRequest) {
 	id, raw := v.RequestID, v.Request.URL
 	if v.ResponseStatusCode != 0 || v.ResponseErrorReason != "" {
-		// Response stage: only record mode asks for it.
+		// Response stage: record mode asks for it, and safe-action mode
+		// for the response to an approved request (its receipt).
+		if n.safe != nil {
+			n.safe.responded(session, v)
+		}
 		if !n.pin.capture(n.ctx, n.mux, session, v) {
 			_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
 		}
@@ -319,23 +323,32 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	if n.safe != nil && n.safe.intercept(session, v) {
 		return
 	}
-	_ = n.proceed(n.ctx, session, v)
+	_ = n.proceed(n.ctx, session, v, false)
 }
 
 // proceed sends a request on to the network, with the headers the outgoing
 // hook gives when one is set. It is the only way a request-stage pause
-// continues unanswered.
-func (n *navigator) proceed(ctx context.Context, session string, v pausedRequest) error {
+// continues unanswered. respond pauses the request again at its response
+// (an approved safe action's, for its receipt).
+func (n *navigator) proceed(ctx context.Context, session string, v pausedRequest, respond bool) error {
+	params := map[string]any{"requestId": v.RequestID}
+	if respond {
+		params["interceptResponse"] = true
+	}
 	if n.outgoing != nil {
 		if h := n.outgoing(session, v); h != nil {
-			if n.mux.call(ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID, "headers": h}, nil) == nil {
+			withHeaders := map[string]any{"headers": h}
+			for k, x := range params {
+				withHeaders[k] = x
+			}
+			if n.mux.call(ctx, session, "Fetch.continueRequest", withHeaders, nil) == nil {
 				return nil
 			}
 			// Chromium refused the headers: the request goes as it was
 			// (unsigned) rather than staying paused.
 		}
 	}
-	return n.mux.call(ctx, session, "Fetch.continueRequest", map[string]any{"requestId": v.RequestID}, nil)
+	return n.mux.call(ctx, session, "Fetch.continueRequest", params, nil)
 }
 
 // targetOf is the target id of an attached session, "" when unknown.

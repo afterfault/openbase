@@ -103,6 +103,28 @@ type Action struct {
 	// Outcome says what happened to the request after the decision: sent,
 	// failed (the page saw an error), or gone (the page closed first).
 	Outcome string `json:"outcome,omitempty"`
+	// RequestDigest commits to the exact request held: method, URL and
+	// body, salted (receipt.RequestDigest). The salt is RequestSalt, which
+	// only the agent's reports carry.
+	RequestDigest string `json:"requestDigest,omitempty"`
+	RequestSalt   []byte `json:"-"`
+	// Completion is what the site answered an approved request, once the
+	// response arrived (docs/receipts.md).
+	Completion *ActionCompletion `json:"completion,omitempty"`
+}
+
+// ActionCompletion is the response to an approved request: its status, the
+// order or confirmation ID found in it, and the digest of the response
+// (receipt.ResponseDigest).
+type ActionCompletion struct {
+	At             time.Time `json:"at"`
+	Status         int       `json:"status"`
+	OrderID        string    `json:"orderId,omitempty"`
+	OrderIDSource  string    `json:"orderIdSource,omitempty"`
+	ResponseDigest string    `json:"responseDigest"`
+	// BodyRead is false when the body was too large or unavailable; the
+	// digest then covers an empty body.
+	BodyRead bool `json:"bodyRead"`
 }
 
 // ActionHeader is one request header; secret values are masked.
@@ -140,6 +162,9 @@ type ActionField struct {
 type ActionReport struct {
 	Action     Action `json:"action"`
 	Screenshot []byte `json:"screenshot,omitempty"`
+	// RequestSalt is the salt of Action.RequestDigest. The control plane
+	// keeps it with the receipt and never shows it.
+	RequestSalt []byte `json:"requestSalt,omitempty"`
 }
 
 // ActionList is the agent's answer to GET AgentPathActions.

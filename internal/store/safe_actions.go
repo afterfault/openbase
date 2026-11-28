@@ -62,7 +62,11 @@ func (s *Store) PutSafeAction(ctx context.Context, session string, a contract.Ac
 			after = before
 			return nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE safe_actions SET status=$3, record=$4, screenshot=coalesce($5,screenshot), updated_at=greatest(updated_at,$6)
+		// A completion, once reported, stays (the control plane's own copy
+		// of a decision may land after the agent's report of the response).
+		_, err = tx.Exec(ctx, `UPDATE safe_actions SET status=$3,
+			record=CASE WHEN record ? 'completion' AND NOT $4::jsonb ? 'completion' THEN $4::jsonb || jsonb_build_object('completion', record->'completion') ELSE $4::jsonb END,
+			screenshot=coalesce($5,screenshot), updated_at=greatest(updated_at,$6)
 			WHERE session_id=$1 AND id=$2`, session, a.ID, a.Status, rec, nullBytes(shot), a.UpdatedAt)
 		return err
 	})

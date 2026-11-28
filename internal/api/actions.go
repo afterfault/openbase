@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/receipt"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -162,7 +163,14 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, record store.Sessio
 	if len(v.Reason) > 500 {
 		return bad("reason accepts at most 500 bytes")
 	}
-	rec, err := a.service.DecideAction(r.Context(), record, r.PathValue("actionId"), contract.ActionDecision{Decision: decision, Reason: v.Reason, By: by})
+	id := r.PathValue("actionId")
+	// A person's approval is recorded for the receipt before it reaches
+	// the agent, which may report the response at once.
+	confirmed := decision == "approve" && actionID.MatchString(id) && a.confirmReceipt(r.Context(), record, id, by)
+	rec, err := a.service.DecideAction(r.Context(), record, id, contract.ActionDecision{Decision: decision, Reason: v.Reason, By: by})
+	if confirmed && (err != nil || rec.DecidedBy != by) {
+		_ = a.db.Unconfirm(r.Context(), record.ID, id)
+	}
 	if errors.Is(err, session.ErrActionDecided) {
 		// The usual error envelope; GET .../actions/{actionId} reads the record.
 		return problem{http.StatusConflict, "the action was already " + rec.Status + " by " + rec.DecidedBy}
@@ -263,6 +271,9 @@ func (a *API) receiveAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.service.ActionStored(record.ProjectID, before, after, v.Action)
+	if after == contract.ActionApproved {
+		a.issueReceipt(r.Context(), record, v)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -288,9 +299,28 @@ func checkAction(v contract.ActionReport) error {
 		return bad("invalid safe-action report: screenshot larger than 1 MiB")
 	case len(v.Screenshot) > 0 && (len(v.Screenshot) < 3 || v.Screenshot[0] != 0xFF || v.Screenshot[1] != 0xD8 || v.Screenshot[2] != 0xFF):
 		return bad("invalid safe-action report: screenshot is not a JPEG")
+	case x.RequestDigest != "" && !digestForm.MatchString(x.RequestDigest), len(v.RequestSalt) != 0 && len(v.RequestSalt) != 32:
+		return bad("invalid safe-action report: request digest")
+	}
+	if c := x.Completion; c != nil {
+		switch {
+		case x.Status != contract.ActionApproved || c.At.IsZero():
+			return bad("invalid safe-action report: completion of an action not approved")
+		case c.Status < 100 || c.Status > 599 || !digestForm.MatchString(c.ResponseDigest):
+			return bad("invalid safe-action report: completion")
+		case c.OrderID != "" && !receipt.ValidOrderID(c.OrderID) || (c.OrderID == "") != (c.OrderIDSource == ""):
+			return bad("invalid safe-action report: order ID")
+		}
+		switch c.OrderIDSource {
+		case "", receipt.OrderFromJSON, receipt.OrderFromLocation, receipt.OrderFromText:
+		default:
+			return bad("invalid safe-action report: order ID source")
+		}
 	}
 	return nil
 }
+
+var digestForm = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func tooLong(list []string, n int) bool {
 	for _, s := range list {

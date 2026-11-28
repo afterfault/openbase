@@ -200,6 +200,10 @@ Over 100 pending actions in one session, new ones are rejected at once
 - **Events**: webhooks `session.action.held` and `session.action.decided` carry the record (no screenshot). See [webhooks](webhooks.md).
 - **MCP**: `list_pending_actions`, `approve_action` (only with `mcpApprove: true`), `reject_action`.
 - **CLI**: `openbase actions list|show|approve|reject`.
+- **Receipts**: when the project has a Web Bot Auth key, each approval a person
+  makes (API, live view or handoff link) gets a signed [receipt](receipts.md)
+  once the site answers, with the order ID when one can be found:
+  `openbase receipts list|show|verify`.
 - **Handoff page**: the pending-actions panel next to the live view shows each
   action's summary, fields and screenshot with Approve and Reject. A watch-only
   handoff link shows the panel but cannot decide.
@@ -463,3 +467,4 @@ The shop's analytics beacon is held too, because a beacon is a POST. Left alone
 it is rejected when `timeoutMs` runs out; a rule
 `{"action": "allow", "url": "*://shop.test/analytics*"}` would let it through
 without asking.
+
