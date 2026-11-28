@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Runs the deterministic suite against one provider and appends one JSON line per case.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";

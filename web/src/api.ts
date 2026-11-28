@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Thin client for the OpenBase API. The admin key authenticates everything;
 // X-OpenBase-Project scopes the public /v1 endpoints to one project.
 

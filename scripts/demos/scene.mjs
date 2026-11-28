@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // scene.mjs: a split-screen capture. A command runs in kitty on the left; a
 // Chromium window on the right shows whatever the scene opens in it (the
 // dashboard, a handoff page). The command signals progress through files in

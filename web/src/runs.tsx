@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useRef, useState } from "react";
 import { type Run, runsApi, type Step } from "./api";
 import { Empty, ErrorLine, useData, when } from "./ui";

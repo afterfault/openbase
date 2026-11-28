@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // A small OpenBase Function for the demos: the cheapest books in a category.
 import { defineFn } from "@browserbasehq/sdk-functions";
 import { chromium } from "playwright-core";

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Starts or stops an OpenBase stack for the bench: the compose deployment
 # (Postgres + control plane) plus the fixture server container on the session
 # network. Writes connection settings to $BENCH_STATE/env (mode 0600).

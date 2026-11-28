@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Phase 4 review fixes: owner leases on function work, log ownership with
 -- cascading deletes, bundle tracking for collection, delivery claims and
 -- paused deliveries, and indexes for the retention sweeps.

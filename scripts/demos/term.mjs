@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // term.mjs: "openbase term" browsing a site (sites.mjs) inside kitty, captured from a
 // private X display. The keys are sent with xdotool, as a person would type
 // them: open a page, scroll, edit the URL, go back, quit.

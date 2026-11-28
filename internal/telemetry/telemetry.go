@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package telemetry wires OpenTelemetry traces, metrics and logs into the
 // control plane. It is off unless OPENBASE_OTEL_ENDPOINT is set: then every
 // helper here is a no-op that builds no exporter and opens no connection.

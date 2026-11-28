@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Where the fixture server is, as seen by the browser and by the harness.
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";

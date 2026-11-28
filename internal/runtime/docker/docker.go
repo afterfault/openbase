@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package docker launches hardened Chromium sandboxes through the Docker Engine API.
 package docker
 

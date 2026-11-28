@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // shots.mjs: the still screenshots, 2560x1600 PNG (1280x800 at 2x). It sets up
 // what each shot shows through the public API, SDK and MCP: an SDK session
 // that ends (for its replay), the scripted coding agent's run with a grader

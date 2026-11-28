@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Tests scripts/install.sh in clean ubuntu, debian and alpine containers
 # against a release served from this machine: root and non-root installs, a
 # tampered archive that must be refused, and download settings it must reject. Needs Go, Docker and python3.

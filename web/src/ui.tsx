@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 // useData loads with fn, reloads when deps change, and optionally polls.

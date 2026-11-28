@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // agent.mjs: the hero clip's "agent". A scripted Playwright flow (no model)
 // that uses OpenBase exactly as Browserbase code does: the Browserbase SDK
 // creates a session, Playwright drives it over CDP, the SDK releases it.

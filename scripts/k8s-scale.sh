@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Scale and failure gate for the kind reference cluster
 # (scripts/k8s-reference-cluster.sh up): warm-pool create latency, a load
 # ramp, and chaos cases against a multi-replica Helm install.

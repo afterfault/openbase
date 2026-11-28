@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Shared helpers for the demo capture scripts. They drive OpenBase only through
 // its public API, the Browserbase SDK and MCP, with scripted steps: no model
 // calls and no model keys.

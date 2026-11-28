@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Builds bench/RESULTS.md from suite, perf and agent-eval JSONL, and writes
 // every row it used to one combined raw JSONL next to it.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

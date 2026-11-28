@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # api-tour.sh: the Fetch and Search API calls, typed out and run in a terminal.
 # Needs OPENBASE_URL and OPENBASE_API_KEY; the key shows only as a variable.
 set -eu

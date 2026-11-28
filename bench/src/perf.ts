@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Performance runs. Each metric appends one JSON line with its samples and a
 // p50/p95/p99 summary. The machine spec and commit go in an "env" line first.
 import { execFile } from "node:child_process";

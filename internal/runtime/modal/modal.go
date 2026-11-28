@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package modal runs session sandboxes on Modal (modal.com): one Modal
 // Sandbox per session, reached through an encrypted Modal tunnel that only
 // the control plane's addresses may open. See docs/runtimes/modal.md.

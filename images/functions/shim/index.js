@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: Apache-2.0
+
 // OpenBase stand-in for @browserbasehq/sdk-functions (MIT).
 // defineFn records each function so the OpenBase runner can describe it at
 // build time and call it at invocation time.

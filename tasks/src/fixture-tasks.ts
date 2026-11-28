@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Harder tasks served by the bench fixture server (bench/fixtures/tasks.ts), so
 // graders read the server's own record of what the agent did instead of
 // scraping a public site. They need TASKS_FIXTURE_URL (the origin the browser

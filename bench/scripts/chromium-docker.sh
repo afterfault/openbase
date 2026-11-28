@@ -1,4 +1,7 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Local Stagehand baseline on the OpenBase browser image's own Chromium (the
 # same build and /usr/bin/chromium launcher the agent uses), headful under its
 # own Xvfb. Host network, so --remote-debugging-port binds the host loopback.

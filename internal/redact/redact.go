@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package redact masks credentials in the request data OpenBase shows or
 // stores: header values, query parameters and body fields whose names look
 // like they carry one. HAR exports, network logs, resource map reports and

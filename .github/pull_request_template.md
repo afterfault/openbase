@@ -15,3 +15,4 @@
 - [ ] Responses match `spec/browserbase/openapi.yaml`
 - [ ] `spec/COVERAGE.md` updated
 - [ ] Docs and `docs/DECISIONS.md` updated where behavior or design changed
+- [ ] New source files carry the SPDX header for their directory (`make license-check`)

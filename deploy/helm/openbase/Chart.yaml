@@ -13,3 +13,5 @@ appVersion: "v0.1.0"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/afterfault/openbase
 keywords: [browser, chromium, cdp, agents, browserbase]
+annotations:
+  artifacthub.io/license: AGPL-3.0-only

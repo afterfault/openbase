@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // sites.mjs: the page the terminal scenes open, and a wait for it to answer.
 // DEMOS_TERM_SITE picks it: "mdn" (default) or "wikipedia". Wikipedia answers
 // 429 for a while to an address that loads it often (a shared egress IP, say),

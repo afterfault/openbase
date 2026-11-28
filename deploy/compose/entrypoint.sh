@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 set -eu
 # Docker installations use different socket groups. Drop privileges before
 # reading configuration or starting the server.

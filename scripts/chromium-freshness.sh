@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Compares the browser image's pinned Chromium major version with the current
 # Chrome stable release for Linux (Google's Version History API) and fails
 # when the pin is more than CHROMIUM_MAX_BEHIND (default 1) majors behind.

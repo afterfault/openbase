@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package compose embeds the single-node compose file so openbase up can
 // start the same stack the release bundle describes.
 package compose

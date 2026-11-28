@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: Apache-2.0
+
 """Anthropic tool use on OpenBase.
 
 Standard Browserbase code with one change: base_url points at your OpenBase

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { readFile } from "node:fs/promises";
 import { type Result, resultSchema } from "./result.js";
 

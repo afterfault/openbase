@@ -2,6 +2,10 @@
 
 **Secure cloud browser sandboxes for AI agents, compatible with the Browserbase API.**
 
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](docs/licensing.md)
+[![Examples and Functions SDK: Apache-2.0](https://img.shields.io/badge/examples%20%26%20SDK-Apache--2.0-blue)](docs/licensing.md)
+[![Commercial license available](https://img.shields.io/badge/commercial%20license-available-lightgrey)](COMMERCIAL-LICENSE.md)
+
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
 
 <sub>An agent script (left) opens a session with the Browserbase SDK and works
@@ -158,7 +162,16 @@ Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-OpenBase is licensed under the [Apache License 2.0](LICENSE).
+The server and everything that runs as the service, including the `openbase`
+program, is licensed under the [GNU Affero General Public License v3.0
+only](LICENSE-AGPL-3.0). The examples and the Functions SDK are licensed under
+the [Apache License 2.0](LICENSE-APACHE-2.0), so you can copy them into your own
+code. [`LICENSE`](LICENSE) maps every directory to its license.
+
+Afterfault also offers a [commercial license](COMMERCIAL-LICENSE.md) for
+organizations that want to use or offer OpenBase without the AGPL's
+obligations. [`docs/licensing.md`](docs/licensing.md) explains which one you
+need. Contributions are accepted under the [CLA](CLA.md).
 
 OpenBase is an independent project by [Afterfault](https://github.com/afterfault)
 and is not affiliated with Browserbase, Inc. "Browserbase" and "Stagehand" are

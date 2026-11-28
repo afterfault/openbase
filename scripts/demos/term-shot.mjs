@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // term-shot.mjs: a still of "openbase term" in kitty, 2560x1600, on the site
 // sites.mjs picks (DEMOS_TERM_SITE).
 import { mkdirSync } from "node:fs";

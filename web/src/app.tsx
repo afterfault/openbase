@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { type FormEvent, useEffect, useState } from "react";
 import { api, auth } from "./api";
 import { ProjectView } from "./project";

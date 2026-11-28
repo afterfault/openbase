@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Reference Kubernetes cluster for OpenBase: kind with one control-plane node
 # and one or two workers, gVisor (runsc) installed inside the node containers.
 # Nothing is installed on the host: runsc, its shim and the containerd runtime

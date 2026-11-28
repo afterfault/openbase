@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package mcp serves OpenBase to coding agents over the Model Context
 // Protocol: browser control by accessibility refs, page checks, visual
 // baselines, recordings, human handoff, test inboxes, tunnels and eval runs.

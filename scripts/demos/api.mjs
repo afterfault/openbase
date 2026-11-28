@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // api.mjs: the Fetch and Search clip: api-tour.sh typed and run in kitty.
 import { join } from "node:path";
 import { env, sleep } from "./lib.mjs";

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Failure-path checks for the Kubernetes runtime on a running install
 # (OPENBASE_K8S_KEEP=1 scripts/k8s-conformance.sh first). Each case breaks a
 # live session from outside, the way Kubernetes or the browser would, and

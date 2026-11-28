@@ -29,6 +29,8 @@ jobs:
           cache: true
       - name: gofmt
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+      - name: License headers and boundaries
+        run: make license-check
       - run: go vet ./...
       - uses: golangci/golangci-lint-action@v8
         with:

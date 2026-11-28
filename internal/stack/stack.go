@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package stack starts and stops a local OpenBase with Docker Compose: the
 // control plane, Postgres and the browser image (openbase up and down).
 package stack

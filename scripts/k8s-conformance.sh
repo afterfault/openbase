@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Runs the conformance suite against OpenBase installed by the Helm chart on
 # the kind reference cluster (scripts/k8s-reference-cluster.sh up).
 #

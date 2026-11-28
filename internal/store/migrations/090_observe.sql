@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- Observe track: resource maps, crash reports and the opt-in streams.
 ALTER TABLE observe_chunks DROP CONSTRAINT IF EXISTS observe_chunks_kind_check;
 ALTER TABLE observe_chunks ADD CONSTRAINT observe_chunks_kind_check

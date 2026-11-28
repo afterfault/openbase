@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package resmap holds resource maps: stored responses a session's browser
 // is answered from instead of the network, for deterministic runs. A map is
 // built from a HAR, from a directory with a manifest, from a JSON manifest or

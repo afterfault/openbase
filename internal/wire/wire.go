@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package wire explains where a browser session's time went: network phases
 // per request and per host, the page's main thread, Chromium answering CDP
 // commands, and the OpenBase gateway in between. It is pure: the API feeds it

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package cookies reads one site's cookies from a local Chrome profile for
 // openbase login --import-from chrome. It is experimental and off by default.
 //

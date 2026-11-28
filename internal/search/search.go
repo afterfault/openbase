@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package search answers the Search API from a pluggable backend. The
 // shipped backend is SearXNG, a self-hosted metasearch engine that needs no
 // paid keys.

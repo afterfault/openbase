@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Exercise the browser-use Python adapter without starting a browser or making model calls."""
 
 import asyncio

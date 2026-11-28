@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Compares perf rows of two or more builds, run by run, from the raw JSONL
 // that report writes (results-raw.jsonl). Every cell names its run; the
 // header names each run's commit, so each number traces to a committed row.

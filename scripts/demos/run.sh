@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # run.sh: rebuild every demo clip and screenshot from scratch ("make demos").
 #
 # It builds the images (skip with DEMOS_SKIP_BUILD=1), starts a throwaway stack

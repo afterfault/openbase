@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package webhook signs, queues and delivers project webhook events.
 //
 // Signatures follow Standard Webhooks, as Browserbase does: each request

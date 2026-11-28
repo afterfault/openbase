@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Afterfault
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE inboxes (
     id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     project_id text NOT NULL REFERENCES projects,

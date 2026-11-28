@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package tunnel carries a developer machine's localhost into running browser
 // sessions, for coding agents that test their dev server in a cloud browser.
 //

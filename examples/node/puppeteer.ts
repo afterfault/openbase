@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: Apache-2.0
+
 // Puppeteer on OpenBase. Standard Browserbase code with one change: baseURL
 // points at your OpenBase server.
 //

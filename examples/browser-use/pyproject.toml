@@ -1,5 +1,6 @@
 [project]
 name = "openbase-example-browser-use"
+license = "Apache-2.0"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
 dependencies = ["browser-use==1.0.3", "browserbase==1.28.0"]

@@ -7,6 +7,9 @@
 !internal/
 !internal/agent/
 !internal/agent/*.go
+!internal/agent/third_party_notices.txt
+!internal/agent/rrweb/
+!internal/agent/rrweb/**
 !internal/config/
 !internal/config/*.go
 !internal/contract/
@@ -18,6 +21,13 @@
 !internal/navpolicy/*.go
 !internal/version/
 !internal/version/*.go
+!LICENSE
+!LICENSE-AGPL-3.0
+!LICENSE-APACHE-2.0
+!NOTICE
+!scripts/
+!scripts/notices/
+!scripts/notices/*.go
 **/*_test.go
 !images/
 !images/browser/

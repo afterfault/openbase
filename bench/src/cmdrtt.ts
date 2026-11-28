@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { Cdp } from "./cdp.ts";
 
 /** The three commands the gateway-overhead step times, each a plain echo of work Chromium does fast. */

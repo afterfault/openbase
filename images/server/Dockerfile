@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
@@ -14,20 +17,27 @@ COPY --from=web /src/internal/web/dist ./internal/web/dist
 COPY deploy/compose/embed.go deploy/compose/docker-compose.yml ./deploy/compose/
 COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
+COPY scripts/notices ./scripts/notices
 ARG VERSION=dev
 RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
+    go run ./scripts/notices -pkgs ./cmd/openbase,./cmd/openbase-operator -goos linux \
+      -web internal/web/dist/.vite/license.md -o /out/THIRD_PARTY_NOTICES
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates su-exec ffmpeg && \
     addgroup -g 65532 openbase && adduser -D -H -u 65532 -G openbase openbase && \
-    mkdir -p /var/lib/openbase/blobs && chown -R openbase:openbase /var/lib/openbase
+    mkdir -p /var/lib/openbase/blobs /usr/share/doc/openbase && chown -R openbase:openbase /var/lib/openbase
 COPY --from=build /out/openbase /usr/local/bin/openbase
 COPY --from=build /out/openbase-operator /usr/local/bin/openbase-operator
+# License texts and notices (docs/licensing.md).
+COPY LICENSE LICENSE-AGPL-3.0 LICENSE-APACHE-2.0 NOTICE /usr/share/doc/openbase/
+COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/openbase/
 COPY images/browser/seccomp-chromium.json /etc/openbase/seccomp-chromium.json
 COPY --chmod=0555 deploy/compose/entrypoint.sh /usr/local/bin/openbase-compose
 ENV OPENBASE_SECCOMP_PROFILE=/etc/openbase/seccomp-chromium.json \
     OPENBASE_BLOB_DIR=/var/lib/openbase/blobs
 USER 65532:65532
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["openbase"]
 CMD ["serve"]

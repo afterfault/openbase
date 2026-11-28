@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { readFileSync } from "node:fs";
 import type { AnySchema, ErrorObject, ValidateFunction } from "ajv";
 import Ajv from "ajv/dist/2020.js";

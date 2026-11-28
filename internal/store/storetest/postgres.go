@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //go:build integration
 
 // Package storetest starts an isolated Postgres for control-plane integration tests.

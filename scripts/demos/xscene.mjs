@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // X11 scene helpers: a private Xvfb display, kitty and Chromium windows on it,
 // xdotool input and an ffmpeg x11grab recording. Every process started here is
 // tracked and killed by stopAll().

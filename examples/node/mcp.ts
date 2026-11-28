@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: Apache-2.0
+
 // Checks the MCP configs in ../mcp the way Claude Code and Cursor use them:
 // Streamable HTTP at /mcp with a bearer key, and the stdio bridge (openbase mcp)
 // that reads the URL and key saved by openbase up: it runs with no key or URL

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: Apache-2.0
+
 export interface FunctionInvocationContext {
   session: { id: string; connectUrl: string; [key: string]: unknown };
   secrets: Record<string, string>;

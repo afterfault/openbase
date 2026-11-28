@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package web serves the dashboard, built from web/ into dist/ by make web
 // or the server image, and embedded in the binary.
 package web

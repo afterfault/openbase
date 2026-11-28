@@ -4,6 +4,76 @@ Choices that shape OpenBase, newest first. Each entry records what was decided,
 why, and what would make us revisit it. Where the product plan and reality
 disagreed, reality won and the difference is written down here.
 
+## 2026-11-26: AGPL server, Apache-2.0 examples and SDK, commercial license, CLA
+
+Replaces the 2026-11-20 entry (Apache-2.0 for everything). Afterfault is the
+only author so far, so it can relicense; the plain-words guide is
+[licensing.md](licensing.md).
+
+- **AGPL-3.0-only for the server and everything that runs as the service**:
+  control plane, gateway, session agent, images, runtimes, operator, chart,
+  dashboard. The AGPL's network clause means a modified OpenBase offered to
+  others comes with its source; companies that do not want that buy the
+  commercial license. "Only", not "or later", so the terms cannot change under
+  a future FSF version without Afterfault choosing it.
+- **Apache-2.0 for code people copy or import into their own programs**:
+  `examples/` and the Functions SDK (`images/functions/shim/`, previously MIT).
+  OpenBase has no SDK of its own beyond that: clients use Browserbase's SDKs
+  over HTTP and CDP, which the AGPL does not reach.
+- **The `openbase` program is AGPL, not Apache-2.0.** The plan was "CLI under
+  Apache-2.0", but `cmd/openbase` is one binary that serves (`openbase serve`,
+  `mcp`, `migrate`) and runs the client commands, and even the client commands
+  reach server packages (`internal/stack` imports `internal/auth`, `mcp`
+  pulls in the whole API). A binary that links AGPL code is AGPL as a whole, so
+  calling it Apache-2.0 would not be true. A client-only binary would mean a
+  second download and install route; it is deferred until someone needs it. The
+  owner was asked (decision inbox) and the default is to wait. When it happens:
+  a new `cmd/` binary whose packages live in an Apache-2.0 directory, which
+  the license check then keeps free of AGPL imports.
+- **The boundary is enforced, not just written down.** `scripts/spdx` (run by
+  `make license-check`, by `go test ./...` and in CI) requires an SPDX header
+  matching the directory on every source file, rejects imports from Apache-2.0
+  files into AGPL code (Go packages and relative TS/JS imports), and checks
+  `package.json` and `pyproject.toml` license fields. `-fix` only adds missing
+  headers; a wrong license is reported for a person to resolve. Directories
+  rather than per-file choices keep the map readable in `LICENSE`.
+- **A CLA from day one**, adapted from the Apache ICLA and CCLA with an explicit
+  right to relicense, including commercially; contributors keep their
+  copyright and grant a patent license. Signatures are collected by CLA
+  Assistant Lite (`contributor-assistant/github-action`, pinned by commit) on
+  pull requests and stored in the repository's `cla-signatures` branch: an
+  orphan branch holding only `signatures/v1/cla.json`, protected by a ruleset
+  against deletion and force-push. The workflow fails with a clear message if
+  the branch is missing instead of recreating it, because a recreated branch
+  would silently drop every signature, and one made from main would carry a
+  stale copy of the workflows. The workflow runs on `pull_request_target` and
+  never checks out pull request code, so a fork's code never runs with its
+  write token. **No allowlist:** the action falls back to the git author name
+  for commits whose email is linked to no account, so an allowlisted login
+  could be claimed by anyone with `git -c user.name=...`. The owner signs once
+  like everyone else, and signatures match on account id. Dependency bots are
+  skipped by the pull request's opener, which GitHub verifies. A second step
+  fails when an unsigned (unverified) commit is attributed to an account other
+  than the opener, the case of someone using a signer's email address.
+  A self-hosted git server or a separate signatures repository were the
+  alternatives; one branch in this repository needs no extra token.
+- **Third-party material keeps its own terms**: rrweb (MIT) and the copy of
+  Browserbase's API reference are listed in `NOTICE`, have no OpenBase header
+  and are skipped by the check as exact files.
+- **Notices travel with what ships**: `scripts/notices` (our own, about 250
+  lines, standard library only) writes `THIRD_PARTY_NOTICES` from `go list
+  -deps` and the module cache, plus Vite's `build.license` output for the
+  dashboard. It runs offline inside the image builds, which a separately
+  installed `go-licenses` would not, and fails when a module has no license
+  file. The browser images embed the agent's notices in the binary, because the
+  Modal runtime rebuilds that image from its Dockerfile and only takes the
+  agent binary from the build stage.
+- **The license check fails closed**: an unknown file type is a problem until
+  it is classified, and Python, aliased and dynamic imports are checked at the
+  Apache-2.0 boundary.
+- Revisit if a client-only CLI is split out, if a first-party SDK is published,
+  or if the CLA or commercial terms change.
+
 ## 2026-11-26: Modal as a session runtime, with an experimental checkpoint and fork (modal)
 
 Browsers that scale past one host without running a cluster: `OPENBASE_RUNTIME=modal`
@@ -184,7 +254,8 @@ Browserbase paths cannot collide with ours.
 
 ## 2026-11-20: License
 
-Apache License 2.0 for the whole repository.
+Apache License 2.0 for the whole repository. Replaced on 2026-11-26 by the
+AGPL-3.0 / Apache-2.0 split with a commercial license and a CLA (above).
 
 ## 2026-11-24: contexts, uploads and downloads stay in the control plane's blob store
 

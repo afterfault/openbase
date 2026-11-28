@@ -1,10 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY internal/ internal/
 COPY cmd/openbase-agent/ cmd/openbase-agent/
-RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
+COPY scripts/notices/ scripts/notices/
+# The notices of the Go modules are generated first and embedded in the agent.
+RUN --mount=type=tmpfs,target=/root/.cache/go-build \
+    go run ./scripts/notices -pkgs ./cmd/openbase-agent -goos linux -o internal/agent/third_party_notices.txt && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
 # Chromium pin: the Debian trixie-security package version and an archive
@@ -23,6 +30,7 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser \
  && install -d -m 0755 /etc/chromium/policies/managed
+RUN install -d -m 0755 /usr/share/doc/openbase
 USER 10001:10001
 EXPOSE 9223
 
@@ -37,4 +45,11 @@ COPY --chmod=0755 images/browser/entrypoint /usr/local/bin/openbase-entrypoint
 # The directory is created above as root with 0755: a directory COPY creates
 # here is unreadable to the browser user, and Chromium then ignores the policy.
 COPY --chmod=0644 images/browser/policy.json /etc/chromium/policies/managed/openbase.json
+# License texts and notices (docs/licensing.md). openbase-agent licenses
+# prints the notices of everything compiled into it.
+COPY --chmod=0644 LICENSE /usr/share/doc/openbase/LICENSE
+COPY --chmod=0644 LICENSE-AGPL-3.0 /usr/share/doc/openbase/LICENSE-AGPL-3.0
+COPY --chmod=0644 NOTICE /usr/share/doc/openbase/NOTICE
+COPY --chmod=0644 internal/agent/rrweb/LICENSE /usr/share/doc/openbase/rrweb-LICENSE
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["/usr/local/bin/openbase-entrypoint"]

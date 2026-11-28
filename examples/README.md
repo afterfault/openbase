@@ -36,3 +36,9 @@ examples/smoke.sh langgraph playwright
 The Python examples are separate uv projects because the frameworks pin
 conflicting versions of shared dependencies (browser-use and CrewAI need
 different pydantic versions).
+
+## License
+
+The examples are licensed under the [Apache License 2.0](LICENSE), unlike the
+OpenBase server (AGPL-3.0-only), so you can copy them into your own code. See
+[docs/licensing.md](../docs/licensing.md).

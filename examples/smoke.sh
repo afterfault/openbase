@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: Apache-2.0
+
 # Runs every example against a running OpenBase and checks each one read the
 # page title. Needs BROWSERBASE_API_KEY, BROWSERBASE_BASE_URL and
 # OPENBASE_API_KEY (openbase up prints them), uv, bun and node, and the key
