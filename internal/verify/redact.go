@@ -18,33 +18,66 @@ import (
 const Mask = "[redacted]"
 
 // secretPattern is a common key or token shape. value is the capture group
-// holding the secret itself (0: the whole match).
+// holding the secret itself (0: the whole match). Every match holds one of
+// needs (in folded text when fold is set), so a text holding none of them is
+// skipped without running re, which is slow on large files.
 type secretPattern struct {
 	kind  string
 	re    *regexp.Regexp
 	value int
+	needs []string
+	fold  bool
 }
 
 // secretPatterns mirror the pr-proof convention's checks, plus a few common
 // shapes. The proof scan refuses any file that still matches one after
 // redaction.
 var secretPatterns = []secretPattern{
-	{"private key block", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), 0},
-	{"AWS access key ID", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), 0},
-	{"GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`), 0},
-	{"API key (sk-...)", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`), 0},
-	{"Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{16,}`), 0},
-	{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), 0},
-	{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`), 0},
-	{"JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), 0},
-	{"bearer token", regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/-]{16,}=*)`), 1},
-	{"password field", regexp.MustCompile(`(?i)"?(?:password|passwd|secret|api[_-]?key|token)"?\s*[:=]\s*"([^"\s]{6,})"`), 1},
+	{"private key block", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), 0, []string{"-----BEGIN "}, false},
+	{"AWS access key ID", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), 0, []string{"AKIA", "ASIA"}, false},
+	{"GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`), 0,
+		[]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, false},
+	{"API key (sk-...)", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`), 0, []string{"sk-"}, false},
+	{"Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{16,}`), 0, []string{"k_live_", "k_test_"}, false},
+	{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), 0, []string{"AIza"}, false},
+	{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`), 0, []string{"xox"}, false},
+	{"JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), 0, []string{"eyJ"}, false},
+	{"bearer token", regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/-]{16,}=*)`), 1, []string{"bearer", "basic"}, true},
+	{"password field", regexp.MustCompile(`(?i)"?(?:password|passwd|secret|api[_-]?key|token)"?\s*[:=]\s*"([^"\s]{6,})"`), 1,
+		[]string{"passw", "secret", "api", "token"}, true},
+}
+
+// folder lowercases text the way (?i) matches it: strings.ToLower, plus the
+// two non-ASCII letters whose case folding reaches an ASCII one and that
+// ToLower leaves alone (ſ is s; the Kelvin sign already lowers to k).
+var folder = strings.NewReplacer("ſ", "s")
+
+// candidates are the patterns text could match; foldedText is computed once.
+func candidates(text string) []secretPattern {
+	var out []secretPattern
+	folded := ""
+	for _, p := range secretPatterns {
+		hay := text
+		if p.fold {
+			if folded == "" {
+				folded = folder.Replace(strings.ToLower(text))
+			}
+			hay = folded
+		}
+		for _, n := range p.needs {
+			if strings.Contains(hay, n) {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // SecretsIn names the secret shapes found in text; empty means none.
 func SecretsIn(text string) []string {
 	var kinds []string
-	for _, p := range secretPatterns {
+	for _, p := range candidates(text) {
 		for _, m := range p.re.FindAllStringSubmatch(text, -1) {
 			if m[p.value] != Mask {
 				kinds = append(kinds, p.kind)
@@ -170,7 +203,7 @@ func (s *scrubber) text(in string) string {
 		in = strings.ReplaceAll(in, k, Mask)
 	}
 	in = urlInText.ReplaceAllStringFunc(in, MaskURL)
-	for _, p := range secretPatterns {
+	for _, p := range candidates(in) {
 		in = p.re.ReplaceAllStringFunc(in, func(m string) string {
 			if p.value == 0 {
 				return Mask

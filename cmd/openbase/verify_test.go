@@ -49,7 +49,9 @@ func TestVerifyExitCodes(t *testing.T) {
 		code int
 	}{
 		"no check file":         {nil, verifyUsageOK},
-		"two check files":       {[]string{good, good}, verifyUsageOK},
+		"two check files":       {append([]string{good, checkFile(t, "name: b\nurl: http://127.0.0.1:1/\nsteps: [{goto: /}]"), "--out", out}, sha...), verifyNoRun},
+		"bad parallel":          {append([]string{good, "--parallel", "0"}, sha...), verifyUsageOK},
+		"bad fork-from":         {append([]string{good, "--fork-from", "x;y"}, sha...), verifyUsageOK},
 		"unknown flag":          {[]string{good, "--nope"}, verifyUsageOK},
 		"missing file":          {[]string{filepath.Join(t.TempDir(), "missing.yml")}, verifyUsageOK},
 		"invalid check":         {[]string{checkFile(t, "name: a\nsteps: [{goto: /, click: x}]")}, verifyUsageOK},

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -414,5 +415,90 @@ func TestOptionsSecretsNeverPrintV2(t *testing.T) {
 	b, _ := json.Marshal(o.inputs())
 	if strings.Contains(string(b), "supersecret") {
 		t.Fatal(string(b))
+	}
+}
+
+// SecretsIn skips a pattern only when its required literals are missing; it
+// must find what running every pattern finds.
+func TestSecretsInPrefilter(t *testing.T) {
+	all := func(text string) []string {
+		var kinds []string
+		for _, p := range secretPatterns {
+			for _, m := range p.re.FindAllStringSubmatch(text, -1) {
+				if m[p.value] != Mask {
+					kinds = append(kinds, p.kind)
+					break
+				}
+			}
+		}
+		return kinds
+	}
+	samples := []string{
+		"-----BEGIN RSA PRIVATE KEY-----", "AKIAABCDEFGHIJKLMNOP", "ASIAABCDEFGHIJKLMNOP",
+		"ghp_" + strings.Repeat("a", 36), "gho_" + strings.Repeat("a", 36), "github_pat_" + strings.Repeat("a", 22),
+		"sk-" + strings.Repeat("a", 20), "rk_live_" + strings.Repeat("a", 16), "sk_test_" + strings.Repeat("a", 16),
+		"AIza" + strings.Repeat("a", 35), "xoxb-" + strings.Repeat("a", 10), "eyJabcdefgh.abcdefgh.abcdefgh",
+		"Bearer " + strings.Repeat("a", 16), "BASIC " + strings.Repeat("a", 16) + "==", "bEaReR\t" + strings.Repeat("a", 16),
+		`"password": "hunter22"`, `PASSWD="hunter22"`, `"Secret" = "hunter22"`, `api_key:"hunter22"`, `API-KEY:"hunter22"`,
+		`apikey: "hunter22"`, `"token":"hunter22"`,
+		// Letters (?i) folds to ASCII: the long s and the Kelvin sign.
+		`"paſſword": "hunter22"`, `"toKen": "hunter22"`, "baſic " + strings.Repeat("a", 16),
+		// Near misses.
+		"Bearer short", `"password": "short"`, "AKIA123", "the token was used", "api docs", "sk-short",
+		`"password": "` + Mask + `"`, "Bearer " + Mask,
+	}
+	for _, s := range samples {
+		for _, text := range []string{s, "noise " + s + " noise", strings.Repeat("x", 4096) + "\n" + s} {
+			if got, want := SecretsIn(text), all(text); !slices.Equal(got, want) {
+				t.Errorf("%q: got %v, want %v", s, got, want)
+			}
+		}
+	}
+	for _, s := range []string{`"paſſword": "hunter22"`, `"toKen": "hunter22"`} {
+		if len(SecretsIn(s)) == 0 {
+			t.Errorf("%q: not found", s)
+		}
+	}
+}
+
+// A second scan checks again only what changed since the last clean one,
+// and everything again once the run knows a new secret.
+func TestScanRechecks(t *testing.T) {
+	s := newScrubber()
+	st, err := newStaging(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		if err := st.write(fmt.Sprintf("cells/r%02d/steps.json", i), []byte(`[{"name":"goto /","note":"value-later-known"}]`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.scan(s, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.write("manifest.json", []byte(`{"k":"ghp_`+strings.Repeat("Z", 36)+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var r *Refusal
+	if _, err := st.scan(s, false); !errors.As(err, &r) || !strings.Contains(err.Error(), "manifest.json") {
+		t.Fatalf("new file with a token: %v", err)
+	}
+	delete(st.files, "manifest.json")
+	if _, err := st.scan(s, false); err != nil {
+		t.Fatal(err)
+	}
+	st.files["cells/r03/steps.json"] = []byte("ghp_" + strings.Repeat("Y", 36))
+	if _, err := st.scan(s, false); !errors.As(err, &r) || !strings.Contains(err.Error(), "r03") {
+		t.Fatalf("changed file: %v", err)
+	}
+	st.files["cells/r03/steps.json"] = []byte("[]")
+	if _, err := st.scan(s, false); err != nil {
+		t.Fatal(err)
+	}
+	s.add("value-later-known")
+	_, err = st.scan(s, false)
+	if !errors.As(err, &r) || len(r.Reasons) != 19 {
+		t.Fatalf("after a new secret, every file holding it: %v", err)
 	}
 }

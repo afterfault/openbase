@@ -6,7 +6,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -618,6 +620,76 @@ steps:
 			}
 		}
 	})
+	t.Run("mcp verify_run", func(t *testing.T) {
+		a := connectHTTP(t, f, f.key)
+		out, _ := a.call("verify_run", map[string]any{"url": site + "/", "sha": sha,
+			"check": "name: Via MCP\nviewports: [desktop, mobile]\nsteps:\n  - goto: /app?user=ada\n  - expect: {selector: li.item, count: 3}\n"})
+		if !strings.Contains(out, "verify passed: Via MCP") || !strings.Contains(out, "run mobile (mobile 390x844 mobile): pass") {
+			t.Fatalf("verify_run:\n%s", out)
+		}
+		code, _, body := fetch(t, linkWith(t, out, "/v1/x/artifacts/"))
+		if code != 200 {
+			t.Fatalf("proof download: HTTP %d", code)
+		}
+		dir := untarGz(t, body)
+		if _, err := verify.CheckProof(filepath.Join(dir, "proof"), nil); err != nil {
+			t.Fatal(err)
+		}
+		isMP4(t, filepath.Join(dir, "proof", "cells", "desktop", "video.mp4"))
+		noSecrets(t, dir, f.key)
+		for check, want := range map[string]string{
+			"name: x\nsteps:\n  - goto: /\n  - script: {run: [\"true\"]}\n": "script steps",
+			"name: x\nsteps:\n  - fill: {selector: \"#name\", env: HOME}\n": "fill.env",
+			"name: x\nstorageState: state.json\nsteps:\n  - goto: /\n":      "storageState",
+		} {
+			if msg := a.fail("verify_run", map[string]any{"check": check, "url": site + "/", "sha": sha}); !strings.Contains(msg, want) {
+				t.Errorf("%q: %s", want, msg)
+			}
+		}
+		if msg := a.fail("verify_run", map[string]any{"check": "name: x\nsteps:\n  - goto: /\n", "url": site + "/", "sha": "HEAD"}); !strings.Contains(msg, "sha") {
+			t.Errorf("a bad sha: %s", msg)
+		}
+	})
+}
+
+// untarGz unpacks a proof download into a new folder.
+func untarGz(t *testing.T, b []byte) string {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tr := tar.NewReader(zr)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return dir
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !filepath.IsLocal(h.Name) {
+			t.Fatalf("archive entry %q", h.Name)
+		}
+		p := filepath.Join(dir, filepath.FromSlash(h.Name))
+		if h.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(p, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, 64<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func isMP4(t *testing.T, p string) {

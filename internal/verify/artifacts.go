@@ -346,8 +346,9 @@ func (x *runner) cleanup() {
 }
 
 // finishArtifacts writes the cell's video.mp4, network.har, trace.json and
-// resource-map.json, and returns the files claims cite.
-func (x *runner) finishArtifacts(ctx context.Context, session string) []string {
+// resource-map.json, and returns the files claims cite. ended is closed once
+// the session has ended.
+func (x *runner) finishArtifacts(ctx context.Context, session string, ended <-chan struct{}) []string {
 	var evidence []string
 	if len(x.art.frames) > 0 {
 		if err := x.encodeVideo(ctx); err != nil {
@@ -374,6 +375,8 @@ func (x *runner) finishArtifacts(ctx context.Context, session string) []string {
 		x.art.traceRaw = nil
 	}
 	if x.check.ResourceMap != nil && x.forked == nil {
+		// The report is complete once the session has ended.
+		<-ended
 		x.fetchMapReport(ctx, session)
 	}
 	return evidence

@@ -3,9 +3,11 @@
 
 name: OpenBase verify
 description: >-
-  Run a check file in a real OpenBase browser session, upload the proof folder
-  (screenshots, timings, console errors, failed requests, manifest) and post
-  the claims table on the pull request.
+  Run check files in real OpenBase browser sessions (each viewport and matrix
+  entry in its own session, in parallel), upload the proof folder
+  (screenshots, video, HAR, trace, timings, console errors, failed requests,
+  manifest), post the claims table on the pull request and, with
+  check-run-name, report a GitHub check you can make required.
 inputs:
   server-url:
     description: OpenBase API URL, such as https://openbase.example.com
@@ -14,7 +16,7 @@ inputs:
     description: OpenBase API key (pass a secret)
     required: true
   check:
-    description: Path to the check file (YAML or JSON), relative to the workspace
+    description: Path to the check file (YAML or JSON), relative to the workspace; several, one per line
     required: true
   target-url:
     description: URL to check (a preview deploy, for example). Defaults to the check file's url
@@ -32,6 +34,20 @@ inputs:
     description: >-
       Names of environment variables fill steps may type, one per line. Set
       their values in this step's env, from secrets
+    required: false
+    default: ""
+  parallel:
+    description: The most sessions to run at once
+    required: false
+    default: "4"
+  fork-from:
+    description: A running session each run starts as a fork of (its login and tabs)
+    required: false
+    default: ""
+  check-run-name:
+    description: >-
+      Also report the result as a GitHub check run with this name, which
+      branch protection can require (needs checks write). Empty: no check run
     required: false
     default: ""
   allow-scripts:
@@ -138,6 +154,8 @@ runs:
         OB_ENV: ${{ inputs.env }}
         OB_SCRIPTS: ${{ inputs.allow-scripts }}
         OB_RECORDING: ${{ inputs.export-recording }}
+        OB_PARALLEL: ${{ inputs.parallel }}
+        OB_FORK: ${{ inputs.fork-from }}
         OB_ARTIFACT: ${{ inputs.artifact-name }}
         PR: ${{ github.event.pull_request.number }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -161,7 +179,19 @@ runs:
         echo "::add-mask::$OPENBASE_API_KEY"
         out="$RUNNER_TEMP/openbase-proof-$OB_ARTIFACT"
         rm -rf "$out"
-        args=("$OB_CHECK" --out "$out" --sha "$OB_SHA" --json)
+        args=()
+        while IFS= read -r c; do
+          c="${c#"${c%%[![:space:]]*}"}"
+          c="${c%"${c##*[![:space:]]}"}"
+          if [ -n "$c" ]; then args+=("$c"); fi
+        done <<< "$OB_CHECK"
+        if ! [[ "$OB_PARALLEL" =~ ^[0-9]{1,2}$ ]]; then
+          echo "::error::parallel must be a number from 1 to 50"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        args+=(--out "$out" --sha "$OB_SHA" --parallel "$OB_PARALLEL" --json)
+        if [ -n "$OB_FORK" ]; then args+=(--fork-from "$OB_FORK"); fi
         if [ -n "$OB_TARGET" ]; then args+=(--url "$OB_TARGET"); fi
         while IFS= read -r o; do
           o="${o//[[:space:]]/}"
@@ -182,20 +212,27 @@ runs:
           echo "proof-dir=$out" >> "$GITHUB_OUTPUT"
         fi
         # Screenshots are also uploaded one by one, so the comment can link
-        # each of them; at most six.
+        # each of them; at most six, from the top folder and then each run's
+        # folder (cells/NAME/) of a matrix.
         n=0
         shots="$RUNNER_TEMP/openbase-shots-$OB_ARTIFACT"
         rm -rf "$shots"
         mkdir -p "$shots"
-        for f in "$out"/*.png; do
+        for f in "$out"/*.png "$out"/cells/*/*.png; do
           if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
-          # Screenshot names are checked by verify; check again, as the name
-          # goes into GITHUB_OUTPUT and the comment.
-          if ! [[ "$(basename "$f")" =~ ^[a-z0-9][a-z0-9-]{0,62}\.png$ ]]; then continue; fi
+          # Screenshot and run names are checked by verify; check again, as
+          # they go into GITHUB_OUTPUT and the comment.
+          rel=${f#"$out/"}
+          if ! [[ "$rel" =~ ^(cells/[a-z0-9][a-z0-9-]{0,127}/)?[a-z0-9][a-z0-9-]{0,62}\.png$ ]]; then continue; fi
+          if [ -L "$(dirname "$f")" ]; then continue; fi
           n=$((n + 1))
           if [ "$n" -gt 6 ]; then break; fi
-          cp "$f" "$shots/$OB_ARTIFACT-$(basename "$f")"
-          echo "shot$n=$shots/$OB_ARTIFACT-$(basename "$f")" >> "$GITHUB_OUTPUT"
+          flat=${rel//\//-}
+          cp "$f" "$shots/$OB_ARTIFACT-$flat"
+          {
+            echo "shot$n=$shots/$OB_ARTIFACT-$flat"
+            echo "shot${n}name=$rel"
+          } >> "$GITHUB_OUTPUT"
         done
 
     - name: Upload the proof folder
@@ -265,12 +302,12 @@ runs:
         OB_CODE: ${{ steps.run.outputs.exit-code }}
         OB_SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
         ARTIFACT_URL: ${{ steps.proof.outputs.artifact-url }}
-        SHOT1: ${{ steps.run.outputs.shot1 }} ${{ steps.shot1.outputs.artifact-url }}
-        SHOT2: ${{ steps.run.outputs.shot2 }} ${{ steps.shot2.outputs.artifact-url }}
-        SHOT3: ${{ steps.run.outputs.shot3 }} ${{ steps.shot3.outputs.artifact-url }}
-        SHOT4: ${{ steps.run.outputs.shot4 }} ${{ steps.shot4.outputs.artifact-url }}
-        SHOT5: ${{ steps.run.outputs.shot5 }} ${{ steps.shot5.outputs.artifact-url }}
-        SHOT6: ${{ steps.run.outputs.shot6 }} ${{ steps.shot6.outputs.artifact-url }}
+        SHOT1: ${{ steps.run.outputs.shot1name }} ${{ steps.shot1.outputs.artifact-url }}
+        SHOT2: ${{ steps.run.outputs.shot2name }} ${{ steps.shot2.outputs.artifact-url }}
+        SHOT3: ${{ steps.run.outputs.shot3name }} ${{ steps.shot3.outputs.artifact-url }}
+        SHOT4: ${{ steps.run.outputs.shot4name }} ${{ steps.shot4.outputs.artifact-url }}
+        SHOT5: ${{ steps.run.outputs.shot5name }} ${{ steps.shot5.outputs.artifact-url }}
+        SHOT6: ${{ steps.run.outputs.shot6name }} ${{ steps.shot6.outputs.artifact-url }}
         PR: ${{ github.event.pull_request.number }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPO: ${{ github.repository }}
@@ -289,16 +326,16 @@ runs:
         else
         links=()
         for shot in "$SHOT1" "$SHOT2" "$SHOT3" "$SHOT4" "$SHOT5" "$SHOT6"; do
-          read -r path url <<< "$shot" || true
-          if [ -z "${path:-}" ] || [ -z "${url:-}" ]; then continue; fi
-          name=$(basename "$path")
-          links+=(--link "${name#"$OB_ARTIFACT-"}=$url")
+          read -r name url <<< "$shot" || true
+          if [ -z "${name:-}" ] || [ -z "${url:-}" ]; then continue; fi
+          links+=(--link "$name=$url")
         done
         args=(--proof "$OB_DIR" --id "$id" --out "$body")
         if [ -n "$ARTIFACT_URL" ]; then args+=(--artifact-url "$ARTIFACT_URL"); fi
         "$OB_BIN" verify comment "${args[@]}" "${links[@]}"
         fi
         cat "$body" >> "$GITHUB_STEP_SUMMARY"
+        echo "summary=$body" >> "$GITHUB_OUTPUT"
         if [ "$OB_COMMENT" != true ] || [ -z "$PR" ]; then
           exit 0
         fi
@@ -340,6 +377,34 @@ runs:
           } else {
             await github.rest.issues.createComment({ owner, repo, issue_number, body });
           }
+
+    - name: Report the check run
+      # A check run under a fixed name, so branch protection can require it
+      # whatever the job or workflow is called. Forks get a read-only token,
+      # so their runs report in the job only.
+      if: >-
+        inputs.check-run-name != '' && steps.comment.outputs.summary != '' &&
+        (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request')
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        NAME: ${{ inputs.check-run-name }}
+        CODE: ${{ steps.run.outputs.exit-code }}
+        SUMMARY_FILE: ${{ steps.comment.outputs.summary }}
+        SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+        DETAILS: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require("fs");
+          const code = process.env.CODE;
+          const conclusion = code === "0" ? "success" : "failure";
+          const title = { "0": "Every claim passed", "1": "A claim failed" }[code] || "openbase verify exited " + code;
+          // GitHub caps a check run's summary at 65535 characters.
+          let summary = fs.readFileSync(process.env.SUMMARY_FILE, "utf8");
+          if (summary.length > 65000) summary = summary.slice(0, 65000) + "\n\n(cut; the proof folder has the rest)";
+          const { owner, repo } = context.repo;
+          await github.rest.checks.create({ owner, repo, name: process.env.NAME, head_sha: process.env.SHA, status: "completed",
+            conclusion, details_url: process.env.DETAILS, output: { title, summary } });
 
     - name: Result
       if: inputs.fail-on-failure == 'true'

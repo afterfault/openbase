@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# The dogfood matrix (.github/workflows/verify.yml): the fixture form at three
+# viewports and two addresses, each run in its own session, with network,
+# count, role and attribute assertions.
+name: Fixture form at every size
+viewports: [desktop, tablet, mobile]
+matrix:
+  - name: ada
+    vars: {email: ada@example.com}
+  - name: grace
+    vars: {email: grace@example.com}
+steps:
+  - claim: The form opens with one email field and a Sign up button
+    goto: /fixture/
+  - expect: {selector: "input[type=email]", count: 1}
+  - expect: {role: button, name: Sign up}
+  - expect: {selector: "#email", attribute: {name: placeholder, value: you@example.com}}
+  - claim: "{{email}} signs up, and the server confirms it"
+    fill: {selector: "#email", value: "{{email}}"}
+  - click: "button[type=submit]"
+  - expect: {request: {method: POST, url: /fixture/api/signup, status: 200, json: {path: email, equals: "{{email}}"}}}
+  - expect: {selector: "#status", text: "Thanks, {{email}}"}
+  - expect: {role: status}
+  - screenshot: signed-up

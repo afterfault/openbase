@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -163,6 +164,10 @@ type staging struct {
 	files   map[string][]byte
 	size    int64
 	reasons []string
+	// clean is what the last scan passed: each file's bytes, and how many
+	// secrets the scrubber knew then. A later scan checks only what changed.
+	clean      map[string][]byte
+	cleanKnown int
 }
 
 // newStaging checks that out does not exist and that its parent can be
@@ -301,11 +306,39 @@ func (st *staging) adopt(dir, prefix string) ([]string, error) {
 func (st *staging) scan(s *scrubber, confirmUnscanned bool) ([]string, error) {
 	reasons := slices.Clone(st.reasons)
 	names := slices.Sorted(maps.Keys(st.files))
-	for _, name := range names {
-		reasons = append(reasons, checkFile(name, st.files[name], s, confirmUnscanned)...)
+	known := len(s.list())
+	if known != st.cleanKnown {
+		st.clean = nil
+	}
+	// Files are checked at once (a run's traces add up to tens of
+	// megabytes); their reasons keep the files' order.
+	found := make([][]string, len(names))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(names)) {
+		wg.Go(func() {
+			for i := range work {
+				found[i] = checkFile(names[i], st.files[names[i]], s, confirmUnscanned)
+			}
+		})
+	}
+	for i, name := range names {
+		if prev, ok := st.clean[name]; ok && bytes.Equal(prev, st.files[name]) {
+			continue
+		}
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	for _, r := range found {
+		reasons = append(reasons, r...)
 	}
 	if len(reasons) > 0 {
 		return nil, &Refusal{Reasons: reasons}
+	}
+	st.clean, st.cleanKnown = make(map[string][]byte, len(names)), known
+	for _, name := range names {
+		st.clean[name] = st.files[name]
 	}
 	return names, nil
 }

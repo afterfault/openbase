@@ -170,6 +170,9 @@ type runner struct {
 	st     *staging
 	state  *storageState
 	forked *sessionInfo
+	// free gives back the run's parallel slot once the session is
+	// released, so encoding the video doesn't hold one.
+	free   func()
 	c      *conn
 	page   string
 	cdpURL string
@@ -331,7 +334,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 				}
 				return
 			}
-			defer func() { <-sem }()
+			var once sync.Once
+			x.free = func() { once.Do(func() { <-sem }) }
+			defer x.free()
 			results[i], errs[i] = x.run(ctx)
 		})
 	}
@@ -624,10 +629,19 @@ func (x *runner) run(ctx context.Context) (*cellResult, error) {
 	x.stopArtifacts(ctx)
 	x.c.close()
 	x.c = nil
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	_ = x.release(rctx, sess.ID)
-	rcancel()
+	// Ending the session takes the server a few seconds (it stops the
+	// browser and saves its state); the video is encoded meanwhile.
 	released = true
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_ = x.release(rctx, sess.ID)
+		rcancel()
+		if x.free != nil {
+			x.free()
+		}
+	}()
 
 	x.mu.Lock()
 	consoleLog, failedLog := x.console, x.failed
@@ -639,7 +653,8 @@ func (x *runner) run(ctx context.Context) (*cellResult, error) {
 		failedLog = []FailedRequest{}
 	}
 	out.console, out.failed = consoleLog, failedLog
-	artifacts := x.finishArtifacts(ctx, sess.ID)
+	artifacts := x.finishArtifacts(ctx, sess.ID, ended)
+	<-ended
 
 	// Claims: a group passes when every step in it passed.
 	for i := range claims {
