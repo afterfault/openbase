@@ -95,6 +95,8 @@ jobs:
     name: Integration tests (Postgres, Docker, Chromium)
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    env:
+      OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
     steps:
       - uses: actions/checkout@v4
       - name: Keep Go's caches on the runner host
@@ -116,12 +118,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Runner hosts are recreated from a plain image (the burst runners each
+      # night), so the job brings what the tests need: ffmpeg for recordings
+      # and the pinned SearXNG image, which the tests inspect before use.
+      - name: Prepare host tools
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            if [ "$(id -u)" = 0 ]; then apt=apt-get; else apt="sudo -n apt-get"; fi
+            if ! { $apt update -q && DEBIAN_FRONTEND=noninteractive $apt install -y --no-install-recommends ffmpeg; }; then
+              echo "::error::ffmpeg is missing and could not be installed with $apt; the recording tests need it"
+              exit 1
+            fi
+          fi
+          ffmpeg -version | head -1
+          docker image inspect "$OPENBASE_TEST_SEARXNG_IMAGE" >/dev/null 2>&1 || docker pull "$OPENBASE_TEST_SEARXNG_IMAGE"
       - name: Build browser image
         run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
       - name: Integration tests
         env:
           OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
-          OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
         run: make test-integration
       - name: Remove CI image
         if: always()
