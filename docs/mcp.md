@@ -47,6 +47,24 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
 | `--list` | every client and the files it uses on this machine |
 
+### Claude Code plugin
+
+The [Claude Code plugin](../integrations/claude-code/README.md) bundles the
+`openbase mcp` server with an `openbase` skill: how to open and close
+sessions, start from a saved login (`contextId`), fork a session, verify a
+change with `check_page`, `visual_compare` and `record_flow`, hold
+state-changing requests with safe actions, hand off to a person, and read
+`console_logs` and `network_requests`.
+
+```sh
+claude plugin marketplace add afterfault/openbase   # or a git URL, or the path of a clone
+claude plugin install openbase@openbase
+```
+
+The bridge reads the key `openbase up` saved, or `OPENBASE_URL` and
+`OPENBASE_API_KEY` from the environment Claude Code runs in. Use the plugin or
+`openbase connect claude-code`, not both.
+
 ### Where each tool keeps its config
 
 Taken from each tool's documentation on 2026-11-26 (the linked page).

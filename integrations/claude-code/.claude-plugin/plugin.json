@@ -1,0 +1,18 @@
+{
+  "name": "openbase",
+  "version": "0.1.0",
+  "description": "Real Chromium sessions for Claude Code through OpenBase: open pages, act, read console and network, check layouts, hand off to a person, and prove a change works.",
+  "author": {
+    "name": "Afterfault"
+  },
+  "homepage": "https://github.com/afterfault/openbase/blob/main/integrations/claude-code/README.md",
+  "repository": "https://github.com/afterfault/openbase",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "browser",
+    "chromium",
+    "mcp",
+    "testing",
+    "openbase"
+  ]
+}

@@ -129,6 +129,25 @@ Variants:
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.
 
+### Claude Code: the plugin instead
+
+For Claude Code, the OpenBase plugin adds the same `openbase mcp` server and
+a skill that teaches the agent how to use it (saved logins, verifying a change,
+safe-action holds, handing off to a person, closing sessions). Use it instead
+of `openbase connect claude-code`, not as well, or the tools are listed twice.
+
+<!-- agent-setup-test: skip -->
+```sh
+claude plugin marketplace add afterfault/openbase
+claude plugin install openbase@openbase
+claude plugin list
+```
+
+The last line lists `openbase@openbase` as enabled. A git URL or the path of
+a local clone works in place of `afterfault/openbase`. Start a new Claude
+Code session afterwards; `/mcp` shows the `openbase` server. Details:
+[integrations/claude-code](../../integrations/claude-code/README.md).
+
 ## 6. Verify
 
 ```sh
@@ -500,6 +519,24 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
 | `--list` | every client and the files it uses on this machine |
+
+### Claude Code plugin
+
+The [Claude Code plugin](../integrations/claude-code/README.md) bundles the
+`openbase mcp` server with an `openbase` skill: how to open and close
+sessions, start from a saved login (`contextId`), fork a session, verify a
+change with `check_page`, `visual_compare` and `record_flow`, hold
+state-changing requests with safe actions, hand off to a person, and read
+`console_logs` and `network_requests`.
+
+```sh
+claude plugin marketplace add afterfault/openbase   # or a git URL, or the path of a clone
+claude plugin install openbase@openbase
+```
+
+The bridge reads the key `openbase up` saved, or `OPENBASE_URL` and
+`OPENBASE_API_KEY` from the environment Claude Code runs in. Use the plugin or
+`openbase connect claude-code`, not both.
 
 ### Where each tool keeps its config
 

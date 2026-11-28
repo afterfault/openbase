@@ -1,0 +1,17 @@
+{
+  "name": "openbase",
+  "owner": {
+    "name": "Afterfault"
+  },
+  "metadata": {
+    "description": "The OpenBase plugin for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "openbase",
+      "source": "./integrations/claude-code",
+      "description": "Real Chromium sessions for Claude Code through OpenBase: open pages, act, read console and network, check layouts, hand off to a person, and prove a change works.",
+      "version": "0.1.0"
+    }
+  ]
+}
