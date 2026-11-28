@@ -177,7 +177,9 @@ connections never reach the gateway and do not count as clients.
 ## Idle sleep and the usage ledger
 
 A session created with `idleTimeoutSec` (Docker runtime only) is frozen after
-that many seconds without a CDP message in either direction. The agent
+that many seconds in which no client connected or sent a CDP message;
+Chromium's replies and events do not count, so a page with live updates
+(websockets, ads, polling) still sleeps. The agent
 reports its quiet time at `GET /v1/activity`; the replica that owns the session
 checks it, tells every gateway the session is pausing, checks once more, then
 runs Docker `pause` and records the pause. A client message or a new

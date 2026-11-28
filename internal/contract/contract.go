@@ -170,8 +170,8 @@ type AgentInfo struct {
 	Pages          []PageTarget `json:"pages"`
 }
 
-// AgentActivity is how long the agent has relayed no CDP message, in either
-// direction, on any connection (pings are not messages).
+// AgentActivity is how long no client has connected or sent a CDP message,
+// on any connection. Chromium's replies and events, and pings, do not count.
 type AgentActivity struct {
 	IdleMS int64 `json:"idleMs"`
 }

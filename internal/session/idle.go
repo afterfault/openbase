@@ -79,7 +79,7 @@ func (s *Service) step(l *live, r store.Session, i runtime.Instance, d *idle, no
 	return next
 }
 
-// idleCheck asks the agent how long the session has carried no CDP message
+// idleCheck asks the agent how long the session has had no client activity
 // and pauses it once that reaches the timeout.
 func (s *Service) idleCheck(l *live, r store.Session, i runtime.Instance, d *idle, now time.Time) time.Time {
 	quiet, ok := s.quiet(l, r, i, d)

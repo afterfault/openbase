@@ -49,8 +49,9 @@ type api struct {
 	// request can wait for it instead of the control plane polling.
 	started     chan struct{}
 	startedOnce sync.Once
-	// lastCDP is when a CDP message last crossed any client connection, in
-	// either direction (UnixNano); idle sleep reads it.
+	// lastCDP is when a client last connected or sent a CDP message
+	// (UnixNano); idle sleep reads it. Chromium's replies and events do not
+	// count: a page with live updates would otherwise never sleep.
 	lastCDP atomic.Int64
 }
 
@@ -210,6 +211,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 	}
 	client.SetReadLimit(wsrelay.ReadLimit)
 	defer client.CloseNow() //nolint:errcheck // teardown
+	s.touchCDP()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var workers sync.WaitGroup
@@ -224,7 +226,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		if s.state != nil {
 			observe = timing.tap
 		}
-		_, _ = wsrelay.Copy(ctx, client, up, s.touchCDP, observe)
+		_, _ = wsrelay.Copy(ctx, client, up, nil, observe)
 		cancel()
 	})
 	workers.Go(func() {

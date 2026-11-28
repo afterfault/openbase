@@ -100,6 +100,13 @@ func testIdleSleep(t *testing.T, f *stack) {
 	waitPaused(true, 20*time.Second)
 	conn = dial(t, b.ConnectURL)
 	cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
+	// Events from the browser alone are not activity: a page logging every
+	// 200 ms, its events streaming to this open connection, still sleeps.
+	page := attachPage(t, conn, "")
+	cdp(t, conn, "Runtime.enable", map[string]any{}, page, nil)
+	evalString(t, conn, page, `setInterval(() => console.log("tick"), 200); "ok"`)
+	waitPaused(true, 25*time.Second)
+	cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
 	_ = conn.CloseNow()
 	f.release(t, f.key, b.ID)
 	if code := alive(signer.AgentToken(b.ID), b.ID); code != 410 {
@@ -129,7 +136,7 @@ func testIdleSleep(t *testing.T, f *stack) {
 			pausedAt = time.Time{}
 		}
 	}
-	if count[store.UsageClaimed] != 1 || count[store.UsageStopped] != 1 || count[store.UsagePaused] != 2 || count[store.UsageResumed] != 2 || active < 20 {
+	if count[store.UsageClaimed] != 1 || count[store.UsageStopped] != 1 || count[store.UsagePaused] != 3 || count[store.UsageResumed] != 3 || active < 20 {
 		t.Fatalf("ledger %v, %d active seconds", count, active)
 	}
 }

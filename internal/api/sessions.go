@@ -63,7 +63,7 @@ type createRequest struct {
 	Proxies, RiskPolicyID json.RawMessage
 	ProxySettings         struct{ CACertificates []string }
 	// IdleTimeoutSec is an OpenBase extension: after that many seconds with
-	// no CDP message the sandbox is frozen, and the next connection or
+	// no client connection or CDP command the sandbox is frozen, and the next connection or
 	// message thaws it. 0 or absent: never.
 	IdleTimeoutSec *int
 }
