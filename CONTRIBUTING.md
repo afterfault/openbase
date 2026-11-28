@@ -92,6 +92,12 @@ sudo install -d -o openbase-ci -g openbase-ci -m 700 \
 Go creates `go-mod` and `go-build` inside it and trims build-cache entries
 unused for five days by itself. To start over, delete both while no job runs.
 
+Jobs don't rely on tools installed by hand on a runner host, since some hosts
+are recreated each night. `scripts/ci-host-prep.sh` runs before the jobs that
+need ffmpeg, docker buildx, Docker Compose v2 or the pinned SearXNG image, and
+installs what is missing with apt-get (as root, or with passwordless sudo). It
+fails with an error naming the tool when it can't.
+
 ## Reporting bugs and security issues
 
 Bugs go in GitHub issues; include the version, deployment shape and the request
