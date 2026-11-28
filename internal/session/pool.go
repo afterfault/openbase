@@ -323,9 +323,16 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		}
 	}
 	for id, inst := range instances {
-		if !known[id] {
-			_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
+		if known[id] {
+			continue
 		}
+		// A claim renames its sandbox before it deletes the row, so a
+		// sandbox listed before a claim and read without a row after it is
+		// a session's now: look again before removing it.
+		if cur, err := s.rt.Inspect(ctx, inst.ID); err != nil || cur.Pool == "" {
+			continue
+		}
+		_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
 	}
 	live := -1
 	for _, c := range p.cfg {
