@@ -27,9 +27,6 @@ changes its base URL.
   drops other sites' prefetches, fonts, media and large images; the page's own
   site loads untouched ([bandwidth diet](docs/browser-image.md#bandwidth-diet)).
 
-OpenBase identifies agents honestly. It does **not** do fingerprint spoofing,
-CAPTCHA solving or bot evasion.
-
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
 
 ## Browser infrastructure
