@@ -116,7 +116,14 @@ jobs:
           python3 .github/verify/serve.py --host "$SITE_HOST" --port "$SITE_PORT" --allow "$SITE_ALLOW" \
             --root .github/verify/fixture --upstream "$OB_API_URL" > "$RUNNER_TEMP/site-$TAG.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/site-$TAG.pid"
-          for _ in $(seq 50); do curl -fsS "$SITE/fixture/" > /dev/null && curl -fsS "$SITE/dashboard/" > /dev/null && exit 0; sleep 0.2; done
+          # The runner's own requests come from the host's main address, which
+          # is refused (403); any answer shows the server is up. The verify
+          # step then reaches it from a session.
+          for _ in $(seq 50); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' "$SITE/fixture/" || true)
+            if [ "$code" = 403 ] || [ "$code" = 200 ]; then exit 0; fi
+            sleep 0.2
+          done
           cat "$RUNNER_TEMP/site-$TAG.log"
           exit 1
       - name: openbase verify
