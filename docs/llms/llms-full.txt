@@ -688,6 +688,13 @@ Every tool call on a connection is recorded as a step of an eval run (see [spec/
 - Long tool calls (`wait_for_human`, `inbox_messages` with a wait, `record_flow`) answer over SSE; the server lifts its 2 minute request read limit for `/mcp`.
 - Requests larger than 24 MiB are refused.
 
+### Send sessions through a home exit
+
+`openbase mcp --exit NAME` (or `OPENBASE_EXIT=NAME` in the server's
+environment) adds `options.egress.exit` to every `session_create` that names
+no exit and no proxies, so sites see that machine's address instead of the
+server's. It applies to the stdio bridge only. See [home-exit.md](home-exit.md).
+
 
 ---
 

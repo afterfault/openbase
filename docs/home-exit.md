@@ -62,7 +62,9 @@ browser in the sandbox ──> egress proxy ──> control plane ──TLS─�
    To send every session an agent creates through the exit, start the MCP
    bridge with it: `openbase mcp --exit home`, or set `OPENBASE_EXIT=home`
    in the MCP server's environment. A `session_create` call that names its
-   own exit or proxies keeps them.
+   own exit or proxies keeps them. This works for clients that start
+   `openbase mcp` themselves (stdio); a client that connects to `/mcp` over
+   HTTP has to pass `options.egress.exit` in its own calls.
 
    `egress.exit` names an exit of the session's own project; an unknown name
    returns `400`. It can be combined with `allowedDomains` and navigation
