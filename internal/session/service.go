@@ -71,14 +71,18 @@ type Service struct {
 	// replica's and unattached too, and adoption leaves it alone.
 	reclaimBefore time.Time
 	admits        map[uint64]time.Time
-	admitSeq      uint64
-	remoteConns   map[string]string
-	clientQ       chan clientOp
-	recounts      chan string
-	saved         map[string]map[string]struct{}
-	leaderMu      sync.Mutex
-	leaderStop    context.CancelFunc
-	leaderDone    chan struct{}
+	// adoptNow wakes the adopter after a heartbeat; fences counts fences,
+	// so an adoption that overlapped one does not attach what it took.
+	adoptNow    chan struct{}
+	fences      uint64
+	admitSeq    uint64
+	remoteConns map[string]string
+	clientQ     chan clientOp
+	recounts    chan string
+	saved       map[string]map[string]struct{}
+	leaderMu    sync.Mutex
+	leaderStop  context.CancelFunc
+	leaderDone  chan struct{}
 	// leaseUntil is how long the leader lease is known to be held; lastDone
 	// is the latest leader term's, which the next term waits for.
 	leaseUntil time.Time
@@ -139,7 +143,7 @@ type live struct {
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
-		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{}, admits: map[uint64]time.Time{},
+		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{}, admits: map[uint64]time.Time{}, adoptNow: make(chan struct{}, 1),
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s.pools = newPools(s)
 	if s.cfg.Replica.Lease == 0 {
@@ -191,6 +195,7 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.wg.Go(s.maintenance)
 	s.wg.Go(s.writeLogs)
 	s.wg.Go(s.heartbeat)
+	s.wg.Go(s.adopter)
 	s.wg.Go(s.listen)
 	s.wg.Go(s.sendClients)
 	s.wg.Go(s.recountLoop)
@@ -211,6 +216,7 @@ const admitSkew = time.Second
 // except creates still in flight.
 func (s *Service) adopt(ctx context.Context, reclaimBefore time.Time) error {
 	s.mu.Lock()
+	fences := s.fences
 	local := make([]string, 0, len(s.live))
 	for id := range s.live {
 		local = append(local, id)
@@ -282,6 +288,17 @@ func (s *Service) adopt(ctx context.Context, reclaimBefore time.Time) error {
 			s.mu.Lock()
 			s.armReclaim(time.Now())
 			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		fenced := s.fences != fences
+		if fenced {
+			s.armReclaim(time.Now())
+		}
+		s.mu.Unlock()
+		if fenced {
+			// Owned here but not attached: the adoption after the fence
+			// reclaims it.
 			continue
 		}
 		s.logger.Info("session adopted", "session_id", r.ID, "replica", s.replica)

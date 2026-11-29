@@ -14,6 +14,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/store/storetest"
 )
@@ -124,5 +125,59 @@ func TestFenceSparesACreateInFlight(t *testing.T) {
 	}
 	if got.Live() {
 		t.Fatalf("session still %s after its create gave up: the deferred reclaim was lost", got.Status)
+	}
+}
+
+// slowList answers List only after a delay, as a busy Docker daemon does.
+type slowList struct {
+	*fakeSandboxes
+	delay time.Duration
+}
+
+func (s slowList) List(ctx context.Context) ([]runtime.Instance, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.fakeSandboxes.List(ctx)
+}
+
+// A runtime slower to list its sandboxes than half the replica lease (the
+// heartbeat's own deadline) still lets a replica adopt a dead replica's
+// sessions: adoption has its own budget, beside the heartbeat.
+func TestAdoptionOutlastsASlowRuntime(t *testing.T) {
+	db, _ := storetest.Postgres(t)
+	cfg := config.Config{}
+	cfg.Replica.Lease = time.Second
+	svc := New(t.Context(), cfg, db, slowList{&fakeSandboxes{}, 1500 * time.Millisecond}, &fakeBlobs{}, slog.New(slog.DiscardHandler))
+	svc.gateway = noClients{}
+	project, err := db.CreateProject(t.Context(), "slow-runtime", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := db.Admit(t.Context(), store.CreateParams{ProjectID: project, Region: "us-west-2", Owner: "replica-gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.register(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	svc.wg.Go(svc.heartbeat)
+	svc.wg.Go(svc.adopter)
+	defer svc.Close()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		got, err := db.Get(t.Context(), project, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Live() {
+			return // adopted, found without a sandbox, and ended as lost
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session of a dead replica still %s (owner %v) 15 s on: adoption never finished", got.Status, got.Owner)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

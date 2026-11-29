@@ -97,13 +97,36 @@ func (s *Service) heartbeat() {
 			continue
 		}
 		s.elect()
-		s.adoptTick(ctx)
+		select {
+		case s.adoptNow <- struct{}{}:
+		default: // an adoption is running; it is woken again after it
+		}
 		if ids, err := s.db.ReleaseRequests(ctx, s.replica); err == nil {
 			for _, id := range ids {
 				s.releaseLocal(id)
 			}
 		}
 		s.recount(ctx, nil, true)
+		cancel()
+	}
+}
+
+// adoptTimeout bounds one adoption. Adoption lists the runtime's sandboxes,
+// which a busy Docker host can take seconds to answer, so it runs beside the
+// heartbeat, not inside its deadline: the replica row keeps being renewed
+// while it waits.
+const adoptTimeout = 30 * time.Second
+
+// adopter runs an adoption after each successful heartbeat, one at a time.
+func (s *Service) adopter() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.adoptNow:
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, adoptTimeout)
+		s.adoptTick(ctx)
 		cancel()
 	}
 }
@@ -128,7 +151,7 @@ func (s *Service) adoptTick(ctx context.Context) {
 		s.mu.Lock()
 		s.armReclaim(before)
 		s.mu.Unlock()
-		if ctx.Err() == nil {
+		if s.ctx.Err() == nil {
 			s.logger.Warn("session adoption will retry", "error", err.Error())
 		}
 	}
@@ -154,6 +177,7 @@ func (s *Service) fence(why string) {
 		l.stop()
 	}
 	s.armReclaim(time.Now())
+	s.fences++
 	s.mu.Unlock()
 	if n > 0 {
 		s.logger.Warn("replica fenced; local sessions detached until re-adopted", "reason", why, "sessions", n)
