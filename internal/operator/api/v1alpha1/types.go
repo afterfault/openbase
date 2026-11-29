@@ -244,7 +244,7 @@ type WarmPool struct {
 	// Headless and Viewport must match a session's own for it to use the pool.
 	// +optional
 	Headless bool `json:"headless,omitempty"`
-	// Viewport is WIDTHxHEIGHT. Default 1024x768.
+	// Viewport is WIDTHxHEIGHT. Default 1280x800.
 	// +kubebuilder:validation:Pattern=`^[0-9]{3,4}x[0-9]{3,4}$`
 	// +optional
 	Viewport string `json:"viewport,omitempty"`

@@ -510,6 +510,11 @@ type Viewport struct {
 	Height int `json:"height"`
 }
 
+// DefaultViewport is the window of a session created without one, and of
+// a warm pool that names none. At 1024 pixels wide many sites switch to
+// their tablet layout and fold search boxes and menus away.
+var DefaultViewport = Viewport{Width: 1280, Height: 800}
+
 // ExtensionRef points the agent at an extension archive (a .zip of an unpacked
 // extension). The agent downloads it from ArchiveURL with its own bearer token.
 type ExtensionRef struct {

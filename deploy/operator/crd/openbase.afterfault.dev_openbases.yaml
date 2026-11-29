@@ -593,7 +593,7 @@ spec:
                           minimum: 0
                           type: integer
                         viewport:
-                          description: Viewport is WIDTHxHEIGHT. Default 1024x768.
+                          description: Viewport is WIDTHxHEIGHT. Default 1280x800.
                           pattern: ^[0-9]{3,4}x[0-9]{3,4}$
                           type: string
                       required:

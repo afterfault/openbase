@@ -152,8 +152,9 @@ func (p *safeTab) title(want string) {
 	p.wait("document.readyState + ' ' + document.title", "complete "+want)
 }
 
-// failed is true once the main frame shows Chromium's network error page.
-const failedPage = "(location.href.startsWith('chrome-error:') || document.body.innerText.includes('ERR_BLOCKED_BY_CLIENT')) ? 'failed' : location.href"
+// failedPage is "failed" once the main frame shows the page a refused page
+// load gets, which says it was blocked; never Chromium's error page.
+const failedPage = "document.title === 'Request blocked' && document.body.innerText.includes('Nothing was sent to the site.') ? 'failed' : location.href"
 
 // click presses the element like a person: it gets focus, so the held
 // action names it.

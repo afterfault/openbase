@@ -118,8 +118,14 @@ func (r *safeRig) held(t *testing.T, n int) []contract.Action {
 
 func describe(c cdpCall) string {
 	reason, _ := c.Params["errorReason"].(string)
+	if code, ok := c.Params["responseCode"].(float64); ok {
+		reason = strconv.Itoa(int(code))
+	}
 	return strings.TrimSpace(c.Method + " " + reason)
 }
+
+// refusedPage is how a refused page load is answered: with the blocked page.
+const refusedPage = "Fetch.fulfillRequest 403"
 
 var holdAll = contract.SafeActions{Mode: "hold", TimeoutMS: 60000}
 
@@ -173,7 +179,7 @@ func TestSafeHoldApproveOnce(t *testing.T) {
 	rec := r.h.list("")[0]
 	switch {
 	case rec.Status == contract.ActionApproved && describe(got[0]) == "Fetch.continueRequest" && rec.Outcome == "sent":
-	case rec.Status == contract.ActionRejected && describe(got[0]) == "Fetch.failRequest BlockedByClient" && rec.Outcome == "refused":
+	case rec.Status == contract.ActionRejected && describe(got[0]) == refusedPage && rec.Outcome == "refused":
 	default:
 		t.Fatalf("record %s/%s disagrees with answer %+v", rec.Status, rec.Outcome, got)
 	}
@@ -217,13 +223,13 @@ func TestSafeHoldRejectTimeoutBlock(t *testing.T) {
 	if err != nil || rec.Status != contract.ActionRejected || rec.Reason != "not this one" || rec.Outcome != "refused" {
 		t.Fatalf("%+v %v", rec, err)
 	}
-	if got := describe(r.answer(t, "S1", "r1")); got != "Fetch.failRequest BlockedByClient" {
+	if got := describe(r.answer(t, "S1", "r1")); got != refusedPage {
 		t.Fatal(got)
 	}
 
 	r.h.policy.Timeout = 50 * time.Millisecond
 	r.pause("S1", "r2", "POST", "https://mail.test/send", "to=bob")
-	if got := describe(r.answer(t, "S1", "r2")); got != "Fetch.failRequest BlockedByClient" {
+	if got := describe(r.answer(t, "S1", "r2")); got != refusedPage {
 		t.Fatalf("timeout answered %q", got)
 	}
 	l := r.h.list(contract.ActionRejected)
@@ -233,7 +239,7 @@ func TestSafeHoldRejectTimeoutBlock(t *testing.T) {
 
 	b := newSafeRig(t, contract.SafeActions{Mode: "block"}, nil, nil)
 	b.pause("S1", "r1", "POST", "https://shop.test/checkout", "a=1")
-	if got := describe(b.answer(t, "S1", "r1")); got != "Fetch.failRequest BlockedByClient" {
+	if got := describe(b.answer(t, "S1", "r1")); got != refusedPage {
 		t.Fatal(got)
 	}
 	if l := b.h.list(contract.ActionBlocked); len(l) != 1 || l[0].DecidedBy != "policy" {
@@ -264,7 +270,7 @@ func TestSafeHoldOrder(t *testing.T) {
 		t.Fatalf("policy-refused POST answered %q", got)
 	}
 	r.pause("S1", "r2", "POST", "https://shop.test/mapped", "a=1")
-	if got := describe(r.answer(t, "S1", "r2")); got != "Fetch.fulfillRequest" {
+	if got := describe(r.answer(t, "S1", "r2")); got != "Fetch.fulfillRequest 200" {
 		t.Fatalf("mapped POST answered %q", got)
 	}
 	r.pause("S1", "r3", "POST", "https://shop.test/live", "a=1")
@@ -316,7 +322,7 @@ func TestSafeHoldGoneAndReset(t *testing.T) {
 	r.pause("", "b1", "POST", "https://shop.test/b", "a=1")
 	r.held(t, 1)
 	r.h.reset()
-	if got := describe(r.answer(t, "", "b1")); got != "Fetch.failRequest BlockedByClient" || len(r.h.list("")) != 0 {
+	if got := describe(r.answer(t, "", "b1")); got != refusedPage || len(r.h.list("")) != 0 {
 		t.Fatalf("%s %+v", got, r.h.list(""))
 	}
 }
@@ -337,7 +343,7 @@ func TestSafeHoldPendingCap(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(refused) != 1 || refused[0] != "Fetch.failRequest BlockedByClient" {
+	if len(refused) != 1 || refused[0] != refusedPage {
 		t.Fatalf("answers %v", refused)
 	}
 	if n := len(r.h.list(contract.ActionPending)); n != 100 {
@@ -700,7 +706,7 @@ func TestSafeHoldThenSign(t *testing.T) {
 	if _, err := r.h.decide(b.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.answer(t, "S1", "r2"); got.Method != "Fetch.failRequest" || got.Params["headers"] != nil {
+	if got := r.answer(t, "S1", "r2"); got.Method != "Fetch.fulfillRequest" || got.Params["headers"] != nil {
 		t.Fatalf("rejected request: %v", got)
 	}
 	// A request that is not held is signed straight away.
@@ -810,5 +816,46 @@ func TestSafeScreenshotsOff(t *testing.T) {
 		if took != want {
 			t.Fatalf("screenshots %v: took one %v", want, took)
 		}
+	}
+}
+
+// A refused page load shows a page that says it was blocked, never
+// Chromium's error page; a refused fetch still fails as BlockedByClient.
+func TestSafeRejectedPageLoadShowsBlockedPage(t *testing.T) {
+	r := newSafeRig(t, holdAll, nil, nil)
+	r.pause("S1", "r1", "POST", "https://shop.test/checkout?item=<b>kettle</b>", "item=kettle")
+	a := r.held(t, 1)[0]
+	if _, err := r.h.decide(a.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	got := r.answer(t, "S1", "r1")
+	if describe(got) != refusedPage {
+		t.Fatalf("rejected page load answered %q", describe(got))
+	}
+	body, err := base64.StdEncoding.DecodeString(got.Params["body"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(body)
+	for _, want := range []string{"<title>Request blocked</title>", "<code>POST</code>", "https://shop.test/checkout", "Nothing was sent to the site."} {
+		if !strings.Contains(page, want) {
+			t.Errorf("blocked page lacks %q: %s", want, page)
+		}
+	}
+	if strings.Contains(page, "<b>") || strings.Contains(page, "<script") {
+		t.Errorf("blocked page carries markup from the request: %s", page)
+	}
+	if h, _ := json.Marshal(got.Params["responseHeaders"]); !strings.Contains(string(h), "default-src 'none'") {
+		t.Errorf("blocked page headers %s", h)
+	}
+
+	req := map[string]any{"url": "https://shop.test/api/order", "method": "POST", "headers": map[string]string{"Content-Type": "application/json"}}
+	r.f.send("S1", "Fetch.requestPaused", map[string]any{"requestId": "r2", "frameId": "F1", "resourceType": "Fetch", "request": req})
+	b := r.held(t, 1)[0]
+	if _, err := r.h.decide(b.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := describe(r.answer(t, "S1", "r2")); got != "Fetch.failRequest BlockedByClient" {
+		t.Fatalf("rejected fetch answered %q", got)
 	}
 }

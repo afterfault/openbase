@@ -80,7 +80,7 @@ func TestSafeActionsDemo(t *testing.T) {
 	cliRun("actions", "show", b.ID, a.ID)
 	cliRun("actions", "reject", b.ID, a.ID, "--reason", "I asked for the order status, not a purchase")
 	p.wait(failedPage, "failed")
-	say("page:  net::ERR_BLOCKED_BY_CLIENT; the agent sees the order did not go through")
+	say(`page:  "Request blocked"; the agent sees the order did not go through`)
 	say("shop:  %d new orders", len(shop.state(t).Orders)-before)
 	if len(shop.state(t).Orders) != before {
 		t.Fatal("the rejected order reached the shop")

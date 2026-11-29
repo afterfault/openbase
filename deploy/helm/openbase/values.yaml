@@ -89,7 +89,7 @@ sessions:
     #   min: 1                   # scaler floor (default size)
     #   max: 8                   # scaler ceiling (default size, or max(4*size, 4) with ratio)
     #   headless: false          # must match the session's setting
-    #   viewport: 1024x768       # must match the session's viewport
+    #   viewport: 1280x800       # must match the session's viewport
     #   runtimeClass: gvisor     # RuntimeClass of the pool's Pods (default sessions.runtimeClassName)
     #   maxAge: 30m              # retire an unclaimed browser after this long (at least 1m)
     #   ratio: 0.2               # keep at least ratio x live sessions ready, and at least the last minute's claims

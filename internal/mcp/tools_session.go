@@ -23,7 +23,7 @@ type sessionIn struct {
 type createIn struct {
 	ContextID       string         `json:"contextId,omitempty" jsonschema:"browser context (cookies, storage, logins) to load: its id or name; with persistContext a new name creates it"`
 	PersistContext  bool           `json:"persistContext,omitempty" jsonschema:"save the context back when the session ends"`
-	Viewport        string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)"`
+	Viewport        string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1280x800)"`
 	TimeoutSeconds  int            `json:"timeoutSeconds,omitempty" jsonschema:"idle timeout in seconds, 60 to 21600: the session ends this long after its last tool call (default 1800; session_extend changes it)"`
 	KeepAlive       *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
 	RecordSession   *bool          `json:"recordSession,omitempty" jsonschema:"record the session (default true)"`
@@ -32,7 +32,7 @@ type createIn struct {
 	ResourceMapMode string         `json:"resourceMapMode,omitempty" jsonschema:"strict (unmapped requests fail), passthrough (unmapped requests go to the network) or record (capture responses for a new map; no resourceMapId)"`
 	WireTiming      bool           `json:"wireTiming,omitempty" jsonschema:"record per-phase network timing for explain_slow"`
 	StatsTimeline   bool           `json:"statsTimeline,omitempty" jsonschema:"sample browser memory, JS heap, CPU and open tabs every second"`
-	SafeActions     map[string]any `json:"safeActions,omitempty" jsonschema:"hold state-changing requests (form posts, purchases, sends) for a decision: {mode: hold or block, rules, timeoutMs, onTimeout, mcpApprove (lets approve_action approve; off by default)}; see list_pending_actions"`
+	SafeActions     map[string]any `json:"safeActions,omitempty" jsonschema:"hold state-changing requests (form posts, purchases, sends) for a decision: {mode: hold or block, rules, timeoutMs, onTimeout, mcpApprove (lets decide_action approve; off by default)}; see list_pending_actions"`
 	Stealth         *bool          `json:"stealth,omitempty" jsonschema:"look like the person's own browser, not a headless default (docs/stealth.md); default: the project's setting, which is on for a personal context or mode personal"`
 	Mode            string         `json:"mode,omitempty" jsonschema:"personal (a person's own browsing: stealth by default) or automation (never stealth by default)"`
 	HumanInput      bool           `json:"humanInput,omitempty" jsonschema:"pace typing, clicks and scrolls like a person's"`
@@ -240,7 +240,10 @@ func (s *Server) sessionTools() {
 				k.c.session = ""
 			}
 			k.c.mu.Unlock()
-			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
+			if !r.RecordSession {
+				return textf("session %s released (%s); it was not recorded (recordSession was false)", r.ID, r.Status), nil
+			}
+			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s (or call recording sessionId=%s)", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID), r.ID), nil
 		})
 
 	add(s, &sdk.Tool{Name: "live_view", Description: "Get a link to watch and control the session live in a browser (for you to give a person). For a time-limited link use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},

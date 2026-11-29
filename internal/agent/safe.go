@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -185,7 +186,29 @@ func (r *cdpRelease) Fail() error {
 	n := r.h.nav()
 	ctx, cancel := context.WithTimeout(n.ctx, safeReleaseWait)
 	defer cancel()
+	if r.v.ResourceType == "Document" {
+		// A failed page load shows Chromium's error page, which says
+		// nothing of why; this page does, and nothing reaches the site.
+		return n.mux.call(ctx, r.session, "Fetch.fulfillRequest", blockedPage(r.v), nil)
+	}
 	return n.mux.call(ctx, r.session, "Fetch.failRequest", map[string]any{"requestId": r.v.RequestID, "errorReason": "BlockedByClient"}, nil)
+}
+
+// blockedTitle is the title of the page a refused page load shows.
+const blockedTitle = "Request blocked"
+
+// blockedPage answers a refused page or frame load, in place of the site,
+// with a page that says it was blocked. It runs no script and loads
+// nothing.
+func blockedPage(v pausedRequest) map[string]any {
+	page := "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>" + blockedTitle + "</title>" +
+		"<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:48px auto;padding:0 24px;color:#111;background:#fff}code{word-break:break-all}</style></head><body>" +
+		"<h1>" + blockedTitle + "</h1><p>Safe-action mode stopped this <code>" + html.EscapeString(strings.ToUpper(v.Request.Method)) + "</code> to <code>" + html.EscapeString(safeaction.URL(v.Request.URL)) +
+		"</code>: it was rejected or timed out without a decision. Nothing was sent to the site.</p></body></html>"
+	return map[string]any{"requestId": v.RequestID, "responseCode": 403, "responsePhrase": "Forbidden",
+		"responseHeaders": []map[string]string{{"name": "Content-Type", "value": "text/html; charset=utf-8"}, {"name": "Cache-Control", "value": "no-store"},
+			{"name": "Content-Security-Policy", "value": "default-src 'none'; style-src 'unsafe-inline'"}},
+		"body": base64.StdEncoding.EncodeToString([]byte(page))}
 }
 
 // ticketKey identifies one request across its target-stage and
