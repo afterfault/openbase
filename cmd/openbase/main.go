@@ -26,6 +26,7 @@ import (
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob/fs"
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/exit"
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/mcp"
@@ -61,7 +62,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | exit create|list|pair|run|install|status | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -111,6 +112,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return actionsCommand(ctx, args[1:], out)
 	case "receipts":
 		return receiptsCommand(ctx, args[1:], out)
+	case "exit":
+		return exitCommand(ctx, args[1:], out)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -237,6 +240,12 @@ func serve(ctx context.Context) error {
 	public.Handle("/v1/x/tunnels", tunnels.Public())
 	public.Handle("/v1/x/tunnels/", tunnels.Public())
 	internal.Handle("/internal/v1/sessions/{sessionId}/tunnels/{tunnelId}", tunnels.Internal())
+	exits := exit.NewRegistry(exit.Options{Store: db, Sessions: svc, Authenticate: projectOf, Logger: logger,
+		TrustedProxies: cfg.TrustedProxies, ClientIPHeader: cfg.TrustedProxyHeader})
+	defer exits.Close()
+	public.Handle("/v1/x/exits", exits.Public())
+	public.Handle("/v1/x/exits/", exits.Public())
+	internal.Handle("/internal/v1/sessions/{sessionId}/exit", exits.Internal())
 	var mail *inbox.Service
 	var smtp net.Listener
 	if cfg.InboxSMTPAddr != "" {

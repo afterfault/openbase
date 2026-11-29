@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { type FormEvent, useState } from "react";
-import { api, type Fn, type Key, type Project } from "./api";
+import { api, type Exit, type Fn, type Key, type Project } from "./api";
 import { bytes, Copy, duration, Empty, ErrorLine, Status, useData, when } from "./ui";
 
 const tabs = [
   ["sessions", "Sessions"],
   ["functions", "Functions"],
   ["keys", "API keys"],
+  ["exits", "Home exits"],
   ["usage", "Usage"],
   ["settings", "Settings"],
 ] as const;
@@ -33,6 +34,7 @@ export function ProjectView({ id, tab }: { id: string; tab: string }) {
       {project && tab === "sessions" && <Sessions project={id} />}
       {project && tab === "functions" && <Functions project={id} />}
       {project && tab === "keys" && <Keys project={id} />}
+      {project && tab === "exits" && <Exits project={id} />}
       {project && tab === "usage" && <UsageView project={id} />}
       {project && tab === "settings" && <Settings project={project} />}
     </section>
@@ -240,6 +242,163 @@ function Keys({ project }: { project: string }) {
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function exitState(x: Exit) {
+  if (!x.paired) return { label: "not paired", tone: "wait" };
+  if (x.paused || x.pausedOnMachine) return { label: x.pausedOnMachine ? "paused on the machine" : "paused", tone: "wait" };
+  return x.online ? { label: "online", tone: "live" } : { label: "offline", tone: "bad" };
+}
+
+function Exits({ project }: { project: string }) {
+  const { data, error, reload } = useData(() => api.exits(project), [project], 5000);
+  const [name, setName] = useState("");
+  const [code, setCode] = useState<Exit>();
+  const [editing, setEditing] = useState<string>();
+  const [conns, setConns] = useState("");
+  const [rate, setRate] = useState("");
+  const [failed, setFailed] = useState<string>();
+  const act = async (fn: () => Promise<unknown>) => {
+    setFailed(undefined);
+    try {
+      await fn();
+      await reload();
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    act(async () => {
+      setCode(await api.createExit(project, name.trim()));
+      setName("");
+    });
+  };
+  const edit = (x: Exit) => {
+    setEditing(x.id);
+    setConns(String(x.maxConnections));
+    setRate(String(Math.round(x.maxBytesPerSec / 1024)));
+  };
+  const save = (e: FormEvent, x: Exit) => {
+    e.preventDefault();
+    act(async () => {
+      await api.updateExit(project, x.id, { maxConnections: Number(conns), maxBytesPerSec: Number(rate) * 1024 });
+      setEditing(undefined);
+    });
+  };
+  const remove = (x: Exit) => {
+    if (!confirm("Delete " + x.name + "? Its machine is disconnected at once, and sessions using it stop loading pages.")) return;
+    act(() => api.deleteExit(project, x.id));
+  };
+  const command = code?.pairingCode ? "openbase exit pair " + code.pairingCode + " --url " + window.location.origin : "";
+  return (
+    <>
+      <div className="head">
+        <h2>Home exits</h2>
+        <form className="inline" onSubmit={create}>
+          <input placeholder="Exit name, e.g. home" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} maxLength={63} />
+          <button type="submit" disabled={!name.trim()}>
+            New exit
+          </button>
+        </form>
+      </div>
+      <p className="muted">
+        A home exit is a machine of yours that sessions browse from, so sites see its address instead of this server's. Sessions use one with{" "}
+        <code>{'"egress": {"exit": "NAME"}'}</code>. When it is offline their pages fail; they never fall back to this server's address.
+      </p>
+      {command && (
+        <div className="notice">
+          <p>
+            Pairing code for {code?.name}: <code>{code?.pairingCode}</code>. It works once, until {when(code?.pairingExpiresAt)}.
+          </p>
+          <p>On the machine that will carry the traffic, run:</p>
+          <p className="secret">
+            <code>{command}</code> <Copy text={command} />
+          </p>
+          <p className="muted">
+            Then <code>openbase exit install</code> keeps it running in the background.
+          </p>
+        </div>
+      )}
+      <ErrorLine error={error ?? failed} />
+      {data && data.length === 0 && <Empty>No home exits yet.</Empty>}
+      {data && data.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Status</th>
+              <th>Address</th>
+              <th>Connections</th>
+              <th>Bandwidth cap</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((x) => {
+              const s = exitState(x);
+              return (
+                <tr key={x.id}>
+                  <td>
+                    {x.name}
+                    {x.usage.length > 0 && (
+                      <div className="muted mono">
+                        {x.usage.map((u) => (
+                          <div key={u.sessionId}>
+                            <a href={"#/p/" + project + "/s/" + u.sessionId}>{u.sessionId.slice(0, 8)}</a> {bytes(u.bytesSent)} sent, {bytes(u.bytesReceived)} received,{" "}
+                            {u.connections} connections{u.refused ? ", " + u.refused + " refused" : ""}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    <span className={"status " + s.tone} style={{ whiteSpace: "nowrap" }}>
+                      {s.label}
+                    </span>
+                  </td>
+                  <td className="mono muted">{x.online ? x.address : ""}</td>
+                  {editing === x.id ? (
+                    <td colSpan={2}>
+                      <form className="inline" onSubmit={(e) => save(e, x)}>
+                        <input type="number" min={1} max={1024} value={conns} onChange={(e) => setConns(e.target.value)} aria-label="Connections at once" />
+                        <input type="number" min={0} value={rate} onChange={(e) => setRate(e.target.value)} aria-label="KB per second, 0 for no cap" />
+                        <button type="submit">Save</button>
+                        <button type="button" className="quiet" onClick={() => setEditing(undefined)}>
+                          Cancel
+                        </button>
+                      </form>
+                    </td>
+                  ) : (
+                    <>
+                      <td>
+                        {x.activeConnections} of {x.maxConnections}
+                      </td>
+                      <td>{x.maxBytesPerSec ? bytes(x.maxBytesPerSec) + "/s" : "none"}</td>
+                    </>
+                  )}
+                  <td className="right" style={{ whiteSpace: "nowrap" }}>
+                    <button type="button" className="quiet" onClick={() => act(() => api.updateExit(project, x.id, { paused: !x.paused }))}>
+                      {x.paused ? "Resume" : "Pause"}
+                    </button>
+                    <button type="button" className="quiet" onClick={() => edit(x)}>
+                      Caps
+                    </button>
+                    <button type="button" className="quiet" onClick={() => act(async () => setCode(await api.exitPairingCode(project, x.id)))}>
+                      New code
+                    </button>
+                    <button type="button" className="quiet danger" onClick={() => remove(x)}>
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

@@ -89,6 +89,7 @@ code at OpenBase. The full walkthrough is [docs/quickstart.md](docs/quickstart.m
 | Install, start, sign in once, connect an agent | [quickstart](docs/quickstart.md), [for agents](docs/agents/SETUP.md) |
 | Safe actions: hold a request until someone approves | [safe-actions](docs/safe-actions.md) |
 | Web Bot Auth: signed agent identity | [web-bot-auth](docs/web-bot-auth.md) |
+| Home exit: browse from your own internet connection | [home-exit](docs/home-exit.md) |
 | Verify: proof that a change works | [verify](docs/verify.md) |
 | Guardrails: bug classes the code makes hard to write | [guardrails](docs/guardrails.md) |
 | Bandwidth diet: lighter page loads | [browser-image](docs/browser-image.md#bandwidth-diet), [measured savings](docs/benchmarks.md#bandwidth-diet) |

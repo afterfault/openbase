@@ -78,6 +78,10 @@ type egress struct {
 	offline   atomic.Bool
 	onOffline func(addr string)
 
+	// exitUp carries connections through the session's home exit. Nil
+	// refuses every connection of a session that has one.
+	exitUp upstream
+
 	// live holds the open connections and the rules each was opened under;
 	// configure closes those opened under older rules.
 	liveMu sync.Mutex
@@ -103,6 +107,9 @@ type egressRules struct {
 	insecure bool
 	// plain relays plain-http requests for diet sessions.
 	plain *http.Transport
+	// exit names the session's home exit: every connection that is not a
+	// developer tunnel goes through it, never directly (see exit.go).
+	exit string
 }
 
 func newEgress(cfg *contract.Egress) (*egress, error) {
@@ -207,6 +214,12 @@ func compileRules(cfg *contract.Egress) (*egressRules, error) {
 	}
 	if e.filter, err = navpolicy.NewCDPFilter(cfg.Navigation); err != nil {
 		return nil, err
+	}
+	if cfg.Exit != "" {
+		if len(cfg.Routes) > 0 || len(cfg.Exit) > 63 {
+			return nil, errors.New("invalid home exit settings")
+		}
+		e.exit = cfg.Exit
 	}
 	for _, r := range cfg.Routes {
 		var rt route
@@ -430,6 +443,9 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 	}
 	if t.local {
 		return e.dialer.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", t.port))
+	}
+	if rules.exit != "" {
+		return e.dialExit(ctx, rules, t)
 	}
 	host, addr := t.host, t.addr
 	r := rules.match(host)
@@ -804,6 +820,11 @@ func splice(client, upstream net.Conn, pending io.Reader) {
 func (*egress) refuse(w http.ResponseWriter, err error) {
 	if errors.Is(err, errDenied) {
 		http.Error(w, "OpenBase blocked this destination", http.StatusForbidden)
+		return
+	}
+	var x *exitError
+	if errors.As(err, &x) {
+		http.Error(w, "OpenBase: "+x.msg, http.StatusBadGateway)
 		return
 	}
 	http.Error(w, "Destination unreachable", http.StatusBadGateway)

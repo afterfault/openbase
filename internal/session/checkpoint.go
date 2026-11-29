@@ -125,6 +125,11 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	case r.ContextPersist:
 		return store.Checkpoint{}, refuse("a session that saves its context cannot be checkpointed")
 	case len(r.Egress) > 0:
+		if e, err := s.openEgress(r); err == nil && e.Exit != "" {
+			// A fork from a checkpoint is rebound to new settings after the
+			// restore; nothing would keep it on the source's exit.
+			return store.Checkpoint{}, refuse("a session that uses a home exit cannot be checkpointed; a live fork (POST /v1/sessions/{id}/fork) keeps its home exit")
+		}
 		return store.Checkpoint{}, refuse("a session with proxy or navigation settings cannot be checkpointed yet")
 	}
 	s.mu.Lock()

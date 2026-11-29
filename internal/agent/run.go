@@ -204,6 +204,7 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 			return contract.AgentExitConfigInvalid
 		}
 		proxy.loopback = api.state.tunnels.active
+		proxy.exitUp = exitUpstream{api.state.tunnels}
 		api.state.violations = newViolations(api.state, eg.ViolationsURL)
 		proxy.report = api.state.violations.add
 		if obs := cfg.Browser.Observe; obs != nil && obs.ResourceMap != nil && obs.ResourceMap.Mode == resmap.ModeStrict {

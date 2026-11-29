@@ -5,6 +5,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,6 +40,24 @@ func (s *Service) openEgress(r store.Session) (*contract.Egress, error) {
 	return e, nil
 }
 
+// SessionExit returns the home exit a session was created with, "" for
+// none. The exit registry checks it on every connection, so a session uses
+// only the exit it chose.
+func (s *Service) SessionExit(ctx context.Context, sessionID string) (string, error) {
+	r, err := s.db.Lookup(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if !r.Live() {
+		return "", contract.ErrNotRunning
+	}
+	e, err := s.openEgress(r)
+	if err != nil {
+		return "", err
+	}
+	return e.Exit, nil
+}
+
 // egressLaunch gives every session the egress proxy unless the operator turned
 // it off, with the session's own routes and navigation policy when it has any.
 func (s *Service) egressLaunch(r store.Session, cfg *contract.SessionConfig) error {
@@ -50,7 +69,7 @@ func (s *Service) egressLaunch(r store.Session, cfg *contract.SessionConfig) err
 			if err != nil {
 				return err
 			}
-			if e.Navigation != nil || len(e.Routes) > 0 || len(e.AllowedDomains) > 0 || e.Diet != "" {
+			if e.Navigation != nil || len(e.Routes) > 0 || len(e.AllowedDomains) > 0 || e.Diet != "" || e.Exit != "" {
 				return errors.New("session egress settings need the egress proxy, which is disabled")
 			}
 		}

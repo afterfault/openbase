@@ -47,8 +47,8 @@ var ErrZero = errors.New("safeexec: no program was chosen")
 
 // fixed are the system tools OpenBase itself runs by name.
 var fixed = map[string]bool{
-	"certutil": true, "git": true, "open": true, "rundll32": true,
-	"secret-tool": true, "security": true, "xdg-open": true,
+	"certutil": true, "git": true, "launchctl": true, "open": true, "rundll32": true,
+	"schtasks": true, "secret-tool": true, "security": true, "systemctl": true, "xdg-open": true,
 }
 
 // devTools are the developer tools scripts and tests run by name.

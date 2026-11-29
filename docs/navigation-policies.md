@@ -136,7 +136,7 @@ Each violation has these fields:
 | Field | Meaning |
 | --- | --- |
 | `at` | When it happened. |
-| `kind` | `domain`, `url`, `private_network` or `download`. |
+| `kind` | `domain`, `url`, `private_network`, `download`, or `exit` when the session's [home exit](home-exit.md) could not carry a connection. |
 | `source` | Which layer refused it: `proxy`, `browser` or `download`. |
 | `target` | The refused URL without credentials, query or fragment; `host:port` for a proxy tunnel; or a download's file name. |
 | `rule` | The entry that refused it, when one did. |
