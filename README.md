@@ -1,78 +1,94 @@
+<div align="center">
+
 # OpenBase
 
-**An open-source browser for AI agents. Logins persist across sessions, a
-logged-in session forks into many copies, agents carry a signed identity, and
-every run can produce proof of what happened.**
+**The open-source browser for AI agents: real Chromium sessions that coding agents drive and people can watch, on your laptop or your own servers.**
 
-OpenBase runs each agent session in its own Chromium, on your laptop, your own
-servers or any cloud (AWS, GCP, Azure or bare metal), with Docker or Kubernetes.
-It speaks the Browserbase API, MCP and raw CDP, so existing agent code only
-changes its base URL.
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-2448c8)](docs/licensing.md)
+[![MCP server](https://img.shields.io/badge/MCP-server-2448c8)](docs/mcp.md)
+[![Self-hosted: Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 
-- **Logins that persist.** `openbase login URL` opens a live view; a person
-  signs in once and the profile is saved, encrypted, as a context that later
-  sessions start with ([quickstart](docs/quickstart.md#3-sign-in-to-a-site-once)).
-- **Signed agent identity.** Sessions can sign their requests with Web Bot Auth, so
-  sites and CDNs such as Cloudflare can check which agent is visiting
-  ([web-bot-auth](docs/web-bot-auth.md)).
-- **Proof of every run.** `openbase verify` runs a short YAML check in a real
-  session and writes screenshots, timings, console errors, failed requests and
-  a claims manifest; a GitHub Action posts them on the pull request
-  ([verify](docs/verify.md)). Sessions also keep console, network and CDP logs
-  and recordings ([observability](docs/observability.md)).
-- **Holds before irreversible steps.** Safe-action mode pauses a state-changing
-  request in the browser until a person or a policy approves it
-  ([safe actions](docs/safe-actions.md)).
-- **Lighter page loads.** The bandwidth diet refuses ad and tracker hosts and
-  drops other sites' prefetches, fonts, media and large images; the page's own
-  site loads untouched ([bandwidth diet](docs/browser-image.md#bandwidth-diet)).
+[Quickstart](#quickstart) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting) · [Compatibility](#works-with-what-you-already-use)
 
-<a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent script creates an OpenBase session with the Browserbase SDK and shops a bookstore while the dashboard shows the browser live"></a>
+</div>
 
-## Browser infrastructure
+<a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="Left: a coding agent calls OpenBase tools to check a local dev server and sign up through its form. Right: the OpenBase dashboard shows the same browser live, then the run's steps."></a>
 
-Every number below is from [benchmarks](docs/benchmarks.md) or the release
-notes, measured on a shared 8-core VPS.
+<sub>A scripted coding agent (left, no model) checks a local dev server through a tunnel and proves sign-up works, using OpenBase's MCP tools. The dashboard (right) shows the same browser live. [MP4](docs/media/demos/hero.mp4) · [how it was made](scripts/demos/README.md)</sub>
 
-- **Fast starts.** From a warm pool, a session is running in 57 ms at p50 and
-  answers its first CDP command in 66 ms (Docker). On Kubernetes a warm claim
-  takes 58 ms (runc) or 74 ms (gVisor). A cold create, with no pool, takes about
-  0.9 to 1.1 s on Docker and 1.6 s on Kubernetes
-  ([warm claim](docs/benchmarks.md#warm-claim-at-core-sprint-2),
-  [Kubernetes](docs/benchmarks.md#create-latency-cold-vs-warm),
-  [cold create](docs/benchmarks.md#against-main)).
-- **Live fork (experimental).** `POST /v1/sessions/{id}/fork` copies a running,
-  logged-in session (cookies, open tabs, top-frame local and session storage)
-  into up to 50 new ones while it keeps running. Ten forks answered in 262 to
-  293 ms with a warm pool of 10 on Docker
-  ([how it works](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork),
-  [v0.1.0 notes](docs/releases/v0.1.0.md)).
-- **Saved contexts and cookie checkpoints.** A context keeps cookies, site
-  storage, saved logins and open tabs between sessions. While a session runs,
-  its agent checks the cookie jar every second and saves it, encrypted, when it
-  changes, so a killed sandbox loses only about the last second of cookies
-  ([saved contexts](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork)).
-- **Idle sleep.** With `idleTimeoutSec`, a session with no client traffic is
-  paused, and the next client message or connection wakes it and gets its
-  answer (Docker runtime;
-  [idle sleep](docs/ARCHITECTURE.md#idle-sleep-and-the-usage-ledger)).
-- **Density.** A whole session container (Chromium, virtual display and agent)
-  uses about 225 MiB on a small page, 4.56 sessions per GiB
-  ([sessions per GiB](docs/benchmarks.md#sessions-per-gib)). Ten sessions on a
-  heavy page used about 253 MiB each
-  ([memory and scale](docs/benchmarks.md#memory-and-scale)).
-- **Deterministic runs.** A resource map stores a site's responses once and
-  answers later sessions from them inside Chromium, with the original URLs, so
-  an eval or test sees the same pages every time
-  ([deterministic runs](docs/deterministic-runs.md)).
-- **Isolation.** One sandbox per session: a hardened container or Pod
-  (non-root, all capabilities dropped, seccomp, read-only root, memory, CPU and
-  PID limits), optionally under gVisor. On Kubernetes a NetworkPolicy admits
-  only the control plane to a session and blocks private ranges
-  ([isolation](docs/ARCHITECTURE.md#isolation-and-security-boundaries),
-  [gVisor](docs/kubernetes.md#gvisor)).
+## What you can do
 
-## Quickstart (5 minutes)
+Give your coding agent (Claude Code, Codex, Cursor or any MCP client) a real
+browser. It can open your app, click through it, find what is broken and show
+you proof, while you watch the same browser live.
+
+- **Test what it builds.** `check_page` loads a page at mobile, tablet and
+  desktop sizes and reports failed requests, console errors, contrast and
+  overflow, with a screenshot of each. `visual_compare` catches layout changes
+  against a saved baseline ([MCP tools](docs/mcp.md#tools)).
+- **Reach your localhost.** `openbase tunnel 3000` lets a session open your dev
+  server at `http://localhost:3000`, with hot reload
+  ([tunnels](docs/mcp.md#testing-a-local-dev-server)).
+- **Watch, and take over.** The dashboard shows every session live. Click or
+  type in the page to take over; watching never keeps a session running
+  ([live view](docs/observability.md#live-view)).
+- **Hand off to a person.** At a step the agent must not do, such as a sign-in
+  or a CAPTCHA, it sends a link. A person finishes the step, presses Done, and
+  the agent carries on in the same browser ([handoff](docs/mcp.md#human-handoff)).
+- **Sign in once.** `openbase login URL` opens a live view; you sign in and the
+  profile is saved, encrypted, for later sessions
+  ([saved logins](docs/quickstart.md#3-sign-in-to-a-site-once)).
+- **Keep a record.** Sessions keep console, network and CDP logs and
+  recordings with MP4 downloads. `record_flow` makes a captioned MP4 and GIF of
+  a flow, and every MCP tool call is saved as a step of a run
+  ([observability](docs/observability.md)).
+- **Prove a pull request works.** `openbase verify` runs a short YAML check in a
+  real session and writes screenshots, video, timings, errors and a claims
+  file. The GitHub Action posts them on the pull request ([verify](docs/verify.md)).
+- **Stop before anything irreversible.** Safe-action mode holds a request that
+  would buy, send or delete until a person or a policy approves it, and a
+  signed receipt records what was approved
+  ([safe actions](docs/safe-actions.md), [receipts](docs/receipts.md)).
+- **Browse from home.** A home exit sends a server's sessions out through your
+  own laptop or home connection, so sites see that address
+  ([home exit](docs/home-exit.md)).
+- **Say who the agent is.** Sessions can sign their requests with Web Bot Auth,
+  so sites and CDNs such as Cloudflare can check which agent is visiting
+  ([Web Bot Auth](docs/web-bot-auth.md)).
+- **Run it on your own machines.** One command on a laptop, Docker Compose on a
+  server, or the Helm chart on Kubernetes. Sessions, logins and recordings stay
+  in your Postgres and storage ([self-hosting](#self-hosting)).
+
+OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion.
+
+<table>
+<tr>
+<td width="50%"><a href="docs/media/demos/human-handoff.mp4"><img src="docs/media/demos/human-handoff.png" alt="A person signs in through the handoff page, then the agent continues"></a><br>
+<b>Hand the browser to a person.</b> The person signs in, presses Done, and the
+agent carries on in the same session. <a href="docs/media/demos/human-handoff.mp4">Watch</a></td>
+<td width="50%"><img src="docs/media/demos/check-page.png" alt="check_page results at mobile, tablet and desktop"><br>
+<b>One call finds the bugs.</b> <code>check_page</code> output at three sizes:
+failed requests, console errors, contrast and overflow.</td>
+</tr>
+<tr>
+<td><a href="docs/media/demos/mcp-coding-agent.mp4"><img src="docs/media/demos/mcp-coding-agent.png" alt="A coding agent checks a local dev server through OpenBase MCP"></a><br>
+<b>A full check, end to end.</b> Tunnel, <code>check_page</code>, a visual diff after
+an edit, and a captioned recording of sign-up. <a href="docs/media/demos/mcp-coding-agent.mp4">Watch</a></td>
+<td><a href="docs/media/demos/terminal-wikipedia.mp4"><img src="docs/media/demos/terminal-wikipedia.png" alt="openbase term browsing Wikipedia in kitty"></a><br>
+<b>A real browser in your terminal.</b> <code>openbase term</code> streams a session
+into kitty, iTerm2, Windows Terminal or tmux and takes mouse and keyboard.
+<a href="docs/media/demos/terminal-wikipedia.mp4">Watch</a></td>
+</tr>
+</table>
+
+Also included: [Fetch](docs/fetch.md) (any page as clean markdown) and
+[Search](docs/search.md) with no paid keys, [Functions](docs/functions.md) (your
+automation code, run next to the browser), [webhooks](docs/webhooks.md),
+[navigation policies](docs/navigation-policies.md),
+[deterministic runs](docs/deterministic-runs.md) and a
+[test inbox](docs/mcp.md#test-inbox) for sign-up emails.
+
+## Quickstart
 
 You need Docker (Docker Desktop, OrbStack or colima on macOS; Docker Engine with
 Compose v2 on Linux).
@@ -93,12 +109,6 @@ openbase connect claude-code
 openbase connect --check claude-code
 ```
 
-`openbase down` stops it and keeps the data. On a clean Ubuntu 24.04 machine
-these commands took 0.7 s to install, 21 s for `openbase up` and 2.2 s for
-`openbase demo`, with the images already downloaded
-([transcript](docs/demo/quickstart.txt)). A first run also downloads the images.
-Windows binaries are on the [releases page](https://github.com/afterfault/openbase/releases).
-
 `openbase demo` prints each step with the time it took:
 
 ```text
@@ -113,31 +123,118 @@ $ openbase demo
 Browser ready in 1.31 s. All steps done in 3.00 s.
 ```
 
-The page is served by the CLI itself, so the demo needs no internet and no
-account ([recording details](docs/demo/README.md)). Next steps: sign in to a site
-once with `openbase login https://github.com/login`, then point any Browserbase
-code at OpenBase. The full walkthrough is [docs/quickstart.md](docs/quickstart.md).
+The demo page is served by the CLI itself, so it needs no internet and no
+account. Open the dashboard address that `openbase up` printed to watch
+sessions live. `openbase down` stops everything and keeps the data.
+
+On a clean Ubuntu 24.04 machine these steps took 0.7 s to install, 21 s for
+`openbase up` and 2.2 s for `openbase demo`, with the images already
+downloaded ([transcript](docs/demo/quickstart.txt)); a first run also downloads
+the images. Windows binaries are on the
+[releases page](https://github.com/afterfault/openbase/releases). The full
+walkthrough, with SDK snippets, is [docs/quickstart.md](docs/quickstart.md).
+
+## Use it from your agent
+
+`openbase connect CLIENT` adds OpenBase to your tool's MCP config, keeping
+every other setting, and `--check` proves it works by starting the server the
+way the tool would and opening a session.
+
+| Tool | Command |
+|---|---|
+| Claude Code | `openbase connect claude-code`, or the [plugin](docs/mcp.md#claude-code-plugin), which adds a skill |
+| Codex, Cursor, Gemini CLI, Antigravity, Windsurf | `openbase connect codex` (or `cursor`, `gemini-cli`, `antigravity`, `windsurf`) |
+| VS Code (Copilot), Cline, Roo Code, Zed | `openbase connect vscode` (or `cline`, `roo`, `zed`) |
+| Any other MCP client | `openbase connect --print generic`, or Streamable HTTP at `/mcp` |
+
+Then ask your agent for something that needs a browser, for example: "Open
+localhost:3000, sign up with a test email and tell me what breaks." The tools
+cover sessions, reading pages, acting on them, checking, proving, handing off
+to a person, tunnels and safe actions; [docs/mcp.md](docs/mcp.md#tools) lists
+every one.
+
+To reach a dev server on your machine from a session, run
+`openbase tunnel 3000` next to it; the agent attaches the tunnel and opens
+`http://localhost:3000`.
+
+Agents can also set OpenBase up by themselves:
+[docs/agents/SETUP.md](docs/agents/SETUP.md) has exact commands with the output
+each prints and a table of real error messages, and every OpenBase server
+serves `/llms.txt` and `/llms-full.txt` (also in [docs/llms/](docs/llms/)).
 
 ## Docs
 
 | Topic | Read |
 |---|---|
-| Install, start, sign in once, connect an agent | [quickstart](docs/quickstart.md), [for agents](docs/agents/SETUP.md) |
-| Safe actions: hold a request until someone approves | [safe-actions](docs/safe-actions.md) |
-| Web Bot Auth: signed agent identity | [web-bot-auth](docs/web-bot-auth.md) |
-| Home exit: browse from your own internet connection | [home-exit](docs/home-exit.md) |
-| Verify: proof that a change works | [verify](docs/verify.md) |
-| Guardrails: bug classes the code makes hard to write | [guardrails](docs/guardrails.md) |
-| Bandwidth diet: lighter page loads | [browser-image](docs/browser-image.md#bandwidth-diet), [measured savings](docs/benchmarks.md#bandwidth-diet) |
-| MCP server and tools | [mcp](docs/mcp.md) |
-| Run it on your own servers or any cloud | [choosing a runtime](docs/choosing-a-runtime.md), [kubernetes](docs/kubernetes.md) |
-| Design and failure model | [ARCHITECTURE](docs/ARCHITECTURE.md) |
-| What changed in each release | [CHANGELOG](CHANGELOG.md) |
+| **Start** | [Quickstart](docs/quickstart.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
+| **Coding agents** | [MCP server and tools](docs/mcp.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
+| **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) |
+| **Network** | [Home exit](docs/home-exit.md) · [Navigation policies](docs/navigation-policies.md) · [Deterministic runs](docs/deterministic-runs.md) |
+| **APIs** | [Compatibility](docs/compatibility.md) · [Fetch](docs/fetch.md) · [Search](docs/search.md) · [Functions](docs/functions.md) · [Webhooks](docs/webhooks.md) · [Admin API](docs/admin-api.md) |
+| **Running it** | [Choosing a runtime](docs/choosing-a-runtime.md) · [Kubernetes](docs/kubernetes.md) · [Modal](docs/runtimes/modal.md) · [Configuration](docs/configuration.md) · [Browser image](docs/browser-image.md) |
+| **Operating it** | [Observability](docs/observability.md) · [OpenTelemetry](docs/telemetry.md) · [Sandbox debugging](docs/sandbox-debugging.md) · [Benchmarks](docs/benchmarks.md) · [Agent task suite](docs/tasks.md) |
+| **Project** | [Architecture](docs/ARCHITECTURE.md) · [Guardrails](docs/guardrails.md) · [Licensing](docs/licensing.md) · [v0.1.0 notes](docs/releases/v0.1.0.md) · [Changelog](CHANGELOG.md) |
 
-## Works with everything you already use
+## How it works
 
-Each of these has a passing test; the full list, with the test for each row,
-is [docs/compatibility.md](docs/compatibility.md).
+```text
+ coding agent, SDK, Playwright          you, in a web browser
+           │  MCP · REST · CDP          │  dashboard · live view
+           ▼                            ▼
+┌──────────────────────────────────────────────────────┐
+│ control plane: REST API, CDP gateway, MCP, live view │──▶ Postgres, blob storage
+└───────────────────────────┬──────────────────────────┘
+                            │  one sandbox per session
+  ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+  │ agent + Chromium │ │ agent + Chromium │ │ agent + Chromium │  container or Pod
+  └──────────────────┘ └──────────────────┘ └──────────────────┘
+```
+
+A stateless control plane serves the REST API, MCP, the live view and a CDP
+WebSocket gateway. Each session runs in its own sandbox, where a small agent
+supervises Chromium and passes authenticated CDP traffic to it. Postgres is the
+system of record; blob storage holds contexts, files and recordings.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the session lifecycle,
+isolation and the failure model.
+
+## Self-hosting
+
+| Where | How |
+|---|---|
+| Your laptop or one server | `openbase up` (Docker Compose underneath), or the [compose bundle](docs/quickstart.md#run-with-docker-compose-directly) on its own |
+| Kubernetes | The [Helm chart](docs/kubernetes.md#helm-chart) (`deploy/helm/openbase`) or the [operator](docs/kubernetes.md#operator), with optional [gVisor](docs/kubernetes.md#gvisor) |
+| Any cloud | Either of the above on AWS, GCP, Azure or bare metal; [choosing a runtime](docs/choosing-a-runtime.md) compares them |
+
+```sh
+helm install ob deploy/helm/openbase -n openbase --create-namespace \
+  --set controlPlane.publicURL=https://browsers.example.com \
+  --set ingress.enabled=true --set ingress.host=browsers.example.com
+```
+
+Measured on a shared 8-core server ([benchmarks](docs/benchmarks.md)):
+
+- **Fast starts.** From a warm pool a session is running in 57 ms at p50 on
+  Docker and 58 ms on Kubernetes; a cold start takes about 1 s on Docker
+  ([warm claim](docs/benchmarks.md#warm-claim-at-core-sprint-2),
+  [Kubernetes](docs/benchmarks.md#create-latency-cold-vs-warm)).
+- **Small sessions.** A whole session (Chromium, display and agent) uses about
+  225 MiB on a small page, 4.56 sessions per GiB
+  ([sessions per GiB](docs/benchmarks.md#sessions-per-gib)).
+- **Isolated by default.** One hardened container or Pod per session: non-root,
+  all capabilities dropped, seccomp, read-only root, memory, CPU and PID limits,
+  optionally under gVisor
+  ([isolation](docs/ARCHITECTURE.md#isolation-and-security-boundaries)).
+- **Logins that survive.** Contexts save cookies, site storage and open tabs,
+  checkpointed every second while a session runs. A running, logged-in session
+  can be forked into new ones (experimental)
+  ([saved contexts](docs/ARCHITECTURE.md#saved-contexts-keep-list-cookie-checkpoints-writer-leases-live-fork)).
+- **Idle sleep.** A session with no client traffic can pause and wake on the
+  next message ([idle sleep](docs/ARCHITECTURE.md#idle-sleep-and-the-usage-ledger)).
+
+## Works with what you already use
+
+Each row has a passing test; [docs/compatibility.md](docs/compatibility.md)
+names the test for each.
 
 | You use | How it connects |
 |---|---|
@@ -146,42 +243,20 @@ is [docs/compatibility.md](docs/compatibility.md).
 | LangGraph, CrewAI, OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand | [examples/](examples/README.md), run in CI with no model key |
 | Playwright, Puppeteer, raw CDP | the session's CDP WebSocket URL |
 | Browserbase API and SDKs (Node, Python) | change the base URL; checked by a [conformance suite](conformance/README.md) |
-| Your servers or any cloud (AWS, GCP, Azure, bare metal) | Docker or Kubernetes; [choosing a runtime](docs/choosing-a-runtime.md) |
 
-## OpenBase for agents
-
-An agent can set OpenBase up by itself:
-
-- [docs/agents/SETUP.md](docs/agents/SETUP.md): install, start, connect and
-  verify, as exact commands with the output each prints, and a troubleshooting
-  table of real error messages. A test follows it on a clean Ubuntu container
-  on every change.
-- `/llms.txt` and `/llms-full.txt` on every OpenBase server (also in
-  [docs/llms/](docs/llms/)): the docs an agent needs, in one fetch.
-- `openbase connect --check CLIENT` proves the connection: it starts the MCP
-  server exactly as the tool would and opens and releases a session.
-
-## How it works
-
-A stateless control plane serves the REST API and a CDP WebSocket gateway. Each
-session runs in its own sandbox, where a small agent supervises Chromium and
-proxies authenticated CDP traffic to it. Postgres is the system of record; blob
-storage holds extensions, browser contexts, files and recordings. See
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design, the session
-lifecycle, the isolation boundaries and the failure model.
-
-## Development
+## Contributing
 
 ```sh
 make build              # control plane and agent binaries
+make web                # dashboard
 make image              # browser image
 make test               # unit tests
 make test-integration   # Postgres, Docker and Chromium
-make conformance        # full local stack plus the conformance suite
 ```
 
-Contributions are welcome: start with [`CONTRIBUTING.md`](CONTRIBUTING.md).
-Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Report security issues privately as
+described in [SECURITY.md](SECURITY.md).
 
 ## License
 
@@ -189,7 +264,7 @@ The server and the `openbase` CLI are licensed under the
 [AGPL-3.0](LICENSE-AGPL-3.0). The examples and the Functions SDK are licensed
 under [Apache-2.0](LICENSE-APACHE-2.0). A [commercial license](COMMERCIAL-LICENSE.md)
 is available for organizations that want to use or offer OpenBase without the
-AGPL's obligations. [`LICENSE`](LICENSE) maps every directory to its license and
+AGPL's obligations. [LICENSE](LICENSE) maps every directory to its license and
 [docs/licensing.md](docs/licensing.md) explains which one you need.
 Contributions are accepted under the [CLA](CLA.md).
 

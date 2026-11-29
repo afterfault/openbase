@@ -191,11 +191,11 @@ Source: https://github.com/afterfault/openbase/blob/main/docs/quickstart.md
 
 # Quickstart
 
-Install the CLI, start OpenBase with Docker, sign in to a site once, and point
-your agent at it. Only the base URL and API key differ from the same code
-against Browserbase.
+Install the CLI, start OpenBase with Docker, sign in to a site once, and give
+your coding agent the browser. These are the same steps as the
+[README quickstart](../README.md#quickstart), with more detail.
 
-[![An SDK script drives a session while the dashboard shows it live](media/demos/hero.png)](media/demos/hero.mp4)
+[![A scripted coding agent checks a local dev server through OpenBase while the dashboard shows the same browser live](media/demos/hero.png)](media/demos/hero.mp4)
 
 **Measured: 10.0 s from install to the first running session** on a warm
 machine: Linux, Docker Engine, both images already pulled, and the release
@@ -321,6 +321,19 @@ programs cannot read; the import then stops and says to sign in in the live view
 instead.
 
 ## 4. Point your agent at it
+
+### Coding agents (MCP)
+
+```sh
+openbase connect claude-code           # or codex, cursor, gemini-cli, vscode, ...
+openbase connect --check claude-code   # starts the MCP server and opens a session
+```
+
+`connect` adds OpenBase to the tool's MCP config and keeps every other
+setting. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+client, and [mcp.md](mcp.md) every tool.
+
+### Agent frameworks and SDKs
 
 Runnable examples for LangGraph, CrewAI, the OpenAI Agents SDK, Anthropic tool
 use, browser-use, Stagehand, Playwright, Puppeteer and MCP (Claude Code,

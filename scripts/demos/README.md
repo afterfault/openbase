@@ -9,7 +9,7 @@ would.
 
 | Scene | Script | What it shows |
 |---|---|---|
-| README hero | `hero.mjs` + `agent.mjs` | An SDK script creates a session and shops books.toscrape.com; the dashboard shows it live |
+| README hero | `hero.mjs` + `hero-flow.mjs` | A scripted coding agent checks a local dev server through a tunnel with `check_page`, signs up and records the run; the dashboard shows the same browser live, then the run |
 | Terminal browser | `term.mjs`, `term-shot.mjs` | `openbase term` in kitty, on MDN by default (`terminal-mdn.mp4`) or Wikipedia (`terminal-wikipedia.mp4`) |
 | Coding agent | `mcp.mjs` + `mcp-flow.mjs` | A local dev server through `openbase tunnel`, then `check_page`, `visual_compare`, `record_flow` and a graded run |
 | Human handoff | `handoff.mjs` + `handoff-flow.mjs` | The agent hands the browser to a person, who signs in and presses Done; the agent carries on |
