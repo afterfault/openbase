@@ -113,7 +113,16 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 	t.Setenv("OPENBASE_TEST_DEFAULT_CONCURRENCY", "20")
 	t.Setenv("OPENBASE_TEST_SESSION_START_TIMEOUT", "120s")
 	f := newStack(t)
-	waitFor(t, "three ready pooled browsers", 3*time.Minute, func() bool { return f.readyWarmCount(t) >= 3 })
+	waitFor(t, "three ready pooled browsers", 3*time.Minute, func() bool {
+		warms, err := f.db.Warms(t.Context())
+		ready := 0
+		for _, w := range warms {
+			if w.State == "ready" {
+				ready++
+			}
+		}
+		return err == nil && ready >= 3
+	})
 
 	starting := regexp.MustCompile(`capacity: (\d+) starting, retry in (\d+) s`)
 	var running []browser
