@@ -146,7 +146,7 @@ func shotName(label string, v string) string {
 }
 
 func (s *Server) devTools() {
-	add(s, &sdk.Tool{Name: "check_page", Description: "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size. It runs in a throwaway browser context, so the tab, its cookies and its history stay as they were."},
+	add(s, &sdk.Tool{Name: "check_page", Description: "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size. Each size reports the URL the load ended on and its verdict (ok, http_error, rate_limited, challenge, login_wall), so a redirect to a sign-in page is not mistaken for the page. It runs in a throwaway browser context with a copy of the tab's cookies (and, for the same site, its local storage), so it checks the page as the tab is signed in, and the tab, its cookies and its history stay as they were."},
 		func(ctx context.Context, k *call, in checkIn) (result, error) {
 			vs, err := viewports(in.Viewports, []string{"mobile", "tablet", "desktop"})
 			if err != nil {
@@ -173,7 +173,24 @@ func (s *Server) devTools() {
 			total := 0
 			for _, r := range reports {
 				total += r.Issues()
-				fmt.Fprintf(&sb, "%s %dx%d: %d issue(s)\n", r.Viewport, r.Width, r.Height, r.Issues())
+				fmt.Fprintf(&sb, "%s %dx%d: %d issue(s)", r.Viewport, r.Width, r.Height, r.Issues())
+				if r.FinalURL != "" {
+					fmt.Fprintf(&sb, "; loaded %s", r.FinalURL)
+					if r.Status > 0 {
+						fmt.Fprintf(&sb, " (HTTP %d)", r.Status)
+					}
+					fmt.Fprintf(&sb, ", verdict %s", r.Verdict)
+					if r.VerdictReason != "" {
+						fmt.Fprintf(&sb, " (%s)", r.VerdictReason)
+					}
+					if asked := in.URL; asked != "" && strings.TrimSuffix(r.FinalURL, "/") != strings.TrimSuffix(asked, "/") {
+						fmt.Fprintf(&sb, "; redirected from %s", asked)
+					}
+				}
+				sb.WriteString("\n")
+				if r.Verdict != "" && r.Verdict != browser.VerdictOK {
+					fmt.Fprintf(&sb, "  the issues above are for this %s page, not the page asked for\n", r.Verdict)
+				}
 				if r.Screenshot != nil {
 					res.images = append(res.images, image{r.Screenshot, "image/jpeg"})
 				}

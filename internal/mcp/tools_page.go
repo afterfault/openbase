@@ -33,6 +33,7 @@ type snapshotIn struct {
 	Selector    string `json:"selector,omitempty" jsonschema:"only the subtree of the first element matching this CSS selector, like main or #content"`
 	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
 	Compact     bool   `json:"compact,omitempty" jsonschema:"experimental: a flatter view about a third the size, same refs; long link lists are cut to a count"`
+	Hrefs       *bool  `json:"hrefs,omitempty" jsonschema:"show where links go (-> /path); default true, except in interactive mode"`
 	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"cut the snapshot at this length (default 12000)"`
 }
 
@@ -117,7 +118,7 @@ type extractIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"only this element"`
 	Selector  string `json:"selector,omitempty"`
 	Format    string `json:"format,omitempty" jsonschema:"markdown (default) or text"`
-	Mode      string `json:"mode,omitempty" jsonschema:"main (default: the main content, without navigation, header, footer and sidebars) or full"`
+	Mode      string `json:"mode,omitempty" jsonschema:"for the whole page: main (default: the main content, without navigation, header, footer and sidebars) or full; an element named by ref or selector is always read whole"`
 	MaxChars  int    `json:"maxChars,omitempty" jsonschema:"default 20000"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
@@ -298,7 +299,7 @@ func (s *Server) pageTools() {
 			if maxChars <= 0 {
 				maxChars = 12000
 			}
-			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, MaxChars: maxChars})
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, Hrefs: in.Hrefs, MaxChars: maxChars})
 			if err != nil {
 				return result{}, err
 			}
@@ -438,7 +439,7 @@ func (s *Server) pageTools() {
 			return res, nil
 		})
 
-	add(s, &sdk.Tool{Name: "extract", Description: "Get the page's (or an element's) visible content as Markdown or plain text. By default only the main content: pass mode full for navigation, header and footer too.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "extract", Description: "Get the page's (or an element's) visible content as Markdown or plain text. For the whole page, by default only the main content: pass mode full for navigation, header and footer too. An element named by ref or selector is read whole.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in extractIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -455,12 +456,21 @@ func (s *Server) pageTools() {
 			if in.Mode != "" && in.Mode != "main" && in.Mode != "full" {
 				return result{}, errors.New("mode must be main or full")
 			}
-			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", in.Mode != "full", maxChars)
+			// Main mode picks the page's main content. An element the agent
+			// named is read whole: it may be a footer or a sidebar on purpose.
+			named := in.Ref != "" || in.Selector != ""
+			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", in.Mode != "full" && !named, maxChars)
 			if nm := (*browser.NoMatchError)(nil); errors.As(err, &nm) {
 				return result{}, fmt.Errorf("%w; or leave out selector to read the page's main content", err)
 			}
 			if err != nil {
 				return result{}, err
+			}
+			if strings.TrimSpace(text) == "" {
+				if named {
+					return result{text: "the element has no visible text (it may be empty, hidden, or an image or control: take a snapshot of it)"}, nil
+				}
+				return result{text: "the page has no visible text yet (it may still be loading: wait_for a selector, or take a snapshot)"}, nil
 			}
 			if cut {
 				text += fmt.Sprintf("\n[cut at %d characters; pass maxChars or a ref to read more]", maxChars)

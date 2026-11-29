@@ -9,8 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +46,18 @@ func TestJudge(t *testing.T) {
 		{"500", PageSignals{Doc: doc(500)}, VerdictHTTPError},
 		{"plain 403", PageSignals{Doc: doc(403)}, VerdictHTTPError},
 		{"no response", PageSignals{Doc: Document{Seq: 1, Failure: "net::ERR_NAME_NOT_RESOLVED"}}, VerdictOK},
+		// Headers and titles as Chromium got them from live sites.
+		{"Vercel checkpoint", PageSignals{Doc: doc(429, "Server", "Vercel", "X-Vercel-Mitigated", "challenge"), Title: "Vercel Security Checkpoint", Text: "We're verifying your browser"}, VerdictChallenge},
+		{"docs page behind Cloudflare titled Verifying", PageSignals{Doc: doc(200, "Server", "cloudflare", "CF-Ray", "8f00-BOM"), Title: "Verifying webhook signatures · Docs", Text: "Deploy the verifier on Cloudflare Workers."}, VerdictOK},
+		{"docs page titled Just a moment", PageSignals{Doc: doc(200, "Server", "cloudflare"), Title: "Just a moment..."}, VerdictOK},
+		{"cf interstitial served 200 with its widget", PageSignals{Doc: doc(200, "Server", "cloudflare"), Title: "Just a moment...", Widget: true}, VerdictChallenge},
+		{"DataDome", PageSignals{Doc: doc(403, "X-DataDome", "protected", "Server", "DataDome"), Title: "etsy.com"}, VerdictChallenge},
+		{"PerimeterX", PageSignals{Doc: doc(403, "x-px-blocked", "1"), Title: "Access to this page has been denied", Text: "Press & Hold to confirm you are a human"}, VerdictChallenge},
+		{"PerimeterX by its page", PageSignals{Doc: doc(403), Title: "It needs a human touch"}, VerdictChallenge},
+		{"Cloudflare bot check redirect to a 401", PageSignals{Doc: doc(401, "Server", "cloudflare", "CF-Ray", "a622-BOM"), Title: "Security Check - Indeed.com",
+			URL: "https://www.indeed.com/account/login?from=bot-detection-anonymous&__cf_chl_rt_tk=abc", Requested: "https://www.indeed.com/"}, VerdictChallenge},
+		{"AWS WAF captcha", PageSignals{Doc: doc(405, "x-amzn-waf-action", "captcha")}, VerdictChallenge},
+		{"security check title on a normal page", PageSignals{Doc: doc(200), Title: "Security checklist for releases"}, VerdictOK},
 	}
 	for _, c := range cases {
 		if got, why := Judge(c.s); got != c.want {
@@ -170,6 +184,10 @@ type recordingCDP struct {
 	srv  *httptest.Server
 	mu   sync.Mutex
 	sent []string
+	// silent is a method the fake never answers, like a dead renderer.
+	silent string
+	// loading makes document.readyState "loading": the page never finishes.
+	loading atomic.Bool
 }
 
 func newRecordingCDP(t *testing.T) *recordingCDP {
@@ -197,7 +215,7 @@ func newRecordingCDP(t *testing.T) *recordingCDP {
 			f.mu.Lock()
 			f.sent = append(f.sent, m.Method+" "+string(m.Params))
 			f.mu.Unlock()
-			if m.Method == "Accessibility.getFullAXTree" {
+			if m.Method == "Accessibility.getFullAXTree" || (f.silent != "" && m.Method == f.silent) {
 				continue // a crashed renderer never answers
 			}
 			result := json.RawMessage(`{"sessionId":"S1","targetId":"T1","targetInfos":[{"targetId":"T1","type":"page","url":"about:blank"}]}`)
@@ -206,6 +224,9 @@ func newRecordingCDP(t *testing.T) *recordingCDP {
 			}
 			if m.Method == "Runtime.evaluate" {
 				result = json.RawMessage(`{"result":{"type":"string","value":"complete"}}`)
+				if f.loading.Load() {
+					result = json.RawMessage(`{"result":{"type":"string","value":"loading"}}`)
+				}
 			}
 			out, _ := json.Marshal(map[string]any{"id": m.ID, "result": result})
 			if c.Write(context.Background(), websocket.MessageText, out) != nil {
@@ -299,6 +320,93 @@ func TestCallEndsWhenTheTabCrashes(t *testing.T) {
 	}
 }
 
+// Calls on a tab whose renderer already died send nothing and leave the
+// browser's one connection open: ending a write's context mid-write closes
+// the websocket, and the reconnect then waits on the dead target.
+func TestCrashedTabCallsKeepTheConnection(t *testing.T) {
+	f := newRecordingCDP(t)
+	endpoint := "ws" + strings.TrimPrefix(f.srv.URL, "http")
+	d := NewDriver(func(context.Context, string) (string, string, error) { return endpoint, "token", nil }, nil)
+	defer d.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	b, err := d.Get(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.handle(event{session: "S1", method: "Inspector.targetCrashed", params: json.RawMessage("{}")})
+	before := len(f.commands("Runtime.evaluate"))
+	for i := range 200 {
+		if _, err := b.Signals(ctx, "", ""); !errors.Is(err, ErrCrashed) {
+			t.Fatalf("call %d on the crashed tab: %v", i+1, err)
+		}
+		if !b.c.alive() {
+			t.Fatalf("call %d on the crashed tab closed the browser connection", i+1)
+		}
+	}
+	if n := len(f.commands("Runtime.evaluate")) - before; n != 0 {
+		t.Fatalf("%d commands were sent to the dead renderer", n)
+	}
+}
+
+// A renderer that dies while a page loads ends the load wait at once with
+// ErrCrashed, instead of waiting out the load timeout.
+func TestNavigateEndsWhenTheTabCrashesWhileLoading(t *testing.T) {
+	f := newRecordingCDP(t)
+	f.loading.Store(true)
+	endpoint := "ws" + strings.TrimPrefix(f.srv.URL, "http")
+	d := NewDriver(func(context.Context, string) (string, string, error) { return endpoint, "token", nil }, nil)
+	defer d.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	b, err := d.Get(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() {
+		b.handle(event{session: "S1", method: "Inspector.targetCrashed", params: json.RawMessage("{}")})
+	})
+	start := time.Now()
+	_, err = b.Navigate(ctx, "", "https://slow.test/", 10*time.Second)
+	if !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "crashed while loading") {
+		t.Fatalf("navigate: %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("navigate waited %s after the crash", took)
+	}
+}
+
+// Connecting gives each enable step a short deadline of its own, so a target
+// that never answers (a dead renderer) is skipped instead of holding the
+// caller, whose context may have no deadline at all.
+func TestConnectSkipsATargetThatNeverAnswers(t *testing.T) {
+	f := newRecordingCDP(t)
+	f.silent = "Runtime.enable"
+	endpoint := "ws" + strings.TrimPrefix(f.srv.URL, "http")
+	d := NewDriver(func(context.Context, string) (string, string, error) { return endpoint, "token", nil }, nil)
+	defer d.Close()
+	type got struct {
+		b   *Browser
+		err error
+	}
+	done := make(chan got, 1)
+	go func() {
+		b, err := d.Get(context.Background(), "s1") // like an MCP request: no deadline
+		done <- got{b, err}
+	}()
+	select {
+	case g := <-done:
+		if g.err != nil {
+			t.Fatal(g.err)
+		}
+		if _, err := g.b.Signals(t.Context(), "", ""); !errors.Is(err, ErrCrashed) {
+			t.Fatalf("the unanswering tab is not reported for a reload: %v", err)
+		}
+	case <-time.After(enableTimeout + 10*time.Second):
+		t.Fatal("Driver.Get still waits on a target that never answers Runtime.enable")
+	}
+}
+
 // An error status with an empty body is a page the site sent, not a failed
 // navigation: Chromium only declines to render it.
 func TestNavigateTakesAnEmptyErrorResponse(t *testing.T) {
@@ -336,6 +444,48 @@ func TestSnapshotShowsLinkTargets(t *testing.T) {
 		}
 		if strings.Contains(out, long[8:]) || !strings.Contains(out, "…") {
 			t.Errorf("compact %v: long href not clipped\n%s", compact, out)
+		}
+	}
+}
+
+// Links are a large share of a snapshot, so their targets are kept short:
+// the page's own links print as paths, query strings are clipped.
+func TestHrefIsShort(t *testing.T) {
+	base, _ := url.Parse("https://en.wikipedia.org/wiki/Go_(programming_language)")
+	long := strings.Repeat("q", 80)
+	for raw, want := range map[string]string{
+		"https://en.wikipedia.org/wiki/Rob_Pike":                              "/wiki/Rob_Pike",
+		"https://en.wikipedia.org/w/index.php?title=Go&action=edit&x=" + long: "/w/index.php?title=Go&action=edit&x=" + strings.Repeat("q", queryMax-1-len("title=Go&action=edit&x=")) + "…",
+		"https://en.wikipedia.org/wiki/Go_(programming_language)#History":     "#History",
+		"https://en.wikipedia.org/wiki/Gopher#Mascot":                         "/wiki/Gopher",
+		"https://go.dev/doc/":         "go.dev/doc/",
+		"http://example.test/a?b=1":   "http://example.test/a?b=1",
+		"mailto:someone@example.test": "mailto:someone@example.test",
+		"https://en.wikipedia.org":    "/",
+	} {
+		if got := href(raw, base); got != want {
+			t.Errorf("href(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	if got := href("https://news.test/item?id=7", nil); got != "news.test/item?id=7" {
+		t.Errorf("no base: %q", got)
+	}
+}
+
+// Interactive snapshots are meant to be small, so they leave hrefs out
+// unless asked.
+func TestInteractiveSnapshotLeavesOutHrefs(t *testing.T) {
+	tree := testTree(t, "["+strings.Join([]string{node("1", "RootWebArea", "News", 1, "2"), linkNode("2", "Story", 10, "https://example.test/story")}, ",")+"]")
+	for _, c := range []struct {
+		r    *renderer
+		want bool
+	}{{&renderer{interactive: true}, false}, {&renderer{interactive: true, hrefs: true}, true}} {
+		for _, id := range tree.root.ChildIDs {
+			c.r.walk(tree, tree.nodes[id], 0, "")
+		}
+		c.r.flush()
+		if got := strings.Contains(c.r.sb.String(), "-> example.test/story"); got != c.want {
+			t.Errorf("hrefs %v: %q", c.r.hrefs, c.r.sb.String())
 		}
 	}
 }

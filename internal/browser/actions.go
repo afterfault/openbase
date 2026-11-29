@@ -580,7 +580,8 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 			// Chromium shows its own error page. The tools judge the
 			// document's status like any other load.
 			time.Sleep(50 * time.Millisecond)
-			return withLoad(answered+" ("+r.ErrorText+")", b.waitLoad(ctx, tab, timeout)), nil
+			load, err := b.waitLoad(ctx, tab, timeout)
+			return withLoad(answered+" ("+r.ErrorText+")", load), err
 		}
 		if r.ErrorText != "" {
 			hint := ""
@@ -591,7 +592,7 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
-	return b.waitLoad(ctx, tab, timeout), nil
+	return b.waitLoad(ctx, tab, timeout)
 }
 
 // httpAnswered are the navigation errors Chromium reports for an HTTP
@@ -609,9 +610,10 @@ func withLoad(note, load string) string {
 	return note + "; " + load
 }
 
-// waitLoad waits for the document to finish loading; it never fails, it notes
-// a page still loading instead.
-func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration) string {
+// waitLoad waits for the document to finish loading. A page still loading at
+// the deadline is a note, not an error; a renderer that dies meanwhile ends
+// the wait with ErrCrashed.
+func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -620,10 +622,13 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		var state string
 		err := b.eval(ctx, tab, "document.readyState", &state)
 		if err == nil && state == "complete" {
-			return ""
+			return "", nil
+		}
+		if errors.Is(err, ErrCrashed) {
+			return "", fmt.Errorf("%w: the page in tab %s crashed while loading; the next call reloads it", ErrCrashed, tab.ID)
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return fmt.Sprintf("note: the page was still loading after %s", timeout)
+			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -643,7 +648,11 @@ func (b *Browser) Settle(ctx context.Context, tabID string, navsBefore int, time
 	if !navigated {
 		return ""
 	}
-	return b.waitLoad(ctx, tab, timeout)
+	note, err := b.waitLoad(ctx, tab, timeout)
+	if err != nil {
+		return "note: the page crashed while loading; the next call reloads it"
+	}
+	return note
 }
 
 // Navs returns a tab's main-frame navigation counter, for Settle.

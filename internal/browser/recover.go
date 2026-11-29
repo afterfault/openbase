@@ -57,6 +57,15 @@ func (b *Browser) Recover(ctx context.Context) []string {
 			notes = append(notes, fmt.Sprintf("%s; reloading %s failed: %v", note, d.url, err))
 			continue
 		}
+		b.mu.Lock()
+		unenabled := d.tab.unenabled
+		b.mu.Unlock()
+		if unenabled {
+			if err := b.enable(ctx, d.tab); err != nil {
+				notes = append(notes, fmt.Sprintf("%s; reloaded %s, but the tab still does not answer (%v): open a new tab", note, d.url, err))
+				continue
+			}
+		}
 		notes = append(notes, fmt.Sprintf("%s; reloaded %s (page state such as form input is lost)", note, d.url))
 	}
 	return notes

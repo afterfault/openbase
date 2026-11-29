@@ -13,15 +13,19 @@ import (
 
 // markdownJS converts the page (or one element) to compact Markdown. Hidden
 // elements, scripts and styles are skipped. With main, page chrome is too:
-// nav, aside, the page's header and footer and their ARIA roles; the whole
-// page then starts at its main element when it has one. Rows of layout
-// tables (tables without header cells, such as Hacker News's) become one line
-// each, and nested tables are read row by row, not squashed into one cell.
+// nav and search, plus the page's header, footer and asides and their ARIA
+// roles (inside an article or main they are content, such as a callout); the
+// whole page then starts at its main element when it has one. Tables with
+// header cells become Markdown tables, and rows of other tables keep their
+// cell boundaries (| a | b |). Layout tables (role presentation or none, or a
+// table holding tables, such as Hacker News's) are read row by row, each row
+// one line, not squashed into one cell.
 const markdownJS = `function(asText, main) {
   const chrome = (el) => {
     const t = el.tagName, role = el.getAttribute("role");
-    if (t === "NAV" || t === "ASIDE" || ["navigation", "banner", "contentinfo", "complementary", "search"].includes(role)) return true;
-    return (t === "HEADER" || t === "FOOTER") && !el.parentElement.closest("article, main, [role=main]");
+    if (t === "NAV" || ["navigation", "search"].includes(role)) return true;
+    const edge = t === "HEADER" || t === "FOOTER" || t === "ASIDE" || ["banner", "contentinfo", "complementary"].includes(role);
+    return edge && !(el.parentElement && el.parentElement.closest("article, main, [role=main]"));
   };
   let root = this && this.nodeType === 1 ? this : null;
   if (!root && main) { const m = document.querySelector("main, [role=main]"); if (m && m.innerText.trim()) root = m; }
@@ -37,7 +41,7 @@ const markdownJS = `function(asText, main) {
     };
     return text(root);
   }
-  const dataTable = (tbl) => { const r = tbl && tbl.getAttribute("role"); return !!tbl && r !== "presentation" && r !== "none" && !!tbl.querySelector("th"); };
+  const layout = (tbl) => { const r = tbl.getAttribute("role"); return r === "presentation" || r === "none" || !!tbl.querySelector("table"); };
   const ruled = new Set();
   const skip = new Set(["SCRIPT","STYLE","NOSCRIPT","TEMPLATE","SVG","CANVAS","IFRAME","HEAD"]);
   const out = [];
@@ -70,7 +74,8 @@ const markdownJS = `function(asText, main) {
       if (el.querySelector("table")) { for (const c of el.cells) node(c, false); return ""; }
       const cells = [...el.cells].map(c => inline(c).trim().replace(/\s+/g, " "));
       const tbl = el.closest("table");
-      if (dataTable(tbl)) {
+      if (tbl && !layout(tbl) && !tbl.querySelector("th") && cells.length > 1) { out.push("| " + cells.join(" | ") + " |"); return ""; }
+      if (tbl && !layout(tbl) && tbl.querySelector("th")) {
         out.push("| " + cells.join(" | ") + " |");
         if (!ruled.has(tbl)) { ruled.add(tbl); out.push("|" + cells.map(() => " --- ").join("|") + "|"); }
         return "";

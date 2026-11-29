@@ -32,6 +32,7 @@ type siteFixture struct {
 	srv                  *httptest.Server
 	port                 int
 	flaky, limited, slow atomic.Int64
+	vercel, slowLoads    atomic.Int64
 }
 
 func newSiteFixture(t *testing.T) *siteFixture {
@@ -93,6 +94,61 @@ func newSiteFixture(t *testing.T) *siteFixture {
 </table></td></tr></table>
 <table><tr><th>Rank</th><th>Points</th></tr><tr><td>1</td><td>120</td></tr><tr><td>2</td><td>80</td></tr></table>
 </main><footer>Footer guidelines and legal</footer>`)
+	})
+	// Bot checks and look-alikes as live sites serve them.
+	mux.HandleFunc("GET /vercel", func(w http.ResponseWriter, _ *http.Request) {
+		fx.vercel.Add(1)
+		w.Header().Set("Server", "Vercel")
+		w.Header().Set("X-Vercel-Mitigated", "challenge")
+		page(w, 429, "Vercel Security Checkpoint", "<p>We're verifying your browser</p>")
+	})
+	mux.HandleFunc("GET /cfdocs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("CF-Ray", "8f0000000000abcd-BOM")
+		page(w, 200, "Verifying webhook signatures · Docs", "<main><h1>Verifying webhook signatures</h1><p>Deploy the verifier on Cloudflare Workers.</p></main>")
+	})
+	mux.HandleFunc("GET /ra120", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		page(w, 429, "Too Many Requests", "<p>slow down</p>")
+	})
+	// A signed-in area: a cookie and a local storage token, else a
+	// redirect to the sign-in page.
+	mux.HandleFunc("GET /setcookie", func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "auth", Value: "1", Path: "/"})
+		page(w, 200, "Signed in", "<h1>Signed in</h1><script>localStorage.setItem('tok', '1')</script>")
+	})
+	mux.HandleFunc("GET /dashboard", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie("auth"); err != nil || c.Value != "1" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		page(w, 200, "Dashboard", "<main><h1>Dashboard</h1><p>All good.</p></main><script>if (!localStorage.getItem('tok')) console.error('NO-STORAGE-TOKEN')</script>")
+	})
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/login", http.StatusFound)
+	})
+	mux.HandleFunc("GET /login", func(w http.ResponseWriter, _ *http.Request) {
+		page(w, 200, "Sign in", "<main><h1>Sign in</h1><form><input name=u aria-label=User><input type=password name=p aria-label=Password></form></main><script>console.error('LOGIN-PAGE-RENDERED')</script>")
+	})
+	mux.HandleFunc("GET /article", func(w http.ResponseWriter, _ *http.Request) {
+		page(w, 200, "Article", "<main><article><h1>Guide</h1><p>Intro paragraph.</p><aside aria-label=Caution><p>CAUTION-ASIDE: back up your data first.</p></aside><p>Step two.</p></article></main><div id=site-footer><footer><p>FOOTER-CONTACT support@example.test</p></footer></div><div id=sidebar><nav><a href=/a>SIDEBAR-LINK</a></nav></div><div id=empty></div>")
+	})
+	mux.HandleFunc("GET /table", func(w http.ResponseWriter, _ *http.Request) {
+		page(w, 200, "Cities", "<main><h1>Cities</h1><table><tr><td>New York</td><td>8.3 million</td></tr><tr><td>Los Angeles</td><td>3.9 million</td></tr></table></main>")
+	})
+	// A page that commits at once but takes a while to finish loading, so a
+	// crash can land mid-load.
+	mux.HandleFunc("GET /slowload", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, "<!doctype html><html lang=en><head><meta charset=utf-8><title>Slow</title></head><body><h1>Slow page</h1>")
+		w.(http.Flusher).Flush()
+		fx.slowLoads.Add(1)
+		select {
+		case <-time.After(4 * time.Second):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = fmt.Fprint(w, "<p>done</p></body></html>")
 	})
 	mux.HandleFunc("GET /late", func(w http.ResponseWriter, _ *http.Request) {
 		page(w, 200, "Loading", `<p>late</p><script>setTimeout(() => { document.title = "Late title" }, 300)</script>`)
@@ -210,6 +266,26 @@ func TestAgentDogfood(t *testing.T) {
 		}
 	})
 
+	t.Run("vendor bot checks are challenges and look-alikes are not", func(t *testing.T) {
+		start := time.Now()
+		out, _ := a.call("navigate", map[string]any{"url": site + "/vercel"})
+		if !strings.Contains(out, "document: HTTP 429, verdict challenge") || !strings.Contains(out, "Vercel") || fx.vercel.Load() != 1 {
+			t.Fatalf("Vercel checkpoint (loads %d, %s): %s", fx.vercel.Load(), time.Since(start).Round(time.Second), out)
+		}
+		out, _ = a.call("navigate", map[string]any{"url": site + "/cfdocs"})
+		if !strings.Contains(out, "verdict ok") {
+			t.Fatalf("a docs page behind Cloudflare: %s", out)
+		}
+	})
+
+	t.Run("a long Retry-After is reported, not waited out", func(t *testing.T) {
+		start := time.Now()
+		out, _ := a.call("navigate", map[string]any{"url": site + "/ra120"})
+		if took := time.Since(start); took > 30*time.Second || !strings.Contains(out, "verdict rate_limited") || !strings.Contains(out, "the site asked to wait 2m0s (Retry-After: 120), until ") {
+			t.Fatalf("took %s: %s", took.Round(time.Second), out)
+		}
+	})
+
 	t.Run("an empty error response gets a verdict, not a failure", func(t *testing.T) {
 		out, _ := a.call("navigate", map[string]any{"url": site + "/gone"})
 		if !strings.Contains(out, "document: HTTP 404, verdict http_error") {
@@ -259,7 +335,7 @@ func TestAgentDogfood(t *testing.T) {
 
 	t.Run("extract reads the main content and keeps rows", func(t *testing.T) {
 		md, _ := a.call("extract", nil)
-		for _, want := range []string{"1. [Story one](https://story.test/one) (story.test)", "| 1 | 120 |", "| Rank | Points |"} {
+		for _, want := range []string{"| 1. | [Story one](https://story.test/one) (story.test) |", "| 1 | 120 |", "| Rank | Points |"} {
 			if !strings.Contains(md, want) {
 				t.Errorf("markdown lacks %q:\n%s", want, md)
 			}
@@ -274,6 +350,26 @@ func TestAgentDogfood(t *testing.T) {
 		full, _ := a.call("extract", map[string]any{"mode": "full"})
 		if !strings.Contains(full, "Footer guidelines") {
 			t.Errorf("full mode leaves out the footer:\n%s", full)
+		}
+	})
+
+	t.Run("extract reads a named element whole and keeps asides and cells", func(t *testing.T) {
+		a.call("navigate", map[string]any{"url": site + "/article"})
+		md, _ := a.call("extract", nil)
+		if !strings.Contains(md, "CAUTION-ASIDE") || strings.Contains(md, "FOOTER-CONTACT") || strings.Contains(md, "SIDEBAR-LINK") {
+			t.Errorf("main content: %q", md)
+		}
+		for sel, want := range map[string]string{"#site-footer": "FOOTER-CONTACT", "#sidebar": "SIDEBAR-LINK"} {
+			if out, _ := a.call("extract", map[string]any{"selector": sel}); !strings.Contains(out, want) {
+				t.Errorf("extract %s: %q", sel, out)
+			}
+		}
+		if out, _ := a.call("extract", map[string]any{"selector": "#empty"}); !strings.Contains(out, "no visible text") {
+			t.Errorf("an empty element: %q", out)
+		}
+		a.call("navigate", map[string]any{"url": site + "/table"})
+		if out, _ := a.call("extract", nil); !strings.Contains(out, "| New York | 8.3 million |") {
+			t.Errorf("a table without header cells: %q", out)
 		}
 	})
 
@@ -299,6 +395,18 @@ func TestAgentDogfood(t *testing.T) {
 		tabs, _ := a.call("tabs", nil)
 		if !strings.Contains(tabs, site+"/news") || strings.Contains(tabs, "/flaky") {
 			t.Fatalf("check_page moved the agent's tab: %s", tabs)
+		}
+	})
+
+	t.Run("check_page audits the page the tab is signed in to", func(t *testing.T) {
+		a.call("navigate", map[string]any{"url": site + "/setcookie"})
+		report, _ := a.call("check_page", map[string]any{"url": site + "/dashboard", "viewports": []string{"desktop"}, "screenshots": false})
+		if !strings.Contains(report, "loaded "+site+"/dashboard (HTTP 200), verdict ok") || strings.Contains(report, "LOGIN-PAGE-RENDERED") || strings.Contains(report, "NO-STORAGE-TOKEN") {
+			t.Fatalf("signed-in check: %s", report)
+		}
+		report, _ = a.call("check_page", map[string]any{"url": site + "/admin", "viewports": []string{"mobile"}, "screenshots": false})
+		if !strings.Contains(report, "loaded "+site+"/login") || !strings.Contains(report, "verdict login_wall") || !strings.Contains(report, "redirected from "+site+"/admin") {
+			t.Fatalf("a redirect to sign-in: %s", report)
 		}
 	})
 
@@ -426,6 +534,74 @@ func TestAgentDogfood(t *testing.T) {
 		}
 		if snap, _ := a.call("snapshot", nil); !strings.Contains(snap, "Story one") || strings.Contains(snap, "crashed") {
 			t.Fatalf("after the reload: %s", snap)
+		}
+	})
+
+	t.Run("a crash during a load ends the call and the next ones work", func(t *testing.T) {
+		a.call("navigate", map[string]any{"url": site + "/news"})
+		var bv browser
+		f.json(t.Context(), "GET", "/v1/sessions/"+sid, f.key, "").expect(t, 200, &bv)
+		c := dial(t, bv.ConnectURL)
+		type got struct {
+			out  string
+			took time.Duration
+		}
+		loaded := make(chan got, 1)
+		before := fx.slowLoads.Load()
+		go func() {
+			start := time.Now()
+			res := a.result("navigate", map[string]any{"url": site + "/slowload"})
+			out, _ := text(res)
+			loaded <- got{out, time.Since(start)}
+		}()
+		for deadline := time.Now().Add(10 * time.Second); fx.slowLoads.Load() == before; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the slow page was never requested")
+			}
+		}
+		time.Sleep(500 * time.Millisecond) // the page has committed and is still loading
+		var targets struct {
+			TargetInfos []struct{ TargetID, Type, URL string }
+		}
+		cdp(t, c, "Target.getTargets", map[string]any{}, "", &targets)
+		var page string
+		for _, ti := range targets.TargetInfos {
+			if ti.Type == "page" && strings.HasSuffix(ti.URL, "/slowload") {
+				page = ti.TargetID
+			}
+		}
+		if page == "" {
+			t.Fatalf("no loading page target in %+v", targets.TargetInfos)
+		}
+		var attached struct{ SessionID string }
+		cdp(t, c, "Target.attachToTarget", map[string]any{"targetId": page, "flatten": true}, "", &attached)
+		if err := wsjson.Write(t.Context(), c, map[string]any{"id": 2, "method": "Page.crash", "sessionId": attached.SessionID}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case g := <-loaded:
+			if g.took > 40*time.Second || !strings.Contains(g.out, "crashed") {
+				t.Fatalf("the load the crash hit (%s): %s", g.took.Round(time.Second), g.out)
+			}
+		case <-time.After(60 * time.Second):
+			t.Fatal("navigate still waits on the crashed page")
+		}
+		// Every later call answers; the tab is reloaded or replaced.
+		var out string
+		for i := range 4 {
+			start := time.Now()
+			res := a.result("navigate", map[string]any{"url": site + "/article"})
+			out, _ = text(res)
+			if took := time.Since(start); took > 40*time.Second {
+				t.Fatalf("navigate %d after the crash took %s: %s", i+1, took.Round(time.Second), out)
+			}
+			if !res.IsError && !strings.Contains(out, "crashed") {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if snap, _ := a.call("snapshot", nil); !strings.Contains(snap, "Guide") {
+			t.Fatalf("after the crash: navigate said %s; snapshot: %s", out, snap)
 		}
 	})
 

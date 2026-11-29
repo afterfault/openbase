@@ -184,7 +184,7 @@ func (s *Server) sessionTools() {
 			return result{text: text}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "session_release", Description: "End a session now (default the current one). Its replay renders afterwards.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
+	add(s, &sdk.Tool{Name: "session_release", Description: "End a session now (default the current one). Its recording renders afterwards.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
 		func(ctx context.Context, k *call, in sessionIn) (result, error) {
 			id := in.SessionID
 			k.c.mu.Lock()
@@ -206,7 +206,7 @@ func (s *Server) sessionTools() {
 				k.c.session = ""
 			}
 			k.c.mu.Unlock()
-			return textf("session %s released (%s); its replay: replay sessionId=%s", r.ID, r.Status, r.ID), nil
+			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
 		})
 
 	add(s, &sdk.Tool{Name: "live_view", Description: "Get a link to watch and control the session live in a browser (for you to give a person). For a time-limited link use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
@@ -240,7 +240,7 @@ func (s *Server) sessionTools() {
 				return textf("session %s was not recorded (recordSession was false)", r.ID), nil
 			}
 			if r.Live() {
-				return textf("session %s is still %s; its replay renders after it ends (session_release ends it now)\ndashboard: %s", r.ID, r.Status, dash), nil
+				return textf("session %s is still %s; its recording renders after it ends (session_release ends it now)\ndashboard: %s", r.ID, r.Status, dash), nil
 			}
 			pages, err := s.d.DB.ReplayPages(ctx, r.ID)
 			if err != nil {

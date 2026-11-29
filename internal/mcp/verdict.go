@@ -71,13 +71,18 @@ func load(ctx context.Context, b *browser.Browser, tab, requested string, before
 	return j
 }
 
+// maxRetryAfter caps the Retry-After seconds read from a site: one day.
+const maxRetryAfter = 86400
+
 // retryDelay is the wait before retry number n (1-based): Retry-After in
 // seconds or as an HTTP date when the site sent it, else 3 s then 6 s:
 // sites that shed load from a new browser often answer again within 5-15 s.
 func retryDelay(retryAfter string, n int, now time.Time) time.Duration {
 	retryAfter = strings.TrimSpace(retryAfter)
 	if secs, err := strconv.Atoi(retryAfter); err == nil && secs >= 0 {
-		return time.Duration(secs) * time.Second
+		// Capped before multiplying, so a huge value cannot overflow
+		// into a negative wait.
+		return time.Duration(min(secs, maxRetryAfter)) * time.Second
 	}
 	if at, err := http.ParseTime(retryAfter); err == nil {
 		return max(at.Sub(now), 0)
@@ -103,6 +108,11 @@ func (j judged) line() string {
 	switch j.verdict {
 	case browser.VerdictRateLimited:
 		out += "\nthe site is rate limiting this browser (" + j.reason + "); wait before trying again, or slow down"
+		if ra := strings.TrimSpace(j.doc.Header("Retry-After")); ra != "" {
+			now := time.Now().UTC()
+			wait := retryDelay(ra, 1, now)
+			out += fmt.Sprintf("\nthe site asked to wait %s (Retry-After: %s), until %s", wait.Round(time.Second), clip(ra, 40), now.Add(wait).Format("15:04:05Z"))
+		}
 	case browser.VerdictChallenge:
 		out += "\nthis is a bot check, not the page (" + j.reason + "); use handoff and wait_for_human to let a person pass it"
 	case browser.VerdictLoginWall:

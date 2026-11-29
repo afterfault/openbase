@@ -587,11 +587,13 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 	shots := k.c.shots
 	k.c.mu.Unlock()
 	if shot == nil && res.step && callErr == nil && shots && k.session != "" {
-		if b, err := s.driver.Get(ctx, k.session); err == nil {
-			shotCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// The step's screenshot is best effort: a browser that needs
+		// reconnecting must not hold the call's answer back.
+		shotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if b, err := s.driver.Get(shotCtx, k.session); err == nil {
 			shot, _ = b.Screenshot(shotCtx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45})
-			cancel()
 		}
+		cancel()
 	}
 	if shot != nil {
 		if a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", name+".jpg", "image/jpeg", bytes.NewReader(shot)); err == nil {

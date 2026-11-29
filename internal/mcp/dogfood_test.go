@@ -28,6 +28,7 @@ func TestRetryDelay(t *testing.T) {
 		{now.Add(4 * time.Second).Format(http.TimeFormat), 1, 4 * time.Second},
 		{now.Add(-time.Minute).Format(http.TimeFormat), 1, 0},
 		{"soon", 1, 3 * time.Second},
+		{"10000000000", 1, 24 * time.Hour}, // capped, not overflowed into a negative wait
 	}
 	for _, c := range cases {
 		if got := retryDelay(c.header, c.n, now); got != c.want {
@@ -48,6 +49,18 @@ func TestVerdictLine(t *testing.T) {
 	ch := judged{has: true, doc: browser.Document{Status: 403}, verdict: browser.VerdictChallenge, tries: 1}
 	if !strings.Contains(ch.line(), "handoff") {
 		t.Fatalf("challenge line has no next step: %q", ch.line())
+	}
+}
+
+// A Retry-After longer than the retry budget is not waited out, so the line
+// says how long the site asked for.
+func TestVerdictLineSaysHowLongToWait(t *testing.T) {
+	j := judged{doc: browser.Document{Seq: 2, Status: 429, Headers: map[string]string{"Retry-After": "120"}}, has: true, verdict: browser.VerdictRateLimited, reason: "HTTP 429 Too Many Requests", tries: 1}
+	if line := j.line(); !strings.Contains(line, "the site asked to wait 2m0s (Retry-After: 120), until ") {
+		t.Errorf("line = %q", line)
+	}
+	if line := (judged{doc: browser.Document{Seq: 2, Status: 429}, has: true, verdict: browser.VerdictRateLimited, tries: 1}).line(); strings.Contains(line, "asked to wait") {
+		t.Errorf("a wait without Retry-After: %q", line)
 	}
 }
 

@@ -121,6 +121,9 @@ type Tab struct {
 	// dead is closed when the renderer dies, so calls waiting on it end:
 	// Chromium never answers them.
 	dead chan struct{}
+	// unenabled is a tab whose CDP domains could not be enabled; Recover
+	// enables it after the reload.
+	unenabled bool
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -179,6 +182,9 @@ type Browser struct {
 }
 
 func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger) (*Browser, error) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
@@ -263,6 +269,28 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 		b.active = tab
 	}
 	b.mu.Unlock()
+	if err := b.enable(ctx, tab); err != nil {
+		// A target that does not answer (a renderer that died) is
+		// skipped: the next call reloads it, which brings its renderer
+		// back, then enables it again.
+		b.mu.Lock()
+		if tab.crashed == "" {
+			tab.markCrashed("it did not answer when the browser connected")
+		}
+		tab.unenabled = true
+		b.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// enableTimeout bounds each step of enabling a tab.
+const enableTimeout = 5 * time.Second
+
+// enable turns on the CDP domains the tools read. Each step has its own
+// short deadline, so a target that never answers costs seconds, not the
+// caller's whole context.
+func (b *Browser) enable(ctx context.Context, tab *Tab) error {
 	for _, m := range []struct {
 		method string
 		params any
@@ -275,10 +303,16 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
 	} {
-		if err := b.c.call(ctx, a.SessionID, m.method, m.params, nil); err != nil {
-			return err
+		cctx, cancel := context.WithTimeout(ctx, enableTimeout)
+		err := b.c.call(cctx, tab.session, m.method, m.params, nil)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.method, err)
 		}
 	}
+	b.mu.Lock()
+	tab.unenabled = false
+	b.mu.Unlock()
 	return nil
 }
 
@@ -690,30 +724,24 @@ func (b *Browser) Mark() int64 {
 	return b.seq
 }
 
-// call runs a command in a tab's session.
+// call runs a command in a tab's session. A tab whose renderer has died gets
+// nothing sent: Chromium would never answer. A call already waiting when the
+// renderer dies stops waiting; its write has finished by then, so the
+// browser's connection stays open.
 func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
 	b.mu.Lock()
 	dead := t.dead
 	b.mu.Unlock()
-	if dead == nil {
-		return b.c.call(ctx, t.session, method, params, out)
-	}
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
+	if dead != nil {
 		select {
 		case <-dead:
-			cancel()
-		case <-cctx.Done():
-		}
-	}()
-	err := b.c.call(cctx, t.session, method, params, out)
-	if err != nil && ctx.Err() == nil {
-		select {
-		case <-dead:
-			return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
+			return fmt.Errorf("%w: the page in tab %s crashed; the next call reloads it", ErrCrashed, t.ID)
 		default:
 		}
+	}
+	err := b.c.callAbort(ctx, dead, t.session, method, params, out)
+	if errors.Is(err, errAborted) {
+		return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
 	}
 	return err
 }
