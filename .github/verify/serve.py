@@ -7,7 +7,8 @@
 /fixture/ is the fixture page (and its POST /fixture/api/signup), and
 /dashboard/ and /v1/ are passed through to the OpenBase API, which listens on
 127.0.0.1 only. CI only: it binds the session network's gateway address, and
-answers only clients in --allow (the session network's subnet), since other
+answers only clients in --allow (the session network's subnet) or on a Docker
+network with the --allow-label label (each session's own network), since other
 containers on the host can reach the gateway too.
 """
 
@@ -17,6 +18,9 @@ import http.server
 import ipaddress
 import json
 import pathlib
+import subprocess
+import threading
+import time
 import urllib.parse
 
 MAX_BODY = 1 << 20
@@ -25,7 +29,53 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "transfer-encoding", "upgrade", "host", "content-length"}
 
 
-def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult, allow: ipaddress.IPv4Network):
+class Allowed:
+    """The clients answered: one subnet, and the subnets of the Docker networks
+    with a label, read again (at most once a second) when an unknown client
+    asks, since every session creates its network when it starts."""
+
+    def __init__(self, subnet: ipaddress.IPv4Network, label: str):
+        self.subnet, self.label = subnet, label
+        self.nets: list = []
+        self.read = 0.0
+        self.lock = threading.Lock()
+
+    def refresh(self):
+        ids = subprocess.run(["docker", "network", "ls", "-q", "--filter", "label=" + self.label],
+                             capture_output=True, text=True, timeout=10, check=True).stdout.split()
+        nets = []
+        if ids:
+            out = subprocess.run(["docker", "network", "inspect", "--format",
+                                  "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids],
+                                 capture_output=True, text=True, timeout=10, check=True).stdout
+            for s in out.split():
+                try:
+                    nets.append(ipaddress.ip_network(s))
+                except ValueError:
+                    pass
+        self.nets = nets
+
+    def __call__(self, ip: str) -> bool:
+        addr = ipaddress.ip_address(ip)
+        if addr in self.subnet:
+            return True
+        if not self.label:
+            return False
+        with self.lock:
+            if any(addr in n for n in self.nets):
+                return True
+            if time.monotonic() - self.read < 1:
+                return False
+            self.read = time.monotonic()
+            try:
+                self.refresh()
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"docker network lookup failed: {e}", flush=True)
+                return False
+            return any(addr in n for n in self.nets)
+
+
+def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult, allow: Allowed):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -90,7 +140,7 @@ def handler(root: pathlib.Path, upstream: urllib.parse.SplitResult, allow: ipadd
             self.wfile.write(data)
 
         def route(self):
-            if ipaddress.ip_address(self.client_address[0]) not in allow:
+            if not allow(self.client_address[0]):
                 self.close_connection = True
                 print(f"denied {self.client_address[0]}", flush=True)
                 return self.send(403, b"forbidden\n", "text/plain")
@@ -117,12 +167,14 @@ def main():
     p.add_argument("--root", required=True)
     p.add_argument("--upstream", required=True)
     p.add_argument("--allow", required=True, type=ipaddress.IPv4Network,
-                   help="the only clients answered, such as the session network's subnet")
+                   help="clients answered, such as the session network's subnet")
+    p.add_argument("--allow-label", default="",
+                   help="also answer clients on Docker networks with this label (key=value)")
     a = p.parse_args()
     up = urllib.parse.urlsplit(a.upstream)
     if up.scheme != "http" or up.hostname not in ("127.0.0.1", "localhost"):
         raise SystemExit("--upstream must be the local stack's http://127.0.0.1 URL")
-    srv = http.server.ThreadingHTTPServer((a.host, a.port), handler(pathlib.Path(a.root), up, a.allow))
+    srv = http.server.ThreadingHTTPServer((a.host, a.port), handler(pathlib.Path(a.root), up, Allowed(a.allow, a.allow_label)))
     srv.serve_forever()
 
 

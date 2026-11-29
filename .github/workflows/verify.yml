@@ -117,8 +117,10 @@ jobs:
       - name: Serve the fixture and the dashboard to the session
         run: |
           # It listens on the session network's gateway, which other containers
-          # on the host can reach too; only this stack's sessions are answered.
+          # on the host can reach too; only this stack's sessions are answered:
+          # each runs on a network of its own, labelled with the stack's.
           python3 .github/verify/serve.py --host "$SITE_HOST" --port "$SITE_PORT" --allow "$SITE_ALLOW" \
+            --allow-label "openbase.network=openbase-sessions-$STACK" \
             --root .github/verify/fixture --upstream "$OB_API_URL" > "$RUNNER_TEMP/site-$TAG.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/site-$TAG.pid"
           # The runner's own requests come from the host's main address, which

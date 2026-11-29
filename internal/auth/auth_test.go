@@ -5,6 +5,7 @@ package auth
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestGraderTokenScope(t *testing.T) {
 	if s.VerifyGrader("run-2", token) || s.VerifyGrader("run-1", token+"0") || s.VerifyGrader("run-1", "") {
 		t.Fatal("grader token accepted for the wrong run or altered")
 	}
-	if token == s.AgentToken("run-1") || token == s.ReplayToken("run-1") || s.VerifyAgent("run-1", token) {
+	if token == s.AgentToken("run-1") || token == s.MediaToken("run-1", 0, 1) || s.VerifyAgent("run-1", token) {
 		t.Fatal("grader token shares a domain with another credential")
 	}
 	if NewSigner(strings.Repeat("t", 32)).VerifyGrader("run-1", token) {
@@ -60,5 +61,41 @@ func TestArtifactTokenExpires(t *testing.T) {
 	}
 	if token == s.GraderToken("a1") {
 		t.Fatal("artifact token shares a domain with the grader token")
+	}
+}
+
+func TestLiveAndMediaTokens(t *testing.T) {
+	s := NewSigner(strings.Repeat("s", 32))
+	now := time.Unix(1_700_000_000, 0)
+	exp := now.Add(15 * time.Minute).Unix()
+	view, ctl := s.LiveToken("a", 0, exp, false), s.LiveToken("a", 0, exp, true)
+	if c, ok := s.VerifyLive("a", view, 0, now); !ok || c {
+		t.Fatal("view token does not verify as view-only")
+	}
+	if c, ok := s.VerifyLive("a", ctl, 0, now); !ok || !c {
+		t.Fatal("control token does not verify as control")
+	}
+	upgraded := strings.Replace(view, ".v.", ".c.", 1)
+	longer := strings.Replace(view, strconv.FormatInt(exp, 10), strconv.FormatInt(exp+86400, 10), 1)
+	for name, tc := range map[string]struct {
+		id, token string
+		epoch     int64
+		at        time.Time
+	}{
+		"other session": {"b", view, 0, now}, "revoked": {"a", view, 1, now}, "expired": {"a", view, 0, now.Add(16 * time.Minute)},
+		"view made control": {"a", upgraded, 0, now}, "expiry extended": {"a", longer, 0, now}, "empty": {"a", "", 0, now},
+		"signing key": {"a", s.SigningKey("a"), 0, now}, "media token": {"a", s.MediaToken("a", 0, exp), 0, now},
+	} {
+		if _, ok := s.VerifyLive(tc.id, tc.token, tc.epoch, tc.at); ok {
+			t.Errorf("%s: live token accepted", name)
+		}
+	}
+	m := s.MediaToken("a", 0, exp)
+	if !s.VerifyMedia("a", m, 0, exp, now) {
+		t.Fatal("media token does not verify")
+	}
+	if s.VerifyMedia("b", m, 0, exp, now) || s.VerifyMedia("a", m, 1, exp, now) || s.VerifyMedia("a", m, 0, exp+3600, now) ||
+		s.VerifyMedia("a", m, 0, exp, now.Add(time.Hour)) || s.VerifyMedia("a", ctl, 0, exp, now) {
+		t.Fatal("media token accepted for another session, epoch, expiry or time")
 	}
 }

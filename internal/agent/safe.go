@@ -23,6 +23,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/privacy"
 	"github.com/afterfault/openbase/internal/receipt"
 	"github.com/afterfault/openbase/internal/safeaction"
 )
@@ -41,6 +42,7 @@ const (
 	safeResponseMax   = 4 << 20          // the most response body read for a receipt
 	safeCompressedMax = 32 << 10         // the most gzip or deflate bytes read for one (decoded, at most about 33 MB)
 	safeBinding       = "__openbaseSafeSeen"
+	safeFieldsBinding = "__openbaseSafeFields"
 	safeWorld         = "openbase-safe"
 )
 
@@ -67,6 +69,9 @@ type safeHold struct {
 	// (a huge console message); losing this one loses element labels only.
 	watcher *cdpMux
 	watched map[string]string
+	// fields keeps each watched page's field reports, which mask its hold
+	// screenshots.
+	fields  map[string]*pageFields
 	reports chan queuedReport
 	// overflow keeps the newest report per action while reports is full,
 	// so a burst never loses a record (overflowOrder is oldest first), and
@@ -84,6 +89,8 @@ type safeHold struct {
 	newest map[string]uint64
 	kick   chan struct{}
 	shots  chan struct{}
+	// strict is the strict privacy setting: no screenshots are taken.
+	strict bool
 	// report sends one record to the control plane as the session it
 	// belongs to; tests replace it.
 	report func(context.Context, identity, contract.ActionReport) error
@@ -94,7 +101,7 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 	if err != nil || p == nil {
 		return nil, err
 	}
-	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{},
+	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{}, fields: map[string]*pageFields{},
 		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, newest: map[string]uint64{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
 	h.report = h.post
@@ -125,14 +132,22 @@ func (h *safeHold) connectWatcher(ctx context.Context, cdpEndpoint string) {
 	m := &cdpMux{conn: conn, pending: map[int]chan cdpReply{}}
 	m.events = func(session, method string, params json.RawMessage) {
 		var v struct{ Name, Payload string }
-		if method != "Runtime.bindingCalled" || json.Unmarshal(params, &v) != nil || v.Name != safeBinding {
+		if method != "Runtime.bindingCalled" || json.Unmarshal(params, &v) != nil {
 			return
 		}
 		h.mu.Lock()
 		target := h.watched[session]
 		h.mu.Unlock()
-		if target != "" {
+		if target == "" {
+			return
+		}
+		switch v.Name {
+		case safeBinding:
 			h.saw(target, v.Payload)
+		case safeFieldsBinding:
+			if p, f, ok := h.fieldReport(target, v.Payload); ok {
+				scanReporter(m, session, safeWorld, &p.scan, f)
+			}
 		}
 	}
 	h.mu.Lock()
@@ -541,6 +556,32 @@ func (h *safeHold) watch(n *navigator, session, target string) {
 	_ = m.call(ctx, w, "Runtime.enable", map[string]any{}, nil)
 	_ = m.call(ctx, w, "Runtime.addBinding", map[string]any{"name": safeBinding, "executionContextName": safeWorld}, nil)
 	_ = m.call(ctx, w, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": watchSource, "worldName": safeWorld, "runImmediately": true}, nil)
+	if h.policy.Screenshots && !h.strict {
+		_ = m.call(ctx, w, "Runtime.addBinding", map[string]any{"name": safeFieldsBinding, "executionContextName": safeWorld}, nil)
+		_ = m.call(ctx, w, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": safeFieldsSource, "worldName": safeWorld, "runImmediately": true}, nil)
+	}
+}
+
+// safeFieldsSource reports the top document's form fields, so a hold
+// screenshot can be masked while its navigation suspends the commands
+// Chromium routes to the renderer (its bindings still arrive).
+var safeFieldsSource = "(()=>{if(window!==top)return;" + fieldsReporter(safeFieldsBinding) + "})()"
+
+// fieldReport keeps a watched page's field report.
+func (h *safeHold) fieldReport(session, payload string) (*pageFields, privacy.Fields, bool) {
+	f, err := privacy.ParseFields(payload)
+	if err != nil {
+		return nil, f, false
+	}
+	h.mu.Lock()
+	p := h.fields[session]
+	if p == nil {
+		p = &pageFields{}
+		h.fields[session] = p
+	}
+	h.mu.Unlock()
+	p.report(f)
+	return p, f, true
 }
 
 // saw keeps the watcher's latest report for session.
@@ -571,15 +612,64 @@ func (h *safeHold) screenshot(n *navigator, page string) []byte {
 	case <-ctx.Done():
 		return nil
 	}
-	var out struct{ Data string }
-	if err := n.mux.call(ctx, page, "Page.captureScreenshot", map[string]any{"format": "jpeg", "quality": 60}, &out); err != nil {
+	if h.strict {
 		return nil
 	}
-	b, err := base64.StdEncoding.DecodeString(out.Data)
+	// Form fields are painted over; a screenshot whose fields cannot be
+	// measured is not kept.
+	params := map[string]any{"format": "jpeg", "quality": 60}
+	h.mu.Lock()
+	p := h.fields[page]
+	h.mu.Unlock()
+	var b []byte
+	var err error
+	if p == nil {
+		b, err = maskedScreenshot(ctx, n.mux, page, params)
+	} else {
+		b, err = reportMaskedScreenshot(ctx, n.mux, page, params, p)
+	}
 	if err != nil || len(b) > safeShotMaxBytes {
 		return nil
 	}
 	return b
+}
+
+// reportMaskedScreenshot takes a viewport screenshot and paints over the
+// form fields in the page's reports from just before and just after it,
+// waiting for the one after; it returns an error, and no image, when either
+// is missing. It sends no command to the renderer, so it works while a held
+// navigation suspends them.
+func reportMaskedScreenshot(ctx context.Context, m *cdpMux, session string, params map[string]any, p *pageFields) ([]byte, error) {
+	ms := func(t time.Time) float64 { return float64(t.UnixNano()) / 1e6 }
+	t0 := ms(time.Now())
+	var out struct{ Data string }
+	if err := m.call(ctx, session, "Page.captureScreenshot", params, &out); err != nil {
+		return nil, err
+	}
+	t1 := ms(time.Now())
+	img, err := base64.StdEncoding.DecodeString(out.Data)
+	if err != nil {
+		return nil, err
+	}
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for waited := time.Now(); ; {
+		before, next, after := p.around(t0, t1)
+		if before == nil {
+			return nil, errors.New("no field report before the screenshot")
+		}
+		if after == nil && time.Since(waited) > time.Second {
+			after = next // no scan of the closed shadow roots came
+		}
+		if after != nil {
+			return privacy.Mask(img, after.W, privacy.Between(*before, *after))
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
 }
 
 // decide makes the one decision a pending action gets (safeaction.Book.Decide).
@@ -595,6 +685,7 @@ func (h *safeHold) detached(session string) {
 		h.book.Detach(session)
 		h.mu.Lock()
 		delete(h.seen, session)
+		delete(h.fields, session)
 		for w, s := range h.watched {
 			if s == session {
 				delete(h.watched, w)

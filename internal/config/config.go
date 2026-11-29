@@ -50,6 +50,12 @@ type Config struct {
 	// (OPENBASE_TRUSTED_PROXIES, OPENBASE_TRUSTED_PROXY_HEADER).
 	TrustedProxies     []netip.Prefix
 	TrustedProxyHeader string
+	// SharedSessionNetwork puts every Docker sandbox on SessionNetwork itself
+	// (OPENBASE_SESSION_NETWORKS=shared) instead of a bridge of its own, and
+	// SessionFirewallOff skips the firewall the Docker runtime sets inside each
+	// sandbox (OPENBASE_SESSION_FIREWALL=off). Both weaken session isolation
+	// (docs/security-model.md).
+	SharedSessionNetwork, SessionFirewallOff bool
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
 	// BotAuthDirectoryProject is the project whose Web Bot Auth key directory
@@ -59,6 +65,14 @@ type Config struct {
 	// hosts, for test sites without TLS. Never on in production: a signature
 	// sent in the clear can be replayed over https.
 	BotAuthInsecureHTTP bool
+	// KMSAllow lists CIDR ranges a project's key service (Vault) may resolve
+	// to despite the private-range deny; it opens nothing to browsers.
+	// KMSAllowHTTP lets a key service address use plain http.
+	KMSAllow     []string
+	KMSAllowHTTP bool
+	// AllowUnsealedBlobs serves stored objects that are not encrypted, kept
+	// from before encryption at rest; each one served is logged.
+	AllowUnsealedBlobs bool
 	// LiveOrigins are the extra web origins (normalized by Origin) whose
 	// pages may open the live viewer's WebSocket; the public URL's own
 	// origin is always allowed.
@@ -325,6 +339,19 @@ func Load() (Config, error) {
 	if c.BotAuthInsecureHTTP, err = strconv.ParseBool(setting("BOTAUTH_INSECURE_HTTP", "false")); err != nil {
 		return c, errors.New("OPENBASE_BOTAUTH_INSECURE_HTTP must be true or false")
 	}
+	if c.KMSAllowHTTP, err = strconv.ParseBool(setting("KMS_ALLOW_HTTP", "false")); err != nil {
+		return c, errors.New("OPENBASE_KMS_ALLOW_HTTP must be true or false")
+	}
+	if c.AllowUnsealedBlobs, err = strconv.ParseBool(setting("ALLOW_UNSEALED_BLOBS", "false")); err != nil {
+		return c, errors.New("OPENBASE_ALLOW_UNSEALED_BLOBS must be true or false")
+	}
+	for _, s := range list("KMS_ALLOW") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return c, fmt.Errorf("OPENBASE_KMS_ALLOW: %q is not a CIDR range", s)
+		}
+		c.KMSAllow = append(c.KMSAllow, p.Masked().String())
+	}
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
 	}
@@ -483,6 +510,20 @@ func egressSettings(c *Config) error {
 			return errors.New("OPENBASE_PROXY_POOL entries must be http, https or socks5 proxy URLs")
 		}
 		c.ProxyPool = append(c.ProxyPool, s)
+	}
+	switch setting("SESSION_NETWORKS", "per-session") {
+	case "per-session":
+	case "shared":
+		c.SharedSessionNetwork = true
+	default:
+		return errors.New("OPENBASE_SESSION_NETWORKS must be per-session or shared")
+	}
+	switch setting("SESSION_FIREWALL", "on") {
+	case "on":
+	case "off":
+		c.SessionFirewallOff = true
+	default:
+		return errors.New("OPENBASE_SESSION_FIREWALL must be on or off")
 	}
 	return nil
 }

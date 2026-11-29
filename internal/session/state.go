@@ -19,6 +19,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -116,7 +117,7 @@ func (s *Service) OpenContext(ctx context.Context, r store.Session) (io.ReadClos
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.blobs.Open(ctx, id)
+	f, err := s.blobs.Open(keys.ForProject(ctx, r.ProjectID), id)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func (s *Service) saveContext(ctx context.Context, r store.Session) error {
 		return err
 	}
 	id := uuid.NewString()
-	if err := s.blobs.Put(ctx, id, sealed); err != nil {
+	if err := s.blobs.Put(keys.ForProject(ctx, r.ProjectID), id, sealed); err != nil {
 		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
 		return err
 	}
@@ -278,7 +279,7 @@ func (s *Service) OpenCookies(ctx context.Context, r store.Session) ([]byte, err
 		if id == "" {
 			return nil, contract.ErrNotFound
 		}
-		if f, err = s.blobs.Open(ctx, id); err == nil {
+		if f, err = s.blobs.Open(keys.ForProject(ctx, r.ProjectID), id); err == nil {
 			break
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -322,7 +323,7 @@ func (s *Service) StoreCookies(ctx context.Context, r store.Session, jar []byte)
 		return err
 	}
 	id := uuid.NewString()
-	if err := s.blobs.Put(ctx, id, sealed); err != nil {
+	if err := s.blobs.Put(keys.ForProject(ctx, r.ProjectID), id, sealed); err != nil {
 		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
 		return err
 	}

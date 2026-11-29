@@ -231,6 +231,17 @@ const (
 	EnvSessionConfig = "OPENBASE_SESSION_CONFIG"
 )
 
+// The Docker runtime loads a firewall into each sandbox's network namespace
+// with "openbase-agent firewall", run as root through docker exec: the
+// iptables-restore and ip6tables-restore input in EnvFirewallV4 and
+// EnvFirewallV6. Once both are loaded it writes FirewallMarker, and an agent
+// whose SessionConfig.Firewall is set starts nothing until that file exists.
+const (
+	EnvFirewallV4  = "OPENBASE_FIREWALL_V4"
+	EnvFirewallV6  = "OPENBASE_FIREWALL_V6"
+	FirewallMarker = "/tmp/.openbase-firewall"
+)
+
 // EnvBrowserFlavor is set by the browser image, not the runtime. The value
 // BrowserFlavorHeadlessShell marks the experimental chrome-headless-shell
 // image, which has no display server and runs every session headless.
@@ -279,6 +290,10 @@ type SessionConfig struct {
 	// Stealth presents the session as the person's own Chrome
 	// (docs/stealth.md). Nil runs an automation browser.
 	Stealth *Stealth `json:"stealth,omitempty"`
+	// Privacy is the session's privacy setting, standard or strict. Strict
+	// stores no screenshots; standard masks form fields in the ones it
+	// stores.
+	Privacy string `json:"privacy,omitempty"`
 	// StartTimeoutMS bounds how long the agent waits for Chromium to become
 	// ready: the control plane's OPENBASE_SESSION_START_TIMEOUT, so slow
 	// runtimes such as gVisor get the time the control plane allows. Zero
@@ -291,6 +306,9 @@ type SessionConfig struct {
 	FunctionSocket string `json:"functionSocket,omitempty"`
 	// Warm starts a pooled agent that waits for POST AgentPathClaim.
 	Warm bool `json:"warm,omitempty"`
+	// Firewall makes the agent wait for the runtime's in-sandbox firewall
+	// (FirewallMarker) before it starts anything that opens a connection.
+	Firewall bool `json:"firewall,omitempty"`
 }
 
 // ClaimRequest hands a pooled agent to a session: its identity, the agent

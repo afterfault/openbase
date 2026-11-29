@@ -5,12 +5,14 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,13 +32,19 @@ type BridgeOptions struct {
 }
 
 type keyTransport struct {
-	key  string
-	base http.RoundTripper
+	key   string
+	label func() string // the owner label sent in ClientHeader; nil sends none
+	base  http.RoundTripper
 }
 
 func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+t.key)
+	if t.label != nil {
+		if l := t.label(); l != "" {
+			r.Header.Set(ClientHeader, l)
+		}
+	}
 	return t.base.RoundTrip(r)
 }
 
@@ -45,9 +53,38 @@ type bridge struct {
 	o      BridgeOptions
 	client *sdk.Client
 
+	// id labels this process: the server keeps the sessions a client starts
+	// apart from other clients' by the client's name and this id. owner is
+	// the label, set once the local client has connected; it is read without
+	// mu because requests go out while mu is held.
+	id    string
+	owner atomic.Pointer[string]
+
 	mu     sync.Mutex
 	remote *sdk.ClientSession
 	local  *sdk.ServerSession
+}
+
+// label is the owner label for the server: the local client's name and the
+// process id, or "" before the local client has connected.
+func (br *bridge) label() string {
+	if l := br.owner.Load(); l != nil {
+		return *l
+	}
+	return ""
+}
+
+// setOwner sets the owner label from the local client's name.
+func (br *bridge) setOwner(local *sdk.ServerSession) {
+	if br.owner.Load() != nil || local == nil {
+		return
+	}
+	name := "mcp"
+	if ip := local.InitializeParams(); ip != nil && ip.ClientInfo != nil && clientLabel(ip.ClientInfo.Name) != "" {
+		name = ip.ClientInfo.Name
+	}
+	l := clientLabel(name + " #" + br.id)
+	br.owner.CompareAndSwap(nil, &l)
 }
 
 // Bridge serves the remote OpenBase MCP server's tools on a local transport
@@ -60,7 +97,7 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 	if o.Local == nil {
 		o.Local = &sdk.StdioTransport{}
 	}
-	br := &bridge{o: o}
+	br := &bridge{o: o, id: rand.Text()[:8]}
 	br.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-bridge", Version: version.Version}, &sdk.ClientOptions{
 		ProgressNotificationHandler: func(ctx context.Context, req *sdk.ProgressNotificationClientRequest) {
 			br.mu.Lock()
@@ -106,7 +143,7 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 
 func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 	endpoint := strings.TrimRight(br.o.BaseURL, "/") + "/mcp"
-	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{br.o.APIKey, http.DefaultTransport}}}
+	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{br.o.APIKey, br.label, http.DefaultTransport}}}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cs, err := br.client.Connect(cctx, t, nil)
@@ -125,6 +162,7 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		br.local = req.Session
 		remote := br.remote
 		br.mu.Unlock()
+		br.setOwner(req.Session)
 		p := &sdk.CallToolParams{Name: name, Arguments: req.Params.Arguments}
 		if name == "session_create" && br.o.Exit != "" {
 			args, err := withDefaultExit(req.Params.Arguments, br.o.Exit)

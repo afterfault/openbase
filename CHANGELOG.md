@@ -47,6 +47,28 @@ All notable changes to OpenBase. Each release's notes are also in
   session page header in the dashboard is one line with the status, and the
   facts sit in a single row.
 
+### Privacy and isolation
+
+- A privacy setting per project and session (`standard`, `strict`): stored
+  frames and screenshots have form fields painted over, inside closed shadow
+  roots too; `strict` stores no recording or screenshot. See
+  [docs/privacy.md](docs/privacy.md).
+- Stored objects are encrypted under a key per project, local or in the
+  project's own Vault transit engine, and bound to their object id; deleting
+  a project destroys its keys. Unencrypted objects are refused unless
+  `OPENBASE_ALLOW_UNSEALED_BLOBS` is set for an upgrade. See
+  [docs/encryption-at-rest.md](docs/encryption-at-rest.md).
+- The CDP log keeps parameters only of known commands; `perf_trace` HARs keep
+  no request bodies, and only timings under `strict`; MCP steps never keep
+  typed or chosen values.
+- `POST /v1/x/links/revoke` ends every live-view, recording and handoff link
+  of a project at once.
+- MCP clients sharing a key see and drive their own sessions by default:
+  `sessions_list all=true` and `session_use force=true` reach the others. See
+  [docs/mcp.md](docs/mcp.md#session-owners).
+- [docs/security-model.md](docs/security-model.md) lists each boundary and
+  the CI test that checks it.
+
 ### Receipts (v0)
 
 - A person's approval of a held safe action now gets a signed receipt once the

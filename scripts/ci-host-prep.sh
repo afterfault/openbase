@@ -70,6 +70,8 @@ sweep() {
 		echo "ci-host-prep: removing $name (run $id completed)"
 		if [[ "$name" == openbase-sessions-* ]]; then
 			docker ps -aq --filter "label=openbase.network=$name" | xargs -r docker rm -f >/dev/null || true
+			# The per-session networks of that installation carry its name.
+			docker network ls -q --filter "label=openbase.network=$name" | xargs -r docker network rm >/dev/null 2>&1 || true
 			docker network rm "$name" >/dev/null 2>&1 || true
 			continue
 		fi
@@ -78,6 +80,67 @@ sweep() {
 		docker volume ls -q --filter "$label" | xargs -r docker volume rm -f >/dev/null || true
 		docker network ls -q --filter "$label" | xargs -r docker network rm >/dev/null 2>&1 || true
 	done
+	sweep_session_networks
+	sweep_test_networks
+	# When the daemon runs out of address pools, this says what holds them.
+	echo "ci-host-prep: $(docker network ls -q | wc -l) Docker networks on this host;" \
+		"OpenBase: $(docker network ls -q --filter label=openbase.managed=true | wc -l) session," \
+		"$(docker network ls -q --filter label=openbase.test | wc -l) test;" \
+		"$(docker ps -q --filter label=openbase.managed=true | wc -l) OpenBase sandboxes running" || true
+}
+
+# sweep_session_networks removes OpenBase session networks that no container
+# uses and that were made more than CI_SWEEP_NETWORK_AGE seconds ago (600 by
+# default). Each session runs on a network of its own, which the control plane
+# makes just before the sandbox starts and removes with it, so an old one with
+# nothing on it was left by a job that ended in between (killed, timed out).
+# Each holds one of the Docker daemon's address pools; without this, a host
+# whose jobs keep leaving them runs out and every later job fails to create a
+# network. The control plane removes such networks itself (after two minutes),
+# but only its own installation's, and test stacks are gone by then.
+sweep_session_networks() {
+	local dry="${CI_SWEEP_DRY_RUN:-0}" age="${CI_SWEEP_NETWORK_AGE:-600}" now ids name made containers parent
+	now="$(date +%s)"
+	ids="$(docker network ls -q --filter label=openbase.managed=true)" || return 0
+	[[ -n "$ids" ]] || return 0
+	# shellcheck disable=SC2086 # one argument per network ID
+	docker network inspect --format '{{.Name}} {{.Created.Unix}} {{len .Containers}} {{index .Labels "openbase.network"}}' $ids 2>/dev/null |
+		while read -r name made containers parent; do
+			# A session's network is named after the installation's.
+			[[ -n "$parent" && "$name" == "$parent"-* ]] || continue
+			[[ "$containers" == 0 ]] || continue
+			[[ "$made" =~ ^[0-9]+$ ]] && ((now - made > age)) || continue
+			if [[ "$dry" == 1 ]]; then
+				echo "ci-host-prep: would remove session network $name (unused)"
+				continue
+			fi
+			echo "ci-host-prep: removing session network $name (unused)"
+			docker network rm "$name" >/dev/null 2>&1 || true
+		done || true
+}
+
+# sweep_test_networks removes the networks integration tests make
+# (openbase.test) when no container, running or not, is on them and they are
+# more than CI_SWEEP_TEST_NETWORK_AGE seconds old (7200 by default). A test
+# removes its network when it ends, so such a network was left by a test that
+# was killed or whose cleanup failed.
+sweep_test_networks() {
+	local dry="${CI_SWEEP_DRY_RUN:-0}" age="${CI_SWEEP_TEST_NETWORK_AGE:-7200}" now ids name made
+	now="$(date +%s)"
+	ids="$(docker network ls -q --filter label=openbase.test)" || return 0
+	[[ -n "$ids" ]] || return 0
+	# shellcheck disable=SC2086 # one argument per network ID
+	docker network inspect --format '{{.Name}} {{.Created.Unix}}' $ids 2>/dev/null |
+		while read -r name made; do
+			[[ "$made" =~ ^[0-9]+$ ]] && ((now - made > age)) || continue
+			[[ -z "$(docker ps -aq --filter "network=$name")" ]] || continue
+			if [[ "$dry" == 1 ]]; then
+				echo "ci-host-prep: would remove test network $name (unused)"
+				continue
+			fi
+			echo "ci-host-prep: removing test network $name (unused)"
+			docker network rm "$name" >/dev/null 2>&1 || true
+		done || true
 }
 
 has() {

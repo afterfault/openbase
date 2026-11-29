@@ -4,11 +4,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -617,9 +622,10 @@ func TestSafeWatcherIsIsolated(t *testing.T) {
 		for _, c := range r.f.calls {
 			switch c.Method {
 			case "Runtime.addBinding":
-				binding = c.Params["name"] == safeBinding && c.Params["executionContextName"] == safeWorld
-				if !binding {
+				if c.Params["executionContextName"] != safeWorld {
 					t.Errorf("binding not world-scoped: %v", c.Params)
+				} else if c.Params["name"] == safeBinding {
+					binding = true
 				}
 			case "Page.addScriptToEvaluateOnNewDocument":
 				script = c.Params["worldName"] == safeWorld
@@ -788,6 +794,77 @@ func TestSafeReportQueueKeepsEveryAction(t *testing.T) {
 	}
 }
 
+// A held navigation suspends the commands Chromium routes to the page's
+// renderer, so the hold screenshot is masked from the field reports the
+// watcher's isolated world sends: the field is painted over, the rest of
+// the page is not.
+func TestSafeScreenshotMaskedWhileHeld(t *testing.T) {
+	r := newSafeRig(t, contract.SafeActions{Mode: "hold"}, nil, nil)
+	page := image.NewGray(image.Rect(0, 0, 400, 200))
+	draw.Draw(page, page.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, page, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.f.mu.Lock()
+	r.f.shot = base64.StdEncoding.EncodeToString(jpg.Bytes())
+	for _, m := range []string{"Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate"} {
+		r.f.failOn["S1 "+m] = "the navigation is held"
+	}
+	r.f.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for installed := false; !installed; {
+		if time.Now().After(deadline) {
+			t.Fatal("the field reporter was not installed")
+		}
+		r.f.mu.Lock()
+		for _, c := range r.f.calls {
+			installed = installed || (c.Session == "W-T1" && c.Method == "Runtime.addBinding" && c.Params["name"] == safeFieldsBinding)
+		}
+		r.f.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for ctx.Err() == nil {
+			report := fmt.Sprintf(`{"w":400,"h":200,"x":0,"y":0,"t":%d,"over":false,"c":true,"r":[[100,50,80,20]]}`, time.Now().UnixMilli())
+			r.f.sendExtra(0, "W-T1", "Runtime.bindingCalled", map[string]any{"name": safeFieldsBinding, "payload": report})
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	defer func() { cancel(); <-sent }()
+	time.Sleep(100 * time.Millisecond)
+	r.pause("S1", "r1", "POST", "https://shop.test/checkout", "card=4111111111111111")
+	r.held(t, 1)
+	var shot []byte
+	for deadline = time.Now().Add(5 * time.Second); shot == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		r.mu.Lock()
+		for _, rep := range r.reports {
+			if rep.Screenshot != nil {
+				shot = rep.Screenshot
+			}
+		}
+		r.mu.Unlock()
+	}
+	if shot == nil {
+		t.Fatal("no hold screenshot while the renderer's commands are suspended")
+	}
+	got, err := jpeg.Decode(bytes.NewReader(shot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gray := func(x, y int) uint8 { return color.GrayModel.Convert(got.At(x, y)).(color.Gray).Y }
+	if v := gray(140, 60); v > 0xA0 {
+		t.Fatalf("the field is not painted over (gray %#x)", v)
+	}
+	if v := gray(20, 150); v < 0xF0 {
+		t.Fatalf("the page outside the field is painted over (gray %#x)", v)
+	}
+}
+
 // screenshots: false takes none (review of PR #30: a screenshot shows what
 // is typed on the page, a card number included, and is stored).
 func TestSafeScreenshotsOff(t *testing.T) {
@@ -809,6 +886,20 @@ func TestSafeScreenshotsOff(t *testing.T) {
 		r.f.mu.Unlock()
 		if took != want {
 			t.Fatalf("screenshots %v: took one %v", want, took)
+		}
+	}
+	// The strict privacy setting takes none, whatever the safe-action
+	// settings say.
+	r := newSafeRig(t, contract.SafeActions{Mode: "hold"}, nil, nil)
+	r.h.strict = true
+	r.pause("S1", "r1", "POST", "https://shop.test/checkout", "card=4111111111111111")
+	r.held(t, 1)
+	time.Sleep(300 * time.Millisecond)
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, c := range r.f.calls {
+		if c.Method == "Page.captureScreenshot" {
+			t.Fatal("strict privacy took a screenshot")
 		}
 	}
 }

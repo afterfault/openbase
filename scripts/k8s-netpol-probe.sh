@@ -53,6 +53,7 @@ pg="$fullname-postgres"; kubectl -n "$ns" get svc "$pg" >/dev/null 2>&1 || pg=po
 expect closed "postgres :5432"                          "$(svc "$pg")" 5432
 expect closed "kube API (kubernetes.default) :443"      "$(kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')" 443
 expect closed "other session agent :9223"               "$ipb" 9223
+expect closed "other session CDP :9222"                 "$ipb" 9222
 # Every node address (InternalIP and ExternalIP) and every API server
 # endpoint, which the control plane adds to the deny list itself.
 nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{range .status.addresses[*]}{.type}={.address}{"\n"}{end}{end}' | sed -n 's/^\(InternalIP\|ExternalIP\)=//p')"

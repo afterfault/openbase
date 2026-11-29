@@ -321,6 +321,8 @@ type fakeCDP struct {
 	// safe-action click watcher's) are extra.
 	dials int
 	extra []*websocket.Conn
+	// shot is what Page.captureScreenshot returns (base64), when set.
+	shot string
 }
 
 type cdpCall struct {
@@ -365,10 +367,22 @@ func newFakeCDP(t *testing.T) *fakeCDP {
 			f.mu.Lock()
 			f.calls = append(f.calls, cdpCall{m.SessionID, m.Method, m.Params})
 			msg := f.failOn[m.SessionID+" "+m.Method]
+			shot := f.shot
 			f.mu.Unlock()
 			reply := map[string]any{"id": m.ID, "result": map[string]any{}}
 			if m.Method == "Target.attachToTarget" {
 				reply["result"] = map[string]any{"sessionId": "W-" + fmt.Sprint(m.Params["targetId"])}
+			}
+			if expr, _ := m.Params["expression"].(string); m.Method == "Runtime.evaluate" && strings.Contains(expr, "getBoundingClientRect") {
+				// A field report of a page with no form fields.
+				reply["result"] = map[string]any{"result": map[string]any{"value": `{"w":1280,"h":720,"x":0,"y":0,"t":1,"over":false,"c":true,"r":[]}`}}
+			}
+			if m.Method == "DOMSnapshot.captureSnapshot" {
+				// A document with no closed shadow roots.
+				reply["result"] = map[string]any{"documents": []any{map[string]any{"nodes": map[string]any{}}}, "strings": []string{}}
+			}
+			if m.Method == "Page.captureScreenshot" && shot != "" {
+				reply["result"] = map[string]any{"data": shot}
 			}
 			if msg != "" {
 				reply = map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": msg}}

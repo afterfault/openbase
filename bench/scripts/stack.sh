@@ -83,6 +83,9 @@ down() {
   local left
   left="$(docker ps -aq --filter "label=openbase.network=$network" 2>/dev/null || true)"
   if [[ -n "$left" ]]; then docker rm -f $left >/dev/null 2>&1 || true; fi
+  # The per-session networks carry the installation's network name.
+  ids="$(docker network ls -q --filter "label=openbase.network=$network" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then docker network rm $ids >/dev/null 2>&1 || true; fi
   docker network rm "$network" >/dev/null 2>&1 || true
   if [[ "${BENCH_KEEP_IMAGES:-0}" != 1 && "${BENCH_SKIP_BUILD:-0}" != 1 ]]; then
     # make image also builds the functions image, named as the Makefile names it.

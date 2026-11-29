@@ -254,6 +254,9 @@ func TestPlatform(t *testing.T) {
 		env["OPENBASE_SEARCH_URL"] = "http://" + net.JoinHostPort(dockerIP(t, id), "8080")
 		waitHTTP(t, env["OPENBASE_SEARCH_URL"]+"/healthz", 90*time.Second)
 	}
+	// The fixtures are containers on the session network, which a session on
+	// a network of its own cannot reach (docs/security-model.md).
+	env["OPENBASE_SESSION_NETWORKS"] = "shared"
 	for k, v := range env {
 		t.Setenv(k, v)
 	}

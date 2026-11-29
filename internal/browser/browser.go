@@ -473,16 +473,14 @@ func (b *Browser) handle(e event) {
 		b.network(tab, e.method, e.params)
 	case e.method == "Page.screencastFrame":
 		var p struct {
-			Data      []byte `json:"data"`
-			SessionID int    `json:"sessionId"`
-			Metadata  struct {
-				Timestamp float64 `json:"timestamp"`
-			} `json:"metadata"`
+			Data      []byte    `json:"data"`
+			SessionID int       `json:"sessionId"`
+			Metadata  frameMeta `json:"metadata"`
 		}
 		if json.Unmarshal(e.params, &p) == nil {
 			b.c.send(tab.session, "Page.screencastFrameAck", map[string]any{"sessionId": p.SessionID})
 			if tab.frames != nil {
-				tab.frames.add(p.Data, p.Metadata.Timestamp)
+				tab.frames.add(p.Data, p.Metadata, false)
 			}
 		}
 	case e.method == "Page.frameStartedLoading" || e.method == "Page.frameRequestedNavigation":

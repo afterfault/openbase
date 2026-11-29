@@ -8,26 +8,30 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 ## Live view
 
-`GET /v1/sessions/{id}/debug` returns `debuggerFullscreenUrl` and per-page `debuggerUrl` links. Each opens `/live/{id}` on the public URL with the session's signing key in the query string. The page shows the browser as a stream of screenshots and forwards mouse, wheel, keyboard and paste input. It has tabs for open pages; `navbar=false` hides them, which suits an embedded `<iframe>`.
+`GET /v1/sessions/{id}/debug` returns `debuggerUrl`, `debuggerFullscreenUrl` and per-page `debuggerUrl` links. Each opens `/live/{id}` on the public URL with a signed `live` token in the query string, never the session's signing key. The page shows the browser as a stream of screenshots and forwards mouse, wheel, keyboard and paste input. It has tabs for open pages; `navbar=false` hides them, which suits an embedded `<iframe>`.
 
 - The viewer connects to the control plane, not the CDP gateway, so a person watching never counts as a session client and never keeps a session alive.
 - It can only send screencast, input and navigation commands. `Runtime.evaluate`, cookies, storage, downloads and target control are refused.
 - The WebSocket (`/live/{id}/ws`) accepts browsers only from the public URL's origin and the origins in `OPENBASE_LIVE_ALLOWED_ORIGINS`; any other `Origin` gets `403` before the link is checked. The viewer page is served from the public URL, so embedding it in an `<iframe>` on any site needs no configuration. Clients that send no `Origin` (scripts, SDKs) are allowed and authenticated by the link.
-- The signing key is the only credential. Anyone holding the link can watch and control the page until the session ends, so share it only as you would a connect URL.
+- By default the links are control links: they can watch and send input. `GET /v1/sessions/{id}/debug?access=view` (an OpenBase extension) returns the same fields as watch-only links: the viewer refuses input, and it cannot approve or reject held actions. A token works only for its own session; editing it (for example, turning a watch token into a control one) makes it invalid.
+- A link opens a view for 15 minutes after it was issued. An open view renews its own token while it stays open, so a view that is already watching keeps working; a link pasted somewhere later does not. Call `/debug` again for fresh links.
+- `POST /v1/x/sessions/{id}/links/revoke` (project API key) ends every live-view, recording and handoff link issued for the session so far. Open views close with code `4001`, open handoffs end, and new links from `/debug` work again. Other sessions' links are not affected. `POST /v1/x/links/revoke` does the same for every session of the project.
+- The connect URL carries the session's signing key and works until the session ends. To cut off a leaked connect URL, release the session.
+- `/live/{id}?signingKey=...` still works for clients that already hold the signing key (they can drive the browser over CDP anyway), but the API no longer hands out links of that form.
 
 ## Recording
 
-With `browserSettings.recordSession: true` the session agent injects rrweb 1.1.3 into every top-level page in an isolated world, where page scripts cannot see or tamper with it. `GET /v1/sessions/{id}/recording` returns the events in the SDK's legacy shape: `[{data, sessionId, timestamp, type}]`. Play them back with `rrweb-player`.
+With `browserSettings.recordSession: true` the session agent injects rrweb 1.1.3 into every top-level page in an isolated world, where page scripts cannot see or tamper with it. Form values are masked in the recording, and form fields are painted over in screencast frames; a session at the `strict` [privacy setting](privacy.md) records nothing. Everything stored is encrypted under the project's key ([encryption at rest](encryption-at-rest.md)). `GET /v1/sessions/{id}/recording` returns the events in the SDK's legacy shape: `[{data, sessionId, timestamp, type}]`. Play them back with `rrweb-player`.
 
 ## Recorded video and MP4 downloads
 
 Recorded sessions also capture each page as screencast frames (JPEG, up to 1280 px, at most 5 per second). After the session ends, the control plane renders every page to H.264 HLS with ffmpeg and deletes the frames.
 
 - `GET /v1/sessions/{id}/replays` lists rendered pages: `{pages: [{pageId, url, startTimeMs, endTimeMs}], pageCount}`. It is empty until rendering finishes, usually within seconds.
-- `GET /v1/sessions/{id}/replays/{pageId}` returns the page's HLS VOD playlist. Segment URLs carry a signed token, so a standard player (Safari, hls.js, ffplay) can fetch them without the API key.
-- `POST /v1/sessions/{id}/recording/downloads` asks for one MP4 per page and returns 202. `GET /v1/sessions/{id}/recording/downloads` shows each page's status (`PENDING`, `COMPLETED`, `FAILED`) and a signed `downloadUrl`. It returns 409 while the session runs and 422 if the session was not recorded.
+- `GET /v1/sessions/{id}/replays/{pageId}` returns the page's HLS VOD playlist. Segment URLs carry a signed token and an `expires` time one hour ahead, so a standard player (Safari, hls.js, ffplay) can fetch them without the API key. Fetch the playlist again for fresh links.
+- `POST /v1/sessions/{id}/recording/downloads` asks for one MP4 per page and returns 202. `GET /v1/sessions/{id}/recording/downloads` shows each page's status (`PENDING`, `COMPLETED`, `FAILED`) and a signed `downloadUrl` that works for one hour; call the endpoint again for a fresh one. It returns 409 while the session runs and 422 if the session was not recorded.
 
-Signed media links stay valid until retention removes the session's data, so share them only as you would the data itself. Rendering runs in one worker per control plane; interrupted renders resume after a restart.
+Signed media links work for one hour; `POST /v1/x/sessions/{id}/links/revoke` ends them sooner. Share them only as you would the data itself. Rendering runs in one worker per control plane; interrupted renders resume after a restart.
 
 ## Console and network logs
 

@@ -32,6 +32,7 @@ func (s *Service) observeLaunch(r store.Session, cfg *contract.SessionConfig) {
 		o.ResourceMap = m
 	}
 	cfg.Observe = o
+	cfg.Privacy = r.Observe.Privacy
 	if sa := r.Observe.SafeActions; sa != nil {
 		c := *sa
 		cfg.SafeActions = &c

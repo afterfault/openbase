@@ -17,6 +17,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/afterfault/openbase/internal/keys"
 )
 
 // TestProjectDeletion drives DELETE /v1/x/admin/projects/{id} against a real
@@ -41,8 +43,18 @@ func TestProjectDeletion(t *testing.T) {
 	_, body, content := extension(t)
 	var ext struct{ ID string }
 	f.call(t.Context(), "POST", "/v1/extensions", f.otherKey, bytes.NewReader(body), map[string]string{"Content-Type": content}).expect(t, 200, &ext)
-	if _, err := os.Stat(filepath.Join(blobs, ext.ID)); err != nil {
+	// The stored extension is sealed under the project's own data key, and a
+	// copy of it (a backup, say) stays sealed.
+	sealedCopy, err := os.ReadFile(filepath.Join(blobs, ext.ID)) // #nosec G304 -- the test's blob directory and a server UUID
+	if err != nil {
 		t.Fatalf("extension blob: %v", err)
+	}
+	if !bytes.HasPrefix(sealedCopy, []byte("OBK1")) || bytes.Contains(sealedCopy, []byte("manifest")) {
+		t.Fatalf("the extension is not sealed under its project's key: %q", sealedCopy[:min(16, len(sealedCopy))])
+	}
+	projectKeys := keys.New(f.secret, f.db, keys.Options{})
+	if _, _, err := projectKeys.Open(t.Context(), ext.ID, bytes.NewReader(sealedCopy)); err != nil {
+		t.Fatalf("the sealed copy does not open before deletion: %v", err)
 	}
 	var cx struct{ ID string }
 	f.json(t.Context(), "POST", "/v1/contexts", f.otherKey, "{}").expect(t, 201, &cx)
@@ -63,6 +75,11 @@ func TestProjectDeletion(t *testing.T) {
 	f.json(t.Context(), "GET", "/v1/sessions/"+b.ID, f.otherKey, "").expect(t, 401, nil)
 	if _, err := os.Stat(filepath.Join(blobs, ext.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("extension blob survived: %v", err)
+	}
+	// Crypto-shred: the project's data keys are gone, so the copy made
+	// before deletion can no longer be opened by anyone.
+	if _, _, err := projectKeys.Open(t.Context(), ext.ID, bytes.NewReader(sealedCopy)); !errors.Is(err, keys.ErrDestroyed) {
+		t.Fatalf("the sealed copy after deletion: %v", err)
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -115,7 +132,7 @@ func TestProjectDeletion(t *testing.T) {
 		t.Fatalf("audit record: %+v", audit)
 	}
 	var left int
-	if err := conn.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM sessions WHERE project_id=$1)+(SELECT count(*) FROM contexts WHERE project_id=$1)+(SELECT count(*) FROM extensions WHERE project_id=$1)", f.otherProject).Scan(&left); err != nil || left != 0 {
+	if err := conn.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM sessions WHERE project_id=$1)+(SELECT count(*) FROM contexts WHERE project_id=$1)+(SELECT count(*) FROM extensions WHERE project_id=$1)+(SELECT count(*) FROM project_keys WHERE project_id=$1)", f.otherProject).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("rows left: %d %v", left, err)
 	}
 }

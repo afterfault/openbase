@@ -34,3 +34,7 @@ The single-node runtime controls Docker through its socket, which is equivalent
 to root on that host. Run OpenBase on a host dedicated to it, keep the API
 behind TLS, and do not expose Postgres or object storage to the session network.
 `docs/ARCHITECTURE.md` lists every isolation boundary and how it is enforced.
+[`docs/security-model.md`](docs/security-model.md) explains, for a security
+review, who can reach a running browser, what is kept of a session, what an
+operator can and cannot see, and what each runtime guarantees. For hosted,
+multi-tenant use, run sessions under gVisor or in microVMs.

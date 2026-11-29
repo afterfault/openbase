@@ -56,23 +56,25 @@
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
-  const key = q.get("signingKey") || "";
   const id = location.pathname.split("/")[2];
   let pageId = q.get("pageId") || "";
   if (q.get("navbar") === "false") document.getElementById("bar").classList.add("hidden");
   const img = document.getElementById("screen"), stage = document.getElementById("stage");
   const status = document.getElementById("status"), empty = document.getElementById("empty"), tabs = document.getElementById("tabs");
   let ws = null, seq = 0, meta = null, ended = false;
-  const auth = q.has("handoff")
+  let auth = q.has("handoff")
     ? "handoff=" + encodeURIComponent(q.get("handoff")) + "&token=" + encodeURIComponent(q.get("token") || "")
-    : "signingKey=" + encodeURIComponent(key);
+    : q.has("live") ? "live=" + encodeURIComponent(q.get("live"))
+    : "signingKey=" + encodeURIComponent(q.get("signingKey") || "");
   const send = (method, params) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ id: ++seq, method, params: params || {} }));
   const say = (t) => { status.textContent = t; };
 
   async function refresh() {
     if (ended) return;
     const res = await fetch("/live/" + id + "/pages?" + auth).catch(() => null);
-    if (!res || !res.ok) { if (res && (res.status === 404 || res.status === 409)) end(); return; }
+    if (!res || !res.ok) { if (res && (res.status === 404 || res.status === 409)) end(); else if (res && res.status === 401) end("This link has expired or was revoked"); return; }
+    const renewed = res.headers.get("X-OpenBase-Live");
+    if (renewed) auth = "live=" + encodeURIComponent(renewed);
     const pages = await res.json();
     if (!pageId && pages.length) connect(pages[0].id);
     tabs.replaceChildren(...pages.map((p) => {
@@ -83,7 +85,7 @@
       return b;
     }));
   }
-  function end() { ended = true; say("Session ended"); if (ws) ws.close(); }
+  function end(why) { ended = true; say(why || "Session ended"); if (ws) ws.close(); }
   function connect(target) {
     if (ws) { ws.onclose = null; ws.close(); }
     pageId = target; meta = null;
@@ -91,7 +93,7 @@
     ws = new WebSocket(proto + "//" + location.host + "/live/" + id + "/ws?" + auth + "&pageId=" + encodeURIComponent(target));
     say("Connecting");
     ws.onopen = () => { say("Live"); send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }); refresh(); };
-    ws.onclose = () => { if (!ended) { say("Reconnecting"); setTimeout(() => !ended && connect(pageId), 1500); } };
+    ws.onclose = (e) => { if (e.code === 4001) { end("This link has ended"); return; } if (!ended) { say("Reconnecting"); setTimeout(() => !ended && connect(pageId), 1500); } };
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.method === "Page.screencastFrame") {

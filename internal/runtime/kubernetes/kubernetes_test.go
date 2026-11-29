@@ -765,3 +765,37 @@ func TestNodeDownGrace(t *testing.T) {
 		t.Fatal("node without conditions treated as failed")
 	}
 }
+
+// A control-plane selector that also matches session Pods in the same
+// namespace would let the NetworkPolicy admit one session to another's agent.
+func TestControlSelectorMustNotMatchSessions(t *testing.T) {
+	for name, sel := range map[string]map[string]string{
+		"empty":        {},
+		"managed":      {LabelManaged: "true"},
+		"installation": {LabelInstallation: "inst-a", LabelManaged: "true"},
+		"one session":  {LabelSession: "s1"},
+		"warm pool":    {LabelWarm: "default"},
+	} {
+		cfg := testConfig()
+		cfg.Kubernetes.ControlNamespace, cfg.Kubernetes.ControlSelector = ns, sel
+		if _, err := NewWithClient(cfg, fake.NewClientset()); err == nil {
+			t.Errorf("%s: a selector that matches session Pods was accepted", name)
+		}
+	}
+	for name, sel := range map[string]map[string]string{
+		"own label":          {"app.kubernetes.io/name": "openbase"},
+		"other installation": {LabelInstallation: "inst-b"},
+	} {
+		cfg := testConfig()
+		cfg.Kubernetes.ControlNamespace, cfg.Kubernetes.ControlSelector = ns, sel
+		if _, err := NewWithClient(cfg, fake.NewClientset()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Another namespace is told apart by the namespace selector.
+	cfg := testConfig()
+	cfg.Kubernetes.ControlSelector = map[string]string{LabelManaged: "true"}
+	if _, err := NewWithClient(cfg, fake.NewClientset()); err != nil {
+		t.Errorf("other namespace: %v", err)
+	}
+}

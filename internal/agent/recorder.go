@@ -20,6 +20,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/privacy"
 	"github.com/afterfault/openbase/internal/wire"
 )
 
@@ -60,9 +61,12 @@ const recorderBinding = "__openbaseRecord"
 
 func recorderSource() string {
 	return "(()=>{if(window!==window.top||window.__openbaseRecording)return;window.__openbaseRecording=1;" + rrwebRecord +
-		";let q=[],n=0;const send=()=>{if(!q.length)return;const b=q;q=[];n=0;try{" + recorderBinding + "(JSON.stringify(b))}catch(e){}};" +
-		"window.__openbaseFlush=send;rrwebRecord({emit(e){q.push(e);if(e.type===2||++n>=100)send()},sampling:{mousemove:50,scroll:150,input:'last'}});" +
-		"setInterval(send,1000);addEventListener('pagehide',send,true)})()"
+		";let q=[],n=0;const send=()=>{if(!q.length||typeof " + recorderBinding + "!=='function')return;const b=q;q=[];n=0;try{" + recorderBinding + "(JSON.stringify(b))}catch(e){}};" +
+		"window.__openbaseFlush=send;rrwebRecord({emit(e){q.push(e);if(e.type===2||++n>=100)send()},sampling:{mousemove:50,scroll:150,input:'last'}," +
+		// Form values never reach the recording: every input, select and
+		// text area is masked, and so is the text of editable regions.
+		"maskAllInputs:true,maskTextSelector:'[contenteditable]:not([contenteditable=false]),[contenteditable]:not([contenteditable=false]) *'});" +
+		"setInterval(send,1000);addEventListener('pagehide',send,true);" + fieldsReporter(fieldsBinding) + "})()"
 }
 
 // cdpMux is one private browser connection with flattened target sessions.
@@ -227,6 +231,7 @@ type recorder struct {
 	urls    sync.Map // CDP session ID -> main frame URL
 	mains   sync.Map // "session/context ID" of pages' own (default) worlds
 	shots   sync.Map // CDP session ID -> time of the last kept frame (ms)
+	fields  sync.Map // CDP session ID -> *pageFields
 	reqs    sync.Map // session+request ID -> *netEntry
 	send    sync.Mutex
 	// kinds maps target IDs to their type, for crash reports.
@@ -404,6 +409,7 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 			r.worlds.Delete(v.SessionID)
 			r.urls.Delete(v.SessionID)
 			r.shots.Delete(v.SessionID)
+			r.fields.Delete(v.SessionID)
 		}
 	case "Runtime.executionContextCreated":
 		var v struct {
@@ -427,8 +433,13 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 		}
 	case "Runtime.bindingCalled":
 		var v struct{ Name, Payload string }
-		if json.Unmarshal(params, &v) == nil && v.Name == recorderBinding {
-			r.rrweb(session, v.Payload)
+		if json.Unmarshal(params, &v) == nil {
+			switch v.Name {
+			case recorderBinding:
+				r.rrweb(session, v.Payload)
+			case fieldsBinding:
+				r.fieldReport(session, v.Payload)
+			}
 		}
 	case "Page.screencastFrame":
 		r.frame(session, params)
@@ -485,7 +496,13 @@ func (r *recorder) attach(s, target string, page bool) {
 		// on this CDP session, so without it a navigation ends the recording.
 		_ = r.mux.call(ctx, s, "Page.enable", map[string]any{}, nil)
 		_ = r.mux.call(ctx, s, "Runtime.addBinding", map[string]any{"name": recorderBinding, "executionContextName": recorderWorld}, nil)
+		_ = r.mux.call(ctx, s, "Runtime.addBinding", map[string]any{"name": fieldsBinding, "executionContextName": recorderWorld}, nil)
 		_ = r.mux.call(ctx, s, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": recorderSource(), "worldName": recorderWorld, "runImmediately": true}, nil)
+		// A world the script created at once, in a document already loaded,
+		// gets the bindings only when they are added after it exists; until
+		// then the recorder keeps its events.
+		_ = r.mux.call(ctx, s, "Runtime.addBinding", map[string]any{"name": recorderBinding, "executionContextName": recorderWorld}, nil)
+		_ = r.mux.call(ctx, s, "Runtime.addBinding", map[string]any{"name": fieldsBinding, "executionContextName": recorderWorld}, nil)
 		var info struct{ TargetInfo struct{ URL string } }
 		if r.mux.call(ctx, "", "Target.getTargetInfo", map[string]any{"targetId": target}, &info) == nil {
 			r.urls.LoadOrStore(s, info.TargetInfo.URL)
@@ -769,7 +786,7 @@ func (r *recorder) frame(session string, params json.RawMessage) {
 	var v struct {
 		Data      string
 		SessionID int
-		Metadata  struct{ Timestamp float64 }
+		Metadata  struct{ Timestamp, OffsetTop, PageScaleFactor, DeviceWidth float64 }
 	}
 	if json.Unmarshal(params, &v) != nil {
 		return
@@ -791,6 +808,38 @@ func (r *recorder) frame(session string, params json.RawMessage) {
 	r.shots.Store(session, ts)
 	url, _ := r.urls.Load(session)
 	u, _ := url.(string)
-	line, _ := json.Marshal(map[string]any{"targetId": r.page(session), "url": u, "ts": ts, "data": v.Data})
-	s.add(line)
+	// The frame waits for the page's next field report, so the form fields
+	// on it can be painted over before it is stored.
+	p := r.pageFields(session)
+	p.hold(heldFrame{ts: ts, offsetTop: v.Metadata.OffsetTop, pageScale: v.Metadata.PageScaleFactor, width: v.Metadata.DeviceWidth, url: u, data: v.Data, at: time.Now()})
+	r.emitFrames(session, p)
+}
+
+func (r *recorder) pageFields(session string) *pageFields {
+	p, _ := r.fields.LoadOrStore(session, &pageFields{})
+	return p.(*pageFields)
+}
+
+// fieldReport takes a field report from a page and stores the frames it
+// lets the recorder mask.
+func (r *recorder) fieldReport(session, payload string) {
+	f, err := privacy.ParseFields(payload)
+	if err != nil {
+		return
+	}
+	p := r.pageFields(session)
+	p.report(f)
+	scanReporter(r.mux, session, recorderWorld, &p.scan, f)
+	r.emitFrames(session, p)
+}
+
+func (r *recorder) emitFrames(session string, p *pageFields) {
+	s := r.streams["frames"]
+	if s == nil {
+		return
+	}
+	for _, h := range p.ready(time.Now()) {
+		line, _ := json.Marshal(map[string]any{"targetId": r.page(session), "url": h.url, "ts": h.ts, "data": h.data})
+		s.add(line)
+	}
 }

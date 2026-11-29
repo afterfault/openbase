@@ -34,6 +34,9 @@ type ObserveOptions struct {
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
 	// person's (browserSettings.humanInput).
 	HumanInput bool `json:"humanInput,omitempty"`
+	// Privacy is the session's privacy setting, the stricter of the
+	// project's and browserSettings.privacy (package privacy).
+	Privacy string `json:"privacy,omitempty"`
 }
 
 // ResourceMap is a stored map's metadata; its archive is the blob.

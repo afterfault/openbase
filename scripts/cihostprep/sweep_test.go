@@ -20,6 +20,8 @@ echo "docker $*" >> "$STUB_LOG"
 case "$1 $2" in
 "ps -a" | "ps -aq")
 	case "$*" in
+	*network=openbase-x-it-2*) echo fixture ;;
+	*network=*) ;;
 	*--format*) printf '%s\n' openbase-evals-ci-46121373479 openbase-evals-ci-46200000000 myapp-ci-46121373479 openbase-prod openbase-conformance-ci-46100000001-2 ;;
 	*-aq*) echo "c-${4#label=*=}" ;;
 	esac ;;
@@ -30,10 +32,27 @@ case "$1 $2" in
 	esac ;;
 "network ls")
 	case "$*" in
+	*openbase.managed*) printf '%s\n' id-old id-busy id-new id-shared ;;
+	*openbase.test*) printf '%s\n' tn-old tn-busy tn-new ;;
 	*com.docker.compose.project*--format*) echo openbase-ci-examples-46100000002 ;;
 	*--format*) printf '%s\n' bridge openbase-sessions-evals-ci-46121373479 openbase-sessions-evals-ci-46300000000 openbase-sessions-prod ;;
 	*) echo "n-${5#label=*=}" ;;
 	esac ;;
+"network inspect")
+	case "$*" in
+	*tn-*)
+		# Test networks: unused and old, old with a stopped fixture on it,
+		# and just made.
+		printf '%s\n' "openbase-x-it-1 1577934245" "openbase-x-it-2 1577934245" "openbase-x-it-3 $(date +%s)"
+		exit 0 ;;
+	esac
+	# Session networks: unused and old, in use, just made, and an
+	# installation's own network.
+	printf '%s\n' \
+		"openbase-a-1-s1 1577934245 0 openbase-a-1" \
+		"openbase-a-1-s2 1577934245 1 openbase-a-1" \
+		"openbase-a-1-s3 $(date +%s) 0 openbase-a-1" \
+		"openbase-a-1 1577934245 0 openbase-a-1" ;;
 esac
 exit 0
 `
@@ -91,6 +110,8 @@ func TestSweepRemovesOnlyCompletedRunsProjects(t *testing.T) {
 		"docker rm -f c-openbase-conformance-ci-46100000001-2",
 		"docker network rm n-openbase-ci-examples-46100000002",
 		"docker network rm openbase-sessions-evals-ci-46121373479",
+		"docker network rm openbase-a-1-s1",
+		"docker network rm openbase-x-it-1",
 	} {
 		if !strings.Contains(rm, want) {
 			t.Errorf("missing %q in removals:\n%s\noutput:\n%s", want, rm, out)
@@ -102,6 +123,11 @@ func TestSweepRemovesOnlyCompletedRunsProjects(t *testing.T) {
 		"myapp-",      // not an OpenBase project
 		"prod",        // not a CI project
 		"bridge",
+		"openbase-a-1-s2", // a sandbox still uses it
+		"openbase-a-1-s3", // just made
+		"rm openbase-a-1\n",
+		"openbase-x-it-2", // a stopped fixture is on it
+		"openbase-x-it-3", // just made
 	} {
 		if strings.Contains(rm, never) {
 			t.Errorf("removed %q:\n%s", never, rm)
@@ -117,15 +143,16 @@ func TestSweepDryRunRemovesNothing(t *testing.T) {
 	if rm := removed(log); len(rm) != 0 {
 		t.Fatalf("dry run removed: %v", rm)
 	}
-	if !strings.Contains(out, "would remove openbase-evals-ci-46121373479") {
+	if !strings.Contains(out, "would remove openbase-evals-ci-46121373479") || !strings.Contains(out, "would remove session network openbase-a-1-s1") {
 		t.Fatalf("dry run output:\n%s", out)
 	}
 }
 
 func TestSweepKeepsEverythingWhenStatusIsUnknown(t *testing.T) {
-	// gh fails for every run: no token, no network.
+	// gh fails for every run: no token, no network. Only the unused session
+	// and test networks go, which need no run status.
 	out, log := run(t, "GH_FAIL=1")
-	if rm := removed(log); len(rm) != 0 {
+	if rm := removed(log); len(rm) != 2 || rm[0] != "docker network rm openbase-a-1-s1" || rm[1] != "docker network rm openbase-x-it-1" {
 		t.Fatalf("removed with no run status: %v", rm)
 	}
 	if !strings.Contains(out, "could not read the status of run 46121373479") {

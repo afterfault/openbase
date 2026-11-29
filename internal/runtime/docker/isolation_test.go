@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package docker
+
+import (
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/afterfault/openbase/internal/config"
+)
+
+func pfx(s string) netip.Prefix { return netip.MustParsePrefix(s) }
+
+// The firewall's order is what makes it hold: the gateway (the host, when
+// the control plane is a container) is refused before the control plane's
+// subnet is allowed, the operator's allow list comes before the host's
+// addresses, and every special range after both.
+func TestFirewallRules(t *testing.T) {
+	f := firewall{
+		agentFrom:   []netip.Prefix{pfx("10.216.4.0/24")},
+		refuseFirst: []netip.Addr{netip.MustParseAddr("10.216.4.1")},
+		controlTo:   []netip.Prefix{pfx("10.216.4.0/24")},
+		controlPort: 8081,
+		host:        []netip.Addr{netip.MustParseAddr("168.144.24.215"), netip.MustParseAddr("fe80::1")},
+		allow:       []netip.Prefix{pfx("10.9.0.0/16")},
+	}
+	v4, v6 := f.rules()
+	order := []string{
+		":INPUT DROP",
+		"-A INPUT -s 10.216.4.0/24 -p tcp --dport 9223 -j ACCEPT",
+		"-A OUTPUT -d 10.216.4.1/32 -p tcp -j REJECT --reject-with tcp-reset",
+		"-A OUTPUT -d 10.216.4.0/24 -p tcp --dport 8081 -j ACCEPT",
+		"-A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT",
+		"-A OUTPUT -d 10.9.0.0/16 -j ACCEPT",
+		"-A OUTPUT -d 168.144.24.215/32 -p tcp -j REJECT",
+		"-A OUTPUT -d 10.0.0.0/8 -p tcp -j REJECT",
+		"-A OUTPUT -d 127.0.0.0/8 -p tcp -j REJECT",
+		"-A OUTPUT -d 169.254.0.0/16 -p tcp -j REJECT",
+		"COMMIT",
+	}
+	at := 0
+	for _, want := range order {
+		i := strings.Index(v4[at:], want)
+		if i < 0 {
+			t.Fatalf("missing or out of order: %q\n%s", want, v4)
+		}
+		at += i + len(want)
+	}
+	if strings.Contains(v4, "fe80") || strings.Contains(v4, "-A INPUT -p") {
+		t.Fatalf("an IPv6 address or an open INPUT rule in the IPv4 rules:\n%s", v4)
+	}
+	if !strings.Contains(v6, ":OUTPUT DROP") || strings.Count(v6, "ACCEPT") != 2 {
+		t.Fatalf("IPv6 must admit only loopback:\n%s", v6)
+	}
+}
+
+// A sandbox's DNS queries leave as root only through Docker's resolver; no
+// other port 53 rule may exist, or a page could tunnel through any resolver.
+func TestFirewallDNSIsRootOnly(t *testing.T) {
+	v4, _ := firewall{controlPort: 8081}.rules()
+	for _, line := range strings.Split(v4, "\n") {
+		if strings.Contains(line, "--dport 53") && !strings.Contains(line, "--uid-owner 0") {
+			t.Fatalf("unowned DNS rule %q", line)
+		}
+	}
+}
+
+func TestRunsOn(t *testing.T) {
+	d := &Driver{cfg: config.Config{SessionNetwork: "openbase-sessions"}}
+	for _, c := range []struct {
+		labels map[string]string
+		mode   string
+		want   string
+		ok     bool
+	}{
+		// Sandboxes started before per-session networks.
+		{map[string]string{}, "openbase-sessions", "openbase-sessions", true},
+		{map[string]string{sessionNetLabel: "openbase-sessions-ab12", networkLabel: "openbase-sessions"}, "openbase-sessions-ab12", "openbase-sessions-ab12", true},
+		// Another installation's network, or a label that does not match.
+		{map[string]string{sessionNetLabel: "openbase-sessions-ab12", networkLabel: "openbase-sessions-dev"}, "openbase-sessions-ab12", "", false},
+		{map[string]string{sessionNetLabel: "other-ab12", networkLabel: "openbase-sessions"}, "other-ab12", "", false},
+		{map[string]string{sessionNetLabel: "openbase-sessions-ab12", networkLabel: "openbase-sessions"}, "bridge", "", false},
+		{map[string]string{}, "bridge", "", false},
+	} {
+		got, ok := d.runsOn(c.labels, c.mode)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%v on %s: %q %v", c.labels, c.mode, got, ok)
+		}
+	}
+	d.cfg.SharedSessionNetwork = true
+	if n := d.sessionNetworkName("ab12"); n != "openbase-sessions" {
+		t.Fatalf("shared network name %s", n)
+	}
+	d.cfg.SharedSessionNetwork = false
+	if n := d.sessionNetworkName("ab12"); n != "openbase-sessions-ab12" {
+		t.Fatalf("per-session network name %s", n)
+	}
+}
+
+func TestControlHost(t *testing.T) {
+	for in, want := range map[string]string{"http://openbase:8081": "openbase 8081 false", "http://10.0.0.5:8081": "10.0.0.5 8081 true", "https://cp.internal": "cp.internal 443 false"} {
+		h, p, ip, err := controlHost(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := fmt.Sprintf("%s %d %v", h, p, ip.IsValid())
+		if got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+	if _, _, _, err := controlHost("::bad"); err == nil {
+		t.Fatal("bad URL accepted")
+	}
+}

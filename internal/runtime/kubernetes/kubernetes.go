@@ -192,6 +192,9 @@ func NewWithClient(cfg config.Config, c clientset.Interface) (*Driver, error) {
 			return nil, fmt.Errorf("OPENBASE_K8S_CONTROL_SELECTOR: invalid label %q", key)
 		}
 	}
+	if k.NetworkPolicy && k.ControlNamespace == k.Namespace && matchesSessions(k.ControlSelector, k.Installation) {
+		return nil, errors.New("OPENBASE_K8S_CONTROL_SELECTOR also matches session Pods in their namespace, so the NetworkPolicy would let sessions reach each other: select the control plane by a label of its own")
+	}
 	if k.InternalPort != "" {
 		if p, err := strconv.Atoi(k.InternalPort); err != nil || p < 1 || p > 65535 {
 			return nil, errors.New("internal listener port must be numeric for the NetworkPolicy")
@@ -199,6 +202,28 @@ func NewWithClient(cfg config.Config, c clientset.Interface) (*Driver, error) {
 	}
 	d.selector = labels.SelectorFromSet(d.ownLabels()).String()
 	return d, nil
+}
+
+// matchesSessions reports whether a control-plane selector can match a
+// session or warm Pod of this installation: every label it names is one the
+// driver sets on those Pods, with a value they can carry.
+func matchesSessions(sel map[string]string, installation string) bool {
+	for key, value := range sel {
+		switch key {
+		case LabelManaged:
+			if value != "true" {
+				return false
+			}
+		case LabelInstallation:
+			if value != installation {
+				return false
+			}
+		case LabelSession, LabelWarm, LabelWarmID:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Driver) ownLabels() labels.Set {

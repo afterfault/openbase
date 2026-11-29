@@ -213,47 +213,46 @@ func (b *Browser) Requests(f NetworkFilter) ([]Request, int64) {
 	return out, b.seq
 }
 
-// HAR files are shareable, so credentials are redacted from them: headers,
-// query parameters and body fields whose names look like they carry one.
+// HAR files are shareable, so credentials are redacted from them: headers
+// and query parameters whose names look like they carry one. Request bodies
+// are never kept (see HAR).
 var secretField = redact.Field
 
 const redacted = redact.Mask
 
 func secretHeaderName(k string) bool { return redact.Header(k) }
 
-func redactQuery(q string) string { return redact.Query(q) }
-
 func redactURL(raw string) string { return redact.URL(raw) }
-
-// redactJSON masks the values of secret-named keys at any depth.
-func redactJSON(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, x := range t {
-			if secretField.MatchString(k) {
-				t[k] = redacted
-			} else {
-				t[k] = redactJSON(x)
-			}
-		}
-	case []any:
-		for i, x := range t {
-			t[i] = redactJSON(x)
-		}
-	}
-	return v
-}
 
 type harNV struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
+// harmlessHeaders are the headers whose values a HAR keeps: they describe
+// the transfer (type, size, caching, encoding, CORS and fetch metadata), never
+// the person or their session. Other headers keep their name only.
+var harmlessHeaders = map[string]bool{
+	"accept": true, "accept-encoding": true, "accept-language": true, "accept-ranges": true, "age": true, "alt-svc": true,
+	"cache-control": true, "connection": true, "content-encoding": true, "content-length": true, "content-range": true,
+	"content-type": true, "date": true, "etag": true, "expires": true, "keep-alive": true, "last-modified": true,
+	"location": true, "origin": true, "pragma": true, "priority": true, "range": true, "referer": true, "referrer-policy": true,
+	"server": true, "server-timing": true, "strict-transport-security": true, "timing-allow-origin": true,
+	"transfer-encoding": true, "upgrade-insecure-requests": true, "user-agent": true, "vary": true, "via": true,
+	"x-cache": true, "x-content-type-options": true, "x-frame-options": true,
+}
+
+func harmlessHeader(name string) bool {
+	n := strings.ToLower(name)
+	return harmlessHeaders[n] || strings.HasPrefix(n, "access-control-") || strings.HasPrefix(n, "sec-fetch-") ||
+		strings.HasPrefix(n, "sec-ch-ua") || strings.HasPrefix(n, "cross-origin-")
+}
+
 func harHeaders(h map[string]string) []harNV {
 	out := make([]harNV, 0, len(h))
 	for k, v := range h {
 		switch {
-		case secretHeaderName(k):
+		case secretHeaderName(k) || !harmlessHeader(k):
 			v = redacted
 		case strings.EqualFold(k, "location") || strings.EqualFold(k, "referer"):
 			v = redactURL(v)
@@ -282,31 +281,6 @@ func harQuery(raw string) []harNV {
 	return out
 }
 
-// harBody masks secret-named fields of form and JSON request bodies. A body
-// in another format that mentions a credential is dropped whole: login forms
-// post passwords.
-func harBody(s, contentType string) string {
-	ct := strings.ToLower(contentType)
-	switch {
-	case strings.Contains(ct, "x-www-form-urlencoded"):
-		return redactQuery(s)
-	case strings.Contains(ct, "json"):
-		var v any
-		if json.Unmarshal([]byte(s), &v) == nil {
-			if out, err := json.Marshal(redactJSON(v)); err == nil {
-				return string(out)
-			}
-		}
-	}
-	l := strings.ToLower(s)
-	for _, w := range []string{"pass", "pwd", "secret", "token", "otp", "card", "api_key", "apikey", "auth"} {
-		if strings.Contains(l, w) {
-			return "[redacted: " + strconv.Itoa(len(s)) + " bytes]"
-		}
-	}
-	return s
-}
-
 func contentType(h map[string]string) string {
 	for k, v := range h {
 		if strings.EqualFold(k, "content-type") {
@@ -323,8 +297,35 @@ func ms(a, b float64) float64 {
 	return b - a
 }
 
-// HAR builds a HAR 1.2 log of the requests. Credential headers are redacted.
-func HAR(requests []Request, browserVersion string) map[string]any {
+// HARDetail is how much of each request a HAR keeps.
+type HARDetail int
+
+const (
+	// HARStandard keeps each request's method, URL (secret-named query
+	// values masked), status, sizes, timings and the values of harmless
+	// headers (harmlessHeaders). Request bodies are never kept, only their
+	// size and type.
+	HARStandard HARDetail = iota
+	// HARTimings keeps the method, the URL without its query, the status,
+	// sizes and timings: no headers, query or bodies.
+	HARTimings
+)
+
+// pathOnly is a URL without its user info, query and fragment.
+func pathOnly(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return redacted
+	}
+	if u.Opaque != "" {
+		return u.Scheme + ":" + redacted
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+// HAR builds a HAR 1.2 log of the requests with the detail given.
+func HAR(requests []Request, browserVersion string, detail HARDetail) map[string]any {
 	entries := make([]map[string]any, 0, len(requests))
 	for _, r := range requests {
 		timings := map[string]float64{"blocked": -1, "dns": -1, "connect": -1, "ssl": -1, "send": 0, "wait": 0, "receive": 0}
@@ -352,18 +353,24 @@ func HAR(requests []Request, browserVersion string) map[string]any {
 		if version == "" {
 			version = "HTTP/1.1"
 		}
-		req := map[string]any{"method": r.Method, "url": redactURL(r.URL), "httpVersion": version, "headers": harHeaders(r.ReqHeaders),
-			"queryString": harQuery(r.URL), "cookies": []any{}, "headersSize": -1, "bodySize": len(r.PostData)}
-		if r.PostData != "" {
-			ct := contentType(r.ReqHeaders)
-			req["postData"] = map[string]any{"mimeType": ct, "text": harBody(r.PostData, ct)}
+		reqURL, query, reqHeaders, respHeaders, redirect := redactURL(r.URL), harQuery(r.URL), harHeaders(r.ReqHeaders), harHeaders(r.RespHeaders), redactURL(r.redirectedTo)
+		if detail == HARTimings {
+			reqURL, query, reqHeaders, respHeaders, redirect = pathOnly(r.URL), []harNV{}, []harNV{}, []harNV{}, ""
+			if r.redirectedTo != "" {
+				redirect = pathOnly(r.redirectedTo)
+			}
+		}
+		req := map[string]any{"method": r.Method, "url": reqURL, "httpVersion": version, "headers": reqHeaders,
+			"queryString": query, "cookies": []any{}, "headersSize": -1, "bodySize": len(r.PostData)}
+		if r.PostData != "" && detail == HARStandard {
+			req["postData"] = map[string]any{"mimeType": contentType(r.ReqHeaders), "text": "[" + strconv.Itoa(len(r.PostData)) + " bytes, not stored]"}
 		}
 		entries = append(entries, map[string]any{
 			"startedDateTime": r.Started.UTC().Format(time.RFC3339Nano),
 			"time":            max(0, total),
 			"request":         req,
-			"response": map[string]any{"status": status, "statusText": text, "httpVersion": version, "headers": harHeaders(r.RespHeaders),
-				"cookies": []any{}, "content": map[string]any{"size": r.Bytes, "mimeType": r.MimeType}, "redirectURL": redactURL(r.redirectedTo),
+			"response": map[string]any{"status": status, "statusText": text, "httpVersion": version, "headers": respHeaders,
+				"cookies": []any{}, "content": map[string]any{"size": r.Bytes, "mimeType": r.MimeType}, "redirectURL": redirect,
 				"headersSize": -1, "bodySize": r.Bytes},
 			"cache":    map[string]any{},
 			"timings":  timings,

@@ -5,7 +5,7 @@
 // artifact. Session URLs carry signingKey=..., and Playwright's connect errors
 // quote the whole connect URL.
 const patterns: [RegExp, string][] = [
-  [/\b(signingKey|signing_key|token|apiKey|api_key|key)=[^&\s"'\\]+/gi, "$1=[redacted]"],
+  [/\b(signingKey|signing_key|live|token|apiKey|api_key|key)=[^&\s"'\\]+/gi, "$1=[redacted]"],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer [redacted]"],
   [/\bob_[A-Za-z0-9_]{16,}/g, "ob_[redacted]"],
 ];

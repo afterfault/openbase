@@ -61,7 +61,7 @@ type compareIn struct {
 type handoffIn struct {
 	Message    string `json:"message" jsonschema:"what the person should do, like: log in with your SSO account, then press Done"`
 	AllowInput *bool  `json:"allowInput,omitempty" jsonschema:"let the person control the browser (default true); false only lets them watch"`
-	TTLSeconds int    `json:"ttlSeconds,omitempty" jsonschema:"link lifetime (default 900, at most 86400)"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty" jsonschema:"link lifetime (default 900, at most 3600)"`
 	SessionID  string `json:"sessionId,omitempty"`
 }
 
@@ -117,6 +117,7 @@ type inboxReadIn struct {
 type attachIn struct {
 	TunnelID  string `json:"tunnelId,omitempty" jsonschema:"tunnel to attach; may be omitted when there is exactly one"`
 	SessionID string `json:"sessionId,omitempty"`
+	Force     bool   `json:"force,omitempty" jsonschema:"attach to a session another client started"`
 }
 
 func viewports(names []string, def []string) ([]browser.Viewport, error) {
@@ -220,11 +221,14 @@ func (s *Server) devTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
+			if k.strict(ctx) {
+				return result{}, errStrictShots
+			}
 			// Every viewport is captured and judged before anything is saved, so
 			// a refusal leaves the set as it was.
 			pngs := make([][]byte, len(vs))
 			for i, v := range vs {
-				png, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage)
+				png, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage, true)
 				if err != nil {
 					return result{}, fmt.Errorf("%s: %w", v.Name, err)
 				}
@@ -318,7 +322,7 @@ func (s *Server) devTools() {
 				if err != nil {
 					return result{}, fmt.Errorf("baseline %s: %w", name, err)
 				}
-				cur, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage)
+				cur, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage, true)
 				if err != nil {
 					return result{}, fmt.Errorf("%s: %w", v.Name, err)
 				}
@@ -340,11 +344,13 @@ func (s *Server) devTools() {
 				}
 				if r.DiffPixels > 0 {
 					fmt.Fprintf(&sb, ", changes within x=%d..%d y=%d..%d", r.Bounds.Min.X, r.Bounds.Max.X, r.Bounds.Min.Y, r.Bounds.Max.Y)
-					a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "diff", name+"-diff.png", "image/png", bytes.NewReader(diff))
-					if err != nil {
-						return result{}, err
+					if !k.strict(ctx) {
+						a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "diff", name+"-diff.png", "image/png", bytes.NewReader(diff))
+						if err != nil {
+							return result{}, err
+						}
+						fmt.Fprintf(&sb, "\n  diff image: %s", s.d.API.ArtifactURL(a.ID))
 					}
-					fmt.Fprintf(&sb, "\n  diff image: %s", s.d.API.ArtifactURL(a.ID))
 					if !pass {
 						res.images = append(res.images, image{diff, "image/png"})
 					}
@@ -371,7 +377,7 @@ func (s *Server) devTools() {
 			}
 			ttl := 15 * time.Minute
 			if in.TTLSeconds > 0 {
-				ttl = time.Duration(min(max(in.TTLSeconds, 60), 86400)) * time.Second
+				ttl = time.Duration(min(max(in.TTLSeconds, 60), 3600)) * time.Second
 			}
 			h, link, err := s.d.API.CreateHandoff(ctx, store.Handoff{ProjectID: k.c.project.ID, SessionID: r.ID, Message: in.Message, AllowInput: in.AllowInput == nil || *in.AllowInput}, ttl)
 			if err != nil {
@@ -433,7 +439,7 @@ func (s *Server) devTools() {
 			return s.recordFlow(ctx, k, in)
 		})
 
-	add(s, &sdk.Tool{Name: "perf_trace", Description: "Load a page and measure TTFB, FCP, LCP, CLS, long tasks and transfer size; saves a HAR file of every request."},
+	add(s, &sdk.Tool{Name: "perf_trace", Description: "Load a page and measure TTFB, FCP, LCP, CLS, long tasks and transfer size; saves a HAR file of every request (no request bodies; timings only under the strict privacy setting)."},
 		func(ctx context.Context, k *call, in perfIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -462,7 +468,13 @@ func (s *Server) devTools() {
 				fmt.Fprintf(&sb, "slow: %.0fms %s %d %s\n", r.DurationMs, r.Method, r.Status, clip(r.URL, 200))
 			}
 			if in.HAR == nil || *in.HAR {
-				har, err := json.Marshal(browser.HAR(reqs, "Chromium"))
+				// The strict setting keeps timings only: no headers, query
+				// strings or bodies. Request bodies are never stored.
+				detail := browser.HARStandard
+				if k.strict(ctx) {
+					detail = browser.HARTimings
+				}
+				har, err := json.Marshal(browser.HAR(reqs, "Chromium", detail))
 				if err != nil {
 					return result{}, err
 				}
@@ -545,7 +557,7 @@ func (s *Server) devTools() {
 
 		add(s, &sdk.Tool{Name: "tunnel_attach", Description: "Make a developer tunnel reachable in a session as http://localhost:<port>."},
 			func(ctx context.Context, k *call, in attachIn) (result, error) {
-				r, err := k.sessionID(ctx, in.SessionID)
+				r, err := k.sessionFor(ctx, in.SessionID, "tunnel_attach", in.Force)
 				if err != nil {
 					return result{}, err
 				}
@@ -599,7 +611,10 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	if width <= 0 {
 		width = 1280
 	}
-	rec, err := b.StartRecording(ctx, in.Tab, dir, min(max(width, 320), 1920), 3000)
+	if k.strict(ctx) {
+		return result{}, errStrictShots
+	}
+	rec, err := b.StartRecording(ctx, in.Tab, dir, min(max(width, 320), 1920), 3000, true)
 	if err != nil {
 		return result{}, err
 	}
@@ -646,7 +661,7 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		case <-time.After(time.Duration(hold) * time.Millisecond):
 		}
 		if saveShots {
-			img, err := b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Format: "jpeg", Quality: 70})
+			img, err := b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Format: "jpeg", Quality: 70, Mask: true})
 			if err == nil {
 				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", fmt.Sprintf("step-%02d.jpg", i+1), "image/jpeg", bytes.NewReader(img))
 				if err != nil {

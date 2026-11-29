@@ -29,6 +29,7 @@ import (
 	"github.com/afterfault/openbase/internal/exit"
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/inbox"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
@@ -213,11 +214,14 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer closeRuntime()
-	blobs, err := fs.New(cfg.BlobDir)
+	files, err := fs.New(cfg.BlobDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = blobs.Close() }()
+	defer func() { _ = files.Close() }()
+	// Every stored object is sealed under its project's data key.
+	projectKeys := keys.New(cfg.SecretKey, db, keys.Options{Allow: cfg.KMSAllow, AllowHTTP: cfg.KMSAllowHTTP, AllowUnsealed: cfg.AllowUnsealedBlobs})
+	blobs := keys.NewBlobs(files, projectKeys)
 	svc := session.New(ctx, cfg, db, rt, blobs, logger)
 	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger})
 	if err = svc.Start(start, g); err != nil {
@@ -226,6 +230,7 @@ func serve(ctx context.Context) error {
 	}
 	defer svc.Close()
 	a := api.New(cfg, db, svc, rt, blobs, g)
+	a.SetKeys(projectKeys)
 	projectOf := func(r *http.Request) (string, error) {
 		p, err := a.Authenticate(r)
 		return p.ID, err
@@ -374,6 +379,9 @@ func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Lo
 	ip, err := rt.EnsureNetwork(start)
 	if err == nil {
 		err = cfg.SetNetworkDefaults(ip)
+	}
+	if err == nil {
+		rt.SetInternalURL(cfg.InternalURL)
 	}
 	if err != nil {
 		_ = rt.Close()

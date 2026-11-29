@@ -412,7 +412,7 @@ func (c *Client) handOff(ctx context.Context, id string, u *url.URL, o Options) 
 	ttl := int(o.Wait / time.Second)
 	err := c.do(ctx, http.MethodPost, "/v1/x/sessions/"+url.PathEscape(id)+"/handoffs", map[string]any{
 		"message":    "Sign in to " + u.Hostname() + " in this browser, then press Done. OpenBase saves the signed-in profile for your agents.",
-		"ttlSeconds": min(max(ttl, 60), 86400), "allowInput": true,
+		"ttlSeconds": min(max(ttl, 60), 3600), "allowInput": true,
 	}, &h)
 	if err != nil {
 		return fmt.Errorf("could not create the sign-in page: %w", err)

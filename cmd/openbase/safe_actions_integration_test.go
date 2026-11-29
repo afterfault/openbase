@@ -259,7 +259,9 @@ func safeStack(t *testing.T) (*stack, safeSite, safeSite) {
 		waitHTTP(t, sites[i].base+"/state", 30*time.Second)
 	}
 	shop, other := sites[0], sites[1]
-	for k, v := range map[string]string{"OPENBASE_EGRESS_ALLOW": strings.Join(allow, ","), "OPENBASE_WEBHOOK_ALLOW_HTTP": "true", "OPENBASE_WEBHOOK_RETRY_BASE": "1s"} {
+	// The fixtures are containers on the session network, which a session on
+	// a network of its own cannot reach (docs/security-model.md).
+	for k, v := range map[string]string{"OPENBASE_EGRESS_ALLOW": strings.Join(allow, ","), "OPENBASE_WEBHOOK_ALLOW_HTTP": "true", "OPENBASE_WEBHOOK_RETRY_BASE": "1s", "OPENBASE_SESSION_NETWORKS": "shared"} {
 		t.Setenv(k, v)
 	}
 	return newStackOn(t, network), shop, other
