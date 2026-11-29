@@ -124,7 +124,9 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		br.mu.Unlock()
 		p := &sdk.CallToolParams{Name: name, Arguments: req.Params.Arguments}
 		if tok := req.Params.GetProgressToken(); tok != nil {
-			p.SetProgressToken(tok)
+			// Forward the token as it arrived. A numeric token decodes as
+			// float64, which SetProgressToken rejects with a panic.
+			p.Meta = sdk.Meta{"progressToken": tok}
 		}
 		res, err := remote.CallTool(ctx, p)
 		if err != nil && (errors.Is(err, sdk.ErrSessionMissing) || errors.Is(err, sdk.ErrConnectionClosed)) && ctx.Err() == nil {
