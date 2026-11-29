@@ -159,7 +159,9 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 				}
 				running = append(running, b)
 			case 429:
-				refused++
+				if refused++; refused == 1 {
+					t.Logf("refused: %s", r.data)
+				}
 				if took[i] >= time.Second {
 					t.Errorf("a refused create took %s to answer, want under 1s", took[i])
 				}
