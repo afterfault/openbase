@@ -99,6 +99,25 @@ Variants:
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.
 
+### Claude Code: the plugin instead
+
+For Claude Code, the OpenBase plugin adds the same `openbase mcp` server and
+a skill that teaches the agent how to use it (saved logins, verifying a change,
+safe-action holds, handing off to a person, closing sessions). Use it instead
+of `openbase connect claude-code`, not as well, or the tools are listed twice.
+
+<!-- agent-setup-test: skip -->
+```sh
+claude plugin marketplace add afterfault/openbase
+claude plugin install openbase@openbase
+claude plugin list
+```
+
+The last line lists `openbase@openbase` as enabled. A git URL or the path of
+a local clone works in place of `afterfault/openbase`. Start a new Claude
+Code session afterwards; `/mcp` shows the `openbase` server. Details:
+[integrations/claude-code](../../integrations/claude-code/README.md).
+
 ## 6. Verify
 
 ```sh
