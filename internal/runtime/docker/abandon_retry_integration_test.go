@@ -86,10 +86,10 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retried start failed: %v", err)
 	}
-	if !i.Running {
-		t.Fatalf("retried container not running: %+v", i)
+	if i.ID == "" {
+		t.Fatalf("retried start gave no container: %+v", i)
 	}
-	// The agent exits soon (this launch has no control plane); the
+	// The agent exits soon (it may already have, on a busy host) (this launch has no control plane); the
 	// container must still be there for the lifecycle to read its exit.
 	time.Sleep(11 * time.Second) // past abandon's 10 s probe
 	if _, err = d.Inspect(t.Context(), i.ID); err != nil {
