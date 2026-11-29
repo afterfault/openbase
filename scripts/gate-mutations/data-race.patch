@@ -1,0 +1,25 @@
+# The agent package writes a counter from two goroutines without a lock.
+# job: race-stress
+# expect: WARNING: DATA RACE
+
+diff --git a/internal/agent/gate_mutation.go b/internal/agent/gate_mutation.go
+new file mode 100644
+index 0000000..380ea19
+--- /dev/null
++++ b/internal/agent/gate_mutation.go
+@@ -0,0 +1,15 @@
++// SPDX-FileCopyrightText: 2026 Afterfault
++// SPDX-License-Identifier: AGPL-3.0-only
++
++// A production-gate mutation (scripts/gate-mutations.sh); never built.
++
++package agent
++
++var gateCount int
++
++func init() {
++	done := make(chan struct{})
++	go func() { gateCount++; close(done) }()
++	gateCount++
++	<-done
++}

@@ -1,0 +1,16 @@
+# Every create waits 300 ms before it starts: warm creates miss their p99.
+# job: slo
+# expect: GATE FAIL warm_p99
+
+diff --git a/internal/session/service.go b/internal/session/service.go
+index b4836d2..634b8b3 100644
+--- a/internal/session/service.go
++++ b/internal/session/service.go
+@@ -308,6 +308,7 @@ func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
+ // Create commits admission before launching the sandbox. The worker continues if the caller disconnects.
+ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Session, err error) {
+ 	ctx, op := telemetry.StartCreate(ctx)
++	time.Sleep(300 * time.Millisecond)
+ 	defer func() { op.End(err, createOutcome(err)) }()
+ 	p.Owner = s.replica
+ 	p.ContextLease = s.contextLease()

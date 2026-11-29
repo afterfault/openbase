@@ -1,0 +1,45 @@
+# Every create keeps 4 MiB it never frees.
+# job: soak
+# expect: GATE FAIL rss_drift
+
+diff --git a/internal/session/gate_mutation.go b/internal/session/gate_mutation.go
+new file mode 100644
+index 0000000..1573a91
+--- /dev/null
++++ b/internal/session/gate_mutation.go
+@@ -0,0 +1,23 @@
++// SPDX-FileCopyrightText: 2026 Afterfault
++// SPDX-License-Identifier: AGPL-3.0-only
++
++// A production-gate mutation (scripts/gate-mutations.sh); never built.
++
++package session
++
++import "sync"
++
++var (
++	gateMu   sync.Mutex
++	gateKept [][]byte
++)
++
++func gateHoard() {
++	b := make([]byte, 4<<20)
++	for i := range b {
++		b[i] = byte(i)
++	}
++	gateMu.Lock()
++	gateKept = append(gateKept, b)
++	gateMu.Unlock()
++}
+diff --git a/internal/session/service.go b/internal/session/service.go
+index b4836d2..0ea6e56 100644
+--- a/internal/session/service.go
++++ b/internal/session/service.go
+@@ -308,6 +308,7 @@ func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
+ // Create commits admission before launching the sandbox. The worker continues if the caller disconnects.
+ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Session, err error) {
+ 	ctx, op := telemetry.StartCreate(ctx)
++	gateHoard()
+ 	defer func() { op.End(err, createOutcome(err)) }()
+ 	p.Owner = s.replica
+ 	p.ContextLease = s.contextLease()

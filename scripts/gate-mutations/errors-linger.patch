@@ -1,0 +1,58 @@
+# After any 5xx the API answers 503 for 10 s more: a Postgres restart's errors outlast the restart by more than 5 s.
+# job: chaos
+# expect: GATE FAIL pg_error_window
+
+diff --git a/internal/api/api.go b/internal/api/api.go
+index e5341d3..ae7058d 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -281,7 +281,7 @@ func (a *API) Public() http.Handler {
+ 		}
+ 		fail(w, contract.ErrNotFound)
+ 	})
+-	return m
++	return gateHold(m)
+ }
+ func headerToken(values []string, token string) bool {
+ 	for _, v := range values {
+diff --git a/internal/api/gate_mutation.go b/internal/api/gate_mutation.go
+new file mode 100644
+index 0000000..a4c3e83
+--- /dev/null
++++ b/internal/api/gate_mutation.go
+@@ -0,0 +1,35 @@
++// SPDX-FileCopyrightText: 2026 Afterfault
++// SPDX-License-Identifier: AGPL-3.0-only
++
++// A production-gate mutation (scripts/gate-mutations.sh); never built.
++
++package api
++
++import (
++	"net/http"
++	"sync/atomic"
++	"time"
++)
++
++var gateLast atomic.Int64
++
++type gateWriter struct {
++	http.ResponseWriter
++}
++
++func (g gateWriter) WriteHeader(code int) {
++	if code >= 500 {
++		gateLast.Store(time.Now().UnixNano())
++	}
++	g.ResponseWriter.WriteHeader(code)
++}
++
++func gateHold(h http.Handler) http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if time.Since(time.Unix(0, gateLast.Load())) < 10*time.Second {
++			w.WriteHeader(http.StatusServiceUnavailable)
++			return
++		}
++		h.ServeHTTP(gateWriter{w}, r)
++	})
++}

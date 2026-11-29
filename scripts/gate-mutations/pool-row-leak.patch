@@ -1,0 +1,16 @@
+# A claimed pool row is never deleted.
+# job: soak
+# expect: GATE FAIL leaked_pool_rows
+
+diff --git a/internal/session/pool.go b/internal/session/pool.go
+index 0c88867..e79e572 100644
+--- a/internal/session/pool.go
++++ b/internal/session/pool.go
+@@ -244,7 +244,6 @@ func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.S
+ 	if err != nil {
+ 		return fail(err)
+ 	}
+-	_, _ = s.db.DeleteWarm(ctx, w.ID)
+ 	return i, nil
+ }
+ 

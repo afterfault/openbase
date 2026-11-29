@@ -1,0 +1,17 @@
+# The deployment cap is never checked.
+# job: admission
+# expect: --- FAIL: TestAdmissionOverCapacity
+
+diff --git a/internal/store/sessions.go b/internal/store/sessions.go
+index 43e5b6e..d20efa4 100644
+--- a/internal/store/sessions.go
++++ b/internal/store/sessions.go
+@@ -231,7 +231,7 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
+ 		if count >= limit {
+ 			return &Busy{ErrCapacity, p.RetryAfter}
+ 		}
+-		if p.MaxSessions > 0 {
++		if p.MaxSessions > 0 && false {
+ 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
+ 				return err
+ 			}

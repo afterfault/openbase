@@ -32,7 +32,8 @@ import (
 // back to a's internal listener, as they would through the shared internal
 // Service of a multi-replica install. It returns the replica's stack view and
 // a kill that waits for the process to exit.
-func processReplica(t *testing.T, a *stack, id string) (*stack, func()) {
+// env is added to the replica's environment, after the test's own.
+func processReplica(t *testing.T, a *stack, id string, env ...string) (*stack, func()) {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "openbase")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/openbase")
@@ -56,6 +57,7 @@ func processReplica(t *testing.T, a *stack, id string) (*stack, func()) {
 	proc := exec.Command(bin, "serve") // #nosec G204 -- the binary this test just built.
 	proc.Env = append(os.Environ(), "OPENBASE_REPLICA_ID="+id, "OPENBASE_LISTEN_ADDR="+addr, "OPENBASE_PUBLIC_URL=http://"+addr,
 		"OPENBASE_INTERNAL_LISTEN_ADDR="+internal, "OPENBASE_INTERNAL_URL=http://"+net.JoinHostPort(gw, "8081"))
+	proc.Env = append(proc.Env, env...)
 	proc.Stdout, proc.Stderr = logs, logs
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)

@@ -101,6 +101,10 @@ func cli(t *testing.T, args ...string) string {
 	return value
 }
 
+// stackPostgres gives a new stack its database; the chaos gate swaps in one
+// it can restart.
+var stackPostgres = storetest.Postgres
+
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	return newStackOn(t, "openbase-a-"+uuid.NewString())
@@ -115,7 +119,7 @@ func newStackOn(t *testing.T, network string) *stack {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
-	db, dsn := storetest.Postgres(t)
+	db, dsn := stackPostgres(t)
 	// The control plane runs as a role that does not own the schema, as
 	// compose sets it up, so every test also checks it needs nothing more
 	// than store.GrantApp gives it.

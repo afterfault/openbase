@@ -1,0 +1,17 @@
+# Teardown never removes the session's container.
+# job: soak
+# expect: GATE FAIL leaked_containers
+
+diff --git a/internal/session/lifecycle.go b/internal/session/lifecycle.go
+index 9dda537..9be6cf0 100644
+--- a/internal/session/lifecycle.go
++++ b/internal/session/lifecycle.go
+@@ -385,7 +385,7 @@ func (s *Service) finish(l *live, container string, end ending) {
+ 		// on wg) rather than abandoning it to dockerd half done.
+ 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 8*time.Second)
+ 		defer cancel()
+-		if err := s.rt.Remove(ctx, container); err != nil && ctx.Err() == nil {
++		if err := error(nil); err != nil && ctx.Err() == nil {
+ 			s.logger.Warn("sandbox cleanup will retry", "session_id", id)
+ 		}
+ 	}

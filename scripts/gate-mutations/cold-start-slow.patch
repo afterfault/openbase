@@ -1,0 +1,16 @@
+# A cold start waits 3 s before it starts the sandbox: cold creates miss their p99.
+# job: slo
+# expect: GATE FAIL cold_p99
+
+diff --git a/internal/session/pool.go b/internal/session/pool.go
+index 0c88867..ec217e9 100644
+--- a/internal/session/pool.go
++++ b/internal/session/pool.go
+@@ -181,6 +181,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
+ 	pool, why := s.pools.match(l)
+ 	if pool == nil {
+ 		defer s.pools.coldStart()()
++		time.Sleep(3 * time.Second)
+ 		i, err := s.rt.Start(ctx, l)
+ 		if why == "" {
+ 			return i, "cold", err
