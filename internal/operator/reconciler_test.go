@@ -142,6 +142,8 @@ func TestReconcileBuildsInstallation(t *testing.T) {
 		"OPENBASE_K8S_NETWORK_POLICY":    "on",
 		"OPENBASE_BROWSER_IMAGE":         testBrowserImage,
 		"OPENBASE_SESSION_MEMORY":        "2g",
+		"OPENBASE_MAX_SESSIONS":          "50",
+		"OPENBASE_MAX_STARTING":          "10",
 		"OPENBASE_K8S_CONTROL_SELECTOR":  "app.kubernetes.io/name=openbase,app.kubernetes.io/instance=main,app.kubernetes.io/component=control-plane",
 	} {
 		if env[k].Value != want {

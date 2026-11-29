@@ -45,6 +45,13 @@ sessions:
   shm: 1g
   startTimeout: 30s
   disconnectGrace: 5s
+  # -- Live (pending or running) sessions across the installation
+  # (OPENBASE_MAX_SESSIONS): a create over it answers 429 at once instead of
+  # waiting for a Pod the cluster cannot schedule. Set it to what the session
+  # nodes hold; 0 is no cap.
+  maxSessions: 50
+  # -- Sessions starting at once (OPENBASE_MAX_STARTING); 0 is no cap.
+  maxStarting: 10
   # -- RuntimeClass for session Pods. gVisor by default: the cluster must
   # provide a "gvisor" RuntimeClass (GKE Sandbox does), or set
   # gvisor.runtimeClass.create on nodes with runsc. Set "" to run browsers

@@ -111,6 +111,12 @@ func Defaults(ob *v1alpha1.OpenBase) v1alpha1.OpenBaseSpec {
 	if s.WarmPool.Parallel == 0 {
 		s.WarmPool.Parallel = 2
 	}
+	if s.Sessions.MaxSessions == nil {
+		s.Sessions.MaxSessions = ptr(int32(50))
+	}
+	if s.Sessions.MaxStarting == nil {
+		s.Sessions.MaxStarting = ptr(int32(10))
+	}
 	a := &s.Autoscaling
 	if a.MinReplicas == nil {
 		a.MinReplicas = ptr(int32(2))
@@ -267,6 +273,8 @@ func controlEnv(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) []corev
 		{Name: "OPENBASE_SESSION_MEMORY", Value: s.Sessions.Memory},
 		{Name: "OPENBASE_SESSION_CPUS", Value: s.Sessions.CPUs},
 		{Name: "OPENBASE_SESSION_SHM", Value: s.Sessions.Shm},
+		{Name: "OPENBASE_MAX_SESSIONS", Value: strconv.Itoa(int(*s.Sessions.MaxSessions))},
+		{Name: "OPENBASE_MAX_STARTING", Value: strconv.Itoa(int(*s.Sessions.MaxStarting))},
 		{Name: "OPENBASE_EGRESS_ALLOW", Value: strings.Join(s.Sessions.EgressAllow, ",")},
 		{Name: "OPENBASE_K8S_EGRESS_DENY", Value: strings.Join(s.Sessions.EgressDeny, ",")},
 		{Name: "OPENBASE_K8S_NAMESPACE", Value: s.Sessions.Namespace},

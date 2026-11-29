@@ -467,6 +467,22 @@ spec:
                     description: KubeletRoot is where node setup writes the seccomp
                       profile. Default /var/lib/kubelet.
                     type: string
+                  maxSessions:
+                    description: |-
+                      MaxSessions caps live (pending or running) sessions across the
+                      installation (OPENBASE_MAX_SESSIONS): a create over it answers 429 at
+                      once instead of waiting for a Pod the cluster cannot schedule. Set it
+                      to what the session nodes hold. 0 is no cap. Default 50.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxStarting:
+                    description: |-
+                      MaxStarting caps sessions starting at once (OPENBASE_MAX_STARTING).
+                      0 is no cap. Default 10.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   memory:
                     description: Memory limit and request per session. Default 2g.
                     type: string

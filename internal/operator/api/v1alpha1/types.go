@@ -166,6 +166,18 @@ type SessionsSpec struct {
 	// KubeletRoot is where node setup writes the seccomp profile. Default /var/lib/kubelet.
 	// +optional
 	KubeletRoot string `json:"kubeletRoot,omitempty"`
+	// MaxSessions caps live (pending or running) sessions across the
+	// installation (OPENBASE_MAX_SESSIONS): a create over it answers 429 at
+	// once instead of waiting for a Pod the cluster cannot schedule. Set it
+	// to what the session nodes hold. 0 is no cap. Default 50.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxSessions *int32 `json:"maxSessions,omitempty"`
+	// MaxStarting caps sessions starting at once (OPENBASE_MAX_STARTING).
+	// 0 is no cap. Default 10.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxStarting *int32 `json:"maxStarting,omitempty"`
 }
 
 // ServiceSpec is the public API Service.

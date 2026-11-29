@@ -66,14 +66,25 @@ each adoption; the chaos job measures it directly.
 ## Admission and capacity
 
 A create the deployment cannot start fails fast instead of waiting for the
-start timeout. Set `OPENBASE_MAX_SESSIONS` to what the hosts can run (memory
-divided by `OPENBASE_SESSION_MEMORY` is a starting point): a create over it, or
-over its project's concurrency, is answered `429` with `Retry-After`
-(`OPENBASE_CAPACITY_RETRY_AFTER`, 5 s by default) in a few milliseconds. The
+start timeout. Two caps decide it: `OPENBASE_MAX_SESSIONS` (live sessions)
+and `OPENBASE_MAX_STARTING` (sessions starting at once). With the Docker
+runtime both default to `auto`, derived from the Docker host's CPUs and memory
+and the per-session limits when the control plane starts (the log line
+`session admission` shows the values); the Helm chart and the operator set 50
+and 10, since a cluster has no single host. A create over either cap, or over
+its project's concurrency, is answered `429` with `Retry-After`
+(`OPENBASE_CAPACITY_RETRY_AFTER`, 5 s by default) in a few milliseconds, and
+its message says what is full and how long to wait (`capacity: 4 starting,
+retry in 5 s`), since an MCP client sees the message and not the header. The
 check runs in the admission transaction, under an advisory lock, so replicas
-cannot together admit more than the cap. Without a cap, a create beyond what
-the hosts can start waits for `OPENBASE_SESSION_START_TIMEOUT` and fails with
-`503`, which counts against both availability and create success.
+cannot together admit more than the cap. Without a cap (`0`), a create beyond
+what the hosts can start waits for `OPENBASE_SESSION_START_TIMEOUT` and fails
+with `503`, which counts against both availability and create success.
+
+A start that fails says why: `docker create timed out` or `docker start timed
+out` when the start timeout passed in that step, `out of memory on the session
+host`, `address pool exhausted`, `ports exhausted`, `browser image missing`,
+or that the session was released or timed out before its browser started.
 
 ## Nightly gate
 

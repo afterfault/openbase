@@ -62,6 +62,10 @@ services:
       OPENBASE_SESSION_PIDS: ${OPENBASE_SESSION_PIDS:-1024}
       OPENBASE_SESSION_SHM: ${OPENBASE_SESSION_SHM:-1g}
       OPENBASE_SESSION_START_TIMEOUT: ${OPENBASE_SESSION_START_TIMEOUT:-30s}
+      # Admission caps: auto derives them from the Docker host's CPUs and
+      # memory, so a burst over what it can start answers 429 at once.
+      OPENBASE_MAX_SESSIONS: ${OPENBASE_MAX_SESSIONS:-auto}
+      OPENBASE_MAX_STARTING: ${OPENBASE_MAX_STARTING:-auto}
       OPENBASE_DISCONNECT_GRACE: ${OPENBASE_DISCONNECT_GRACE:-5s}
       # Two browsers started ahead of demand, so a plain create is a claim
       # (well under a second) instead of a cold start; 0 turns the pool off.
