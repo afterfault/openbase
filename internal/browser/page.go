@@ -12,11 +12,33 @@ import (
 )
 
 // markdownJS converts the page (or one element) to compact Markdown. Hidden
-// elements, scripts and styles are skipped.
-const markdownJS = `function(asText) {
-  const root = this && this.nodeType === 1 ? this : document.body;
+// elements, scripts and styles are skipped. With main, page chrome is too:
+// nav, aside, the page's header and footer and their ARIA roles; the whole
+// page then starts at its main element when it has one. Rows of layout
+// tables (tables without header cells, such as Hacker News's) become one line
+// each, and nested tables are read row by row, not squashed into one cell.
+const markdownJS = `function(asText, main) {
+  const chrome = (el) => {
+    const t = el.tagName, role = el.getAttribute("role");
+    if (t === "NAV" || t === "ASIDE" || ["navigation", "banner", "contentinfo", "complementary", "search"].includes(role)) return true;
+    return (t === "HEADER" || t === "FOOTER") && !el.parentElement.closest("article, main, [role=main]");
+  };
+  let root = this && this.nodeType === 1 ? this : null;
+  if (!root && main) { const m = document.querySelector("main, [role=main]"); if (m && m.innerText.trim()) root = m; }
+  if (!root) root = document.body;
   if (!root) return "";
-  if (asText) return root.innerText || "";
+  if (asText) {
+    if (!main) return root.innerText || "";
+    const text = (el) => {
+      if (el !== root && chrome(el)) return "";
+      if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName) || getComputedStyle(el).display === "none") return "";
+      if (!el.querySelector("nav, aside, header, footer, [role]")) return el.innerText || "";
+      return [...el.childNodes].map(n => n.nodeType === 3 ? n.textContent.trim() : n.nodeType === 1 ? text(n) : "").filter(x => x.trim()).join("\n");
+    };
+    return text(root);
+  }
+  const dataTable = (tbl) => { const r = tbl && tbl.getAttribute("role"); return !!tbl && r !== "presentation" && r !== "none" && !!tbl.querySelector("th"); };
+  const ruled = new Set();
   const skip = new Set(["SCRIPT","STYLE","NOSCRIPT","TEMPLATE","SVG","CANVAS","IFRAME","HEAD"]);
   const out = [];
   const inline = (el) => {
@@ -30,6 +52,7 @@ const markdownJS = `function(asText) {
   const hidden = (el) => { const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden"; };
   const node = (el, inl) => {
     if (skip.has(el.tagName) || hidden(el)) return "";
+    if (main && el !== root && chrome(el)) return "";
     const t = el.tagName;
     if (/^H[1-6]$/.test(t)) { out.push("\n" + "#".repeat(+t[1]) + " " + inline(el).trim() + "\n"); return ""; }
     if (t === "A") { const txt = inline(el).trim(); const h = el.getAttribute("href"); return h && txt ? "[" + txt + "](" + el.href + ")" : txt; }
@@ -43,7 +66,19 @@ const markdownJS = `function(asText) {
     if (inl && getComputedStyle(el).display.startsWith("inline")) return inline(el);
     if (t === "PRE") { out.push("\n\x60\x60\x60\n" + el.innerText + "\n\x60\x60\x60\n"); return ""; }
     if (t === "LI") { out.push("- " + inline(el).trim()); return ""; }
-    if (t === "TR") { out.push("| " + [...el.cells].map(c => c.innerText.trim().replace(/\s+/g, " ")).join(" | ") + " |"); return ""; }
+    if (t === "TR") {
+      if (el.querySelector("table")) { for (const c of el.cells) node(c, false); return ""; }
+      const cells = [...el.cells].map(c => inline(c).trim().replace(/\s+/g, " "));
+      const tbl = el.closest("table");
+      if (dataTable(tbl)) {
+        out.push("| " + cells.join(" | ") + " |");
+        if (!ruled.has(tbl)) { ruled.add(tbl); out.push("|" + cells.map(() => " --- ").join("|") + "|"); }
+        return "";
+      }
+      const x = cells.filter(Boolean).join(" ");
+      if (x) out.push(x);
+      return "";
+    }
     let hasBlock = false;
     for (const c of el.children) { const d = getComputedStyle(c).display; if (!d.startsWith("inline") && d !== "none") { hasBlock = true; break; } }
     if (!hasBlock) { const x = inline(el).trim(); if (x) out.push(x + (t === "P" ? "\n" : "")); return ""; }
@@ -59,7 +94,7 @@ const markdownJS = `function(asText) {
 
 // Extract returns the page's (or target's) visible text or Markdown, cut to
 // maxChars.
-func (b *Browser) Extract(ctx context.Context, tabID string, t Target, markdown bool, maxChars int) (string, bool, error) {
+func (b *Browser) Extract(ctx context.Context, tabID string, t Target, markdown, main bool, maxChars int) (string, bool, error) {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return "", false, err
@@ -70,10 +105,10 @@ func (b *Browser) Extract(ctx context.Context, tabID string, t Target, markdown 
 		if err != nil {
 			return "", false, err
 		}
-		if err := b.callOn(ctx, tab, id, markdownJS, []any{!markdown}, &s); err != nil {
+		if err := b.callOn(ctx, tab, id, markdownJS, []any{!markdown, main}, &s); err != nil {
 			return "", false, staleError(t, err)
 		}
-	} else if err := b.eval(ctx, tab, "("+markdownJS+").call(null, "+fmt.Sprint(!markdown)+")", &s); err != nil {
+	} else if err := b.eval(ctx, tab, "("+markdownJS+").call(null, "+fmt.Sprint(!markdown)+", "+fmt.Sprint(main)+")", &s); err != nil {
 		return "", false, err
 	}
 	if maxChars > 0 && len(s) > maxChars {
@@ -90,6 +125,7 @@ type WaitOptions struct {
 	TextGone     string        // the page text no longer contains it
 	URL          string        // the URL contains it
 	NetworkIdle  bool          // no requests for 500 ms
+	Strict       bool          // fail when the network is still busy at the timeout
 	Delay        time.Duration // fixed wait
 	Timeout      time.Duration
 }
@@ -126,6 +162,17 @@ func (b *Browser) Wait(ctx context.Context, tabID string, o WaitOptions) (string
 			return fmt.Sprintf("condition met after %s", time.Since(start).Round(10*time.Millisecond)), nil
 		}
 		if time.Now().After(deadline) {
+			if strings.HasPrefix(pending, idlePending) && !o.Strict && err == nil {
+				// Every other condition holds (network idle is checked
+				// last). Pages with long polls or analytics never go idle,
+				// so this is not a failure unless the caller asked for it.
+				b.mu.Lock()
+				open := len(tab.inflight)
+				b.mu.Unlock()
+				var state string
+				_ = b.eval(ctx, tab, "document.readyState", &state)
+				return softIdleNote(o.Timeout, open, state), nil
+			}
 			return "", fmt.Errorf("timed out after %s waiting for %s", o.Timeout, pending)
 		}
 		select {
@@ -176,10 +223,21 @@ func (b *Browser) unmet(ctx context.Context, tab *Tab, o WaitOptions) (string, e
 		n := len(tab.inflight)
 		b.mu.Unlock()
 		if !idle {
-			return fmt.Sprintf("network idle (%d requests in flight)", n), nil
+			return fmt.Sprintf("%s (%d requests in flight)", idlePending, n), nil
 		}
 	}
 	return "", nil
+}
+
+const idlePending = "network idle"
+
+// softIdleNote reports a network that stayed busy for the whole wait.
+func softIdleNote(timeout time.Duration, open int, readyState string) string {
+	dom := "the page's DOM is loaded"
+	if readyState == "loading" {
+		dom = "the page's DOM is still loading"
+	}
+	return fmt.Sprintf("network not idle after %s (%d requests still open); %s. Pass strict: true to make this an error", timeout.Round(time.Second), open, dom)
 }
 
 // networkIdle waits up to timeout for 500 ms without requests.

@@ -45,7 +45,7 @@ type useIn struct {
 }
 
 func (s *Server) sessionTools() {
-	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current. Returns its id and live-view URL, plus the CDP connect URL when the project enables evaluate."},
+	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current for this MCP connection. Returns its id, plus the CDP connect URL when the project enables evaluate; live_view gives a link to watch it."},
 		func(ctx context.Context, k *call, in createIn) (result, error) {
 			body := map[string]any{}
 			for key, v := range in.Options {
@@ -99,9 +99,17 @@ func (s *Server) sessionTools() {
 			if err != nil {
 				return result{}, err
 			}
+			k.c.mu.Lock()
+			prev := k.c.session
+			k.c.mu.Unlock()
 			k.use(r.ID)
-			connect, live := s.d.API.Links(r)
-			text := fmt.Sprintf("session %s %s (now current), expires %s\nlive view: %s", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), live)
+			connect, _ := s.d.API.Links(r)
+			// The live view link is long and signed; live_view gives it when a
+			// person needs it.
+			text := fmt.Sprintf("session %s %s (now current on this connection), expires %s\nlive view: call live_view for a link", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339))
+			if prev != "" && prev != r.ID {
+				text += fmt.Sprintf("\nsession %s was current before and keeps running; calls without sessionId now go to %s, so pass sessionId when you drive several sessions", prev, r.ID)
+			}
 			// A CDP connection can run any script, so it is offered over MCP
 			// only where evaluate is on. Key holders can still get it from
 			// the REST API.
@@ -170,7 +178,7 @@ func (s *Server) sessionTools() {
 			text := fmt.Sprintf("session %s %s, created %s, expires %s", r.ID, r.Status, r.CreatedAt.UTC().Format(time.RFC3339), r.ExpiresAt.UTC().Format(time.RFC3339))
 			if r.Status == store.Running {
 				if b, err := s.driver.Get(ctx, r.ID); err == nil {
-					text += "\n" + tabList(b)
+					text += "\n" + tabList(ctx, b)
 				}
 			}
 			return result{text: text}, nil
@@ -251,7 +259,8 @@ func (s *Server) sessionTools() {
 		})
 }
 
-func tabList(b *browser.Browser) string {
+func tabList(ctx context.Context, b *browser.Browser) string {
+	b.RefreshTabs(ctx)
 	tabs, active := b.Tabs()
 	var sb strings.Builder
 	for _, t := range tabs {

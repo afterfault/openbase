@@ -23,12 +23,14 @@ type navigateIn struct {
 	SessionID string `json:"sessionId,omitempty" jsonschema:"default the current session"`
 	Tab       string `json:"tab,omitempty" jsonschema:"tab id like t2; default the active tab"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"load timeout (default 30000)"`
+	NoRetry   bool   `json:"noRetry,omitempty" jsonschema:"do not load again when the site answers 429 or 503 (by default up to 3 loads within 20 s, honouring Retry-After)"`
 }
 
 type snapshotIn struct {
 	SessionID   string `json:"sessionId,omitempty"`
 	Tab         string `json:"tab,omitempty"`
 	Ref         string `json:"ref,omitempty" jsonschema:"only this element's subtree"`
+	Selector    string `json:"selector,omitempty" jsonschema:"only the subtree of the first element matching this CSS selector, like main or #content"`
 	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
 	Compact     bool   `json:"compact,omitempty" jsonschema:"experimental: a flatter view about a third the size, same refs; long link lists are cut to a count"`
 	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"cut the snapshot at this length (default 12000)"`
@@ -115,6 +117,7 @@ type extractIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"only this element"`
 	Selector  string `json:"selector,omitempty"`
 	Format    string `json:"format,omitempty" jsonschema:"markdown (default) or text"`
+	Mode      string `json:"mode,omitempty" jsonschema:"main (default: the main content, without navigation, header, footer and sidebars) or full"`
 	MaxChars  int    `json:"maxChars,omitempty" jsonschema:"default 20000"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
@@ -139,7 +142,8 @@ type waitIn struct {
 	Text         string `json:"text,omitempty" jsonschema:"until the page text contains it"`
 	TextGone     string `json:"textGone,omitempty" jsonschema:"until the page text no longer contains it"`
 	URL          string `json:"url,omitempty" jsonschema:"until the URL contains it (after a navigation)"`
-	NetworkIdle  bool   `json:"networkIdle,omitempty" jsonschema:"until no requests for 500 ms"`
+	NetworkIdle  bool   `json:"networkIdle,omitempty" jsonschema:"until no requests for 500 ms; a page that stays busy (long polls, analytics) is reported, not an error, unless strict is set"`
+	Strict       bool   `json:"strict,omitempty" jsonschema:"fail when the network is still busy at the timeout"`
 	TimeMs       int    `json:"timeMs,omitempty" jsonschema:"just wait this long"`
 	TimeoutMs    int    `json:"timeoutMs,omitempty" jsonschema:"default 10000, at most 120000"`
 	SessionID    string `json:"sessionId,omitempty"`
@@ -178,6 +182,9 @@ type networkIn struct {
 	FailedOnly  bool   `json:"failedOnly,omitempty" jsonschema:"only failed requests and HTTP errors (status 400+)"`
 	URLContains string `json:"urlContains,omitempty"`
 	After       int64  `json:"after,omitempty" jsonschema:"only requests after this seq"`
+	Since       string `json:"since,omitempty" jsonschema:"navigation (default: requests since the tab's last navigation) or all"`
+	Type        string `json:"type,omitempty" jsonschema:"only this resource type: Document, Script, Stylesheet, Image, Font, XHR, Fetch, ..."`
+	Status      string `json:"status,omitempty" jsonschema:"only these statuses: 404, 4xx, >=400 or failed"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"default 50, newest kept"`
 	Tab         string `json:"tab,omitempty"`
 	SessionID   string `json:"sessionId,omitempty"`
@@ -215,6 +222,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 		return result{}, err
 	}
 	navs := b.Navs(tab)
+	doc, _ := b.Document(tab)
 	note, err := fn(b)
 	if err != nil {
 		return result{}, err
@@ -223,6 +231,19 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 	text := pageLine(ctx, b, tab)
 	if note != "" {
 		text = note + "\n" + text
+	}
+	// An action that loaded a new document reports its verdict, and a GET
+	// that hit a rate limit is loaded again like navigate does.
+	if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
+		var again func() error
+		if strings.EqualFold(after.Method, "GET") {
+			again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
+		}
+		j := load(ctx, b, tab, "", doc.Seq, again)
+		if j.tries > 1 {
+			text = pageLine(ctx, b, tab)
+		}
+		text = withNote(text, j.line())
 	}
 	return result{text: withNote(text, settle), step: true}, nil
 }
@@ -241,11 +262,30 @@ func (s *Server) pageTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
+			before, _ := b.Document(in.Tab)
 			note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
 			if err != nil {
 				return result{}, err
 			}
-			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
+			var again func() error
+			if !in.NoRetry {
+				again = func() error {
+					// back and forward moved already: load the page they reached again.
+					u := in.URL
+					if u == "back" || u == "forward" {
+						u = "reload"
+					}
+					n, err := b.Navigate(ctx, in.Tab, u, timeout)
+					note = n
+					return err
+				}
+			}
+			requested := in.URL
+			if requested == "back" || requested == "forward" || requested == "reload" {
+				requested = ""
+			}
+			j := load(ctx, b, in.Tab, requested, before.Seq, again)
+			return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
@@ -258,7 +298,7 @@ func (s *Server) pageTools() {
 			if maxChars <= 0 {
 				maxChars = 12000
 			}
-			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Interactive: in.Interactive, Compact: in.Compact, MaxChars: maxChars})
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, MaxChars: maxChars})
 			if err != nil {
 				return result{}, err
 			}
@@ -398,7 +438,7 @@ func (s *Server) pageTools() {
 			return res, nil
 		})
 
-	add(s, &sdk.Tool{Name: "extract", Description: "Get the page's (or an element's) visible content as Markdown or plain text.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "extract", Description: "Get the page's (or an element's) visible content as Markdown or plain text. By default only the main content: pass mode full for navigation, header and footer too.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in extractIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -412,7 +452,13 @@ func (s *Server) pageTools() {
 			if format != "" && format != "markdown" && format != "text" {
 				return result{}, errors.New("format must be markdown or text")
 			}
-			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", maxChars)
+			if in.Mode != "" && in.Mode != "main" && in.Mode != "full" {
+				return result{}, errors.New("mode must be main or full")
+			}
+			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", in.Mode != "full", maxChars)
+			if nm := (*browser.NoMatchError)(nil); errors.As(err, &nm) {
+				return result{}, fmt.Errorf("%w; or leave out selector to read the page's main content", err)
+			}
 			if err != nil {
 				return result{}, err
 			}
@@ -429,7 +475,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			if !on {
-				return result{}, fmt.Errorf("evaluate is off for this project; use snapshot, extract and the element tools, or ask the operator to enable it (PUT /v1/x/admin/projects/%s/mcp {\"evaluate\":true})", k.c.project.ID)
+				return result{}, evaluateOff(k.c.project.ID)
 			}
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -450,7 +496,7 @@ func (s *Server) pageTools() {
 			}
 			switch in.Action {
 			case "", "list":
-				return result{text: tabList(b)}, nil
+				return result{text: tabList(ctx, b)}, nil
 			case "open":
 				if err := s.openable(ctx, k, in.URL); err != nil {
 					return result{}, err
@@ -464,12 +510,12 @@ func (s *Server) pageTools() {
 						return result{}, err
 					}
 				}
-				return result{text: "opened " + id + "\n" + tabList(b), step: true}, nil
+				return result{text: "opened " + id + "\n" + tabList(ctx, b), step: true}, nil
 			case "switch":
 				if err := b.SwitchTab(ctx, in.Tab); err != nil {
 					return result{}, err
 				}
-				return result{text: tabList(b), step: true}, nil
+				return result{text: tabList(ctx, b), step: true}, nil
 			case "close":
 				if in.Tab == "" {
 					return result{}, errors.New("pass the tab to close")
@@ -477,7 +523,7 @@ func (s *Server) pageTools() {
 				if err := b.CloseTab(ctx, in.Tab); err != nil {
 					return result{}, err
 				}
-				return result{text: tabList(b)}, nil
+				return result{text: tabList(ctx, b)}, nil
 			}
 			return result{}, errors.New("action must be list, open, switch or close")
 		})
@@ -493,7 +539,7 @@ func (s *Server) pageTools() {
 				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond
 			}
 			o := browser.WaitOptions{Selector: in.Selector, SelectorGone: in.SelectorGone, Text: in.Text, TextGone: in.TextGone, URL: in.URL,
-				NetworkIdle: in.NetworkIdle, Delay: time.Duration(min(in.TimeMs, 120000)) * time.Millisecond, Timeout: timeout}
+				NetworkIdle: in.NetworkIdle, Strict: in.Strict, Delay: time.Duration(min(in.TimeMs, 120000)) * time.Millisecond, Timeout: timeout}
 			note, err := b.Wait(ctx, in.Tab, o)
 			if err != nil {
 				return result{}, err
@@ -609,7 +655,7 @@ func (s *Server) pageTools() {
 			return result{text: sb.String()}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "network_requests", Description: "Read the session's network requests: method, status, type, size and timing.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "network_requests", Description: "Read the network requests since the tab's last navigation (since: all for the whole session): method, status, type, size and timing. Filter by type, status and URL.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in networkIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -619,8 +665,28 @@ func (s *Server) pageTools() {
 			if limit <= 0 {
 				limit = 50
 			}
-			list, next := b.Requests(browser.NetworkFilter{After: in.After, Tab: in.Tab, FailedOnly: in.FailedOnly, URLContains: in.URLContains, Limit: limit})
+			status, err := browser.ParseStatusFilter(in.Status)
+			if err != nil {
+				return result{}, err
+			}
+			var since int64
+			scope := ""
+			switch in.Since {
+			case "", "navigation":
+				// A cursor names its own start.
+				if in.After == 0 {
+					since = b.NavStart(in.Tab)
+					if since > 0 {
+						scope = "since the last navigation (since: all for every request)\n"
+					}
+				}
+			case "all":
+			default:
+				return result{}, errors.New("since must be navigation or all")
+			}
+			list, next := b.Requests(browser.NetworkFilter{After: in.After, Since: since, Tab: in.Tab, FailedOnly: in.FailedOnly, URLContains: in.URLContains, Type: in.Type, Status: status, Limit: limit})
 			var sb strings.Builder
+			sb.WriteString(scope)
 			for _, r := range list {
 				status := fmt.Sprint(r.Status)
 				if r.Failure != "" {
@@ -634,4 +700,10 @@ func (s *Server) pageTools() {
 			fmt.Fprintf(&sb, "next: after=%d", next)
 			return result{text: sb.String()}, nil
 		})
+}
+
+// evaluateOff is the error for evaluate in a project that has it off. It
+// names the tool that reads what agents usually evaluate for.
+func evaluateOff(project string) error {
+	return fmt.Errorf("evaluate is off for this project. For link URLs use snapshot, which shows each link's target; for text use extract; for form values use snapshot (inputs show their value). An operator can turn it on with PUT /v1/x/admin/projects/%s/mcp {\"evaluate\":true}", project)
 }

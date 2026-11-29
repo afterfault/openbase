@@ -18,6 +18,36 @@ type axValue struct {
 	Value json.RawMessage `json:"value"`
 }
 
+// linkURL is a link's target. Chromium reports it as the node's value or,
+// in newer versions, only as its url property.
+func linkURL(n *axNode, role string) string {
+	if role != "link" {
+		return ""
+	}
+	if v := n.Value.str(); v != "" {
+		return v
+	}
+	for _, p := range n.Properties {
+		if p.Name == "url" && p.Value != nil {
+			return p.Value.str()
+		}
+	}
+	return ""
+}
+
+// hrefMax is how much of a link's URL a snapshot shows.
+const hrefMax = 100
+
+// href is a link's URL as a snapshot shows it: without the https:// prefix
+// and clipped, which keeps long tracking URLs from filling the snapshot.
+func href(u string) string {
+	u = strings.TrimPrefix(u, "https://")
+	if r := []rune(u); len(r) > hrefMax {
+		return string(r[:hrefMax-1]) + "…"
+	}
+	return u
+}
+
 func (v *axValue) str() string {
 	if v == nil || len(v.Value) == 0 {
 		return ""
@@ -47,6 +77,7 @@ type axNode struct {
 // SnapshotOptions shape a snapshot.
 type SnapshotOptions struct {
 	Ref         string // only this element's subtree
+	Selector    string // only the subtree of the first element matching this CSS selector
 	Interactive bool   // only interactive elements, headings and text inputs
 	// Compact (experimental) renders a flatter, smaller view for agents: no
 	// indentation, headings as Markdown, landmarks as section lines, merged
@@ -220,6 +251,8 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 	}
 	if v := n.Value.str(); v != "" && role != "link" {
 		sb.WriteString(": " + quote(v, 200))
+	} else if u := linkURL(n, role); u != "" {
+		sb.WriteString(" -> " + href(u))
 	}
 	r.line(depth, sb.String())
 	children(depth+1, name)
@@ -283,8 +316,8 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 	}
 	r := &renderer{b: b, ctx: ctx, tab: t, max: o.MaxChars, interactive: o.Interactive, compact: o.Compact}
 	start := tree.root
-	if o.Ref != "" {
-		id, err := ParseRef(o.Ref)
+	if o.Ref != "" || o.Selector != "" {
+		id, err := b.node(ctx, t, Target{Ref: o.Ref, Selector: o.Selector})
 		if err != nil {
 			return "", nil, err
 		}
@@ -296,6 +329,9 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 			}
 		}
 		if start == nil {
+			if o.Ref == "" {
+				return "", nil, fmt.Errorf("the element matching %s is not in the accessibility tree; take a full snapshot", jsString(o.Selector))
+			}
 			return "", nil, fmt.Errorf("ref %s is not in the current page; take a new snapshot", o.Ref)
 		}
 		r.walk(tree, start, 0, "")
@@ -494,6 +530,8 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 	}
 	if v := n.Value.str(); v != "" && role != "link" {
 		sb.WriteString(" = " + strconv.Quote(quoteless(v, 120)))
+	} else if u := linkURL(n, role); u != "" {
+		sb.WriteString(" -> " + href(u))
 	}
 	r.line(0, sb.String())
 	if role == "listbox" || role == "combobox" {

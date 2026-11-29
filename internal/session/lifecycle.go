@@ -53,6 +53,20 @@ func exitEnding(i runtime.Instance) ending {
 		return ending{store.Failed, contract.FailureRuntime, fmt.Sprintf("session container exited with code %d", i.ExitCode), nil}
 	}
 }
+
+// startDetail says why a sandbox did not start, for the session row and so
+// for the create's error.
+func startDetail(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "the session container was not ready within OPENBASE_SESSION_START_TIMEOUT"
+	}
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) > 300 {
+		msg = msg[:300] + "…"
+	}
+	return "could not start session container: " + msg
+}
+
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
 	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources,
@@ -126,7 +140,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if err != nil {
 			s.logger.Warn("session sandbox did not start", "session_id", r.ID, "error", err.Error())
-			end := ending{store.Failed, contract.FailureBrowserStart, "could not start session container", nil}
+			end := ending{store.Failed, contract.FailureBrowserStart, startDetail(err), nil}
 			if i.ID != "" {
 				state, e := s.inspect(i.ID)
 				if e == nil && !state.Running && (state.OOMKilled || state.ExitCode != 0) {

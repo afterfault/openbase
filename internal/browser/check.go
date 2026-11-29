@@ -133,6 +133,9 @@ func (r ViewportReport) Issues() int {
 
 // CheckOptions configure CheckPage.
 type CheckOptions struct {
+	// InTab checks in the given tab, with its cookies and storage, instead
+	// of a throwaway browser context.
+	InTab      bool
 	URL        string // load this first; empty reloads the current page
 	Viewports  []Viewport
 	Screenshot bool
@@ -155,6 +158,16 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		b.mu.Lock()
 		target = tab.URL
 		b.mu.Unlock()
+	}
+	if !o.InTab {
+		// A page heavy enough to crash its renderer takes only this
+		// throwaway context's tab with it, not the agent's.
+		scratch, dispose, err := b.scratchTab(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("open a throwaway context for the check (pass inTab to check in the current tab): %w", err)
+		}
+		defer dispose()
+		tab = scratch
 	}
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -217,6 +230,60 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		reports = append(reports, rep)
 	}
 	return reports, nil
+}
+
+// scratchTab opens a tab in a new browser context: its own cookies, storage
+// and renderer process. dispose closes both.
+func (b *Browser) scratchTab(ctx context.Context) (*Tab, func(), error) {
+	var bc struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := b.c.call(ctx, "", "Target.createBrowserContext", map[string]any{}, &bc); err != nil {
+		return nil, nil, err
+	}
+	disposeContext := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.c.call(cctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": bc.BrowserContextID}, nil)
+	}
+	var r struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := b.c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": bc.BrowserContextID}, &r); err != nil {
+		disposeContext()
+		return nil, nil, err
+	}
+	dispose := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.c.call(cctx, "", "Target.closeTarget", map[string]any{"targetId": r.TargetID}, nil)
+		b.mu.Lock()
+		b.removeTab(r.TargetID)
+		b.mu.Unlock()
+		disposeContext()
+	}
+	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: "about:blank"}); err != nil {
+		dispose()
+		return nil, nil, err
+	}
+	// Target.targetCreated may have started the attach first; wait for it.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		b.mu.Lock()
+		var tab *Tab
+		for _, t := range b.tabs {
+			if t.TargetID == r.TargetID {
+				tab = t
+			}
+		}
+		b.mu.Unlock()
+		if tab != nil {
+			return tab, dispose, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			dispose()
+			return nil, nil, fmt.Errorf("the throwaway tab did not attach")
+		}
+	}
 }
 
 // Capture loads url at a viewport and returns a PNG of it (full page when

@@ -111,6 +111,29 @@ type Tab struct {
 	inflight  map[string]bool
 	idleSince time.Time
 	frames    *frameSink
+	// doc is the main frame's latest document request; navSeq is the
+	// sequence number its navigation started at (the first request of a
+	// redirect chain), for "requests since the last navigation".
+	doc    *Request
+	navSeq int64
+	// crashed holds why the tab's renderer died, until Recover reloads it.
+	crashed string
+	// dead is closed when the renderer dies, so calls waiting on it end:
+	// Chromium never answers them.
+	dead chan struct{}
+}
+
+// markCrashed records a renderer crash and ends the calls waiting on the
+// tab. b.mu is held.
+func (t *Tab) markCrashed(reason string) {
+	t.crashed = reason
+	if t.dead != nil {
+		select {
+		case <-t.dead:
+		default:
+			close(t.dead)
+		}
+	}
 }
 
 // Dialog is an open JavaScript dialog.
@@ -234,7 +257,7 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 	}
 	b.mu.Lock()
 	b.tabSeq++
-	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now()}
+	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{})}
 	b.tabs = append(b.tabs, tab)
 	if b.active == nil || t.Opener != "" {
 		b.active = tab
@@ -249,6 +272,8 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 		{"Runtime.enable", nil},
 		{"Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}},
 		{"Log.enable", nil},
+		// Inspector.targetCrashed tells this session when its renderer dies.
+		{"Inspector.enable", nil},
 	} {
 		if err := b.c.call(ctx, a.SessionID, m.method, m.params, nil); err != nil {
 			return err
@@ -331,6 +356,22 @@ func (b *Browser) handle(e event) {
 			b.mu.Unlock()
 		}
 		return
+	case "Target.targetCrashed":
+		var p struct {
+			TargetID  string `json:"targetId"`
+			Status    string `json:"status"`
+			ErrorCode int    `json:"errorCode"`
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			b.mu.Lock()
+			for _, t := range b.tabs {
+				if t.TargetID == p.TargetID {
+					t.markCrashed(crashReason(p.Status, p.ErrorCode))
+				}
+			}
+			b.mu.Unlock()
+		}
+		return
 	case "Target.targetInfoChanged":
 		var p struct{ TargetInfo targetInfo }
 		if json.Unmarshal(e.params, &p) == nil {
@@ -390,6 +431,12 @@ func (b *Browser) handle(e event) {
 		if json.Unmarshal(e.params, &p) == nil {
 			tab.dialog = &Dialog{p.Type, p.Message, p.DefaultPrompt}
 			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
+		}
+	case e.method == "Inspector.targetCrashed":
+		// Target.targetCrashed, which carries the termination status, may
+		// already have said why.
+		if tab.crashed == "" {
+			tab.markCrashed("crashed")
 		}
 	case e.method == "Page.javascriptDialogClosed":
 		tab.dialog = nil
@@ -510,6 +557,29 @@ func (b *Browser) Tabs() (list []Tab, active string) {
 	return list, active
 }
 
+// RefreshTabs updates the tabs' titles and URLs from the browser, since
+// target events can lag behind a load or not come at all for a title set by
+// script.
+func (b *Browser) RefreshTabs(ctx context.Context) {
+	var r struct {
+		TargetInfos []targetInfo `json:"targetInfos"`
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if b.c.call(ctx, "", "Target.getTargets", nil, &r) != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, info := range r.TargetInfos {
+		for _, t := range b.tabs {
+			if t.TargetID == info.TargetID {
+				t.URL, t.Title = info.URL, info.Title
+			}
+		}
+	}
+}
+
 // ErrNoTab means the tab ID is unknown.
 var ErrNoTab = errors.New("no such tab")
 
@@ -545,15 +615,23 @@ func (b *Browser) NewTab(ctx context.Context, url string) (string, error) {
 	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: url}); err != nil {
 		return "", err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, t := range b.tabs {
-		if t.TargetID == r.TargetID {
-			b.active = t
-			return t.ID, nil
+	// Target discovery may be attaching the same target at this moment, in
+	// which case attach returned at once and the tab appears shortly.
+	for wait := time.Now().Add(3 * time.Second); ; {
+		b.mu.Lock()
+		for _, t := range b.tabs {
+			if t.TargetID == r.TargetID {
+				b.active = t
+				b.mu.Unlock()
+				return t.ID, nil
+			}
 		}
+		b.mu.Unlock()
+		if time.Now().After(wait) || ctx.Err() != nil {
+			return "", errors.New("the new tab closed before it could be used")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	return "", errors.New("the new tab closed before it could be used")
 }
 
 // SwitchTab makes a tab active and brings it to the front.
@@ -614,5 +692,31 @@ func (b *Browser) Mark() int64 {
 
 // call runs a command in a tab's session.
 func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
-	return b.c.call(ctx, t.session, method, params, out)
+	b.mu.Lock()
+	dead := t.dead
+	b.mu.Unlock()
+	if dead == nil {
+		return b.c.call(ctx, t.session, method, params, out)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-dead:
+			cancel()
+		case <-cctx.Done():
+		}
+	}()
+	err := b.c.call(cctx, t.session, method, params, out)
+	if err != nil && ctx.Err() == nil {
+		select {
+		case <-dead:
+			return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
+		default:
+		}
+	}
+	return err
 }
+
+// ErrCrashed is a call that ended because the tab's renderer died.
+var ErrCrashed = errors.New("page crashed")

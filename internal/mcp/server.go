@@ -75,6 +75,9 @@ type conn struct {
 	owned   map[string]bool // sessions known to belong to the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
+	// tabs are the URLs each session had open after its last browser call,
+	// to name them when the session dies.
+	tabs map[string][]string
 }
 
 // protocolVersions are the MCP versions served. 2026-07-28 drops sessions,
@@ -84,7 +87,43 @@ var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const instructions = `OpenBase runs real Chromium sessions for you to see, test and prove web UIs.
 Start with session_create (it becomes the current session; tools also take sessionId). Read pages with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, press, scroll and screenshot accept. To reach a dev server on your machine, run "openbase tunnel <port>" there, then tunnel_attach, then open http://localhost:<port>.
-check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs). inbox_create gives a real address for signup emails. verify_run runs a check file (docs/verify.md) at several viewports and saves the proof: video, HAR, trace, screenshots and SHA-256 digests. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
+check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs).%s verify_run runs a check file (docs/verify.md) at several viewports and saves the proof: video, HAR, trace, screenshots and SHA-256 digests. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
+
+// serverInstructions are the instructions with the inbox sentence that fits
+// the deployment: none without an inbox, and a real address only where the
+// inbox domain can receive mail from other sites.
+func serverInstructions(d Deps) string {
+	inbox := ""
+	switch {
+	case d.Inbox == nil:
+	case realMailDomain(d.Config.InboxDomain):
+		inbox = " inbox_create gives a real address for signup emails."
+	default:
+		inbox = " inbox_create gives a test address under " + d.Config.InboxDomain + ": it gets mail sent to this server's SMTP port (your app under test), not mail from public sites."
+	}
+	return fmt.Sprintf(instructions, inbox)
+}
+
+// realMailDomain reports whether other sites can send mail to the domain: a
+// reserved test name (.test, .localhost, .invalid, .example, .local) cannot
+// have public mail exchangers.
+func realMailDomain(domain string) bool {
+	d := strings.TrimSuffix(strings.ToLower(domain), ".")
+	for _, tld := range []string{".test", ".localhost", ".invalid", ".example", ".local", ".internal"} {
+		if d == strings.TrimPrefix(tld, ".") || strings.HasSuffix(d, tld) {
+			return false
+		}
+	}
+	return d != "" && strings.Contains(d, ".")
+}
+
+// inboxDescription is inbox_create's description for the inbox domain.
+func inboxDescription(domain string) string {
+	if realMailDomain(domain) {
+		return "Create a fresh email address that receives real mail (for signup and password-reset flows). Read it with inbox_messages."
+	}
+	return "Create a fresh test email address under " + domain + " (for signup and password-reset flows of an app you run). It receives mail sent to this server's SMTP port, not mail from public sites, which cannot deliver to " + domain + ". Read it with inbox_messages."
+}
 
 // New builds the server and its tools.
 func New(d Deps) *Server {
@@ -94,7 +133,7 @@ func New(d Deps) *Server {
 	s := &Server{d: d, log: d.Logger, conns: map[*sdk.ServerSession]*conn{}}
 	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
 	s.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{
-		Instructions:              instructions,
+		Instructions:              serverInstructions(d),
 		Logger:                    d.Logger,
 		SupportedProtocolVersions: protocolVersions,
 	})
@@ -311,6 +350,8 @@ type call struct {
 	session string   // OpenBase session the call used, for its step
 	shot    []byte   // JPEG to attach to the call's step
 	secrets []string // values typed into secret fields, masked in the step
+	b       *browser.Browser
+	notes   []string // crash notes to put at the top of the response
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -349,11 +390,21 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		k := &call{s: s, c: c, req: req}
 		start := time.Now()
 		res, err := h(ctx, k, in)
+		if err != nil {
+			err = k.lost(ctx, err)
+		}
+		if k.b != nil && err == nil {
+			k.remember()
+		}
+		notes := strings.Join(k.notes, "\n")
 		out := &sdk.CallToolResult{}
 		if err != nil {
 			out.IsError = true
-			out.Content = []sdk.Content{&sdk.TextContent{Text: describe(err)}}
+			out.Content = []sdk.Content{&sdk.TextContent{Text: strings.TrimPrefix(withNote(notes, describe(err)), "\n")}}
 		} else {
+			if notes != "" {
+				res.text = withNote(notes, res.text)
+			}
 			if res.text != "" {
 				out.Content = append(out.Content, &sdk.TextContent{Text: res.text})
 			}
@@ -409,10 +460,87 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 	}
 	k.session = r.ID
 	if r.Status != store.Running {
-		return r, fmt.Errorf("session %s is %s, not RUNNING; create a new one with session_create", r.ID, r.Status)
+		return r, errors.New(k.ended(ctx, r))
 	}
 	k.use(r.ID)
 	return r, nil
+}
+
+// ended explains why a session is gone: the reason its row keeps, its newest
+// crash report and the tabs it had open.
+func (k *call) ended(ctx context.Context, r store.Session) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "session %s is %s, not RUNNING", r.ID, r.Status)
+	if r.FailureReason != "" {
+		fmt.Fprintf(&sb, ": %s", r.FailureReason)
+		if r.FailureDetail != "" {
+			fmt.Fprintf(&sb, " (%s)", r.FailureDetail)
+		}
+	}
+	if list, err := k.s.d.DB.CrashReports(ctx, k.c.project.ID, r.ID, 1); err == nil && len(list) > 0 {
+		c := list[0]
+		how := c.Status
+		if c.Signal != "" {
+			how += " " + c.Signal
+		} else if c.ExitCode != nil {
+			how += fmt.Sprintf(" exit %d", *c.ExitCode)
+		}
+		fmt.Fprintf(&sb, "\ncrash report %s: %s (%s), out of memory: %t", c.ID, c.Kind, strings.TrimSpace(how), c.OOM)
+		if c.MemoryLimitBytes > 0 {
+			fmt.Fprintf(&sb, ", memory %d of %d MiB", c.MemoryBytes>>20, c.MemoryLimitBytes>>20)
+		}
+	}
+	k.c.mu.Lock()
+	urls := k.c.tabs[r.ID]
+	k.c.mu.Unlock()
+	if len(urls) > 0 {
+		fmt.Fprintf(&sb, "\nits open tabs were: %s\ncreate a new session with session_create and open them again", strings.Join(urls, " "))
+	} else {
+		sb.WriteString("\ncreate a new one with session_create")
+	}
+	return sb.String()
+}
+
+// lost explains a browser connection that closed under a call: when the
+// session ended with it, why, else the plain error.
+func (k *call) lost(ctx context.Context, err error) error {
+	if k.session == "" || !errors.Is(err, browser.ErrClosed) {
+		return err
+	}
+	// The sandbox's exit reaches the session row a moment after the
+	// connection drops.
+	for range 10 {
+		r, gerr := k.s.d.DB.Get(ctx, k.c.project.ID, k.session)
+		if gerr != nil {
+			return err
+		}
+		if r.Status != store.Running {
+			return errors.New(k.ended(ctx, r))
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return err
+}
+
+// remember keeps the URLs of the session's open tabs.
+func (k *call) remember() {
+	tabs, _ := k.b.Tabs()
+	urls := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		if t.URL != "" && t.URL != "about:blank" {
+			urls = append(urls, t.URL)
+		}
+	}
+	k.c.mu.Lock()
+	if k.c.tabs == nil {
+		k.c.tabs = map[string][]string{}
+	}
+	k.c.tabs[k.session] = urls
+	k.c.mu.Unlock()
 }
 
 // use makes a session current and links the connection's run to it.
@@ -429,7 +557,15 @@ func (k *call) browser(ctx context.Context, id string) (*browser.Browser, error)
 	if err != nil {
 		return nil, err
 	}
-	return k.s.driver.Get(ctx, r.ID)
+	b, err := k.s.driver.Get(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	// A crashed page is reloaded before the call uses it, and the response
+	// says so.
+	k.notes = append(k.notes, b.Recover(ctx)...)
+	k.b = b
+	return b, nil
 }
 
 // record stores the call as a step of the connection's run, creating the

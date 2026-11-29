@@ -10,6 +10,7 @@ package wire
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"time"
@@ -207,10 +208,17 @@ func Explain(reqs []Request, cmds []Command, samples []Sample, from, to time.Tim
 		window = append(window, q)
 		r.Network.Requests++
 		spans = append(spans, [2]float64{q.Started, q.Started + q.Duration})
-		h := hosts[q.Host]
+		host := q.Host
+		if host == "" {
+			// Journals that keep only the URL still group by host.
+			if u, err := url.Parse(q.URL); err == nil {
+				host = u.Host
+			}
+		}
+		h := hosts[host]
 		if h == nil {
-			h = &HostTime{Host: q.Host}
-			hosts[q.Host] = h
+			h = &HostTime{Host: host}
+			hosts[host] = h
 		}
 		h.Requests++
 		h.Bytes += q.Bytes

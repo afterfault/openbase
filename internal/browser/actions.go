@@ -28,6 +28,37 @@ func (t Target) String() string {
 
 func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }
 
+// NoMatchError is a selector that matches nothing, with selectors for the
+// page's main landmarks that do match, for the caller to try instead.
+type NoMatchError struct {
+	Selector   string
+	Candidates []string
+}
+
+func (e *NoMatchError) Error() string {
+	msg := "no element matches selector " + jsString(e.Selector)
+	if len(e.Candidates) > 0 {
+		msg += "; selectors that match on this page: " + strings.Join(e.Candidates, ", ") + " (or take a snapshot and use a ref)"
+	} else {
+		msg += "; take a snapshot and use a ref"
+	}
+	return msg
+}
+
+// landmarksJS lists up to 5 selectors for the page's main landmarks that
+// match an element: main content first, then headings, navigation, forms
+// and the footer.
+const landmarksJS = `(() => {
+  const out = [];
+  const add = (sel) => { if (out.length < 5 && !out.includes(sel) && document.querySelector(sel)) out.push(sel); };
+  ["main", "[role=main]", "article", "#content", "#main", "h1", "nav", "form", "table", "footer"].forEach(add);
+  for (const el of document.querySelectorAll("body > [id], main [id]")) {
+    if (out.length >= 5) break;
+    if (/^[A-Za-z][\w-]*$/.test(el.id)) add("#" + el.id);
+  }
+  return out;
+})()`
+
 // staleError explains a ref that no longer resolves.
 func staleError(t Target, err error) error {
 	msg := err.Error()
@@ -62,7 +93,9 @@ func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
 		return 0, fmt.Errorf("invalid selector %s: %s", jsString(t.Selector), r.ExceptionDetails.Exception.Description)
 	}
 	if r.Result.ObjectID == "" {
-		return 0, fmt.Errorf("no element matches selector %s", jsString(t.Selector))
+		var cands []string
+		_ = b.eval(ctx, tab, landmarksJS, &cands)
+		return 0, &NoMatchError{Selector: t.Selector, Candidates: cands}
 	}
 	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
 	var d struct {
