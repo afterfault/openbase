@@ -280,10 +280,22 @@ func TestTunnelEndToEnd(t *testing.T) {
 		t.Fatal("request succeeded after the CLI left")
 	}
 	// A listener whose tunnel is gone resets connections instead of hanging.
-	if err := tun.listen(port, "gone"); err != nil {
-		t.Fatal(err)
+	// The port was free for a moment after the detach, so another process may
+	// hold it now: any free port shows the same.
+	stale := port
+	for tries := 0; ; tries++ {
+		err := tun.listen(stale, "gone")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errTunnelInUse) || tries == 20 {
+			t.Fatal(err)
+		}
+		_, held := portPair(t)
+		stale = held.Addr().(*net.TCPAddr).Port
+		_ = held.Close()
 	}
-	if _, err := get(directClient, base+"/"); err == nil {
+	if _, err := get(directClient, "http://127.0.0.1:"+strconv.Itoa(stale)+"/"); err == nil {
 		t.Fatal("request through a stale listener succeeded")
 	}
 	if d := time.Since(start); d > 3*time.Second {
