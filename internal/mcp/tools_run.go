@@ -65,6 +65,9 @@ func (s *Server) runTools() {
 			}
 			k.c.run = r.ID
 			k.c.shots = in.Screenshots == nil || *in.Screenshots
+			if err := k.c.saved(s.d.DB.SetMCPRun(ctx, k.c.id, r.ID, k.c.shots)); err != nil {
+				return result{}, err
+			}
 			text := fmt.Sprintf("run %s started; tool calls are recorded as its steps. End it with run_end.", r.ID)
 			if prev != "" {
 				text += fmt.Sprintf(" (run %s, started earlier on this MCP connection, ended; every connection has its own current run, so callers sharing one connection share it)", prev)
@@ -106,6 +109,7 @@ func (s *Server) runTools() {
 			k.c.mu.Lock()
 			if k.c.run == id {
 				k.c.run = ""
+				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, id))
 			}
 			k.c.mu.Unlock()
 			if err != nil {

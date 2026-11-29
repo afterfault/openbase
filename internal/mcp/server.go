@@ -63,7 +63,7 @@ type Server struct {
 	srv    *sdk.Server
 
 	mu    sync.Mutex
-	conns map[*sdk.ServerSession]*conn
+	conns map[string]*conn  // cached state by Mcp-Session-Id
 	urls  map[string]string // session id: the page it was last on
 
 	stop context.CancelFunc
@@ -71,9 +71,15 @@ type Server struct {
 }
 
 // conn is the state of one MCP connection: its current browser session and
-// the eval run its tool calls are recorded into.
+// the eval run its tool calls are recorded into. The state lives in Postgres
+// (store.MCPSession), so whichever replica gets a client's next request
+// carries on; conn is this replica's copy. Changes are written through, and
+// a request refreshes the copy when the stored version is newer.
 type conn struct {
 	mu      sync.Mutex
+	id      string // Mcp-Session-Id
+	version int64  // stored version this copy matches; 0 when stale
+	seen    time.Time
 	project store.Project
 	client  string          // MCP client name and version
 	key     string          // API key id
@@ -89,6 +95,31 @@ type conn struct {
 	// held lists, per session, the requests this connection was told are
 	// held for a decision, until it reports their outcome (holds.go).
 	held map[string][]contract.Action
+}
+
+// saved records the version a write-through change returned. c.mu is held.
+// A version other than the next one means another replica changed the
+// state too, so the copy is refreshed on the next request.
+func (c *conn) saved(v int64, err error) error {
+	if err == nil {
+		if v == c.version+1 {
+			c.version = v
+		} else {
+			c.version = 0
+		}
+	}
+	return err
+}
+
+// load replaces the copy with stored state newer than it. c.mu is held.
+func (c *conn) load(m store.MCPSession) {
+	if m.Version > c.version {
+		c.client, c.key, c.label, c.session, c.run, c.shots, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Version
+		c.owned = make(map[string]bool, len(m.Owned))
+		for _, id := range m.Owned {
+			c.owned[id] = true
+		}
+	}
 }
 
 // protocolVersions are the MCP versions served. 2026-07-28 drops sessions,
@@ -141,7 +172,7 @@ func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{d: d, log: d.Logger, conns: map[*sdk.ServerSession]*conn{}}
+	s := &Server{d: d, log: d.Logger, conns: map[string]*conn{}}
 	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
 	if d.API != nil {
 		s.driver.OnActivity(func(id string, a browser.Activity) { d.API.Publish(id, a.Type, a.Data) })
@@ -191,12 +222,18 @@ const (
 	runSweepTick = 10 * time.Minute
 )
 
-// sweepRuns ends abandoned runs at startup and then periodically.
+// mcpIdle is how long an MCP connection may go without a request before it
+// ends, with its run.
+const mcpIdle = time.Hour
+
+// sweepRuns ends abandoned runs and idle MCP connections at startup and then
+// periodically.
 func (s *Server) sweepRuns(ctx context.Context) {
 	defer close(s.done)
 	t := time.NewTicker(runSweepTick)
 	defer t.Stop()
 	for {
+		s.expireConns(ctx)
 		for source, idle := range map[string]time.Duration{"mcp": mcpRunIdle, "api": apiRunIdle} {
 			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			n, err := s.d.DB.AbandonRuns(sctx, source, time.Now().Add(-idle))
@@ -233,28 +270,44 @@ func (k *call) keyID() string {
 	return id
 }
 
+// sessionHeader carries the MCP session ID (Streamable HTTP transport).
+const sessionHeader = "Mcp-Session-Id"
+
+type mcpStateKey struct{}
+
 // Handler serves MCP over Streamable HTTP. Requests authenticate with a
 // project API key exactly as the REST API does.
+//
+// The SDK runs stateless: OpenBase issues the Mcp-Session-Id itself at
+// initialize and keeps the connection's state in Postgres, so any replica
+// serves the next request and a client carries on when the replica it was
+// using goes away. A request with an unknown or ended session ID gets 404,
+// which tells the client to initialize again. DELETE ends the session and
+// its run. Without sessions on the transport there is no standalone GET
+// stream (405); progress notifications still reach the client on the
+// response of the request they belong to.
 func (s *Server) Handler() http.Handler {
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s.srv }, &sdk.StreamableHTTPOptions{
-		Logger:         s.log,
-		SessionTimeout: time.Hour,
+		Logger:    s.log,
+		Stateless: true,
 		// Every request needs a project API key, which a DNS-rebinding page
 		// cannot send, and deployments behind a local reverse proxy see
 		// public Host headers on loopback connections.
 		DisableLocalhostProtection: true,
-		MaxRequestBodyBytes:        24 << 20,
+		MaxRequestBodyBytes:        maxBody,
 	})
 	verify := func(_ context.Context, _ string, r *http.Request) (*sdkauth.TokenInfo, error) {
 		p, ok := r.Context().Value(projectKey{}).(store.Project)
 		if !ok {
 			return nil, sdkauth.ErrInvalidToken
 		}
-		// UserID binds each MCP session to its project.
 		key, _ := r.Context().Value(keyIDKey{}).(string)
 		extra := map[string]any{"project": p, "key": key}
 		if raw, ok := r.Context().Value(rawKeyKey{}).(secret.Secret); ok {
 			extra["rawKey"] = raw
+		}
+		if state, ok := r.Context().Value(mcpStateKey{}).(*store.MCPSession); ok {
+			extra["mcp"] = state
 		}
 		return &sdkauth.TokenInfo{UserID: p.ID, Expiration: time.Now().Add(time.Hour), Extra: extra}, nil
 	}
@@ -262,10 +315,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.d.API.Authenticate(r)
 		if err != nil {
-			code, msg := api.Problem(err)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(map[string]any{"statusCode": code, "error": http.StatusText(code), "message": msg})
+			problem(w, err)
 			return
 		}
 		// Tool calls such as wait_for_human stream for minutes; the server's
@@ -280,7 +330,46 @@ func (s *Server) Handler() http.Handler {
 				ctx = context.WithValue(ctx, rawKeyKey{}, secret.New(raw))
 			}
 		}
-		r = r.WithContext(ctx)
+		var state *store.MCPSession
+		switch id := r.Header.Get(sessionHeader); {
+		case id != "" && r.Method == http.MethodDelete:
+			m, err := s.d.DB.EndMCPSession(ctx, p.ID, id)
+			if err != nil {
+				sessionProblem(w, err)
+				return
+			}
+			s.forget(id)
+			s.endRun(m)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case id != "":
+			m, err := s.d.DB.TouchMCPSession(ctx, p.ID, id)
+			if err != nil {
+				sessionProblem(w, err)
+				return
+			}
+			state = &m
+		case r.Method == http.MethodPost:
+			client, name, init, err := initializing(w, r)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
+			if init {
+				id := uuid.NewString()
+				// The owner label, unless the client sends one (ClientHeader)
+				// by its first tool call: its name and the MCP session id.
+				label := clientLabel(cmp.Or(clientLabel(name), "mcp") + " #" + id[:8])
+				m, err := s.d.DB.CreateMCPSession(ctx, store.MCPSession{ID: id, ProjectID: p.ID, Client: client, Key: api.KeyID(r), Label: label})
+				if err != nil {
+					problem(w, err)
+					return
+				}
+				w.Header().Set(sessionHeader, m.ID)
+				state = &m
+			}
+		}
+		r = r.WithContext(context.WithValue(ctx, mcpStateKey{}, state))
 		if r.Header.Get("Authorization") == "" {
 			r.Header.Set("Authorization", "Bearer x-bb-api-key")
 		}
@@ -288,65 +377,155 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-func (s *Server) conn(req *sdk.CallToolRequest) (*conn, error) {
+// maxBody caps an MCP request body.
+const maxBody = 24 << 20
+
+func problem(w http.ResponseWriter, err error) {
+	code, msg := api.Problem(err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{"statusCode": code, "error": http.StatusText(code), "message": msg})
+}
+
+// sessionProblem answers a request for an MCP session that has ended, expired
+// or belongs to another project with 404, as the transport specifies.
+func sessionProblem(w http.ResponseWriter, err error) {
+	if errors.Is(err, contract.ErrNotFound) {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	problem(w, err)
+}
+
+// initializing reads a POST body that carries no session ID and reports
+// whether it is an initialize request, with the client's name and version
+// and its bare name.
+// The body is put back for the SDK.
+func initializing(w http.ResponseWriter, r *http.Request) (client, name string, init bool, err error) {
+	if r.Body == nil {
+		return "", "", false, nil
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	_ = r.Body.Close()
+	if err != nil {
+		return "", "", false, fmt.Errorf("request body exceeds %d bytes", maxBody)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	type message struct {
+		Method string `json:"method"`
+		Params struct {
+			ClientInfo *sdk.Implementation `json:"clientInfo"`
+		} `json:"params"`
+	}
+	var msgs []message
+	if one := (message{}); json.Unmarshal(body, &one) == nil {
+		msgs = []message{one}
+	} else {
+		_ = json.Unmarshal(body, &msgs) // a 2025-03-26 batch
+	}
+	for _, m := range msgs {
+		if m.Method == "initialize" {
+			if ci := m.Params.ClientInfo; ci != nil {
+				client, name = strings.TrimSpace(ci.Name+" "+ci.Version), ci.Name
+			}
+			return client, name, true, nil
+		}
+	}
+	return "", "", false, nil
+}
+
+// errNoSession refuses a tool call made outside an MCP session.
+var errNoSession = errors.New("this request has no MCP session: initialize first and send the Mcp-Session-Id the server returned")
+
+// conn returns this replica's copy of the call's MCP connection state,
+// refreshed from the state its request loaded.
+func (s *Server) conn(ctx context.Context, req *sdk.CallToolRequest) (*conn, error) {
 	var p store.Project
+	var m *store.MCPSession
 	if req.Extra != nil && req.Extra.TokenInfo != nil {
 		p, _ = req.Extra.TokenInfo.Extra["project"].(store.Project)
+		m, _ = req.Extra.TokenInfo.Extra["mcp"].(*store.MCPSession)
 	}
-	if p.ID == "" || req.Session == nil {
+	if p.ID == "" {
 		return nil, contract.ErrUnauthorized
 	}
-	ss := req.Session
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.conns[ss]
-	if c == nil {
-		key, _ := req.Extra.TokenInfo.Extra["key"].(string)
-		c = &conn{project: p, key: key, owned: map[string]bool{}, shots: true}
-		name := ""
-		if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil {
-			c.client = strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
-			name = ip.ClientInfo.Name
-		}
-		if req.Extra.Header != nil {
-			c.label = clientLabel(req.Extra.Header.Get(ClientHeader))
-		}
-		if c.label == "" {
-			id := ss.ID()
-			if len(id) > 8 {
-				id = id[:8]
-			}
-			c.label = clientLabel(cmp.Or(clientLabel(name), "mcp") + " #" + id)
-		}
-		s.conns[ss] = c
-		go func() {
-			_ = ss.Wait()
-			s.closeConn(ss)
-		}()
+	if m == nil || m.ProjectID != p.ID {
+		return nil, errNoSession
 	}
+	if !m.Labelled {
+		// The first tool call settles the owner label: the stdio bridge
+		// sends ClientHeader once its local client has connected, which
+		// can be after it initialized.
+		label := ""
+		if req.Extra.Header != nil {
+			label = clientLabel(req.Extra.Header.Get(ClientHeader))
+		}
+		lm, err := s.d.DB.LabelMCPSession(ctx, m.ID, label)
+		if err != nil {
+			return nil, err
+		}
+		m = &lm
+	}
+	s.mu.Lock()
+	c := s.conns[m.ID]
+	if c == nil {
+		c = &conn{id: m.ID}
+		s.conns[m.ID] = c
+	}
+	c.seen = time.Now()
+	s.mu.Unlock()
+	c.mu.Lock()
+	c.project = p
+	c.load(*m)
+	c.mu.Unlock()
 	return c, nil
 }
 
-// closeConn ends the connection's run when the client goes away.
-func (s *Server) closeConn(ss *sdk.ServerSession) {
+// forget drops this replica's copy of an ended MCP connection.
+func (s *Server) forget(id string) {
 	s.mu.Lock()
-	c := s.conns[ss]
-	delete(s.conns, ss)
+	delete(s.conns, id)
 	s.mu.Unlock()
-	if c == nil {
+}
+
+// endRun ends an ended MCP connection's run.
+func (s *Server) endRun(m store.MCPSession) {
+	if m.Run == "" {
 		return
 	}
-	c.mu.Lock()
-	run := c.run
-	c.mu.Unlock()
-	if run != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		status := store.RunCompleted
-		if _, err := s.d.DB.UpdateRun(ctx, c.project.ID, run, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
-			s.log.Warn("could not end MCP run", "run", run, "error", err.Error())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	status := store.RunCompleted
+	if _, err := s.d.DB.UpdateRun(ctx, m.ProjectID, m.Run, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
+		s.log.Warn("could not end MCP run", "run", m.Run, "error", err.Error())
+	}
+}
+
+// expireConns ends MCP connections idle for mcpIdle, on every replica's
+// behalf: each expired row is returned to one replica, which ends its run.
+func (s *Server) expireConns(ctx context.Context) {
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ended, err := s.d.DB.ExpireMCPSessions(sctx, time.Now().Add(-mcpIdle))
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("could not expire idle MCP sessions; will retry", "error", err.Error())
+		}
+		return
+	}
+	for _, m := range ended {
+		s.endRun(m)
+	}
+	if len(ended) > 0 {
+		s.log.Info("ended idle MCP sessions", "count", len(ended))
+	}
+	s.mu.Lock()
+	for id, c := range s.conns {
+		if time.Since(c.seen) > mcpIdle {
+			delete(s.conns, id)
 		}
 	}
+	s.mu.Unlock()
 }
 
 // scriptURL reports whether a URL would run JavaScript when opened. Browsers
@@ -434,7 +613,7 @@ var unrecorded = map[string]bool{"run_start": true, "run_end": true, "run_info":
 func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in In) (result, error)) {
 	hint(t)
 	sdk.AddTool(s.srv, t, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
-		c, err := s.conn(req)
+		c, err := s.conn(ctx, req)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -568,7 +747,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 	if !force && !used && !owns(r, k.c.key, k.c.label) {
 		return r, notYours(r, tool)
 	}
-	k.use(r.ID)
+	k.use(ctx, r.ID)
 	if err := k.gate(ctx, r); err != nil {
 		return r, err
 	}
@@ -618,10 +797,20 @@ func (k *call) remember() {
 	k.c.mu.Unlock()
 }
 
-// use makes a session current and links the connection's run to it.
-func (k *call) use(id string) {
+// use makes a session current, adds it to the sessions the connection
+// owns (both stored for every replica) and links the connection's run to it.
+func (k *call) use(ctx context.Context, id string) {
 	k.c.mu.Lock()
-	k.c.session, k.c.owned[id] = id, true
+	if k.c.session != id || !k.c.owned[id] {
+		k.c.session = id
+		if k.c.owned == nil {
+			k.c.owned = map[string]bool{}
+		}
+		k.c.owned[id] = true
+		if err := k.c.saved(k.s.d.DB.SetMCPCurrent(ctx, k.c.id, id)); err != nil {
+			k.s.log.Warn("could not store the MCP session's current session", "error", err.Error())
+		}
+	}
 	k.c.last = id
 	k.c.mu.Unlock()
 	k.session = id
@@ -671,6 +860,7 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 			k.c.mu.Lock()
 			if k.c.run == run {
 				k.c.run = ""
+				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, run))
 			}
 			k.c.mu.Unlock()
 			return
@@ -697,8 +887,19 @@ func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	k.c.run = r.ID
-	return r.ID, nil
+	// Another replica may have started the connection's run meanwhile; the
+	// first one stored wins and this one ends unused.
+	m, err := s.d.DB.ClaimMCPRun(ctx, k.c.id, r.ID)
+	if err != nil || m.Run != r.ID {
+		status := store.RunCompleted
+		_, _ = s.d.DB.UpdateRun(ctx, k.c.project.ID, r.ID, store.RunUpdate{Status: &status})
+	}
+	if err != nil {
+		return "", err
+	}
+	k.c.version = 0
+	k.c.load(m)
+	return m.Run, nil
 }
 
 // linkRun sets the run's session the first time it uses one. c.mu is held.

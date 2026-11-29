@@ -131,7 +131,7 @@ func (s *Server) sessionTools() {
 			k.c.mu.Lock()
 			prev := k.c.session
 			k.c.mu.Unlock()
-			k.use(r.ID)
+			k.use(ctx, r.ID)
 			if _, set := in.Options["timeout"]; !set {
 				// Ends on inactivity: each tool call moves the end forward.
 				if r.ExpiresAt, err = s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, window, true); err != nil {
