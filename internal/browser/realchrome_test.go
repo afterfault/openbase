@@ -24,31 +24,46 @@ import (
 
 // These tests drive a real Chromium. They find one through
 // OPENBASE_TEST_CHROME, Playwright's download or PATH, and skip without one.
+// A Chromium they found themselves that does not start is a skip too; one
+// named in OPENBASE_TEST_CHROME must start.
 
-func testChrome(t *testing.T) string {
+func testChrome(t *testing.T) (bin string, named bool) {
 	t.Helper()
 	if p := os.Getenv("OPENBASE_TEST_CHROME"); p != "" {
-		return p
+		return p, true
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if m, _ := filepath.Glob(filepath.Join(home, ".cache", "ms-playwright", "chromium-*", "chrome-linux*", "chrome")); len(m) > 0 {
-			return m[len(m)-1]
+			return m[len(m)-1], false
 		}
 	}
 	for _, n := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"} {
-		if p, err := exec.LookPath(n); err == nil {
-			return p
+		if p, err := exec.LookPath(n); err == nil && !snapped(p) {
+			return p, false
 		}
 	}
 	t.Skip("no Chromium: set OPENBASE_TEST_CHROME to run the real-browser tests")
-	return ""
+	return "", false
+}
+
+// snapped reports a snap build or its wrapper: its confined /tmp hides the
+// profile directory the tests read the DevTools port from.
+func snapped(p string) bool {
+	if strings.HasPrefix(p, "/snap/") {
+		return true
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil && (strings.HasPrefix(r, "/snap/") || r == "/usr/bin/snap") {
+		return true
+	}
+	b, err := os.ReadFile(p)
+	return err == nil && len(b) < 64<<10 && strings.Contains(string(b), "/snap/")
 }
 
 // realBrowser starts a headless Chromium and a server for pages (path to
 // HTML), and returns a Browser on it and the server's base URL.
 func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 	t.Helper()
-	bin := testChrome(t)
+	bin, named := testChrome(t)
 	dir, err := os.MkdirTemp("", "openbase-chrome-")
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +84,9 @@ func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 		}
 	}
 	if ws == "" {
+		if !named {
+			t.Skipf("%s did not start in 15 s; set OPENBASE_TEST_CHROME to a Chromium that runs here", bin)
+		}
 		t.Fatal("chrome did not start")
 	}
 	var mu sync.Mutex
