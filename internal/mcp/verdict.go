@@ -45,7 +45,7 @@ func judge(ctx context.Context, b *browser.Browser, tab, requested string, befor
 
 // load runs a page load and judges it, loading again while the site rate
 // limits it: up to retryTries loads within retryBudget, waiting as long as
-// Retry-After asks (or 1 s, then 2 s). again is the load to repeat; nil
+// Retry-After asks (or 3 s, then 6 s). again is the load to repeat; nil
 // means no retry.
 func load(ctx context.Context, b *browser.Browser, tab, requested string, before int64, again func() error) judged {
 	start := time.Now()
@@ -72,7 +72,8 @@ func load(ctx context.Context, b *browser.Browser, tab, requested string, before
 }
 
 // retryDelay is the wait before retry number n (1-based): Retry-After in
-// seconds or as an HTTP date when the site sent it, else 1 s then 2 s.
+// seconds or as an HTTP date when the site sent it, else 3 s then 6 s:
+// sites that shed load from a new browser often answer again within 5-15 s.
 func retryDelay(retryAfter string, n int, now time.Time) time.Duration {
 	retryAfter = strings.TrimSpace(retryAfter)
 	if secs, err := strconv.Atoi(retryAfter); err == nil && secs >= 0 {
@@ -81,7 +82,7 @@ func retryDelay(retryAfter string, n int, now time.Time) time.Duration {
 	if at, err := http.ParseTime(retryAfter); err == nil {
 		return max(at.Sub(now), 0)
 	}
-	return time.Duration(n) * time.Second
+	return time.Duration(3*n) * time.Second
 }
 
 // line reports the verdict, or nothing when the action loaded no document.

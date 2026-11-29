@@ -21,13 +21,13 @@ func TestRetryDelay(t *testing.T) {
 		n      int
 		want   time.Duration
 	}{
-		{"", 1, time.Second},
-		{"", 2, 2 * time.Second},
+		{"", 1, 3 * time.Second},
+		{"", 2, 6 * time.Second},
 		{"3", 1, 3 * time.Second},
 		{" 0 ", 2, 0},
 		{now.Add(4 * time.Second).Format(http.TimeFormat), 1, 4 * time.Second},
 		{now.Add(-time.Minute).Format(http.TimeFormat), 1, 0},
-		{"soon", 1, time.Second},
+		{"soon", 1, 3 * time.Second},
 	}
 	for _, c := range cases {
 		if got := retryDelay(c.header, c.n, now); got != c.want {
@@ -77,12 +77,12 @@ func TestBaselineRefusal(t *testing.T) {
 // The inbox is only called real where the domain can get mail from other
 // sites; the default test domain cannot.
 func TestInboxWording(t *testing.T) {
-	for domain, real := range map[string]bool{"inbox.openbase.test": false, "mail.localhost": false, "x.example": false,
+	for domain, reachable := range map[string]bool{"inbox.openbase.test": false, "mail.localhost": false, "x.example": false,
 		"inbox.corp.internal": false, "inbox.example.com": true, "mail.acme.io": true, "": false} {
-		if got := realMailDomain(domain); got != real {
+		if got := realMailDomain(domain); got != reachable {
 			t.Errorf("%q real = %v", domain, got)
 		}
-		if desc := inboxDescription(domain); strings.Contains(desc, "real mail") != real {
+		if desc := inboxDescription(domain); strings.Contains(desc, "real mail") != reachable {
 			t.Errorf("%q description: %s", domain, desc)
 		}
 	}
@@ -90,8 +90,8 @@ func TestInboxWording(t *testing.T) {
 	if strings.Contains(test, "real address") || !strings.Contains(test, "test address under inbox.openbase.test") {
 		t.Fatalf("instructions for a test domain: %s", test)
 	}
-	if real := serverInstructions(Deps{Config: config.Config{InboxDomain: "inbox.acme.io"}, Inbox: &inbox.Service{}}); !strings.Contains(real, "real address") {
-		t.Fatalf("instructions for a real domain: %s", real)
+	if got := serverInstructions(Deps{Config: config.Config{InboxDomain: "inbox.acme.io"}, Inbox: &inbox.Service{}}); !strings.Contains(got, "real address") {
+		t.Fatalf("instructions for a real domain: %s", got)
 	}
 	if none := serverInstructions(Deps{}); strings.Contains(none, "inbox_create") || strings.Contains(none, "%!") {
 		t.Fatalf("instructions without an inbox: %s", none)

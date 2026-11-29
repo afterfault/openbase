@@ -180,7 +180,7 @@ func newRecordingCDP(t *testing.T) *recordingCDP {
 		if err != nil {
 			return
 		}
-		defer c.CloseNow()
+		defer func() { _ = c.CloseNow() }()
 		for {
 			_, data, err := c.Read(context.Background())
 			if err != nil {
@@ -201,6 +201,9 @@ func newRecordingCDP(t *testing.T) *recordingCDP {
 				continue // a crashed renderer never answers
 			}
 			result := json.RawMessage(`{"sessionId":"S1","targetId":"T1","targetInfos":[{"targetId":"T1","type":"page","url":"about:blank"}]}`)
+			if m.Method == "Page.navigate" && strings.Contains(string(m.Params), "empty-error") {
+				result = json.RawMessage(`{"frameId":"F1","errorText":"net::ERR_HTTP_RESPONSE_CODE_FAILURE"}`)
+			}
 			if m.Method == "Runtime.evaluate" {
 				result = json.RawMessage(`{"result":{"type":"string","value":"complete"}}`)
 			}
@@ -293,6 +296,28 @@ func TestCallEndsWhenTheTabCrashes(t *testing.T) {
 	}
 	if notes := b.Recover(ctx); len(notes) != 1 {
 		t.Fatalf("notes = %v", notes)
+	}
+}
+
+// An error status with an empty body is a page the site sent, not a failed
+// navigation: Chromium only declines to render it.
+func TestNavigateTakesAnEmptyErrorResponse(t *testing.T) {
+	f := newRecordingCDP(t)
+	endpoint := "ws" + strings.TrimPrefix(f.srv.URL, "http")
+	d := NewDriver(func(context.Context, string) (string, string, error) { return endpoint, "token", nil }, nil)
+	defer d.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	b, err := d.Get(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := b.Navigate(ctx, "", "https://site.test/empty-error", 5*time.Second)
+	if err != nil || !strings.Contains(note, "an error status and an empty page (net::ERR_HTTP_RESPONSE_CODE_FAILURE)") {
+		t.Fatalf("note %q, err %v", note, err)
+	}
+	if _, err := b.Navigate(ctx, "", "https://site.test/fine", 5*time.Second); err != nil {
+		t.Fatal(err)
 	}
 }
 

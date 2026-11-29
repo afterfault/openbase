@@ -52,9 +52,9 @@ const landmarksJS = `(() => {
   const out = [];
   const add = (sel) => { if (out.length < 5 && !out.includes(sel) && document.querySelector(sel)) out.push(sel); };
   ["main", "[role=main]", "article", "#content", "#main", "h1", "nav", "form", "table", "footer"].forEach(add);
-  for (const el of document.querySelectorAll("body > [id], main [id]")) {
+  for (const el of document.querySelectorAll("body [id]")) {
     if (out.length >= 5) break;
-    if (/^[A-Za-z][\w-]*$/.test(el.id)) add("#" + el.id);
+    if (/^[A-Za-z][\w-]*$/.test(el.id) && (el.innerText || "").length > 200) add("#" + el.id);
   }
   return out;
 })()`
@@ -575,6 +575,13 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		if err := b.call(ctx, tab, "Page.navigate", map[string]any{"url": url}, &r); err != nil {
 			return "", err
 		}
+		if answered := httpAnswered[r.ErrorText]; answered != "" {
+			// The site did answer, with an error status and no page:
+			// Chromium shows its own error page. The tools judge the
+			// document's status like any other load.
+			time.Sleep(50 * time.Millisecond)
+			return withLoad(answered+" ("+r.ErrorText+")", b.waitLoad(ctx, tab, timeout)), nil
+		}
 		if r.ErrorText != "" {
 			hint := ""
 			if strings.Contains(url, "localhost") || strings.Contains(url, "127.0.0.1") {
@@ -585,6 +592,21 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 	}
 	time.Sleep(50 * time.Millisecond)
 	return b.waitLoad(ctx, tab, timeout), nil
+}
+
+// httpAnswered are the navigation errors Chromium reports for an HTTP
+// response it would not render: the server answered, so the load has a
+// status to judge.
+var httpAnswered = map[string]string{
+	"net::ERR_HTTP_RESPONSE_CODE_FAILURE": "the site answered with an error status and an empty page",
+	"net::ERR_INVALID_AUTH_CREDENTIALS":   "the site asked for HTTP authentication",
+}
+
+func withLoad(note, load string) string {
+	if load == "" {
+		return note
+	}
+	return note + "; " + load
 }
 
 // waitLoad waits for the document to finish loading; it never fails, it notes

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -71,6 +72,14 @@ func newSiteFixture(t *testing.T) *siteFixture {
 		w.Header().Set("Server", "cloudflare")
 		page(w, 403, "Just a moment...", "<p>Verifying you are human. This may take a few seconds.</p>")
 	})
+	// Error statuses with no body, which Chromium will not render.
+	mux.HandleFunc("GET /gone", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(404)
+	})
+	mux.HandleFunc("GET /auth", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="admin"`)
+		w.WriteHeader(401)
+	})
 	mux.HandleFunc("GET /private", func(w http.ResponseWriter, _ *http.Request) {
 		page(w, 401, "Sign in required", "<p>Please sign in.</p>")
 	})
@@ -91,7 +100,7 @@ func newSiteFixture(t *testing.T) *siteFixture {
 	// A page that never goes network idle: it keeps a long poll open, as
 	// analytics and live-update scripts do.
 	quit := make(chan struct{})
-	mux.HandleFunc("GET /poll", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /poll", func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 		case <-quit:
@@ -130,7 +139,9 @@ func TestAgentDogfood(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		stopTunnel()
-		<-tunnelDone
+		if err := <-tunnelDone; err != nil && !errors.Is(err, context.Canceled) {
+			t.Logf("tunnel: %v", err)
+		}
 	})
 	created, _ := a.call("session_create", nil)
 	sid := sessionPattern.FindStringSubmatch(created)[1]
@@ -196,6 +207,21 @@ func TestAgentDogfood(t *testing.T) {
 		out, _ = a.call("navigate", map[string]any{"url": site + "/private"})
 		if !strings.Contains(out, "document: HTTP 401, verdict login_wall") {
 			t.Fatalf("login wall: %s", out)
+		}
+	})
+
+	t.Run("an empty error response gets a verdict, not a failure", func(t *testing.T) {
+		out, _ := a.call("navigate", map[string]any{"url": site + "/gone"})
+		if !strings.Contains(out, "document: HTTP 404, verdict http_error") {
+			t.Fatalf("404: %s", out)
+		}
+		out, _ = a.call("navigate", map[string]any{"url": site + "/auth"})
+		if !strings.Contains(out, "document: HTTP 401, verdict login_wall") {
+			t.Fatalf("401: %s", out)
+		}
+		msg := a.fail("visual_baseline_save", map[string]any{"name": "gone", "url": site + "/gone"})
+		if !strings.Contains(msg, "not saved as a baseline: document: HTTP 404") {
+			t.Fatalf("baseline: %s", msg)
 		}
 	})
 
