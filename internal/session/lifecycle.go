@@ -189,12 +189,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		case release || (!disconnect.IsZero() && !disconnect.After(now)):
 			s.finish(l, i.ID, ending{status: store.Completed, detail: detail})
 			return
-		case !r.ExpiresAt.After(now):
-			status := store.TimedOut
-			if r.KeepAlive {
-				status = store.Completed
-			}
-			s.finish(l, i.ID, ending{status: status})
+		case !r.ExpiresAt.After(now) && !s.extended(l.ctx, &r, now):
+			// keepAlive only governs disconnects: an expiry is a timeout.
+			s.finish(l, i.ID, ending{status: store.TimedOut})
 			return
 		}
 		if checkpointing {
@@ -373,4 +370,16 @@ func nextHealthAsk(asked, now time.Time) time.Time {
 		return now
 	}
 	return now.Add(150 * time.Millisecond)
+}
+
+// extended reports whether the session's row now ends later than the run
+// loop's copy (tool calls and session_extend move expires_at forward) and
+// takes the new end.
+func (s *Service) extended(ctx context.Context, r *store.Session, now time.Time) bool {
+	cur, err := s.db.Lookup(ctx, r.ID)
+	if err != nil || !cur.ExpiresAt.After(now) {
+		return false
+	}
+	r.ExpiresAt = cur.ExpiresAt
+	return true
 }

@@ -155,7 +155,7 @@ OPENBASE_URL=https://openbase.example.com OPENBASE_API_KEY=$OB_KEY openbase tunn
 
 Then the agent calls `tunnels_list` and `tunnel_attach`, and opens `http://localhost:3000` in the session. The tunnel carries HTTP and WebSockets (hot reload works), only for sessions of the same project it was attached to. `openbase tunnel 3000 --session ID` attaches it to one session at once; `openbase mcp --tunnel 3000` runs the bridge and the tunnel together. Ports below 1024 and 9222/9223 are refused.
 
-Only the API key that opened a tunnel can attach it to sessions; other keys of the project see it in `tunnels_list` but get 403 from `tunnel_attach`. Open it with `openbase tunnel 3000 --share` to let every key of the project attach it. Once attached, any page loaded in that session can reach your app on `localhost:3000`, including pages from other sites the agent visits, so attach tunnels only to sessions you control and stop the tunnel when you are done.
+A tunnel leaves `tunnels_list` as soon as its CLI exits; one whose machine vanished without closing goes within 20 seconds, and a CLI that reconnects replaces its previous tunnel rather than adding a second. Only the API key that opened a tunnel can attach it to sessions; other keys of the project see it in `tunnels_list` but get 403 from `tunnel_attach`. Open it with `openbase tunnel 3000 --share` to let every key of the project attach it. Once attached, any page loaded in that session can reach your app on `localhost:3000`, including pages from other sites the agent visits, so attach tunnels only to sessions you control and stop the tunnel when you are done.
 
 ## Tools
 
@@ -163,7 +163,8 @@ Results are short text meant for a model: one line per item, ids first, actionab
 
 | Group | Tools |
 | --- | --- |
-| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, any other `POST /v1/sessions` field in `options`), `sessions_list`, `session_use`, `session_info`, `session_release`, `live_view`, `replay` |
+| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, any other `POST /v1/sessions` field in `options`), `sessions_list`, `session_use`, `session_info`, `session_extend`, `session_release`, `live_view`, `replay` |
+| Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
@@ -175,7 +176,25 @@ Results are short text meant for a model: one line per item, ids first, actionab
 
 `snapshot` with `compact: true` (experimental, off unless asked for) returns a flatter view of the same tree: landmarks as `== main ==` lines, headings as `#`, interactive elements as `[e42] button Add to cart` (the same refs), the text of each block (paragraph, list item, cell and so on) as one quoted line, decorative images left out, and long link lists cut after 8 with a count and the `ref` of the list to expand. Page text is always a quoted string, so it cannot pass for an element, heading or section line. Text is never shortened except by `maxChars`; where that cuts a text line, the line ends with the `ref` to snapshot for the rest. It is roughly a third of the size of the full snapshot on content pages; [benchmarks](benchmarks.md#speed) has the token counts.
 
-Element tools take `ref` (from `snapshot`) or a CSS `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots.
+Element tools take `ref` (from `snapshot`) or a `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots; `e42`, `[ref=e42]` and `ref=e42` are all accepted. A ref belongs to the page that showed it: after the tab navigates to a new document, its old refs are refused until a new snapshot, since Chromium reuses node ids across documents. Selectors are CSS or Playwright-style: `text=Sign in`, `role=button[name="Sign in"]`, `button:has-text("Sign in")`, `:text-is("Total")`, `:visible`, `>> nth=1`, `xpath=//a`, `data-testid=save` and the other `id=`, `placeholder=`, `alt=` and `title=` engines. Unquoted bodies are taken as written (`text=Don't have an account?`, `a:has-text(Don't)`), `role=` names take an `i` or `s` case flag (`[name="save"i]`), and a Playwright form can sit inside `:has()`. A selector list (`button:has-text("Log in"), a:has-text("Log in")`) matches what any of its selectors match, in document order. A selector neither form accepts is refused with an example of one that works. `snapshot` takes a `ref` or `selector` to show just that part of the page.
+
+Element tools recover by themselves from the common ways a step goes wrong:
+
+- A ref whose element was replaced (the page re-rendered) is found again by its role and name in a fresh snapshot, and the action is retried once, but only when the match is certain: the snapshot showed one element with that role and name and the page has exactly one now. Otherwise nothing is clicked, and the error lists the refs that now have that role and name, or says the element is gone, and asks for a new snapshot.
+- A click on an element covered by another (a sticky header, a cookie bar) scrolls the target to the middle of the viewport and retries once before failing with what covers it.
+- `fill`, `type` and `press` on a hidden or zero-size input scroll it into view and retry; when it is still hidden, the error names the nearby visible control that likely shows it (a "Search" button, a collapsed section) with its ref.
+- `select_option` works on ARIA comboboxes and listboxes as well as `<select>`: it opens the control and clicks the option whose label matches. It looks only in the control's own popup (the elements its `aria-controls` and `aria-owns` name, or a popup the opening click showed), never in other menus on the page, and takes a label that only contains the value only from that popup.
+- Calls on a tab run one after another: two calls never interleave their clicks or keystrokes, and a `snapshot` or `extract` sent while a `navigate` is loading waits for it. `handle_dialog` and `wait_for` do not wait, so a dialog can always be answered.
+- An action that opens an `alert`, `confirm` or `prompt` returns at once with `dialog open: confirm "Delete this item?"; call handle_dialog ...` rather than waiting on the blocked page; `handle_dialog` answers it.
+- Browser protocol errors are reported in plain words, never as raw protocol text.
+
+### Session lifetime
+
+A session from `session_create` ends after 30 minutes with no tool call (`timeoutSeconds` sets another window, 60 to 21600 seconds). Every tool call on it moves the end forward by the window, and a long call (`wait_for`, `wait_for_human`) keeps it alive for as long as it runs, and `session_extend seconds=N` keeps it longer before a pause (and makes N the new window). A session never runs past 24 hours from its creation. When fewer than 60 seconds remain, the result of a call ends with a warning line naming the end time. On the Docker runtime the sandbox also freezes after 2 minutes without browser traffic and thaws on the next call, so a long pause costs no CPU. Passing `timeout` in `options` keeps the old fixed lifetime. A session that ends because its time ran out is `TIMED_OUT` in `session_info` and the REST API, whatever `keepAlive` says; `keepAlive` only decides whether a disconnect ends it.
+
+A call on a session that has ended says which session, when and why it ended, the page it was last on, and how to carry on, for example: `session 6f1c… ended at 2026-11-28T10:45:00Z (idle timeout 1800 s); last URL https://shop.example/cart; create a new one with session_create (contextId 1b2e… keeps its logins)`.
+
+`contextId` takes a context id or name. With `persistContext: true`, a name no context has yet creates that context, so `session_create contextId=shop-login persistContext=true` is enough to start keeping a login.
 
 ### evaluate
 

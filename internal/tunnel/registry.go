@@ -58,8 +58,8 @@ const (
 	maxTunnels = 64
 	// pingInterval and pingTimeout keep idle control channels alive through
 	// proxies and detect CLIs that vanished without closing.
-	pingInterval = 20 * time.Second
-	pingTimeout  = 15 * time.Second
+	pingInterval = 10 * time.Second
+	pingTimeout  = 10 * time.Second
 	writeTimeout = 10 * time.Second
 	agentTimeout = 10 * time.Second
 	// dataReadLimit applies to one data message; peers write at most 32 KiB.
@@ -524,6 +524,7 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request, c call
 	}
 	defer conn.CloseNow() //nolint:errcheck // teardown
 	defer r.remove(t)
+	r.replace(q.Get("replaces"), t)
 	r.log.Info("tunnel opened", "tunnelId", t.id, "projectId", project, "port", port)
 	t.send(control{Type: "ready", TunnelID: t.id, Name: name, Port: port})
 	if !r.track(func() { r.readControl(t) }) || !r.track(func() { r.ping(t) }) {
@@ -565,6 +566,24 @@ func (r *Registry) register(t *tunnel) error {
 	defer r.mu.Unlock()
 	r.tunnels[t.id] = t
 	return nil
+}
+
+// replace ends the tunnel a reconnecting CLI had before (its control channel
+// may not have failed on this side yet), so the new one does not sit beside
+// it. Only the key that opened the old tunnel can replace it.
+func (r *Registry) replace(old string, t *tunnel) {
+	if old == "" || old == t.id {
+		return
+	}
+	r.mu.Lock()
+	prev := r.tunnels[old]
+	r.mu.Unlock()
+	if prev == nil || prev.project != t.project || prev.key != t.key {
+		return
+	}
+	r.remove(prev)
+	_ = prev.ctrl.CloseNow()
+	r.log.Info("tunnel replaced", "tunnelId", prev.id, "by", t.id)
 }
 
 // track runs fn as a goroutine the registry owns, unless it is closed.

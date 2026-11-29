@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -697,4 +698,48 @@ func TestOnlyTheOpeningKeyAttachesUnlessShared(t *testing.T) {
 	if code, _ := e.do(t, "POST", "/v1/x/tunnels/"+shared+"/sessions/sess-b", "key-b"); code != 404 {
 		t.Fatalf("another project attached a shared tunnel: %d", code)
 	}
+}
+
+// TestReconnectReplacesOldTunnel: a CLI that reconnects names its previous
+// tunnel, which goes away even when this side never saw the old channel
+// fail, so tunnel_attach without an id is not left with two.
+func TestReconnectReplacesOldTunnel(t *testing.T) {
+	e := newEnv(t, nil)
+	_, first := e.connect(t, "key-a", "port=3000")
+	_, other := e.connect(t, "key-a2", "port=3000")
+	_, second := e.connect(t, "key-a", "port=3000&replaces="+first.TunnelID)
+	ids := func(key string) []string {
+		var out []string
+		for _, i := range e.reg.List("proj-a", "id-"+key) {
+			out = append(out, i.ID)
+		}
+		return out
+	}
+	eventually(t, "old tunnel replaced", func() bool {
+		got := ids("key-a")
+		return len(got) == 2 && !slices.Contains(got, first.TunnelID) && slices.Contains(got, second.TunnelID)
+	})
+	// Another key cannot end someone else's tunnel this way.
+	_, _ = e.connect(t, "key-a", "port=3001&replaces="+other.TunnelID)
+	time.Sleep(100 * time.Millisecond)
+	if !slices.Contains(ids("key-a"), other.TunnelID) {
+		t.Fatal("a key replaced another key's tunnel")
+	}
+}
+
+// TestClientExitDropsTunnel: the tunnel CLI closes its channel when it
+// stops, and the tunnel leaves the list at once.
+func TestClientExitDropsTunnel(t *testing.T) {
+	e := newEnv(t, func(r *Registry) { r.pingInterval = time.Hour })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, ClientOptions{BaseURL: e.pub.URL, APIKey: "key-a", Port: 3000})
+	}()
+	eventually(t, "tunnel open", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 1 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "tunnel dropped", func() bool { return len(e.reg.List("proj-a", "id-key-a")) == 0 })
 }

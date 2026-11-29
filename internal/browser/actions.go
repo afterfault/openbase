@@ -16,7 +16,7 @@ import (
 // Target names an element by snapshot ref or CSS selector.
 type Target struct {
 	Ref      string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
-	Selector string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Selector string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 }
 
 func (t Target) String() string {
@@ -63,10 +63,10 @@ const landmarksJS = `(() => {
 func staleError(t Target, err error) error {
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "No node with given id"), strings.Contains(msg, "detached"), strings.Contains(msg, "Could not find node"):
-		return fmt.Errorf("element %s no longer exists (the page changed); take a new snapshot", t)
-	case strings.Contains(msg, "Could not compute content quads"), strings.Contains(msg, "Node does not have a layout object"):
-		return fmt.Errorf("element %s is not visible (hidden, collapsed or zero-size)", t)
+	case containsAny(msg, staleTexts):
+		return &StaleError{Target: t}
+	case containsAny(msg, hiddenTexts):
+		return &HiddenError{Target: t}
 	}
 	return err
 }
@@ -74,10 +74,25 @@ func staleError(t Target, err error) error {
 // node resolves a target to a backend node ID.
 func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
 	if t.Ref != "" {
-		return ParseRef(t.Ref)
+		id, err := ParseRef(t.Ref)
+		if err != nil {
+			return 0, err
+		}
+		b.mu.Lock()
+		_, known := tab.refs[id]
+		earlier := tab.old[id]
+		b.mu.Unlock()
+		if earlier && !known {
+			return 0, &StaleError{Target: t, Gone: fmt.Sprintf("element %s was on an earlier page: the tab has navigated since the snapshot that showed it; take a new snapshot and use its refs", t.Ref)}
+		}
+		return id, nil
 	}
 	if t.Selector == "" {
-		return 0, errors.New("give ref (from snapshot) or selector")
+		return 0, errors.New(TargetHelp)
+	}
+	expr, err := findExpr(t.Selector)
+	if err != nil {
+		return 0, err
 	}
 	var r struct {
 		Result           remoteObject `json:"result"`
@@ -85,12 +100,12 @@ func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
 			Exception remoteObject `json:"exception"`
 		} `json:"exceptionDetails"`
 	}
-	expr := "document.querySelector(" + jsString(t.Selector) + ")"
 	if err := b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr}, &r); err != nil {
 		return 0, err
 	}
 	if r.ExceptionDetails != nil {
-		return 0, fmt.Errorf("invalid selector %s: %s", jsString(t.Selector), r.ExceptionDetails.Exception.Description)
+		desc, _, _ := strings.Cut(r.ExceptionDetails.Exception.Description, "\n")
+		return 0, fmt.Errorf("invalid selector %s: %s; %s", jsString(t.Selector), desc, selectorHelp)
 	}
 	if r.Result.ObjectID == "" {
 		var cands []string
@@ -162,26 +177,38 @@ func (b *Browser) point(ctx context.Context, tab *Tab, t Target) (int64, float64
 		return 0, 0, 0, err
 	}
 	if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
-		return 0, 0, 0, staleError(t, err)
-	}
-	var q struct {
-		Quads [][]float64 `json:"quads"`
-	}
-	if err := b.call(ctx, tab, "DOM.getContentQuads", map[string]any{"backendNodeId": id}, &q); err != nil {
-		return 0, 0, 0, staleError(t, err)
-	}
-	for _, quad := range q.Quads {
-		if len(quad) != 8 {
-			continue
-		}
-		x := (quad[0] + quad[2] + quad[4] + quad[6]) / 4
-		y := (quad[1] + quad[3] + quad[5] + quad[7]) / 4
-		w, h := quad[2]-quad[0], quad[5]-quad[1]
-		if w*h >= 1 {
-			return id, x, y, nil
+		if err := staleError(t, err); !isHidden(err) {
+			return 0, 0, 0, err
 		}
 	}
-	return 0, 0, 0, fmt.Errorf("element %s is not visible (hidden, collapsed or zero-size)", t)
+	x, y, ok, err := b.center(ctx, tab, id)
+	if err != nil {
+		return 0, 0, 0, staleError(t, err)
+	}
+	if !ok {
+		// Off-screen or lazily laid out: bring it to the middle and look again.
+		b.scrollCenter(ctx, tab, id)
+		if x, y, ok, err = b.center(ctx, tab, id); err != nil {
+			return 0, 0, 0, staleError(t, err)
+		}
+	}
+	if !ok {
+		return 0, 0, 0, b.hiddenError(ctx, tab, id, t)
+	}
+	return id, x, y, nil
+}
+
+// TargetHelp is the error for an element tool called without an element.
+const TargetHelp = "pass the element as ref (from snapshot, like ref: \"e42\") or as selector " +
+	"(CSS like selector: \"#email\", or Playwright-style like selector: \"button:has-text('Save')\" or \"role=button[name='Save']\")"
+
+// coveredBy names the element covering the target's point, or "".
+func (b *Browser) coveredBy(ctx context.Context, tab *Tab, id int64, x, y float64) string {
+	var cover string
+	if err := b.callOn(ctx, tab, id, hitTestJS, []any{x, y}, &cover); err != nil {
+		return ""
+	}
+	return cover
 }
 
 func (b *Browser) mouse(ctx context.Context, tab *Tab, kind string, x, y float64, extra map[string]any) error {
@@ -201,18 +228,30 @@ type ClickOptions struct {
 
 // Click clicks an element's center.
 func (b *Browser) Click(ctx context.Context, tabID string, t Target, o ClickOptions) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
+	defer b.release(tab)
+	return b.retry(ctx, tab, t, func(t Target) error { return b.click(ctx, tab, t, o) })
+}
+
+func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions) error {
 	id, x, y, err := b.point(ctx, tab, t)
 	if err != nil {
 		return err
 	}
 	if !o.Force {
-		var cover string
-		if err := b.callOn(ctx, tab, id, hitTestJS, []any{x, y}, &cover); err == nil && cover != "" {
-			return fmt.Errorf("element %s is covered by %s at its center; close or scroll past it first, or pass force=true", t, cover)
+		if cover := b.coveredBy(ctx, tab, id, x, y); cover != "" {
+			// A sticky header or footer often covers an element scrolled to
+			// the edge: bring it to the middle and look again.
+			b.scrollCenter(ctx, tab, id)
+			if nx, ny, ok, err := b.center(ctx, tab, id); err == nil && ok {
+				x, y = nx, ny
+			}
+			if cover := b.coveredBy(ctx, tab, id, x, y); cover != "" {
+				return fmt.Errorf("element %s is covered by %s at its center; close or scroll past it first, or pass force=true", t, cover)
+			}
 		}
 	}
 	button := o.Button
@@ -240,32 +279,59 @@ func (b *Browser) Click(ctx context.Context, tabID string, t Target, o ClickOpti
 
 // Hover moves the mouse over an element.
 func (b *Browser) Hover(ctx context.Context, tabID string, t Target) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
-	_, x, y, err := b.point(ctx, tab, t)
-	if err != nil {
-		return err
-	}
-	return b.mouse(ctx, tab, "mouseMoved", x, y, nil)
+	defer b.release(tab)
+	return b.retry(ctx, tab, t, func(t Target) error {
+		_, x, y, err := b.point(ctx, tab, t)
+		if err != nil {
+			return err
+		}
+		return b.mouse(ctx, tab, "mouseMoved", x, y, nil)
+	})
 }
 
+// focus scrolls an element into view and focuses it. A hidden element is
+// scrolled to the middle and tried again; if it stays hidden the error names
+// the control that likely shows it.
 func (b *Browser) focus(ctx context.Context, tab *Tab, t Target) (int64, error) {
 	id, err := b.node(ctx, tab, t)
 	if err != nil {
 		return 0, err
 	}
+	err = b.focusNode(ctx, tab, id, t)
+	if err == nil || !isHidden(err) {
+		return id, err
+	}
+	b.scrollCenter(ctx, tab, id)
+	if err = b.focusNode(ctx, tab, id, t); err == nil {
+		return id, nil
+	}
+	if isHidden(err) {
+		return 0, b.hiddenError(ctx, tab, id, t)
+	}
+	return 0, err
+}
+
+const shownJS = `function() { const r = this.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(this).visibility !== "hidden"; }`
+
+func (b *Browser) focusNode(ctx context.Context, tab *Tab, id int64, t Target) error {
 	if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
-		return 0, staleError(t, err)
+		return staleError(t, err)
 	}
 	if err := b.call(ctx, tab, "DOM.focus", map[string]any{"backendNodeId": id}, nil); err != nil {
 		if strings.Contains(err.Error(), "not focusable") {
-			return 0, fmt.Errorf("element %s cannot take text input (not focusable); snapshot to find the input", t)
+			var shown bool
+			if b.callOn(ctx, tab, id, shownJS, nil, &shown) == nil && !shown {
+				return &HiddenError{Target: t}
+			}
+			return fmt.Errorf("element %s cannot take text input (not focusable); snapshot to find the input", t)
 		}
-		return 0, staleError(t, err)
+		return staleError(t, err)
 	}
-	return id, nil
+	return nil
 }
 
 // maskedFieldJS reports whether an element (this) takes a secret: a password
@@ -302,12 +368,13 @@ func (b *Browser) Secret(ctx context.Context, tabID string, t Target) bool {
 
 // Type types text into an element at the caret, optionally pressing Enter.
 func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string, submit bool) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
+	defer b.release(tab)
 	if t.Ref != "" || t.Selector != "" {
-		if _, err := b.focus(ctx, tab, t); err != nil {
+		if err := b.retry(ctx, tab, t, func(t Target) error { _, err := b.focus(ctx, tab, t); return err }); err != nil {
 			return err
 		}
 	}
@@ -344,10 +411,15 @@ const setValueJS = `function(v) {
 
 // Fill replaces an input's value, firing the events a person's typing would.
 func (b *Browser) Fill(ctx context.Context, tabID string, t Target, value string) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
+	defer b.release(tab)
+	return b.retry(ctx, tab, t, func(t Target) error { return b.fill(ctx, tab, t, value) })
+}
+
+func (b *Browser) fill(ctx context.Context, tab *Tab, t Target, value string) error {
 	id, err := b.focus(ctx, tab, t)
 	if err != nil {
 		return err
@@ -390,10 +462,21 @@ const selectJS = `function(want) {
 
 // Select picks options of a <select> by value or label.
 func (b *Browser) Select(ctx context.Context, tabID string, t Target, values []string) ([]string, error) {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return nil, err
 	}
+	defer b.release(tab)
+	var picked []string
+	err = b.retry(ctx, tab, t, func(t Target) error {
+		var err error
+		picked, err = b.selectOptions(ctx, tab, t, values)
+		return err
+	})
+	return picked, err
+}
+
+func (b *Browser) selectOptions(ctx context.Context, tab *Tab, t Target, values []string) ([]string, error) {
 	id, err := b.node(ctx, tab, t)
 	if err != nil {
 		return nil, err
@@ -405,6 +488,13 @@ func (b *Browser) Select(ctx context.Context, tabID string, t Target, values []s
 	if err := b.callOn(ctx, tab, id, selectJS, []any{values}, &r); err != nil {
 		return nil, staleError(t, err)
 	}
+	if strings.HasPrefix(r.Error, "not a <select>") {
+		// A custom dropdown: open it and click the matching option.
+		if picked, ok, err := b.selectARIA(ctx, tab, id, t, values); ok {
+			return picked, err
+		}
+		return nil, fmt.Errorf("element %s is not a <select> or a dropdown (role=combobox or listbox); click it, then click the option", t)
+	}
 	if r.Error != "" {
 		return nil, errors.New(r.Error)
 	}
@@ -414,12 +504,13 @@ func (b *Browser) Select(ctx context.Context, tabID string, t Target, values []s
 // Press presses a key or chord such as Enter, Tab, ArrowDown or Control+A,
 // in the focused element or in target after focusing it.
 func (b *Browser) Press(ctx context.Context, tabID string, t Target, key string) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
+	defer b.release(tab)
 	if t.Ref != "" || t.Selector != "" {
-		if _, err := b.focus(ctx, tab, t); err != nil {
+		if err := b.retry(ctx, tab, t, func(t Target) error { _, err := b.focus(ctx, tab, t); return err }); err != nil {
 			return err
 		}
 	}
@@ -450,13 +541,18 @@ func (b *Browser) press(ctx context.Context, tab *Tab, chord string) error {
 // Scroll scrolls an element into view, or the page (or the element under
 // target) by dx, dy CSS pixels.
 func (b *Browser) Scroll(ctx context.Context, tabID string, t Target, dx, dy float64) (string, error) {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return "", err
 	}
+	defer b.release(tab)
 	x, y := -1.0, -1.0
 	if t.Ref != "" || t.Selector != "" {
-		if _, x, y, err = b.point(ctx, tab, t); err != nil {
+		if err := b.retry(ctx, tab, t, func(t Target) error {
+			var err error
+			_, x, y, err = b.point(ctx, tab, t)
+			return err
+		}); err != nil {
 			return "", err
 		}
 	}
@@ -528,10 +624,11 @@ func (b *Browser) eval(ctx context.Context, tab *Tab, expr string, out any) erro
 
 // Evaluate runs an expression (awaiting promises) and returns its JSON value.
 func (b *Browser) Evaluate(ctx context.Context, tabID, expr string) (json.RawMessage, error) {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return nil, err
 	}
+	defer b.release(tab)
 	var v json.RawMessage
 	err = b.eval(ctx, tab, expr, &v)
 	return v, err
@@ -539,10 +636,12 @@ func (b *Browser) Evaluate(ctx context.Context, tabID, expr string) (json.RawMes
 
 // Navigate loads url (or goes back, forward or reloads) and waits for load.
 func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.Duration) (string, error) {
-	tab, err := b.tab(tabID)
+	// Other calls on this tab wait until the new page has loaded.
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return "", err
 	}
+	defer b.release(tab)
 	switch url {
 	case "back", "forward":
 		var h struct {
@@ -626,6 +725,10 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		}
 		if errors.Is(err, ErrCrashed) {
 			return "", fmt.Errorf("%w: the page in tab %s crashed while loading; the next call reloads it", ErrCrashed, tab.ID)
+		}
+		var dialog *DialogError
+		if errors.As(err, &dialog) {
+			return "note: " + dialog.Error(), nil
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
@@ -727,11 +830,22 @@ type ScreenshotOptions struct {
 
 // Screenshot captures the viewport, the full page, or one element.
 func (b *Browser) Screenshot(ctx context.Context, tabID string, o ScreenshotOptions) ([]byte, error) {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return nil, err
 	}
-	return b.screenshot(ctx, tab, o)
+	defer b.release(tab)
+	if o.Target.Ref == "" && o.Target.Selector == "" {
+		return b.screenshot(ctx, tab, o)
+	}
+	var shot []byte
+	err = b.retry(ctx, tab, o.Target, func(t Target) error {
+		o.Target = t
+		var err error
+		shot, err = b.screenshot(ctx, tab, o)
+		return err
+	})
+	return shot, err
 }
 
 func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions) ([]byte, error) {
@@ -803,10 +917,15 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 
 // SetFiles sets the files of an <input type=file> to paths inside the session.
 func (b *Browser) SetFiles(ctx context.Context, tabID string, t Target, paths []string) error {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return err
 	}
+	defer b.release(tab)
+	return b.retry(ctx, tab, t, func(t Target) error { return b.setFiles(ctx, tab, t, paths) })
+}
+
+func (b *Browser) setFiles(ctx context.Context, tab *Tab, t Target, paths []string) error {
 	id, err := b.node(ctx, tab, t)
 	if err != nil {
 		return err

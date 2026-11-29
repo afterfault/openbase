@@ -231,7 +231,7 @@ func TestMCP(t *testing.T) {
 	for _, name := range []string{"session_create", "sessions_list", "session_release", "navigate", "snapshot", "click", "type", "fill", "select_option", "press", "scroll", "hover",
 		"screenshot", "extract", "evaluate", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "replay",
 		"check_page", "visual_baseline_save", "visual_compare", "handoff", "wait_for_human", "record_flow", "perf_trace", "inbox_create", "inbox_messages",
-		"tunnels_list", "tunnel_attach", "run_start", "run_end"} {
+		"tunnels_list", "tunnel_attach", "run_start", "run_end", "session_extend", "contexts_create", "contexts_list"} {
 		if !have[name] {
 			t.Errorf("tool %s is missing", name)
 		}
@@ -634,9 +634,46 @@ func TestMCP(t *testing.T) {
 		a.fail("run_end", nil)
 	})
 
+	t.Run("session_extend", func(t *testing.T) {
+		if !strings.Contains(created, "each tool call keeps it 1800 s more") {
+			t.Fatalf("session_create should end the session on inactivity: %s", created)
+		}
+		out, _ := a.call("session_extend", map[string]any{"seconds": 3600})
+		if !strings.Contains(out, "session "+sid+" now ends at") || !strings.Contains(out, "3600 s past the call") {
+			t.Fatalf("session_extend: %s", out)
+		}
+		info, _ := a.call("session_info", nil)
+		end := regexp.MustCompile(`expires (\S+)`).FindStringSubmatch(info)
+		if at, err := time.Parse(time.RFC3339, end[1]); err != nil || time.Until(at) < 3500*time.Second {
+			t.Fatalf("session_info after extend: %s", info)
+		}
+	})
+
+	t.Run("contexts", func(t *testing.T) {
+		if out, _ := a.call("contexts_create", map[string]any{"name": "fixture-login"}); !strings.Contains(out, "context fixture-login created") {
+			t.Fatalf("contexts_create: %s", out)
+		}
+		if msg := a.fail("contexts_create", map[string]any{"name": "fixture-login"}); !strings.Contains(msg, "already exists") {
+			t.Fatalf("duplicate name: %s", msg)
+		}
+		if out, _ := a.call("contexts_list", nil); !strings.Contains(out, "fixture-login") {
+			t.Fatalf("contexts_list: %s", out)
+		}
+		if msg := a.fail("session_create", map[string]any{"contextId": "no-such-context"}); !strings.Contains(msg, "no context named") {
+			t.Fatalf("unknown context name: %s", msg)
+		}
+	})
+
 	t.Run("release", func(t *testing.T) {
 		if out, _ := a.call("session_release", map[string]any{"sessionId": sid}); !strings.Contains(out, "session "+sid+" released") {
 			t.Fatalf("session_release: %s", out)
+		}
+		// Calls on the ended session say which one, when and why.
+		for _, args := range []map[string]any{{"sessionId": sid}, nil} {
+			msg := a.fail("snapshot", args)
+			if !strings.Contains(msg, "session "+sid+" ended at") || !strings.Contains(msg, "(released)") || !strings.Contains(msg, "session_create") || strings.Contains(msg, "no current session") {
+				t.Fatalf("call after release (%v): %s", args, msg)
+			}
 		}
 	})
 }

@@ -54,6 +54,7 @@ type client struct {
 	base  *url.URL
 	http  *http.Client
 	outMu sync.Mutex
+	last  string // the tunnel id of the previous connection, replaced on reconnect
 }
 
 // Run opens a tunnel and serves it until ctx is done. It reconnects with
@@ -156,6 +157,9 @@ func (c *client) session(ctx context.Context) error {
 	if c.opts.Share {
 		q.Set("share", "1")
 	}
+	if c.last != "" {
+		q.Set("replaces", c.last)
+	}
 	conn, code, err := c.dial(ctx, "/v1/x/tunnels/connect", q)
 	if err != nil {
 		if code != 0 {
@@ -173,6 +177,22 @@ func (c *client) session(ctx context.Context) error {
 	}
 	conn.SetReadLimit(64 << 10)
 	defer conn.CloseNow() //nolint:errcheck // teardown
+	parent := ctx
+	defer func() {
+		if parent.Err() != nil {
+			// Exiting: close cleanly so the control plane drops the tunnel
+			// now rather than when a ping goes unanswered.
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				_ = conn.Close(websocket.StatusNormalClosure, "tunnel client exiting")
+			}()
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+			}
+		}
+	}()
 	var streams sync.WaitGroup
 	defer streams.Wait()
 	ctx, cancel := context.WithCancel(ctx)
@@ -195,6 +215,7 @@ func (c *client) session(ctx context.Context) error {
 		switch m.Type {
 		case "ready":
 			tunnelID = m.TunnelID
+			c.last = tunnelID
 			c.printf("Tunnel %s open: sessions reach localhost:%d as this machine's %s", tunnelID, c.opts.Port, c.localLabel())
 			if c.opts.SessionID == "" {
 				c.printf("Attach it with POST /v1/x/tunnels/%s/sessions/<sessionId>", tunnelID)

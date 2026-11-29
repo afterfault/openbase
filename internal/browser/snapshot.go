@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -122,6 +123,7 @@ type SnapshotOptions struct {
 	// except in interactive mode, which is meant to be small.
 	Hrefs    *bool
 	MaxChars int
+	settled  bool // already waited once for an empty page
 }
 
 // AXIssue is an accessibility problem found in the tree.
@@ -145,6 +147,7 @@ var shownProps = []string{"level", "checked", "pressed", "selected", "expanded",
 type axTree struct {
 	nodes map[string]*axNode
 	root  *axNode
+	order []*axNode // as the browser listed them (document order)
 }
 
 func (b *Browser) axTree(ctx context.Context, t *Tab, frame string) (*axTree, error) {
@@ -161,7 +164,7 @@ func (b *Browser) axTree(ctx context.Context, t *Tab, frame string) (*axTree, er
 	if len(r.Nodes) == 0 {
 		return nil, errors.New("the page has no accessibility tree yet")
 	}
-	tree := &axTree{nodes: make(map[string]*axNode, len(r.Nodes)), root: r.Nodes[0]}
+	tree := &axTree{nodes: make(map[string]*axNode, len(r.Nodes)), root: r.Nodes[0], order: r.Nodes}
 	for _, n := range r.Nodes {
 		tree.nodes[n.NodeID] = n
 	}
@@ -172,10 +175,15 @@ func (b *Browser) axTree(ctx context.Context, t *Tab, frame string) (*axTree, er
 func Ref(backend int64) string { return "e" + strconv.FormatInt(backend, 10) }
 
 // ParseRef turns an element ref back into a backend node ID.
+// It accepts the forms agents copy out of a snapshot: e42, [ref=e42],
+// ref=e42 and a bare 42.
 func ParseRef(ref string) (int64, error) {
-	n, err := strconv.ParseInt(strings.TrimPrefix(ref, "e"), 10, 64)
-	if err != nil || n <= 0 || !strings.HasPrefix(ref, "e") {
-		return 0, fmt.Errorf("invalid ref %q: refs look like e42 and come from snapshot", ref)
+	s := strings.TrimSpace(ref)
+	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
+	s = strings.Trim(strings.TrimPrefix(s, "ref="), "\"' ")
+	n, err := strconv.ParseInt(strings.TrimPrefix(s, "e"), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid ref %q: refs look like e42 and come from snapshot; pass selector instead for CSS or text= selectors", ref)
 	}
 	return n, nil
 }
@@ -347,14 +355,20 @@ func (r *renderer) iframe(n *axNode, depth int) {
 // Snapshot renders the active tab's accessibility tree as compact lines with
 // element refs, for example: - button "Sign up" [ref=e42].
 func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions) (string, []AXIssue, error) {
-	t, err := b.tab(tabID)
+	t, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return "", nil, err
 	}
+	defer b.release(t)
+	return b.snapshot(ctx, t, o)
+}
+
+func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (string, []AXIssue, error) {
 	tree, err := b.axTree(ctx, t, "")
 	if err != nil {
 		return "", nil, err
 	}
+	b.remember(t, treeRefs(tree))
 	r := &renderer{b: b, ctx: ctx, tab: t, max: o.MaxChars, interactive: o.Interactive, compact: o.Compact, hrefs: !o.Interactive}
 	if o.Hrefs != nil {
 		r.hrefs = *o.Hrefs
@@ -366,13 +380,29 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 	if o.Ref != "" || o.Selector != "" {
 		id, err := b.node(ctx, t, Target{Ref: o.Ref, Selector: o.Selector})
 		if err != nil {
-			return "", nil, err
+			// A selector passed as ref scopes the snapshot the same way.
+			sid, serr := b.node(ctx, t, Target{Selector: o.Ref})
+			if serr != nil {
+				return "", nil, err
+			}
+			id = sid
 		}
 		start = nil
 		for _, n := range tree.nodes {
 			if n.Backend == id {
 				start = n
 				break
+			}
+		}
+		if start == nil {
+			// The page re-rendered: find the element again by role and name.
+			if nid, _, rerr := b.relocate(ctx, t, Ref(id)); rerr == nil {
+				for _, n := range tree.order {
+					if n.Backend == nid {
+						start = n
+						break
+					}
+				}
 			}
 		}
 		if start == nil {
@@ -397,6 +427,17 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 	out := head + r.sb.String()
 	if r.truncated {
 		out += "… (truncated at " + strconv.Itoa(o.MaxChars) + " characters: pass ref to snapshot one part, or interactive=true)\n"
+	}
+	if r.sb.Len() == 0 && o.Ref == "" && !o.settled {
+		// A page between documents or still rendering: wait for it once.
+		var state string
+		if b.eval(ctx, t, "document.readyState", &state) == nil && state != "complete" {
+			_, _ = b.waitLoad(ctx, t, 10*time.Second)
+		} else {
+			time.Sleep(time.Second)
+		}
+		o.settled = true
+		return b.snapshot(ctx, t, o)
 	}
 	if r.sb.Len() == 0 {
 		out += "(the page has no visible content yet)\n"
