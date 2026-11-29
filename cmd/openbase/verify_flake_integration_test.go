@@ -26,7 +26,7 @@ import (
 
 // verifyStack starts a stack whose sessions reach verifySite, with a warm
 // pool of warm sessions (0: none) that it waits for.
-func verifyStack(t *testing.T, concurrency, warm int) (*stack, string) {
+func verifyStack(t *testing.T, concurrency, warm int) (*stack, string, string) {
 	t.Helper()
 	if warm > 0 {
 		t.Setenv("OPENBASE_WARM_POOL_SIZE", strconv.Itoa(warm))
@@ -34,7 +34,10 @@ func verifyStack(t *testing.T, concurrency, warm int) (*stack, string) {
 	}
 	network := "openbase-verify-it-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=verify", network)
-	t.Cleanup(func() { dockertest.RemoveNetworks(t, network) })
+	t.Cleanup(func() {
+		sweepSessions(t, network, true)
+		dockertest.RemoveNetworks(t, network)
+	})
 	gw := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
 	site := verifySite(t, gw)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
@@ -45,7 +48,7 @@ func verifyStack(t *testing.T, concurrency, warm int) (*stack, string) {
 	if warm > 0 {
 		waitFor(t, "a full warm pool", 5*time.Minute, func() bool { return len(f.readyWarm(t)) >= warm })
 	}
-	return f, site
+	return f, site, network
 }
 
 // wilson is the 95% Wilson score interval of k failures in n runs.
@@ -78,7 +81,7 @@ func TestVerifyFlake(t *testing.T) {
 			t.Fatalf("OPENBASE_VERIFY_FLAKE_PARALLEL=%q", v)
 		}
 	}
-	f, site := verifyStack(t, parallel, parallel)
+	f, site, network := verifyStack(t, parallel, parallel)
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	opts := func(c *verify.Check, out string) verify.Options {
 		return verify.Options{Base: f.base, Key: secret.New(f.key), Checks: []verify.CheckInput{{Check: c, Path: "flake.yml", Target: site + "/"}},
@@ -151,8 +154,17 @@ func TestVerifyFlake(t *testing.T) {
 			}
 		}
 		_ = os.RemoveAll(dir)
+		// Every session of the batch has ended; whatever is left stopped is
+		// a container the server never learned of.
+		if left := sweepSessions(t, network, false); left > 0 {
+			t.Logf("batch at %d left %d stopped containers; removed", done, left)
+		}
 		done += n
 		t.Logf("%d/%d runs, %d failed, %s", done, runs, failed, time.Since(start).Round(time.Second))
+	}
+	if ran := runs - noRun; noRun > 0 && ran > 0 {
+		lo, hi := wilson(failed-noRun, ran)
+		t.Logf("among the %d runs in batches that ran: %d failed, 95%% interval %.3f%%-%.3f%%", ran, failed-noRun, lo*100, hi*100)
 	}
 	lo, hi := wilson(failed, runs)
 	rate := float64(failed) / float64(runs)
@@ -196,7 +208,7 @@ func TestVerifyBench(t *testing.T) {
 	if v := os.Getenv("OPENBASE_VERIFY_BENCH_WARM"); v != "" {
 		warm, _ = strconv.Atoi(v)
 	}
-	f, site := verifyStack(t, parallel, warm)
+	f, site, _ := verifyStack(t, parallel, warm)
 	t.Setenv("OPENBASE_API_KEY", f.key)
 	t.Setenv("OPENBASE_URL", f.base)
 	dir := t.TempDir()
@@ -245,4 +257,20 @@ steps:
 	if took > limit {
 		t.Fatalf("took %s, over %s", took.Round(time.Millisecond), limit)
 	}
+}
+
+// sweepSessions removes the containers on a test's session network that are
+// not running, or all of them with all set, and says how many it removed. A
+// create that times out on a busy daemon can still make the container, and
+// the server never learns its ID, so the network's own list is the only
+// record of it.
+func sweepSessions(t *testing.T, network string, all bool) int {
+	t.Helper()
+	args := []string{"ps", "-aq", "--filter", "network=" + network}
+	if !all {
+		args = append(args, "--filter", "status=created", "--filter", "status=exited", "--filter", "status=dead")
+	}
+	ids := strings.Fields(command(t, args...))
+	dockertest.RemoveContainers(t, ids...)
+	return len(ids)
 }

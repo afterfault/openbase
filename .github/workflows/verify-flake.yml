@@ -70,4 +70,6 @@ jobs:
           if-no-files-found: ignore
       - name: Remove CI image
         if: always()
-        run: docker image rm -f openbase/browser:ci-${{ github.run_id }} openbase/functions:ci-${{ github.run_id }} || true
+        run: |
+          docker ps -aq --filter ancestor=openbase/browser:ci-${{ github.run_id }} | xargs -r docker rm -fv
+          docker image rm -f openbase/browser:ci-${{ github.run_id }} openbase/functions:ci-${{ github.run_id }} || true
