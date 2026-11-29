@@ -30,17 +30,12 @@ const sweepInterval = 20 * time.Second
 // ErrStart means the original create did not reach RUNNING.
 var ErrStart = errors.New("browser did not start")
 
-// StartError is ErrStart with the reason the session row keeps, so callers
-// can say why the browser did not start.
-type StartError struct{ Detail string }
+// StartFailure is ErrStart with the reason the session row keeps: why the
+// sandbox could not start, or why the browser in it did not.
+type StartFailure struct{ Reason, Detail string }
 
-func (e StartError) Error() string {
-	if e.Detail == "" {
-		return ErrStart.Error()
-	}
-	return ErrStart.Error() + ": " + e.Detail
-}
-func (e StartError) Unwrap() error { return ErrStart }
+func (f StartFailure) Error() string { return "browser did not start: " + f.Detail }
+func (f StartFailure) Unwrap() error { return ErrStart }
 
 // Service has one lifecycle owner per live session. Gateway callbacks only
 // update local state and wake that owner. No callback waits for Postgres or Docker.
@@ -118,6 +113,10 @@ type live struct {
 	disconnectAt          time.Time
 	release, inspect, oom bool
 	wake, ready, done     chan struct{}
+	// ended closes once the session's row is final, before its sandbox is
+	// torn down: a release returns then, not after the teardown.
+	ended     chan struct{}
+	endedOnce sync.Once
 	// sandbox is the runtime's ID once started; checkpointing pauses
 	// inspection while a snapshot ends the sandbox on purpose; endDetail is
 	// the detail of a release's ending.
@@ -287,7 +286,7 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID,
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), ended: make(chan struct{}), sandbox: i.ID,
 		paused: r.PausedAt != nil}
 	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
@@ -367,7 +366,10 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
 		}
-		return r, StartError{Detail: r.FailureDetail}
+		if r.FailureDetail != "" {
+			return r, StartFailure{Reason: string(r.FailureReason), Detail: r.FailureDetail}
+		}
+		return r, ErrStart
 	}
 	return r.Original(), nil
 }
@@ -388,7 +390,9 @@ func (s *Service) Release(ctx context.Context, project, id string) (store.Sessio
 	asked := false
 	for {
 		l := s.releaseLocal(id)
-		if l == nil && !r.Live() {
+		// A final row answers the release; a sandbox still being torn down
+		// here finishes without the caller.
+		if !r.Live() {
 			return r, nil
 		}
 		if l == nil && !asked {
@@ -417,7 +421,7 @@ func (s *Service) await(ctx context.Context, id string, ending bool) error {
 	if l != nil {
 		done = l.ready
 		if ending {
-			done = l.done
+			done = l.ended
 		}
 	} else {
 		fallback = time.After(50 * time.Millisecond)

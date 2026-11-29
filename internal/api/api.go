@@ -139,9 +139,8 @@ func Problem(err error) (int, string) {
 		p = problem{409, err.Error()}
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}
-		var se session.StartError
-		if errors.As(err, &se) && se.Detail != "" {
-			p.message += ": " + se.Detail
+		if f, ok := errors.AsType[session.StartFailure](err); ok {
+			p.message += ": " + f.Detail
 		}
 	}
 	return p.code, p.message

@@ -86,6 +86,56 @@ func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, 
 	return l, nil
 }
 
+// retryMargin is the least time before the start deadline worth a second
+// start: a container start that fails fast (a runtime or daemon error) is
+// retried, one that used up the start timeout is not.
+const retryMargin = 5 * time.Second
+
+// retryStart reports whether a failed first start should be tried once more
+// with a fresh sandbox, after removing the failed one. A refused setting,
+// a release, a fork and a start with too little time left are not retried.
+func (s *Service) retryStart(ctx context.Context, l *live, r store.Session, failed runtime.Instance, err error) bool {
+	if err == nil || errors.Is(err, runtime.ErrUnsupported) || ctx.Err() != nil {
+		return false
+	}
+	if d, ok := ctx.Deadline(); ok && time.Until(d) < retryMargin {
+		return false
+	}
+	if _, fork := s.fork.starts.Load(r.ID); fork {
+		return false
+	}
+	s.mu.Lock()
+	released := l.release
+	s.mu.Unlock()
+	if released {
+		return false
+	}
+	if failed.ID != "" {
+		rm, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if rmErr := s.rt.Remove(rm, failed.ID); rmErr != nil {
+			s.logger.Warn("failed sandbox not removed; not retrying the start", "session_id", r.ID, "error", rmErr.Error())
+			return false
+		}
+	}
+	s.logger.Warn("session sandbox did not start; retrying once with a fresh one", "session_id", r.ID, "error", err.Error())
+	return true
+}
+
+// startDetail is the failure detail a session keeps, and its create
+// returns, when its sandbox could not be started.
+func startDetail(err error) string {
+	msg := err.Error()
+	if errors.Is(err, context.DeadlineExceeded) {
+		msg = "the start timeout (OPENBASE_SESSION_START_TIMEOUT) passed before the container started"
+	}
+	const most = 300
+	if len(msg) > most {
+		msg = msg[:most] + "…"
+	}
+	return "could not start session container: " + msg
+}
+
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
 	ready := false
 	track := telemetry.TrackSession(l.id, r.Status == store.Running)
@@ -100,6 +150,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		close(l.done)
 		s.mu.Unlock()
+		l.markEnded()
 	}()
 	deadline := r.CreatedAt.Add(s.cfg.StartTimeout)
 	if fresh {
@@ -116,6 +167,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		if err == nil {
 			var path string
 			result, path, err = s.startSandbox(start, r, spec)
+			if s.retryStart(start, l, r, result, err) {
+				result, path, err = s.startSandbox(start, r, spec)
+			}
 			s.recordStartPath(r.ID, path)
 		}
 		track.SandboxStarted(err)
@@ -286,6 +340,15 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 	}
 }
 
+// markEnded says the session's row is final (or no longer this replica's).
+func (l *live) markEnded() {
+	l.endedOnce.Do(func() {
+		if l.ended != nil {
+			close(l.ended)
+		}
+	})
+}
+
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -315,6 +378,7 @@ func (s *Service) finish(l *live, container string, end ending) {
 		cancel()
 		if errors.Is(err, store.ErrNotOwner) {
 			s.logger.Warn("session is owned by another replica; leaving it", "session_id", id)
+			l.markEnded()
 			return
 		}
 		if err == nil {
@@ -337,6 +401,9 @@ func (s *Service) finish(l *live, container string, end ending) {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+	// The row is final: a release waiting on it returns now, and the
+	// sandbox is torn down after.
+	l.markEnded()
 	if l.ctx.Err() != nil {
 		return
 	}
