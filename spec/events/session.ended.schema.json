@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "session.ended",
+  "description": "The session ended. The stream closes after this event.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "session.ended"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "status"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

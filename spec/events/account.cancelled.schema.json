@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "account.cancelled",
+  "description": "The sign-in was cancelled and nothing was saved. The stream closes after this event.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "account.cancelled"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "connectId": {
+          "type": "string"
+        },
+        "contextId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectId",
+        "contextId"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

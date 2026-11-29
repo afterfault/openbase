@@ -334,6 +334,10 @@ func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
+	if !a.cors(w, r) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed for the live view; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
 	record, access, err := a.live(r)
 	if err != nil {
 		fail(w, err)

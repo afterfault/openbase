@@ -66,7 +66,8 @@ type handoffIn struct {
 }
 
 type waitHumanIn struct {
-	HandoffID      string `json:"handoffId" jsonschema:"id from handoff"`
+	HandoffID      string `json:"handoffId,omitempty" jsonschema:"id from handoff; leave it out to wait until a person who took control gives it back"`
+	SessionID      string `json:"sessionId,omitempty" jsonschema:"without handoffId: the session (default the current one)"`
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty" jsonschema:"default 600, at most 3600"`
 }
 
@@ -390,11 +391,14 @@ func (s *Server) devTools() {
 				h.ID, map[bool]string{true: "control the browser", false: "watch the browser"}[h.AllowInput], h.ExpiresAt.UTC().Format(time.RFC3339), link, h.ID), nil
 		})
 
-	add(s, &sdk.Tool{Name: "wait_for_human", Description: "Wait until the person presses Done on a handoff link, or the timeout passes. Returns their note."},
+	add(s, &sdk.Tool{Name: "wait_for_human", Description: "Wait until the person presses Done on a handoff link, or the timeout passes. Returns their note. Without handoffId, waits until a person who took control of the browser gives it back."},
 		func(ctx context.Context, k *call, in waitHumanIn) (result, error) {
 			timeout := 10 * time.Minute
 			if in.TimeoutSeconds > 0 {
 				timeout = time.Duration(min(in.TimeoutSeconds, 3600)) * time.Second
+			}
+			if in.HandoffID == "" {
+				return s.waitControl(ctx, k, in.SessionID, timeout)
 			}
 			h, err := s.d.DB.Handoff(ctx, k.c.project.ID, in.HandoffID)
 			if err != nil {

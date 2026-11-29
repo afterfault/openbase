@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Afterfault -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embed example</title>
+<style>
+  :root { --bg: #f6f6f4; --panel: #ecece9; --raised: #e2e2de; --text: #1c1c1a; --muted: #6b6b66; --accent: #2f6df6; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --panel: #1f1f1d; --raised: #2a2a27; --text: #ececea; --muted: #9a9a94; --accent: #5b8cff; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 8px; padding: 8px; background: var(--bg); color: var(--text); font: 14px/1.45 Geist, "Instrument Sans", ui-sans-serif, system-ui, sans-serif; }
+  aside { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-radius: 8px; }
+  header { padding: 12px 14px 6px; font-weight: 600; }
+  #log { flex: 1 1 auto; overflow: auto; padding: 6px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 7px 10px; border-radius: 8px; background: var(--raised); }
+  .msg .who { display: block; font-size: 12px; color: var(--muted); }
+  .msg.tool { background: transparent; padding: 0 10px; color: var(--muted); font: 12px/1.4 ui-monospace, Menlo, monospace; }
+  .msg.you { background: var(--accent); color: #fff; align-self: flex-end; }
+  .msg.you .who { color: rgba(255,255,255,.75); }
+  .actions { display: flex; gap: 6px; padding: 10px 14px 14px; }
+  button { all: unset; cursor: pointer; padding: 7px 12px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 500; }
+  button.quiet { background: var(--raised); color: var(--text); }
+  main { min-height: 0; min-width: 0; display: flex; }
+  main > * { flex: 1 1 auto; min-width: 0; height: 100%; }
+  .placeholder { display: grid; place-items: center; color: var(--muted); background: var(--panel); border-radius: 8px; }
+</style>
+</head>
+<body>
+<aside>
+  <header>Agent</header>
+  <div id="log" aria-live="polite"></div>
+  <div class="actions">
+    <button id="run" type="button">Run the agent</button>
+    <button id="connect" type="button" class="quiet">Connect an account</button>
+  </div>
+</aside>
+<main id="stage"><div class="placeholder">The browser shows here when the agent starts.</div></main>
+<script type="module">
+  import "/embed.js";
+  const log = document.getElementById("log");
+  const stage = document.getElementById("stage");
+  const names = { agent: "Agent", tool: "", you: "You", system: "OpenBase" };
+  function add(who, text) {
+    const m = document.createElement("div");
+    m.className = "msg " + who;
+    if (names[who]) { const w = document.createElement("span"); w.className = "who"; w.textContent = names[who]; m.append(w); }
+    m.append(document.createTextNode(text));
+    log.append(m);
+    log.scrollTop = log.scrollHeight;
+  }
+  const say = (text) => fetch("/api/say", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  function show(m) {
+    if (m.kind === "browser") {
+      const b = document.createElement("openbase-browser");
+      b.setAttribute("viewer-url", m.viewerUrl);
+      b.setAttribute("events-url", m.eventsUrl);
+      b.setAttribute("control", "");
+      b.setAttribute("steps", "");
+      b.setAttribute("person", "You");
+      b.setAttribute("theme", "auto");
+      b.addEventListener("openbase-control", (e) => {
+        if (e.detail.holder === "human") say("I took control of the browser.");
+      });
+      stage.replaceChildren(b);
+    } else if (m.kind === "connect") {
+      const c = document.createElement("openbase-connect");
+      for (const [k, v] of [["viewer-url", m.viewerUrl], ["events-url", m.eventsUrl], ["done-url", m.doneUrl], ["site", m.site], ["theme", "auto"]]) c.setAttribute(k, v);
+      c.addEventListener("openbase-connected", (e) => add("system", "Connected " + e.detail.domains.join(", ") + ". Sessions that use context " + e.detail.contextId + " start signed in."));
+      c.addEventListener("openbase-failed", (e) => add("system", "The sign-in was not saved: " + e.detail.error));
+      c.addEventListener("openbase-cancelled", () => add("system", "Cancelled. Nothing was saved."));
+      stage.replaceChildren(c);
+    } else {
+      add(m.who, m.text);
+    }
+  }
+  new EventSource("/api/chat").onmessage = (e) => show(JSON.parse(e.data));
+  document.getElementById("run").onclick = () => fetch("/api/run", { method: "POST" });
+  document.getElementById("connect").onclick = () => fetch("/api/connect", { method: "POST" });
+</script>
+</body>
+</html>

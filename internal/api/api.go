@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -43,11 +44,20 @@ type API struct {
 	directories botAuthDirectories
 	// keys manages the projects' data encryption keys (SetKeys).
 	keys *keys.Manager
+	// events stores and wakes sessions' activity streams; watch (SetWatcher)
+	// keeps a session's browser watched while a stream is open.
+	events eventHub
+	watch  func(ctx context.Context, session string)
+	log    *slog.Logger
 }
 
 // New builds the handlers after reconciliation.
 func New(cfg config.Config, db *store.Store, svc *session.Service, rt runtime.Runtime, b blob.Store, g contract.Gateway) *API {
-	return &API{cfg: cfg, db: db, service: svc, rt: rt, blobs: b, gateway: g, signer: auth.NewSigner(cfg.SecretKey)}
+	a := &API{cfg: cfg, db: db, service: svc, rt: rt, blobs: b, gateway: g, signer: auth.NewSigner(cfg.SecretKey)}
+	if svc != nil {
+		svc.SetActivity(a.Publish)
+	}
+	return a
 }
 
 type problem struct {
@@ -238,6 +248,8 @@ func (a *API) Public() http.Handler {
 	a.replayRoutes(m)
 	a.runRoutes(m)
 	a.mcpRoutes(m)
+	a.embedRoutes(m)
+	a.accountRoutes(m)
 	a.navigationRoutes(m)
 	a.privacyRoutes(m)
 	a.encryptionRoutes(m)

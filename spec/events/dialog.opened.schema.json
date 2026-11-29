@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dialog.opened",
+  "description": "A JavaScript dialog opened; driving tools wait until it is handled.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "dialog.opened"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "the tab id, such as t1"
+        },
+        "pageId": {
+          "type": "string",
+          "description": "the page id the live view uses for this tab (the ids of GET /live/{id}/pages)"
+        },
+        "kind": {
+          "type": "string",
+          "description": "alert, confirm, prompt or beforeunload"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 600
+        }
+      },
+      "required": [
+        "tab",
+        "kind",
+        "message"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

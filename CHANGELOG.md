@@ -47,6 +47,30 @@ All notable changes to OpenBase. Each release's notes are also in
   session page header in the dashboard is one line with the status, and the
   facts sit in a single row.
 
+### Embedding
+
+- `GET /v1/x/sessions/{id}/events` (SSE, and `/events/ws`): a session's
+  activity as typed, versioned events (`step.*`, `pointer`, `navigation`,
+  `tab.*`, `dialog.*`, `hold.*`, `control.changed`, `session.expiring`,
+  `session.ended`, `account.*`) with a per-session `seq`; resume with
+  `Last-Event-ID` or `?after=`. Schemas in [spec/events/](spec/events/).
+- `POST /v1/x/sessions/{id}/embed-tokens` mints `view` or `control` tokens
+  that carry no API key or CDP URL; revoking a session's links closes open
+  streams within about a second. `openbase embed token SESSION [--control] [--ttl 15m]`.
+- Take control and give back: while a person holds the browser, driving MCP
+  tools return `human_in_control` at once; `wait_for_human` without a
+  `handoffId` waits for them, and `control_state` shows the holder.
+- MCP results carry `_meta.openbase` (session id; on `session_create` and
+  `session_use` also viewer and events URLs and a view token).
+- `@openbase/embed` (`packages/embed`, Apache-2.0): `<openbase-browser>`,
+  `<openbase-connect>`, React wrappers and a headless `connect()` client,
+  about 8.5 KB gzipped.
+- Connected accounts: `POST /v1/x/accounts/connect`, `GET` and
+  `DELETE /v1/x/accounts`, and the MCP tools `account_connect`,
+  `account_wait`, `accounts_list` and `account_delete`: a person signs in
+  once and sessions with the saved context start signed in.
+- [docs/embed.md](docs/embed.md) and [examples/embed-ade](examples/embed-ade).
+
 ### Privacy and isolation
 
 - A privacy setting per project and session (`standard`, `strict`): stored

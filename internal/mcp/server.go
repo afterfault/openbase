@@ -143,6 +143,16 @@ func New(d Deps) *Server {
 	}
 	s := &Server{d: d, log: d.Logger, conns: map[*sdk.ServerSession]*conn{}}
 	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	if d.API != nil {
+		s.driver.OnActivity(func(id string, a browser.Activity) { d.API.Publish(id, a.Type, a.Data) })
+		// An open activity stream keeps the session's browser watched, so
+		// navigations, tabs and dialogs the person causes are reported too.
+		d.API.SetWatcher(func(ctx context.Context, id string) {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			_, _ = s.driver.Get(ctx, id)
+		})
+	}
 	s.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{
 		Instructions:              serverInstructions(d),
 		Logger:                    d.Logger,
@@ -157,6 +167,7 @@ func New(d Deps) *Server {
 	s.runTools()
 	s.observeTools()
 	s.verifyTools()
+	s.embedTools()
 	ctx, stop := context.WithCancel(context.Background())
 	s.stop, s.done = stop, make(chan struct{})
 	go s.sweepRuns(ctx)
@@ -373,6 +384,11 @@ type call struct {
 	s       *Server
 	c       *conn
 	req     *sdk.CallToolRequest
+	tool    string   // the tool's name
+	driving bool     // the call drives the browser: refused while a person holds control
+	step    string   // the activity stream's id for this call, once it has a session
+	verdict judged   // the page load's verdict, when the call loaded a document
+	embed   bool     // put a view-scope embed token in the result's _meta
 	session string   // OpenBase session the call used, for its step
 	shot    []byte   // JPEG to attach to the call's step
 	secrets []string // values typed into secret fields, masked in the step
@@ -395,6 +411,10 @@ type result struct {
 	text   string
 	images []image
 	step   bool // a browser step: screenshot the page afterwards
+	// verdict is the page load's verdict, when the call loaded a document.
+	// It travels on the result, not on the call, because a held action's
+	// run can still be going when the call returns (watchHolds).
+	verdict judged
 }
 
 type image struct {
@@ -415,9 +435,12 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if err != nil {
 			return nil, nil, err
 		}
-		k := &call{s: s, c: c, req: req}
+		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
 		start := time.Now()
 		res, err := h(ctx, k, in)
+		if res.verdict.has {
+			k.verdict = res.verdict
+		}
 		if t.Name != "session_release" && t.Name != "session_extend" {
 			k.touch(ctx)
 		}
@@ -437,6 +460,10 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if err != nil {
 			out.IsError = true
 			out.Content = []sdk.Content{&sdk.TextContent{Text: withHoldNotes(notes, describe(err))}}
+			var hic *humanInControl
+			if errors.As(err, &hic) {
+				out.StructuredContent = hic.structured()
+			}
 		} else {
 			res.text = withHoldNotes(notes, res.text)
 			if res.text != "" {
@@ -449,6 +476,8 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 				out.Content = []sdk.Content{&sdk.TextContent{Text: "ok"}}
 			}
 		}
+		s.finished(context.WithoutCancel(ctx), k, req.Params.Arguments, err, start)
+		out.Meta = s.meta(context.WithoutCancel(ctx), k)
 		if !unrecorded[t.Name] {
 			s.record(context.WithoutCancel(ctx), k, t.Name, req.Params.Arguments, res, err, start)
 		}
@@ -525,6 +554,9 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		return r, notYours(r, tool)
 	}
 	k.use(r.ID)
+	if err := k.gate(ctx, r); err != nil {
+		return r, err
+	}
 	return k.keep(ctx, r)
 }
 
@@ -577,6 +609,7 @@ func (k *call) use(id string) {
 	k.c.last = id
 	k.c.mu.Unlock()
 	k.session = id
+	k.started()
 }
 
 // browser returns the session's browser connection.
