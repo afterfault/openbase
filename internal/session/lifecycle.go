@@ -54,19 +54,6 @@ func exitEnding(i runtime.Instance) ending {
 	}
 }
 
-// startDetail says why a sandbox did not start, for the session row and so
-// for the create's error.
-func startDetail(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "the session container was not ready within OPENBASE_SESSION_START_TIMEOUT"
-	}
-	msg := strings.TrimSpace(err.Error())
-	if len(msg) > 300 {
-		msg = msg[:300] + "…"
-	}
-	return "could not start session container: " + msg
-}
-
 func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
 	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources,
