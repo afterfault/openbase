@@ -62,7 +62,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | exit create|list|pair|run|install|status | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -293,6 +293,7 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	f := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	port := f.Int("tunnel", 0, "also tunnel this local port")
+	exit := f.String("exit", os.Getenv("OPENBASE_EXIT"), "home exit for every new session (default $OPENBASE_EXIT)")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 || *port < 0 || *port > 65535 {
 		return errors.New(usage)
 	}
@@ -311,7 +312,7 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 			}
 		}()
 	}
-	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger})
+	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit})
 }
 
 // runTunnel makes a local port reachable from this project's sessions.

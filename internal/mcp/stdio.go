@@ -24,6 +24,9 @@ type BridgeOptions struct {
 	APIKey  string
 	Local   sdk.Transport // default stdio
 	Logger  *slog.Logger
+	// Exit, when set, is the home exit every session_create uses unless
+	// the call names its own exit or proxies.
+	Exit string
 }
 
 type keyTransport struct {
@@ -123,6 +126,13 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		remote := br.remote
 		br.mu.Unlock()
 		p := &sdk.CallToolParams{Name: name, Arguments: req.Params.Arguments}
+		if name == "session_create" && br.o.Exit != "" {
+			args, err := withDefaultExit(req.Params.Arguments, br.o.Exit)
+			if err != nil {
+				return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: err.Error()}}}, nil
+			}
+			p.Arguments = args
+		}
 		if tok := req.Params.GetProgressToken(); tok != nil {
 			// Forward the token as it arrived. A numeric token decodes as
 			// float64, which SetProgressToken rejects with a panic.

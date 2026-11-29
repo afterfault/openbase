@@ -215,3 +215,10 @@ Every tool call on a connection is recorded as a step of an eval run (see [spec/
 - The server negotiates MCP 2025-11-25, 2025-06-18 or 2025-03-26. Those keep a session per connection (`Mcp-Session-Id`), which holds the current browser session and the eval run. MCP sessions are bound to the project of the key that created them, and expire after an hour idle.
 - Long tool calls (`wait_for_human`, `inbox_messages` with a wait, `record_flow`) answer over SSE; the server lifts its 2 minute request read limit for `/mcp`.
 - Requests larger than 24 MiB are refused.
+
+### Send sessions through a home exit
+
+`openbase mcp --exit NAME` (or `OPENBASE_EXIT=NAME` in the server's
+environment) adds `options.egress.exit` to every `session_create` that names
+no exit and no proxies, so sites see that machine's address instead of the
+server's. It applies to the stdio bridge only. See [home-exit.md](home-exit.md).
