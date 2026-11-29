@@ -67,7 +67,7 @@ func (s *Server) runTools() {
 			k.c.shots = in.Screenshots == nil || *in.Screenshots
 			text := fmt.Sprintf("run %s started; tool calls are recorded as its steps. End it with run_end.", r.ID)
 			if prev != "" {
-				text += fmt.Sprintf(" (run %s ended)", prev)
+				text += fmt.Sprintf(" (run %s, started earlier on this MCP connection, ended; every connection has its own current run, so callers sharing one connection share it)", prev)
 			}
 			return result{text: text}, nil
 		})

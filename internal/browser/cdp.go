@@ -141,6 +141,23 @@ func (c *conn) write(ctx context.Context, id int64, session, method string, para
 
 // call sends one command and waits for its reply.
 func (c *conn) call(ctx context.Context, session, method string, params, out any) error {
+	return c.callAbort(ctx, nil, session, method, params, out)
+}
+
+// writeTimeout bounds one websocket write.
+const writeTimeout = 10 * time.Second
+
+// errAborted is a call whose abort channel closed before the reply came.
+var errAborted = errors.New("call aborted")
+
+// callAbort is call that also stops waiting when abort closes. Neither ctx
+// nor abort cuts a write short: the websocket library closes the whole
+// connection when a write's context ends mid-write, so a write runs under its
+// own deadline and only the wait for the reply follows ctx and abort.
+func (c *conn) callAbort(ctx context.Context, abort <-chan struct{}, session, method string, params, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id := c.next.Add(1)
 	ch := make(chan reply, 1)
 	c.mu.Lock()
@@ -155,11 +172,11 @@ func (c *conn) call(ctx context.Context, session, method string, params, out any
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}
-	if err := c.write(ctx, id, session, method, params); err != nil {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	err := c.write(wctx, id, session, method, params)
+	cancel()
+	if err != nil {
 		forget()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		c.fail(ErrClosed)
 		return ErrClosed
 	}
@@ -175,6 +192,9 @@ func (c *conn) call(ctx context.Context, session, method string, params, out any
 	case <-ctx.Done():
 		forget()
 		return ctx.Err()
+	case <-abort:
+		forget()
+		return errAborted
 	}
 }
 

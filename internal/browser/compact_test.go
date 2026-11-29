@@ -32,7 +32,7 @@ func node(id, role, name string, backend int, children ...string) string {
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func render(tree *axTree, compact bool) string {
-	r := &renderer{compact: compact}
+	r := &renderer{compact: compact, hrefs: true}
 	for _, id := range tree.root.ChildIDs {
 		r.walk(tree, tree.nodes[id], 0, "")
 	}

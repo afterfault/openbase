@@ -30,6 +30,7 @@ type checkIn struct {
 	Viewports   []string `json:"viewports,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default all three presets)"`
 	Screenshots *bool    `json:"screenshots,omitempty" jsonschema:"return a screenshot per viewport (default true)"`
 	TimeoutMs   int      `json:"timeoutMs,omitempty" jsonschema:"load timeout per viewport (default 30000)"`
+	InTab       bool     `json:"inTab,omitempty" jsonschema:"check in the tab itself instead of a throwaway context (it then ends on the checked page)"`
 	SessionID   string   `json:"sessionId,omitempty"`
 	Tab         string   `json:"tab,omitempty"`
 }
@@ -40,6 +41,7 @@ type baselineIn struct {
 	Label     string   `json:"label,omitempty" jsonschema:"what the page is within the set, like home or pricing (default page)"`
 	Viewports []string `json:"viewports,omitempty" jsonschema:"default desktop"`
 	FullPage  bool     `json:"fullPage,omitempty"`
+	Force     bool     `json:"force,omitempty" jsonschema:"save even when the page is an error page, a rate limit, a bot check or a sign-in wall"`
 	SessionID string   `json:"sessionId,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
 }
@@ -80,6 +82,7 @@ type flowStep struct {
 	Values   []string `json:"values,omitempty" jsonschema:"for select"`
 	Caption  string   `json:"caption,omitempty" jsonschema:"caption shown on screen during this step"`
 	HoldMs   int      `json:"holdMs,omitempty" jsonschema:"pause after the step (default 700)"`
+	Ms       int      `json:"ms,omitempty" jsonschema:"for wait: milliseconds to wait (at most 30000) instead of a selector or text"`
 }
 
 type recordIn struct {
@@ -143,7 +146,7 @@ func shotName(label string, v string) string {
 }
 
 func (s *Server) devTools() {
-	add(s, &sdk.Tool{Name: "check_page", Description: "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size."},
+	add(s, &sdk.Tool{Name: "check_page", Description: "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size. Each size reports the URL the load ended on and its verdict (ok, http_error, rate_limited, challenge, login_wall), so a redirect to a sign-in page is not mistaken for the page. It runs in a throwaway browser context with a copy of the tab's cookies (and, for the same site, its local storage), so it checks the page as the tab is signed in, and the tab, its cookies and its history stay as they were."},
 		func(ctx context.Context, k *call, in checkIn) (result, error) {
 			vs, err := viewports(in.Viewports, []string{"mobile", "tablet", "desktop"})
 			if err != nil {
@@ -161,7 +164,7 @@ func (s *Server) devTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
-			reports, err := b.CheckPage(ctx, in.Tab, browser.CheckOptions{URL: in.URL, Viewports: vs, Screenshot: shots, Timeout: timeout})
+			reports, err := b.CheckPage(ctx, in.Tab, browser.CheckOptions{InTab: in.InTab, URL: in.URL, Viewports: vs, Screenshot: shots, Timeout: timeout})
 			if err != nil {
 				return result{}, err
 			}
@@ -170,7 +173,24 @@ func (s *Server) devTools() {
 			total := 0
 			for _, r := range reports {
 				total += r.Issues()
-				fmt.Fprintf(&sb, "%s %dx%d: %d issue(s)\n", r.Viewport, r.Width, r.Height, r.Issues())
+				fmt.Fprintf(&sb, "%s %dx%d: %d issue(s)", r.Viewport, r.Width, r.Height, r.Issues())
+				if r.FinalURL != "" {
+					fmt.Fprintf(&sb, "; loaded %s", r.FinalURL)
+					if r.Status > 0 {
+						fmt.Fprintf(&sb, " (HTTP %d)", r.Status)
+					}
+					fmt.Fprintf(&sb, ", verdict %s", r.Verdict)
+					if r.VerdictReason != "" {
+						fmt.Fprintf(&sb, " (%s)", r.VerdictReason)
+					}
+					if asked := in.URL; asked != "" && strings.TrimSuffix(r.FinalURL, "/") != strings.TrimSuffix(asked, "/") {
+						fmt.Fprintf(&sb, "; redirected from %s", asked)
+					}
+				}
+				sb.WriteString("\n")
+				if r.Verdict != "" && r.Verdict != browser.VerdictOK {
+					fmt.Fprintf(&sb, "  the issues above are for this %s page, not the page asked for\n", r.Verdict)
+				}
 				if r.Screenshot != nil {
 					res.images = append(res.images, image{r.Screenshot, "image/jpeg"})
 				}
@@ -184,7 +204,7 @@ func (s *Server) devTools() {
 			return res, nil
 		})
 
-	add(s, &sdk.Tool{Name: "visual_baseline_save", Description: "Capture a page and store it in a named visual baseline set (per viewport), replacing that page's earlier shots."},
+	add(s, &sdk.Tool{Name: "visual_baseline_save", Description: "Capture a page and store it in a named visual baseline set (per viewport), replacing that page's earlier shots. Refuses an error page, rate limit, bot check or sign-in wall unless force is set."},
 		func(ctx context.Context, k *call, in baselineIn) (result, error) {
 			if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 {
 				return result{}, errors.New("name must be 1-100 characters")
@@ -200,13 +220,23 @@ func (s *Server) devTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
-			var shots []store.Shot
-			var lines []string
-			for _, v := range vs {
+			// Every viewport is captured and judged before anything is saved, so
+			// a refusal leaves the set as it was.
+			pngs := make([][]byte, len(vs))
+			for i, v := range vs {
 				png, err := b.Capture(ctx, in.Tab, in.URL, v, in.FullPage)
 				if err != nil {
 					return result{}, fmt.Errorf("%s: %w", v.Name, err)
 				}
+				if err := baselineRefusal(judge(ctx, b, in.Tab, in.URL, 0)); err != nil && !in.Force {
+					return result{}, fmt.Errorf("%s: %w", v.Name, err)
+				}
+				pngs[i] = png
+			}
+			var shots []store.Shot
+			var lines []string
+			for i, v := range vs {
+				png := pngs[i]
 				w, h, err := visual.Size(png)
 				if err != nil {
 					return result{}, err
@@ -217,7 +247,7 @@ func (s *Server) devTools() {
 					return result{}, err
 				}
 				shots = append(shots, store.Shot{Shot: name, ArtifactID: a.ID, Width: w, Height: h})
-				lines = append(lines, fmt.Sprintf("%s %dx%d %s", name, w, h, s.d.API.ArtifactURL(a.ID)))
+				lines = append(lines, fmt.Sprintf("%s %dx%d (artifact %s)", name, w, h, a.ID))
 			}
 			removed, total, err := s.d.DB.SaveBaseline(ctx, k.c.project.ID, in.Name, shots)
 			if err != nil {
@@ -445,7 +475,7 @@ func (s *Server) devTools() {
 		})
 
 	if s.d.Inbox != nil {
-		add(s, &sdk.Tool{Name: "inbox_create", Description: "Create a fresh email address that receives real mail (for signup and password-reset flows). Read it with inbox_messages."},
+		add(s, &sdk.Tool{Name: "inbox_create", Description: inboxDescription(s.d.Config.InboxDomain)},
 			func(ctx context.Context, k *call, in inboxCreateIn) (result, error) {
 				ttl := time.Duration(0)
 				if in.TTLMinutes > 0 {
@@ -738,6 +768,14 @@ func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab 
 		_, err := b.Scroll(ctx, tab, t, 0, dy)
 		return err
 	case "wait":
+		if st.Ms > 0 && st.Selector == "" && st.Text == "" {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(min(st.Ms, 30000)) * time.Millisecond):
+			}
+			return nil
+		}
 		o := browser.WaitOptions{Selector: st.Selector, Text: st.Text, Timeout: 15 * time.Second}
 		if st.Selector == "" && st.Text == "" {
 			o.NetworkIdle = true

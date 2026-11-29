@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -119,7 +121,14 @@ type ViewportReport struct {
 	ContrastCount  int             `json:"contrastCount,omitempty"`
 	Accessibility  []string        `json:"accessibility,omitempty"`
 	Screenshot     []byte          `json:"-"`
-	LoadNote       string          `json:"loadNote,omitempty"`
+	// FinalURL is where the load ended, Status its HTTP status, and
+	// Verdict what it got (see Judge): a redirect to a sign-in page or a
+	// bot check is audited like any page, so the report says so.
+	FinalURL      string  `json:"finalUrl,omitempty"`
+	Status        int     `json:"status,omitempty"`
+	Verdict       Verdict `json:"verdict,omitempty"`
+	VerdictReason string  `json:"verdictReason,omitempty"`
+	LoadNote      string  `json:"loadNote,omitempty"`
 }
 
 // Issues counts the problems in a report.
@@ -133,6 +142,9 @@ func (r ViewportReport) Issues() int {
 
 // CheckOptions configure CheckPage.
 type CheckOptions struct {
+	// InTab checks in the given tab, with its cookies and storage, instead
+	// of a throwaway browser context.
+	InTab      bool
 	URL        string // load this first; empty reloads the current page
 	Viewports  []Viewport
 	Screenshot bool
@@ -156,6 +168,22 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		target = tab.URL
 		b.mu.Unlock()
 	}
+	copyNote := ""
+	if !o.InTab {
+		// A page heavy enough to crash its renderer takes only this
+		// throwaway context's tab with it, not the agent's.
+		scratch, scratchContext, dispose, err := b.scratchTab(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("open a throwaway context for the check (pass inTab to check in the current tab): %w", err)
+		}
+		defer dispose()
+		// The check sees the page as the tab does: signed in, with the
+		// tab's cookies and, for the same site, its local storage.
+		if err := b.copySignIn(ctx, tab, scratch, scratchContext, target); err != nil {
+			copyNote = fmt.Sprintf("the tab's sign-in could not be copied (%v), so this checks the page signed out; pass inTab to check in the tab itself", err)
+		}
+		tab = scratch
+	}
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -174,6 +202,13 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		b.networkIdle(ctx, tab, 5*time.Second)
 		time.Sleep(300 * time.Millisecond)
 		rep := ViewportReport{Viewport: v.Name, Width: v.Width, Height: v.Height, LoadNote: note}
+		if copyNote != "" {
+			rep.LoadNote = strings.TrimSpace(copyNote + "; " + note)
+		}
+		if sig, err := b.Signals(ctx, tab.ID, target); err == nil {
+			rep.FinalURL, rep.Status = sig.URL, sig.Doc.Status
+			rep.Verdict, rep.VerdictReason = Judge(sig)
+		}
 		errs, _ := b.Logs(mark, map[string]bool{"error": true, "exception": true}, 20)
 		for _, e := range errs {
 			if e.Tab != tab.ID {
@@ -217,6 +252,123 @@ func (b *Browser) CheckPage(ctx context.Context, tabID string, o CheckOptions) (
 		reports = append(reports, rep)
 	}
 	return reports, nil
+}
+
+// copySignIn copies the cookies of from's browser context into the scratch
+// context, and from's local storage into the scratch tab when target is on
+// from's origin, so a check sees the page as the agent's tab does.
+func (b *Browser) copySignIn(ctx context.Context, from, to *Tab, scratchContext, target string) error {
+	var info struct {
+		TargetInfo struct {
+			BrowserContextID string `json:"browserContextId"`
+		} `json:"targetInfo"`
+	}
+	if err := b.c.call(ctx, "", "Target.getTargetInfo", map[string]any{"targetId": from.TargetID}, &info); err != nil {
+		return fmt.Errorf("read the tab's context: %w", err)
+	}
+	var got struct {
+		Cookies []map[string]any `json:"cookies"`
+	}
+	params := map[string]any{}
+	if id := info.TargetInfo.BrowserContextID; id != "" {
+		params["browserContextId"] = id
+	}
+	if err := b.c.call(ctx, "", "Storage.getCookies", params, &got); err != nil {
+		return fmt.Errorf("read cookies: %w", err)
+	}
+	if len(got.Cookies) > 0 {
+		set := make([]map[string]any, 0, len(got.Cookies))
+		for _, c := range got.Cookies {
+			p := map[string]any{}
+			for _, k := range []string{"name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "priority", "sourceScheme", "sourcePort", "partitionKey"} {
+				if v, ok := c[k]; ok && v != nil {
+					p[k] = v
+				}
+			}
+			if session, _ := c["session"].(bool); !session {
+				p["expires"] = c["expires"]
+			}
+			set = append(set, p)
+		}
+		if err := b.c.call(ctx, "", "Storage.setCookies", map[string]any{"cookies": set, "browserContextId": scratchContext}, nil); err != nil {
+			return fmt.Errorf("copy cookies: %w", err)
+		}
+	}
+	b.mu.Lock()
+	fromURL := from.URL
+	b.mu.Unlock()
+	src, err1 := url.Parse(fromURL)
+	dst, err2 := url.Parse(target)
+	if err1 != nil || err2 != nil || src.Host == "" || !strings.EqualFold(src.Scheme+"://"+src.Host, dst.Scheme+"://"+dst.Host) {
+		return nil
+	}
+	var storage string
+	if err := b.eval(ctx, from, `JSON.stringify(Object.entries(localStorage))`, &storage); err != nil {
+		return fmt.Errorf("read local storage: %w", err)
+	}
+	if storage == "[]" || storage == "" {
+		return nil
+	}
+	origin, _ := json.Marshal(src.Scheme + "://" + src.Host)
+	script := fmt.Sprintf(`if (location.origin === %s) { try { for (const [k, v] of %s) localStorage.setItem(k, v) } catch (e) {} }`, origin, storage)
+	if err := b.c.call(ctx, to.session, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": script}, nil); err != nil {
+		return fmt.Errorf("copy local storage: %w", err)
+	}
+	return nil
+}
+
+// scratchTab opens a tab in a new browser context: its own cookies, storage
+// and renderer process. It returns the context's id; dispose closes both.
+func (b *Browser) scratchTab(ctx context.Context) (*Tab, string, func(), error) {
+	var bc struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := b.c.call(ctx, "", "Target.createBrowserContext", map[string]any{}, &bc); err != nil {
+		return nil, "", nil, err
+	}
+	disposeContext := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.c.call(cctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": bc.BrowserContextID}, nil)
+	}
+	var r struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := b.c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": bc.BrowserContextID}, &r); err != nil {
+		disposeContext()
+		return nil, "", nil, err
+	}
+	dispose := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.c.call(cctx, "", "Target.closeTarget", map[string]any{"targetId": r.TargetID}, nil)
+		b.mu.Lock()
+		b.removeTab(r.TargetID)
+		b.mu.Unlock()
+		disposeContext()
+	}
+	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: "about:blank"}); err != nil {
+		dispose()
+		return nil, "", nil, err
+	}
+	// Target.targetCreated may have started the attach first; wait for it.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		b.mu.Lock()
+		var tab *Tab
+		for _, t := range b.tabs {
+			if t.TargetID == r.TargetID {
+				tab = t
+			}
+		}
+		b.mu.Unlock()
+		if tab != nil {
+			return tab, bc.BrowserContextID, dispose, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			dispose()
+			return nil, "", nil, fmt.Errorf("the throwaway tab did not attach")
+		}
+	}
 }
 
 // Capture loads url at a viewport and returns a PNG of it (full page when

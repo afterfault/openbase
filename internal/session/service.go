@@ -30,6 +30,18 @@ const sweepInterval = 20 * time.Second
 // ErrStart means the original create did not reach RUNNING.
 var ErrStart = errors.New("browser did not start")
 
+// StartError is ErrStart with the reason the session row keeps, so callers
+// can say why the browser did not start.
+type StartError struct{ Detail string }
+
+func (e StartError) Error() string {
+	if e.Detail == "" {
+		return ErrStart.Error()
+	}
+	return ErrStart.Error() + ": " + e.Detail
+}
+func (e StartError) Unwrap() error { return ErrStart }
+
 // Service has one lifecycle owner per live session. Gateway callbacks only
 // update local state and wake that owner. No callback waits for Postgres or Docker.
 type Service struct {
@@ -352,7 +364,7 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
 		}
-		return r, ErrStart
+		return r, StartError{Detail: r.FailureDetail}
 	}
 	return r.Original(), nil
 }

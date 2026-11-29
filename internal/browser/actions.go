@@ -28,6 +28,37 @@ func (t Target) String() string {
 
 func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }
 
+// NoMatchError is a selector that matches nothing, with selectors for the
+// page's main landmarks that do match, for the caller to try instead.
+type NoMatchError struct {
+	Selector   string
+	Candidates []string
+}
+
+func (e *NoMatchError) Error() string {
+	msg := "no element matches selector " + jsString(e.Selector)
+	if len(e.Candidates) > 0 {
+		msg += "; selectors that match on this page: " + strings.Join(e.Candidates, ", ") + " (or take a snapshot and use a ref)"
+	} else {
+		msg += "; take a snapshot and use a ref"
+	}
+	return msg
+}
+
+// landmarksJS lists up to 5 selectors for the page's main landmarks that
+// match an element: main content first, then headings, navigation, forms
+// and the footer.
+const landmarksJS = `(() => {
+  const out = [];
+  const add = (sel) => { if (out.length < 5 && !out.includes(sel) && document.querySelector(sel)) out.push(sel); };
+  ["main", "[role=main]", "article", "#content", "#main", "h1", "nav", "form", "table", "footer"].forEach(add);
+  for (const el of document.querySelectorAll("body [id]")) {
+    if (out.length >= 5) break;
+    if (/^[A-Za-z][\w-]*$/.test(el.id) && (el.innerText || "").length > 200) add("#" + el.id);
+  }
+  return out;
+})()`
+
 // staleError explains a ref that no longer resolves.
 func staleError(t Target, err error) error {
 	msg := err.Error()
@@ -62,7 +93,9 @@ func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
 		return 0, fmt.Errorf("invalid selector %s: %s", jsString(t.Selector), r.ExceptionDetails.Exception.Description)
 	}
 	if r.Result.ObjectID == "" {
-		return 0, fmt.Errorf("no element matches selector %s", jsString(t.Selector))
+		var cands []string
+		_ = b.eval(ctx, tab, landmarksJS, &cands)
+		return 0, &NoMatchError{Selector: t.Selector, Candidates: cands}
 	}
 	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
 	var d struct {
@@ -542,6 +575,14 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		if err := b.call(ctx, tab, "Page.navigate", map[string]any{"url": url}, &r); err != nil {
 			return "", err
 		}
+		if answered := httpAnswered[r.ErrorText]; answered != "" {
+			// The site did answer, with an error status and no page:
+			// Chromium shows its own error page. The tools judge the
+			// document's status like any other load.
+			time.Sleep(50 * time.Millisecond)
+			load, err := b.waitLoad(ctx, tab, timeout)
+			return withLoad(answered+" ("+r.ErrorText+")", load), err
+		}
 		if r.ErrorText != "" {
 			hint := ""
 			if strings.Contains(url, "localhost") || strings.Contains(url, "127.0.0.1") {
@@ -551,12 +592,28 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
-	return b.waitLoad(ctx, tab, timeout), nil
+	return b.waitLoad(ctx, tab, timeout)
 }
 
-// waitLoad waits for the document to finish loading; it never fails, it notes
-// a page still loading instead.
-func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration) string {
+// httpAnswered are the navigation errors Chromium reports for an HTTP
+// response it would not render: the server answered, so the load has a
+// status to judge.
+var httpAnswered = map[string]string{
+	"net::ERR_HTTP_RESPONSE_CODE_FAILURE": "the site answered with an error status and an empty page",
+	"net::ERR_INVALID_AUTH_CREDENTIALS":   "the site asked for HTTP authentication",
+}
+
+func withLoad(note, load string) string {
+	if load == "" {
+		return note
+	}
+	return note + "; " + load
+}
+
+// waitLoad waits for the document to finish loading. A page still loading at
+// the deadline is a note, not an error; a renderer that dies meanwhile ends
+// the wait with ErrCrashed.
+func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -565,10 +622,13 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		var state string
 		err := b.eval(ctx, tab, "document.readyState", &state)
 		if err == nil && state == "complete" {
-			return ""
+			return "", nil
+		}
+		if errors.Is(err, ErrCrashed) {
+			return "", fmt.Errorf("%w: the page in tab %s crashed while loading; the next call reloads it", ErrCrashed, tab.ID)
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return fmt.Sprintf("note: the page was still loading after %s", timeout)
+			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -588,7 +648,11 @@ func (b *Browser) Settle(ctx context.Context, tabID string, navsBefore int, time
 	if !navigated {
 		return ""
 	}
-	return b.waitLoad(ctx, tab, timeout)
+	note, err := b.waitLoad(ctx, tab, timeout)
+	if err != nil {
+		return "note: the page crashed while loading; the next call reloads it"
+	}
+	return note
 }
 
 // Navs returns a tab's main-frame navigation counter, for Settle.

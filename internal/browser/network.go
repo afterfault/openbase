@@ -94,6 +94,7 @@ func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
 			PostData string         `json:"postData"`
 		} `json:"request"`
 		Type              string       `json:"type"`
+		FrameID           string       `json:"frameId"`
 		Timestamp         float64      `json:"timestamp"`
 		WallTime          float64      `json:"wallTime"`
 		RedirectResponse  *cdpResponse `json:"redirectResponse"`
@@ -129,6 +130,12 @@ func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
 		b.pending[key] = &Request{Seq: b.seq, Tab: tab.ID, ID: p.RequestID, Method: p.Request.Method, URL: p.Request.URL, Type: p.Type,
 			Started: started, monoStart: p.Timestamp, ReqHeaders: headerMap(p.Request.Headers), PostData: post}
 		tab.inflight[p.RequestID] = true
+		if p.Type == "Document" && p.FrameID == tab.TargetID {
+			tab.doc = b.pending[key]
+			if p.RedirectResponse == nil {
+				tab.navSeq = b.seq
+			}
+		}
 	case "Network.responseReceived":
 		if r != nil && p.Response != nil {
 			applyResponse(r, p.Response)
@@ -176,9 +183,12 @@ func (r *Request) Failed() bool {
 // NetworkFilter selects requests from the network log.
 type NetworkFilter struct {
 	After       int64
+	Since       int64 // only requests with this sequence number or later
 	Tab         string
 	FailedOnly  bool
 	URLContains string
+	Type        string // resource type, like Document, XHR or Fetch (any case)
+	Status      StatusFilter
 	Limit       int
 }
 
@@ -189,8 +199,9 @@ func (b *Browser) Requests(f NetworkFilter) ([]Request, int64) {
 	defer b.mu.Unlock()
 	var out []Request
 	for _, r := range b.requests {
-		if r.Seq <= f.After || (f.Tab != "" && r.Tab != f.Tab) || (f.FailedOnly && !r.Failed()) ||
-			(f.URLContains != "" && !strings.Contains(r.URL, f.URLContains)) {
+		if r.Seq <= f.After || r.Seq < f.Since || (f.Tab != "" && r.Tab != f.Tab) || (f.FailedOnly && !r.Failed()) ||
+			(f.URLContains != "" && !strings.Contains(r.URL, f.URLContains)) ||
+			(f.Type != "" && !strings.EqualFold(r.Type, f.Type)) || (f.Status != nil && !f.Status(r)) {
 			continue
 		}
 		out = append(out, *r)
