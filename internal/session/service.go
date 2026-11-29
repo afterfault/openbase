@@ -553,12 +553,25 @@ func (s *Service) removable(r store.Session, lookup error) bool {
 	return r.FailureDetail != detailCheckpointed || r.EndedAt == nil || time.Since(*r.EndedAt) > RestoreWindow
 }
 
-func (s *Service) clean(ctx context.Context) error {
+// Sandbox removal on a busy Docker host can take many seconds (inspect,
+// stop, remove). removeTimeout bounds each removal, and removeParallel
+// removals run at once, so one slow removal does not use up the time the
+// others need and ended sandboxes are removed faster than sessions end.
+const (
+	removeTimeout  = 30 * time.Second
+	removeParallel = 4
+)
+
+// removeEnded removes the sandboxes of sessions that have ended.
+func (s *Service) removeEnded(ctx context.Context) error {
 	list, err := s.rt.List(ctx)
 	if err != nil {
 		return err
 	}
-	var failed error
+	var (
+		failed error
+		ids    []string
+	)
 	for _, i := range list {
 		if i.Pool != "" {
 			continue // the pool manager owns unclaimed pooled sandboxes
@@ -577,11 +590,54 @@ func (s *Service) clean(ctx context.Context) error {
 			continue
 		}
 		if !r.Live() && s.removable(r, err) {
-			if err := s.rt.Remove(ctx, i.ID); err != nil {
-				failed = cmp.Or(failed, err)
-			}
+			ids = append(ids, i.ID)
 		}
 	}
+	if n, err := s.removeAll(ctx, ids, removeTimeout); err != nil {
+		s.logger.Warn("sandboxes of ended sessions not removed; the next sweep retries", "count", n, "error", err.Error())
+		failed = cmp.Or(failed, err)
+	}
+	return failed
+}
+
+// removeAll removes the sandboxes ids, removeParallel at a time, each within
+// its own timeout, and reports how many it could not remove.
+func (s *Service) removeAll(ctx context.Context, ids []string, timeout time.Duration) (int, error) {
+	var (
+		mu     sync.Mutex
+		n      int
+		failed error
+		wg     sync.WaitGroup
+	)
+	slots := make(chan struct{}, removeParallel)
+	for _, id := range ids {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			mu.Lock()
+			n, failed = n+1, cmp.Or(failed, ctx.Err())
+			mu.Unlock()
+			continue
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			rm, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			if err := s.rt.Remove(rm, id); err != nil {
+				mu.Lock()
+				n, failed = n+1, cmp.Or(failed, err)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return n, failed
+}
+
+// clean is the rest of the leader's sweep: stale locks, expired
+// checkpoints, retention and unused extensions.
+func (s *Service) clean(ctx context.Context) error {
+	var failed error
 	if err := s.db.UnlockStale(ctx); err != nil {
 		return err
 	}

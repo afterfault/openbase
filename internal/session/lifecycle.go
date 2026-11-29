@@ -415,11 +415,15 @@ func (s *Service) finish(l *live, container string, end ending) {
 	}
 	if container != "" {
 		// Not cancelled by Close: shutdown waits for the removal (Close waits
-		// on wg) rather than abandoning it to dockerd half done.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 8*time.Second)
+		// on wg) rather than abandoning it to dockerd half done, for a few
+		// seconds; otherwise a removal gets the time a busy Docker host
+		// needs. One that does not finish is left to the leader's sweep.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), removeTimeout)
 		defer cancel()
-		if err := s.rt.Remove(ctx, container); err != nil && ctx.Err() == nil {
-			s.logger.Warn("sandbox cleanup will retry", "session_id", id)
+		stop := context.AfterFunc(s.ctx, func() { time.AfterFunc(8*time.Second, cancel) })
+		defer stop()
+		if err := s.rt.Remove(ctx, container); err != nil && s.ctx.Err() == nil {
+			s.logger.Warn("sandbox cleanup left for the sweep", "session_id", id, "error", err.Error())
 		}
 	}
 }

@@ -258,6 +258,13 @@ func (s *Service) leaderSweep(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		// Sandbox removal gets its own budget: on a busy Docker host it can
+		// take most of a sweep, and the rest must still run.
+		rm, cancelRm := context.WithTimeout(ctx, 3*sweepInterval)
+		if err := s.removeEnded(rm); err != nil && rm.Err() == nil {
+			s.logger.Warn("sandbox cleanup will retry", "error", err.Error())
+		}
+		cancelRm()
 		work, cancel := context.WithTimeout(ctx, 15*time.Second)
 		if err := s.clean(work); err != nil && work.Err() == nil {
 			s.logger.Warn("sandbox or extension cleanup will retry")

@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -395,6 +396,12 @@ func median(v []int64) int64 {
 // containers on the session network that no pool row accounts for, and pool
 // rows that are claimed or whose sandbox is gone.
 func (f *stack) leftovers(t *testing.T) (live, containers, rows, starting int) {
+	var leaked []string
+	defer func() {
+		if len(leaked) > 0 {
+			t.Logf("containers no pool row accounts for (first %d): %s", min(len(leaked), 5), strings.Join(leaked[:min(len(leaked), 5)], "; "))
+		}
+	}()
 	f.pg(t, func(c *pgx.Conn) error {
 		return c.QueryRow(t.Context(), "SELECT count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&live)
 	})
@@ -415,13 +422,14 @@ func (f *stack) leftovers(t *testing.T) (live, containers, rows, starting int) {
 		}
 		return rs.Err()
 	})
-	out := command(t, "ps", "-a", "--no-trunc", "--filter", "label=openbase.network="+f.network, "--format", "{{.ID}} {{.Names}}")
+	out := command(t, "ps", "-a", "--no-trunc", "--filter", "label=openbase.network="+f.network, "--format", "{{.ID}} {{.Names}} {{.State}} {{.CreatedAt}}")
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
-		id, name, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			continue
 		}
+		id, name := fields[0], fields[1]
 		accounted := false
 		for _, w := range warm {
 			if w.runtime != "" && (w.runtime == id || w.runtime == name || strings.HasPrefix(id, w.runtime)) || strings.Contains(name, w.id) {
@@ -430,6 +438,7 @@ func (f *stack) leftovers(t *testing.T) (live, containers, rows, starting int) {
 		}
 		if !accounted {
 			containers++
+			leaked = append(leaked, strings.Join(fields[1:], " "))
 		}
 	}
 	for _, w := range warm {
@@ -473,8 +482,19 @@ func TestGateSoak(t *testing.T) {
 	sampled := make(chan struct{})
 	go func() {
 		defer close(sampled)
+		profiled := 0
 		for time.Now().Before(deadline) {
-			samples = append(samples, sample{time.Since(began), residentBytes(t)})
+			at := time.Since(began)
+			samples = append(samples, sample{at, residentBytes(t)})
+			// OPENBASE_GATE_HEAP_PROFILES names a directory for heap
+			// profiles at the start window and near the end, to diff.
+			if dir := os.Getenv("OPENBASE_GATE_HEAP_PROFILES"); dir != "" && (profiled == 0 && at >= dur/5 || profiled == 1 && at >= dur*9/10) {
+				if f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%d.pprof", profiled))); err == nil {
+					_ = pprof.Lookup("heap").WriteTo(f, 0)
+					_ = f.Close()
+				}
+				profiled++
+			}
 			select {
 			case <-t.Context().Done():
 				return
@@ -508,6 +528,7 @@ func TestGateSoak(t *testing.T) {
 	settle := time.Now().Add(2 * time.Minute)
 	for stable := 0; stable < 2 && time.Now().Before(settle); {
 		live, containers, rows, starting = f.leftovers(t)
+		t.Logf("after the run: %d live sessions, %d unaccounted containers, %d leaked pool rows, %d starting", live, containers, rows, starting)
 		if live+containers+rows+starting == 0 {
 			stable++
 		} else {
