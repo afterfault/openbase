@@ -12,8 +12,13 @@
 #   buildx   docker buildx (BuildKit), for image builds that use --mount
 #   compose  Docker Compose v2, for the conformance and bench stacks
 #   searxng  pulls $OPENBASE_TEST_SEARXNG_IMAGE unless it is present
+#   kind     kind, for the Kubernetes e2e (pinned release, checksum checked)
+#   kubectl  kubectl, likewise
 #
-# A missing tool is installed with apt-get, as root or with sudo -n. When it
+# A missing tool is installed with apt-get, as root or with sudo -n. kind and
+# kubectl are not Debian packages: a pinned release binary is downloaded,
+# its SHA-256 checked, and put in $CI_TOOLS_DIR (default $RUNNER_TEMP/ci-tools),
+# which is added to $GITHUB_PATH for the job's later steps. When a tool
 # cannot be installed, the script fails and says which tool and why.
 
 set -euo pipefail
@@ -143,6 +148,43 @@ sweep_test_networks() {
 		done || true
 }
 
+# Pinned release binaries. Bump the version and the checksum together, from
+# the project's published .sha256 files.
+KIND_VERSION=v0.33.0
+KIND_SHA256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+KUBECTL_VERSION=v1.37.3
+KUBECTL_SHA256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+
+# binary downloads one pinned tool into the tools directory unless the
+# version already there is the pinned one, and puts the directory on PATH.
+binary() {
+	local name="$1" url sum dir="${CI_TOOLS_DIR:-${RUNNER_TEMP:-/tmp}/ci-tools}"
+	case "$name" in
+	kind) url="https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64" sum="$KIND_SHA256" ;;
+	kubectl) url="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl" sum="$KUBECTL_SHA256" ;;
+	esac
+	if [ "$(uname -m)" != x86_64 ]; then
+		echo "::error::$name: only linux/amd64 binaries are pinned here"
+		exit 1
+	fi
+	mkdir -p "$dir"
+	if ! echo "$sum  $dir/$name" | sha256sum -c --quiet - >/dev/null 2>&1; then
+		echo "downloading $name from $url"
+		curl -sSfL --retry 3 -o "$dir/$name.part" "$url" || { echo "::error::could not download $name"; exit 1; }
+		if ! echo "$sum  $dir/$name.part" | sha256sum -c --quiet -; then
+			rm -f "$dir/$name.part"
+			echo "::error::$name checksum mismatch"
+			exit 1
+		fi
+		chmod 0755 "$dir/$name.part"
+		mv "$dir/$name.part" "$dir/$name"
+	fi
+	export PATH="$dir:$PATH"
+	if [ -n "${GITHUB_PATH:-}" ]; then
+		echo "$dir" >>"$GITHUB_PATH"
+	fi
+}
+
 has() {
 	case "$1" in
 	ffmpeg) command -v ffmpeg >/dev/null 2>&1 ;;
@@ -167,8 +209,9 @@ for want in "$@"; do
 	ffmpeg | buildx | compose) has "$want" || missing+=("$want") ;;
 	searxng) pull_searxng=1 ;;
 	sweep) do_sweep=1 ;;
+	kind | kubectl) ;;
 	*)
-		echo "ci-host-prep: unknown tool '$want' (want sweep, ffmpeg, buildx, compose or searxng)" >&2
+		echo "ci-host-prep: unknown tool '$want' (want sweep, ffmpeg, buildx, compose, searxng, kind or kubectl)" >&2
 		exit 2
 		;;
 	esac
@@ -204,6 +247,14 @@ fi
 
 for want in "$@"; do
 	case "$want" in
+	kind | kubectl) binary "$want" ;;
+	esac
+done
+
+for want in "$@"; do
+	case "$want" in
+	kind) kind version ;;
+	kubectl) kubectl version --client ;;
 	ffmpeg) ffmpeg -version | head -1 ;;
 	buildx) docker buildx version ;;
 	compose) docker compose version ;;
