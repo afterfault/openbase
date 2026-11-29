@@ -156,6 +156,7 @@ func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.
 // requests can be accepted.
 func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.gateway = g
+	s.resolveCapacity(ctx)
 	if err := s.register(ctx); err != nil {
 		return err
 	}
@@ -354,7 +355,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	defer func() { op.End(err, createOutcome(err)) }()
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
-	p.MaxSessions, p.RetryAfter = s.cfg.MaxSessions, s.cfg.CapacityRetryAfter
+	p.MaxSessions, p.MaxStarting, p.RetryAfter = s.cfg.MaxSessions, s.cfg.MaxStarting, s.cfg.CapacityRetryAfter
 	admitted := s.admitting()
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
@@ -410,12 +411,25 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
 		}
-		if r.FailureDetail != "" {
-			return r, StartFailure{Reason: string(r.FailureReason), Detail: r.FailureDetail}
+		detail := r.FailureDetail
+		if detail == "" {
+			detail = endedBeforeStart(r)
 		}
-		return r, ErrStart
+		return r, StartFailure{Reason: string(r.FailureReason), Detail: detail}
 	}
 	return r.Original(), nil
+}
+
+// endedBeforeStart says why a session that ended without a failure detail
+// never got its browser.
+func endedBeforeStart(r store.Session) string {
+	switch r.Status {
+	case store.Completed:
+		return "the session was released before its browser started"
+	case store.TimedOut:
+		return "the session's timeout passed before its browser started"
+	}
+	return fmt.Sprintf("the session ended (%s) before its browser started", r.Status)
 }
 
 func signal(l *live) {

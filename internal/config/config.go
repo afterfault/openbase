@@ -30,10 +30,12 @@ type Config struct {
 	StartTimeout, DisconnectGrace                                                time.Duration
 	DefaultConcurrency                                                           int
 	// MaxSessions caps PENDING and RUNNING sessions across the deployment
-	// (OPENBASE_MAX_SESSIONS, 0 = no cap); a create over it answers 429 at
-	// once with Retry-After CapacityRetryAfter instead of waiting for a
-	// browser that cannot start.
-	MaxSessions                                       int
+	// (OPENBASE_MAX_SESSIONS) and MaxStarting the PENDING ones
+	// (OPENBASE_MAX_STARTING); 0 is no cap. A create over either answers
+	// 429 at once with Retry-After CapacityRetryAfter instead of waiting for
+	// a browser that cannot start. CapacityAuto (unset, or "auto") derives
+	// the cap from the session host when the service starts.
+	MaxSessions, MaxStarting                          int
 	CapacityRetryAfter                                time.Duration
 	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes int64
 	// DownloadMaxFiles and DownloadMaxSessionBytes cap one session's stored downloads.
@@ -168,6 +170,21 @@ func IsRegion(s string) bool {
 	return false
 }
 
+// CapacityAuto is an admission cap derived from the session host.
+const CapacityAuto = -1
+
+func capacity(name string) (int, error) {
+	v := setting(name, "auto")
+	if v == "auto" {
+		return CapacityAuto, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("OPENBASE_%s must be auto, 0 (no cap) or a positive 32-bit integer", name)
+	}
+	return n, nil
+}
+
 func setting(name, fallback string) string {
 	if s := os.Getenv("OPENBASE_" + name); s != "" {
 		return s
@@ -274,8 +291,11 @@ func Load() (Config, error) {
 	if c.DefaultConcurrency, err = Concurrency(); err != nil {
 		return c, err
 	}
-	if c.MaxSessions, err = strconv.Atoi(setting("MAX_SESSIONS", "0")); err != nil || c.MaxSessions < 0 || c.MaxSessions > math.MaxInt32 {
-		return c, errors.New("OPENBASE_MAX_SESSIONS must be 0 (no cap) or a positive 32-bit integer")
+	if c.MaxSessions, err = capacity("MAX_SESSIONS"); err != nil {
+		return c, err
+	}
+	if c.MaxStarting, err = capacity("MAX_STARTING"); err != nil {
+		return c, err
 	}
 	if c.CapacityRetryAfter, err = time.ParseDuration(setting("CAPACITY_RETRY_AFTER", "5s")); err != nil || c.CapacityRetryAfter < time.Second || c.CapacityRetryAfter > 10*time.Minute {
 		return c, errors.New("OPENBASE_CAPACITY_RETRY_AFTER must be a duration from 1s to 10m")

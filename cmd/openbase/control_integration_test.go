@@ -159,6 +159,9 @@ func newStackOn(t *testing.T, network string) *stack {
 		// The server's sessions and warm browsers carry the CI job's test-run
 		// label too; "" (no extra labels) outside CI.
 		"OPENBASE_SESSION_LABELS": dockertest.RunLabel(),
+		// Tests share one host and size their own load: admission caps only
+		// where a test sets them (auto derives them from the host).
+		"OPENBASE_MAX_SESSIONS": envOr("OPENBASE_MAX_SESSIONS", "0"), "OPENBASE_MAX_STARTING": envOr("OPENBASE_MAX_STARTING", "0"),
 	} {
 		t.Setenv(k, v)
 	}

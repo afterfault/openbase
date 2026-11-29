@@ -126,14 +126,47 @@ func (s *Service) retryStart(ctx context.Context, l *live, r store.Session, fail
 // returns, when its sandbox could not be started.
 func startDetail(err error) string {
 	msg := err.Error()
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		msg = "the start timeout (OPENBASE_SESSION_START_TIMEOUT) passed before the container started"
+		for _, step := range []string{"docker create", "docker start"} {
+			if strings.HasPrefix(err.Error(), step+": ") {
+				msg = step + " timed out: " + msg
+			}
+		}
+	case startCause(msg) != "":
+		msg = startCause(msg) + ": " + msg
 	}
 	const most = 300
 	if len(msg) > most {
 		msg = msg[:most] + "…"
 	}
 	return "could not start session container: " + msg
+}
+
+// startCauses name the host conditions a runtime error reports, by the
+// lower-case phrases Docker, containerd and Kubernetes use for them.
+var startCauses = []struct {
+	cause   string
+	phrases []string
+}{
+	{"out of memory on the session host", []string{"cannot allocate memory", "out of memory", "oomkilled", "insufficient memory"}},
+	{"address pool exhausted", []string{"address pools have been fully subnetted", "non-overlapping ipv4 address pool", "no available ip", "no address available"}},
+	{"ports exhausted", []string{"port is already allocated", "address already in use", "no available ports", "ports are not available"}},
+	{"browser image missing (OPENBASE_BROWSER_IMAGE)", []string{"no such image", "pull access denied", "manifest unknown", "errimagepull", "imagepullbackoff", "image not known"}},
+}
+
+// startCause is the host condition a start error reports, or "".
+func startCause(msg string) string {
+	msg = strings.ToLower(msg)
+	for _, c := range startCauses {
+		for _, p := range c.phrases {
+			if strings.Contains(msg, p) {
+				return c.cause
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -32,11 +33,17 @@ var ErrCapacity = errors.New("project concurrency limit reached")
 // CreateParams.MaxSessions PENDING or RUNNING sessions.
 var ErrDeploymentCapacity = errors.New("deployment session capacity reached")
 
-// Busy is a capacity refusal (ErrCapacity or ErrDeploymentCapacity) that the
-// client may retry after RetryAfter.
+// ErrStartCapacity is ErrDeploymentCapacity for a create refused because the
+// deployment already has CreateParams.MaxStarting PENDING sessions.
+var ErrStartCapacity = fmt.Errorf("%w: too many sessions starting", ErrDeploymentCapacity)
+
+// Busy is a capacity refusal (ErrCapacity, ErrDeploymentCapacity or
+// ErrStartCapacity) that the client may retry after RetryAfter. Limit is
+// the cap that refused it and Starting the sessions starting at the time.
 type Busy struct {
-	Err        error
-	RetryAfter time.Duration
+	Err             error
+	RetryAfter      time.Duration
+	Limit, Starting int
 }
 
 func (b *Busy) Error() string { return b.Err.Error() }
@@ -92,10 +99,11 @@ type CreateParams struct {
 	// FunctionBridge gives the session the socket a function container uses
 	// to reach its browser and egress proxy.
 	FunctionBridge bool
-	// MaxSessions caps PENDING and RUNNING sessions across all projects (0: no
-	// cap). RetryAfter is what a capacity refusal tells the client to wait.
-	MaxSessions int
-	RetryAfter  time.Duration
+	// MaxSessions caps PENDING and RUNNING sessions across all projects and
+	// MaxStarting the PENDING ones (0 or less: no cap). RetryAfter is what a
+	// capacity refusal tells the client to wait.
+	MaxSessions, MaxStarting int
+	RetryAfter               time.Duration
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -248,17 +256,21 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			return err
 		}
 		if count >= limit {
-			return &Busy{ErrCapacity, p.RetryAfter}
+			return &Busy{Err: ErrCapacity, RetryAfter: p.RetryAfter, Limit: limit}
 		}
-		if p.MaxSessions > 0 {
+		if p.MaxSessions > 0 || p.MaxStarting > 0 {
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&count); err != nil {
+			var starting int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FILTER (WHERE status='PENDING'), count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&starting, &count); err != nil {
 				return err
 			}
-			if count >= p.MaxSessions {
-				return &Busy{ErrDeploymentCapacity, p.RetryAfter}
+			if p.MaxSessions > 0 && count >= p.MaxSessions {
+				return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
+			}
+			if p.MaxStarting > 0 && starting >= p.MaxStarting {
+				return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
 			}
 		}
 		if p.Timeout != 0 {

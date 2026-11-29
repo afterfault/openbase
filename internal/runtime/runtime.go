@@ -129,6 +129,18 @@ type Runtime interface {
 	Watch(context.Context, func(Event)) error
 }
 
+// Host is a session host's CPUs and memory in bytes.
+type Host struct {
+	CPUs   int
+	Memory int64
+}
+
+// HostReporter is a Runtime that runs its sessions on one host it can
+// describe; admission derives its default caps from that host.
+type HostReporter interface {
+	Host(context.Context) (Host, error)
+}
+
 // ErrUnsupported marks a session setting the runtime cannot enforce or
 // provide. Such a session is refused instead of started with less isolation
 // than it asked for.

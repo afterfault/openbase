@@ -93,6 +93,15 @@ func New(cfg config.Config) (*Driver, error) {
 	return d, nil
 }
 
+// Host reports the Docker daemon's CPUs and memory, where every session runs.
+func (d *Driver) Host(ctx context.Context) (runtime.Host, error) {
+	info, err := d.c.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return runtime.Host{}, err
+	}
+	return runtime.Host{CPUs: info.Info.NCPU, Memory: info.Info.MemTotal}, nil
+}
+
 // Close releases the Docker client transport.
 func (d *Driver) Close() error { return d.c.Close() }
 
@@ -218,7 +227,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		// under load its answer can arrive after ctx ended. Nothing else
 		// knows the container's ID, so remove it by its name and attempt.
 		go d.abandon(context.WithoutCancel(ctx), name, attempt, functionVolume, netName)
-		return runtime.Instance{}, err
+		return runtime.Instance{}, fmt.Errorf("docker create: %w", err)
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
 	onInstallation := false
@@ -228,7 +237,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		}
 	}
 	if _, err = d.c.ContainerStart(ctx, result.ID, client.ContainerStartOptions{}); err != nil {
-		return instance, err
+		return instance, fmt.Errorf("docker start: %w", err)
 	}
 	if !cfg.SessionFirewallOff {
 		f, err := d.firewallFor(ctx, netName, control, onInstallation)

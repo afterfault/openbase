@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -89,6 +90,31 @@ func RetryAfter(err error) int {
 	return int((busy.RetryAfter + time.Second - 1) / time.Second)
 }
 
+// capacityMessage tells a refused create what is full and how long to
+// wait: an MCP agent gets this text and no Retry-After header.
+func capacityMessage(err error) string {
+	var busy *store.Busy
+	errors.As(err, &busy)
+	var msg string
+	switch {
+	case errors.Is(err, store.ErrCapacity):
+		msg = "project concurrency limit reached"
+		if busy != nil && busy.Limit > 0 {
+			msg = fmt.Sprintf("project concurrency limit reached (%d sessions)", busy.Limit)
+		}
+	case errors.Is(err, store.ErrStartCapacity) && busy != nil:
+		msg = fmt.Sprintf("capacity: %d starting", busy.Starting)
+	case busy != nil && busy.Limit > 0:
+		msg = fmt.Sprintf("capacity: all %d sessions in use", busy.Limit)
+	default:
+		msg = "the server is at its session capacity"
+	}
+	if after := RetryAfter(err); after > 0 {
+		return fmt.Sprintf("%s, retry in %d s", msg, after)
+	}
+	return msg + ", retry later"
+}
+
 // Problem maps an error to the HTTP status and message the API reports for it.
 func Problem(err error) (int, string) {
 	p := problem{http.StatusServiceUnavailable, "service unavailable"}
@@ -125,10 +151,8 @@ func Problem(err error) (int, string) {
 	case keys.Refused(err):
 		// The message names the key and the reason, never a token.
 		p = problem{424, err.Error()}
-	case errors.Is(err, store.ErrCapacity):
-		p = problem{429, "project concurrency limit reached"}
-	case errors.Is(err, store.ErrDeploymentCapacity):
-		p = problem{429, "the server is at its session capacity; retry after the Retry-After interval"}
+	case errors.Is(err, store.ErrCapacity), errors.Is(err, store.ErrDeploymentCapacity):
+		p = problem{429, capacityMessage(err)}
 	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):
 		p = problem{400, err.Error()}
 	case errors.Is(err, session.ErrCheckpointsOff):
