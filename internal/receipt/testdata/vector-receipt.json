@@ -1,0 +1,63 @@
+{
+  "receipt": {
+    "version": "openbase.receipt/v0",
+    "id": "rcp_00112233445566778899aabbccddeeff",
+    "issuedAt": "2026-12-01T10:00:06.250Z",
+    "agent": {
+      "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+      "signatureAgent": "https://bots.example.com/.well-known/http-message-signatures-directory"
+    },
+    "session": "4f1c2a9e-1b7d-4c6e-9a51-2d3f8e0b7c11",
+    "actionId": "act_0123456789ab",
+    "confirmation": {
+      "by": "live-view",
+      "at": "2026-12-01T10:00:05.000Z",
+      "shown": {
+        "summary": "POST shop.example/checkout (card_number, item, qty)",
+        "digest": "sha256:baaf53622a51d975235f276287bdc1b64aa4640c77142cbca076877d9eac6815"
+      }
+    },
+    "action": {
+      "method": "POST",
+      "origin": "https://shop.example",
+      "requestDigest": "sha256:a9d6ff036275399f3667da64f6b29cc3fe9d33c2a06debb698a493677733b9c8",
+      "heldAt": "2026-12-01T10:00:01.500Z"
+    },
+    "result": {
+      "status": 200,
+      "completedAt": "2026-12-01T10:00:06.000Z",
+      "orderId": "1001",
+      "orderIdSource": "text"
+    },
+    "choice": {
+      "record": {
+        "version": "openbase.choice/v0",
+        "session": "4f1c2a9e-1b7d-4c6e-9a51-2d3f8e0b7c11",
+        "actionId": "act_0123456789ab",
+        "sealedAt": "2026-12-01T10:00:02.000Z",
+        "source": "agent",
+        "product": "Electric kettle, 1.7 l",
+        "store": "https://shop.example",
+        "url": "https://shop.example/p/kettle-17",
+        "agent": {
+          "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+          "signatureAgent": "https://bots.example.com/.well-known/http-message-signatures-directory"
+        }
+      },
+      "signature": {
+        "alg": "ed25519",
+        "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+        "sig": "mYcrC6zCPODoCIPDB3SKBRrRovsA6imzqy9RoX64P0lCRpdPG9Pt8rH51lMiZSB5Fy5A6gt8hOE9taOcIzUDBw"
+      }
+    },
+    "proof": {
+      "before": "sha256:8f8cbb7dcf46e0bc7d53265749a6c17d116093a6ba95e442764060c76fd4a86c",
+      "after": "sha256:a7ae850f885f0a2e769b151a349b367c737c3059b7164f7c010b835bbab2b839"
+    }
+  },
+  "signature": {
+    "alg": "ed25519",
+    "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+    "sig": "tsJveCpko_J3ONdILgtnKm4aymyCgXugjz5EeUXgWlkuBYTNxmxTyl-a7VBKQLFJlzRxHB8u7-nZdFsK5P3QDg"
+  }
+}
