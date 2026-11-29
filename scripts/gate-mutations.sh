@@ -12,7 +12,8 @@
 # The script first runs each job once unmutated, then applies each patch to a
 # scratch worktree of HEAD and runs its job there. A mutation is caught when
 # the job fails with every expected line; it survived when the job passes or
-# fails without them; it is inconclusive when the unmutated job already
+# fails without them; it is an error when the job fails before it measures
+# anything (setup, not the gate); it is inconclusive when the unmutated job already
 # prints an expected line (the host misses that threshold on its own). The
 # script fails unless every mutation is caught.
 #
@@ -85,6 +86,9 @@ for n in "${names[@]}"; do
 	verdict=caught
 	if [ "$rc" -eq 0 ]; then
 		verdict=survived
+	elif ! grep -qE -- '(GATE (PASS|FAIL)|^--- FAIL: |WARNING: DATA RACE)' "$out/$n.log"; then
+		# The job failed before it measured anything: setup, not the gate.
+		verdict=error
 	else
 		for e in "${expect[@]}"; do
 			grep -qF -- "$e" "$out/$n.log" || verdict=survived
