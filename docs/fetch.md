@@ -53,7 +53,7 @@ the Browserbase shape exactly. *OpenBase extensions* travel as response headers:
 | Past `timeout` | `504` |
 | Target resolves to loopback, private, link-local (cloud metadata), CGNAT or other non-public ranges | `400` |
 
-The address policy is the one sessions use (see `docs/DECISIONS.md`): names are
+The address policy is the one sessions use: names are
 resolved by OpenBase and only checked addresses are dialled, every redirect hop
 is checked again, and `OPENBASE_EGRESS_ALLOW` opens specific ranges. The browser
 engine goes through the session's egress proxy, so the page's subresources are

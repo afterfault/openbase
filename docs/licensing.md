@@ -24,8 +24,7 @@ file has the same table.
 and the client commands (`up`, `login`, `term`, `functions deploy` and the
 rest). Because it contains the server, it is under the AGPL as a whole. That
 changes nothing for running it on your own machine; see the next section. If a
-separate client-only program is split out later, it can be Apache-2.0
-([DECISIONS](DECISIONS.md)).
+separate client-only program is split out later, it can be Apache-2.0.
 
 ### Talking to OpenBase from your code
 

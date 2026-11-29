@@ -139,8 +139,8 @@ func (a *API) getReceipt(w http.ResponseWriter, r *http.Request, p store.Project
 	return nil
 }
 
-// deleteReceipt removes one receipt, for an owner whose retention rules
-// say a receipt goes before its project does. It answers 204.
+// deleteReceipt removes one receipt, for a project whose retention rules
+// say a receipt goes before the project does. It answers 204.
 func (a *API) deleteReceipt(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
 	if err != nil {

@@ -30,7 +30,7 @@ jobs:
     # Dependency bots are skipped by the pull request's opener, which GitHub
     # verifies. There is no allowlist: the action matches allowlist entries
     # against the git author name of commits whose email belongs to no
-    # account, which anyone can set (docs/DECISIONS.md).
+    # account, which anyone can set.
     if: >-
       (github.event_name == 'pull_request_target' &&
        github.event.pull_request.user.login != 'dependabot[bot]' &&

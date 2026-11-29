@@ -40,8 +40,8 @@ Receipts need three things:
 
 The receipt is issued once the approved request has an answer from the site,
 and is stored with the session. By default it is kept after the session ends
-and is not removed by retention; deleting the project deletes it. An owner
-whose own retention rules say otherwise deletes receipts one at a time
+and is not removed by retention; deleting the project deletes it. A project
+whose retention rules say otherwise deletes receipts one at a time
 (`DELETE .../receipts/{receiptId}`, `openbase receipts delete`).
 
 ## What an approval names
@@ -242,7 +242,8 @@ directory saved while the key was published. `--json` prints
 ...}`; an invalid receipt exits with status 1 either way.
 
 The verifier is the Go package `internal/receipt`: standard library only, no
-OpenBase imports, so it can move into its own module.
+OpenBase imports, so it can be used, or moved into its own module, without the
+rest of OpenBase.
 
 ## Test vector
 
@@ -374,6 +375,23 @@ side (attached to a pull request, say), never stored with the session, so the
 control plane has no proof to link. The proof's `manifest.json` names the
 session it ran in, so the link runs the other way: from a proof to its session
 and that session's receipts.
+
+## Design choices
+
+- **The control plane signs, not the sandbox.** The control plane records the
+  approval itself before passing it on, and the sandbox only reports the
+  site's answer, so a sandbox that escaped the browser cannot make a receipt
+  for an approval nobody gave.
+- **One key for requests and receipts.** Receipts use the project's Web Bot
+  Auth key and directory: one place to publish, rotate and revoke, and
+  verifiers find the key the way sites do. The context strings keep each
+  signature valid in one place only.
+- **Kept past session retention.** Receipts are small and are the record
+  later systems match orders on, so they stay until the project is deleted
+  or one is deleted through the API. For the same reason they hold no
+  personal data the agent did not seal itself.
+- **Approvals without `shownDigest` still work**, with no receipt, so
+  existing clients keep working.
 
 ## Limits
 

@@ -176,7 +176,7 @@ func TestReceipts(t *testing.T) {
 		}
 	})
 
-	t.Run("an owner deletes a receipt", func(t *testing.T) {
+	t.Run("deleting a receipt", func(t *testing.T) {
 		gone := receipts()[0].Receipt.ID
 		if out := cliOut(t, "receipts", "delete", b.ID, gone); !strings.Contains(out, "Deleted receipt "+gone) {
 			t.Fatalf("delete: %s", out)

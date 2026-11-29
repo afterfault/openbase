@@ -218,8 +218,7 @@ await browser.close();
 ```
 
 Browserbase routes Stagehand's model calls through its own Model Gateway, which
-an OpenBase key cannot use, so give Stagehand your own model key (see
-[DECISIONS](DECISIONS.md)). Launching, attaching and page control need no model.
+an OpenBase key cannot use, so give Stagehand your own model key. Launching, attaching and page control need no model.
 
 ## Where the connect URL must point
 

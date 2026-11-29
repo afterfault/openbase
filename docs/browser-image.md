@@ -109,8 +109,7 @@ Chromium reads a managed policy from
 that blocks `file://` URLs. The gateway's and the agent's CDP filter also
 refuse `file:` URLs (and `chrome:`, `chrome-untrusted:` and `devtools:`
 pages, also behind `view-source:` or `filesystem:`) in every image, so the
-headless-shell image, which reads no managed policy, is covered too (see
-`docs/DECISIONS.md`).
+headless-shell image, which reads no managed policy, is covered too.
 Per-project navigation policies are enforced by the agent; see
 [navigation-policies.md](navigation-policies.md).
 
@@ -300,8 +299,7 @@ snapshot.debian.org for amd64 and arm64, so an image build is reproducible.
 The cost is lag: on 2026-11-25 Chrome stable was 158 while Debian's newest
 build (trixie-security and sid) was 156, so the check fails until Debian
 catches up. Google's Chrome for Testing would be current but is Google-branded,
-amd64-only on Linux and has redistribution terms to review; see
-[DECISIONS.md](DECISIONS.md).
+amd64-only on Linux and has redistribution terms to review.
 
 ## Updating Chromium
 
