@@ -42,7 +42,7 @@
 | `OPENBASE_TRUSTED_PROXIES` | Unset | Comma-separated addresses or CIDR ranges of the reverse proxies in front of the control plane, e.g. `10.0.0.5,172.18.0.0/16`. A request from one of them is taken to come from the address the proxy writes in `OPENBASE_TRUSTED_PROXY_HEADER`; from anywhere else that header is ignored. Home exits rely on it to learn their home's public address, so set it whenever a proxy terminates connections before the control plane. |
 | `OPENBASE_TRUSTED_PROXY_HEADER` | `X-Forwarded-For` | The header the trusted proxies set. With `X-Forwarded-For`, the client is the rightmost entry that is not itself a trusted proxy. |
 | `OPENBASE_EGRESS_ALLOW` | Unset | Comma-separated CIDR ranges sessions may reach despite the deny list, e.g. `10.20.0.0/16` for an internal staging app. |
-| `OPENBASE_BOTAUTH_INSECURE_HTTP` | `false` | Test only. Lets Web Bot Auth sessions also sign plain-`http` requests to IP-literal hosts, for test sites without TLS. Never set it in production: a signature sent in the clear can be replayed over `https`. |
+| `OPENBASE_BOTAUTH_INSECURE_HTTP` | `false` | Test only. Lets Web Bot Auth sessions also sign plain-`http` requests to IP-literal hosts, for test sites without TLS. Never set it in production: a signature sent in the clear can be reused over `https`. |
 | `OPENBASE_BOTAUTH_DIRECTORY_PROJECT` | Unset | Project ID whose Web Bot Auth key directory is served at `/.well-known/http-message-signatures-directory`, for an installation whose public URL is the Signature-Agent's domain. Every project's directory is also at `/v1/x/botauth/directories/{projectId}`. See [web-bot-auth.md](web-bot-auth.md#host-the-directory). |
 | `OPENBASE_PROXY_POOL` | Unset | Comma-separated upstream proxies (`http`, `https` or `socks5` URLs, credentials allowed) used for `proxies: true` and `type: "browserbase"` entries, e.g. `http://user:pass@proxy.internal:3128`. Each session picks one at random. Without a pool those requests return 400. |
 | `OPENBASE_ADMIN_KEY` | Unset | Enables the operator API under `/v1/x/admin` (projects, concurrency, API keys), see [admin-api.md](admin-api.md). At least 32 bytes, e.g. `openssl rand -hex 32`. |
@@ -53,7 +53,7 @@
 | `OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT` | `100` | Resource maps one project may keep, `1` to `100000`, e.g. `500`. |
 | `OPENBASE_RESOURCE_MAP_PROJECT_MAX_BYTES` | `2g` | Total size of one project's resource maps, at least `OPENBASE_RESOURCE_MAP_MAX_BYTES`, e.g. `10g`. |
 | `OPENBASE_CRASH_REPORTS_KEEP` | `100` | Crash reports kept per project, newest first, `1` to `100000`, e.g. `500`. See [observability.md](observability.md#crash-reports). |
-| `OPENBASE_FFMPEG` | `ffmpeg` | ffmpeg binary used to render replays and MP4 downloads; the server image includes it, e.g. `/usr/bin/ffmpeg`. |
+| `OPENBASE_FFMPEG` | `ffmpeg` | ffmpeg binary used to render recorded sessions to video and MP4 downloads; the server image includes it, e.g. `/usr/bin/ffmpeg`. |
 | `OPENBASE_FUNCTIONS_ENABLED` | Unset: on only under a sandboxing `OPENBASE_DOCKER_RUNTIME` (`runsc`, `kata`) | `true` enables Functions under any Docker runtime (a warning is logged under `runc`), `false` disables them. See [functions.md](functions.md#isolation-and-limits). |
 | `OPENBASE_FUNCTION_CONCURRENCY` | `4` | Builds and invocations running at once on this server, 1 to 256. |
 | `OPENBASE_FUNCTION_PROJECT_CONCURRENCY` | `2` | Builds and invocations running at once per project on this server. |

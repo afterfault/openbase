@@ -82,7 +82,7 @@ func (s *Service) renderNext() bool {
 		ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
 		defer cancel()
 		if err := s.renderReplay(ctx, id); err != nil {
-			s.logger.Warn("replay render failed", "session_id", id, "error", err.Error())
+			s.logger.Warn("recording render failed", "session_id", id, "error", err.Error())
 			if s.ctx.Err() == nil {
 				_ = s.db.FailReplay(s.ctx, id)
 			}
@@ -114,7 +114,7 @@ func (s *Service) finishMP4(p store.ReplayPage, blob string) {
 		return
 	}
 	if rmErr := s.blobs.Remove(context.WithoutCancel(s.ctx), blob); rmErr != nil {
-		s.logger.Warn("MP4 of a removed replay page not removed", "session_id", p.SessionID, "page", p.Index, "error", rmErr.Error())
+		s.logger.Warn("MP4 of a removed recording page not removed", "session_id", p.SessionID, "page", p.Index, "error", rmErr.Error())
 	}
 }
 

@@ -199,7 +199,7 @@ func (s *Service) saveState(id string, end ending) {
 	}
 	if r.RecordSession {
 		if err := s.db.QueueReplay(ctx, id); err != nil {
-			s.logger.Warn("replay was not queued", "session_id", id)
+			s.logger.Warn("recording render was not queued", "session_id", id)
 		} else {
 			s.nudgeReplays()
 		}

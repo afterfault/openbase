@@ -4,7 +4,7 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 ![A session in the dashboard: live view and agent runs](media/demos/session-live-view.png)
 
-![After the session ends: the replay player](media/demos/replay.png)
+![After the session ends: the recording player](media/demos/replay.png)
 
 ## Live view
 
@@ -17,9 +17,9 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 ## Recording
 
-With `browserSettings.recordSession: true` the session agent injects rrweb 1.1.3 into every top-level page in an isolated world, where page scripts cannot see or tamper with it. `GET /v1/sessions/{id}/recording` returns the events in the SDK's legacy shape: `[{data, sessionId, timestamp, type}]`. Replay them with `rrweb-player`.
+With `browserSettings.recordSession: true` the session agent injects rrweb 1.1.3 into every top-level page in an isolated world, where page scripts cannot see or tamper with it. `GET /v1/sessions/{id}/recording` returns the events in the SDK's legacy shape: `[{data, sessionId, timestamp, type}]`. Play them back with `rrweb-player`.
 
-## Replays and MP4 downloads
+## Recorded video and MP4 downloads
 
 Recorded sessions also capture each page as screencast frames (JPEG, up to 1280 px, at most 5 per second). After the session ends, the control plane renders every page to H.264 HLS with ffmpeg and deletes the frames.
 

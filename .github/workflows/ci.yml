@@ -88,6 +88,13 @@ jobs:
       - name: Guardrails (host suffix matching; docs/guardrails.md)
         run: go run ./scripts/guardrails
       - run: go test -race -count=1 ./...
+      # The real-Chromium tests fail on CI without a Chromium; this lists each
+      # one so the log shows they ran (OPENBASE_TEST_CHROME on self-hosted runners).
+      - name: Real-Chromium tests ran
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^TestReal' -v ./internal/browser | tee "$RUNNER_TEMP/real-chromium.log" | grep -E '^(--- |ok|FAIL)'
+          ! grep -q -- '--- SKIP' "$RUNNER_TEMP/real-chromium.log"
 
   kubernetes:
     name: Helm chart and operator manifests

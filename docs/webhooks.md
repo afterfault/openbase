@@ -17,7 +17,7 @@ The response carries `secret` (`whsec_...`) once; store it. `GET` never returns 
 | `session.created` | a session is created | `sessionId`, `status`, `createdAt` |
 | `session.started` | its browser is running | `sessionId`, `startedAt` |
 | `session.ended` | it ends | `sessionId`, `status`, `reason` (the failure reason, else the final status in lower case), `detail`, `endedAt` |
-| `recording.ready` | its replay is encoded | `sessionId`, `pages` |
+| `recording.ready` | its recording is rendered to video | `sessionId`, `pages` |
 | `functions.builds.running` / `.completed` / `.failed` | build state changes | the build |
 | `functions.invocations.pending` / `.running` / `.completed` / `.failed` | invocation state changes | the invocation |
 | `session.action.held` | a safe-action session holds a request ([safe-actions.md](safe-actions.md)) | `sessionId`, `action` (the record, without the screenshot) |
@@ -42,7 +42,7 @@ Requests follow [Standard Webhooks](https://www.standardwebhooks.com), as Browse
   signatures, space-separated; accept either.
 
 Reject timestamps more than five minutes from your clock, so a captured request
-cannot be replayed. Any Standard Webhooks library verifies these requests:
+cannot be reused. Any Standard Webhooks library verifies these requests:
 
 ```ts
 import { Webhook } from "standardwebhooks";

@@ -4,7 +4,7 @@ OpenBase-only API (under `/v1/x/`). A **run** is one attempt by a coding agent o
 eval harness at a task. A run records the task, the model, ordered **steps** (tool
 calls, CDP commands, notes, with timing and optional screenshots), an outcome, a
 score and the cost. External graders attach **verdicts**. A run may be attached to a
-browser session, and the dashboard shows its steps beside that session's replay.
+browser session, and the dashboard shows its steps beside that session's recording.
 
 All routes use the usual API-key auth (`X-BB-API-Key` or `Authorization: Bearer`;
 the admin key with `X-OpenBase-Project` also works). Verdict routes also accept a
@@ -146,9 +146,9 @@ result after the run ended is dropped rather than reopening it.
 
 ## Dashboard
 
-The session page (`#/p/<project>/s/<session>`) shows a Runs panel beside the replay
+The session page (`#/p/<project>/s/<session>`) shows a Runs panel beside the recording
 or live view. It lists the session's runs, and for the selected run shows the status,
 outcome, score, cost, verdicts and a timeline of steps (duration bars relative to the
 run, failed steps highlighted, screenshot thumbnails that open larger). It polls every
 3 seconds while a run is `running`. After the session ends, clicking a step seeks the
-replay to the step's `startedAt`.
+recording to the step's `startedAt`.

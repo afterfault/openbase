@@ -23,31 +23,37 @@ import (
 )
 
 // These tests drive a real Chromium. They find one through
-// OPENBASE_TEST_CHROME, Playwright's download or PATH, and skip without one.
-// A Chromium they found themselves that does not start is a skip too; one
-// named in OPENBASE_TEST_CHROME must start.
+// OPENBASE_TEST_CHROME, Playwright's download or PATH (skipping snap builds,
+// whose confined /tmp hides the profile directory). Without one they skip on
+// a developer machine and fail on CI (CI=true), where they must run; a
+// Chromium named in OPENBASE_TEST_CHROME, or any on CI, must start.
 
-func testChrome(t *testing.T) (bin string, named bool) {
+// onCI reports a CI run, where a missing or broken Chromium is a failure.
+func onCI() bool { return os.Getenv("CI") == "true" }
+
+func testChrome(t *testing.T) (bin string, required bool) {
 	t.Helper()
 	if p := os.Getenv("OPENBASE_TEST_CHROME"); p != "" {
 		return p, true
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if m, _ := filepath.Glob(filepath.Join(home, ".cache", "ms-playwright", "chromium-*", "chrome-linux*", "chrome")); len(m) > 0 {
-			return m[len(m)-1], false
+			return m[len(m)-1], onCI()
 		}
 	}
 	for _, n := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"} {
 		if p, err := exec.LookPath(n); err == nil && !snapped(p) {
-			return p, false
+			return p, onCI()
 		}
+	}
+	if onCI() {
+		t.Fatal("no Chromium on CI: set OPENBASE_TEST_CHROME to a non-snap Chromium (the runners use Chrome for Testing)")
 	}
 	t.Skip("no Chromium: set OPENBASE_TEST_CHROME to run the real-browser tests")
 	return "", false
 }
 
-// snapped reports a snap build or its wrapper: its confined /tmp hides the
-// profile directory the tests read the DevTools port from.
+// snapped reports a snap build or its wrapper.
 func snapped(p string) bool {
 	if strings.HasPrefix(p, "/snap/") {
 		return true
@@ -63,7 +69,7 @@ func snapped(p string) bool {
 // HTML), and returns a Browser on it and the server's base URL.
 func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 	t.Helper()
-	bin, named := testChrome(t)
+	bin, required := testChrome(t)
 	dir, err := os.MkdirTemp("", "openbase-chrome-")
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +90,7 @@ func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 		}
 	}
 	if ws == "" {
-		if !named {
+		if !required {
 			t.Skipf("%s did not start in 15 s; set OPENBASE_TEST_CHROME to a Chromium that runs here", bin)
 		}
 		t.Fatal("chrome did not start")
@@ -421,5 +427,33 @@ func TestRealSetFilesNamesTheWrongInput(t *testing.T) {
 	err := b.SetFiles(t.Context(), "", Target{Selector: "#t"}, []string{"/etc/hostname"})
 	if err == nil || !strings.Contains(err.Error(), "not an <input type=file>") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRealSetFilesNamesAMissingPath(t *testing.T) {
+	b, base := realBrowser(t, map[string]string{"/u": "<input id=f type=file multiple>"})
+	open(t, b, base+"/u")
+	dir := t.TempDir()
+	present := filepath.Join(dir, "present.txt")
+	if err := os.WriteFile(present, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty.txt")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.txt")
+	err := b.SetFiles(t.Context(), "", Target{Selector: "#f"}, []string{present, missing, empty})
+	if err == nil || !strings.Contains(err.Error(), missing) || strings.Contains(err.Error(), present) || strings.Contains(err.Error(), empty) {
+		t.Fatalf("got %v, want an error naming %s only", err, missing)
+	}
+	if n := jsValue(t, b, "document.querySelector('#f').files.length"); n != "0" {
+		t.Fatalf("input holds %s file(s) after the error, want 0", n)
+	}
+	if err := b.SetFiles(t.Context(), "", Target{Selector: "#f"}, []string{present, empty}); err != nil {
+		t.Fatalf("existing files: %v", err)
+	}
+	if n := jsValue(t, b, "document.querySelector('#f').files.length"); n != "2" {
+		t.Fatalf("input holds %s file(s), want 2", n)
 	}
 }

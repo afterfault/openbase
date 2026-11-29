@@ -164,7 +164,7 @@ function StepRow({
         type="button"
         className="step-main"
         disabled={!onSeek}
-        title={onSeek ? "Show this moment in the replay" : "The replay is available after the session ends"}
+        title={onSeek ? "Show this moment in the recording" : "The recording is available after the session ends"}
         onClick={() => onSeek?.(at)}
       >
         <span className="step-line">

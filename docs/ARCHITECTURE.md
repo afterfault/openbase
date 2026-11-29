@@ -69,7 +69,7 @@ The agent is the entrypoint of every session container. It:
 5. Exits with a distinct code when the browser cannot start (69) or crashes (70),
    so the runtime can record a structured failure reason.
 
-Later phases add the screencast for live view, rrweb injection for replay,
+Later phases add the screencast for live view, rrweb injection for recordings,
 download capture and the egress proxy to the agent; the agent is the one place
 that touches the browser, so those features do not need control-plane changes.
 
@@ -299,7 +299,7 @@ Kubernetes driver needs only a Role in the sessions namespace.
 | Control plane restart | Reconciliation on start | Running sandboxes are re-attached; orphans stopped; missing ones `ERROR` / `session_lost` |
 | One of several replicas lost | Its heartbeat stops for the replica lease | Another replica adopts its sessions (sandboxes keep running) and, if needed, the leader lease; see [Replicas](#replicas) |
 | Modal sandbox lost, or its tunnel never opens | The sandbox leaves Modal's list (polled every 5 s) and an inspect confirms it; the tunnel wait gives up after one minute | `ERROR` / `session_lost`; a create returns `503` and the sandbox is terminated |
-| Setting the runtime cannot enforce | Checked by the driver before anything starts | `ERROR` / `unsupported_setting` with the reason; create returns `400`, and a replayed create returns the same `400` |
+| Setting the runtime cannot enforce | Checked by the driver before anything starts | `ERROR` / `unsupported_setting` with the reason; create returns `400`, and a retried create with the same idempotency key returns the same `400` |
 | Control plane gone for a sandbox | The agent's heartbeat (`/alive`, every 30 s) gets 410, or no answer 20 times in a row. A session that ended less than 3 minutes ago still answers 200 `ending`, so the agent keeps running while the owner saves its context and removes it | The agent exits 75 and the sandbox stops; `ERROR` / `session_lost` if a replica still sees it |
 | Orphaned processes in a sandbox | The agent's watchdog (every 5 s) finds processes init adopted | Killed with everything below them, except the agent and the running browser's crash handler |
 | Postgres unavailable | Query errors | API returns `503`; running proxied connections continue |

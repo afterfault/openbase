@@ -61,7 +61,7 @@ the reference cluster sets 1024.
 
 Clients never talk to session Pods. The control plane dials the agent at the
 Pod IP (port 9223) for the CDP gateway, the agent API, the live view, uploads,
-downloads, recordings and replays, exactly as it dials a container on Docker.
+downloads, recordings and rendered videos, exactly as it dials a container on Docker.
 Agents reach the control plane's internal listener (`0.0.0.0:8081`) through
 the `<release>-internal` Service, which only session Pods may reach.
 

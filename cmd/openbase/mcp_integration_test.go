@@ -229,7 +229,7 @@ func TestMCP(t *testing.T) {
 		have[tool.Name] = true
 	}
 	for _, name := range []string{"session_create", "sessions_list", "session_release", "navigate", "snapshot", "click", "type", "fill", "select_option", "press", "scroll", "hover",
-		"screenshot", "extract", "evaluate", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "replay",
+		"screenshot", "extract", "evaluate", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "recording",
 		"check_page", "visual_baseline_save", "visual_compare", "handoff", "wait_for_human", "record_flow", "perf_trace", "inbox_create", "inbox_messages",
 		"tunnels_list", "tunnel_attach", "run_start", "run_end", "session_extend", "contexts_create", "contexts_list"} {
 		if !have[name] {

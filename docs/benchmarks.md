@@ -5,7 +5,7 @@ OpenBase runs five kinds of benchmark, all in this repository:
 | What | Where | Measures |
 | --- | --- | --- |
 | Deterministic hard suite | `bench/` (`src/cases.ts`) | 34 pass/fail cases on browser features agents rely on |
-| Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency and gateway overhead, page load with and without resource blocking, throughput, concurrency, memory and CPU (idle and busy), compact page view tokens, recording, live view, replay, API latency |
+| Performance | `bench/` (`src/perf.ts`) | Session start, CDP latency and gateway overhead, page load with and without resource blocking, throughput, concurrency, memory and CPU (idle and busy), compact page view tokens, recording, live view, recording render, API latency |
 | Agent eval | `tasks/` ([tasks.md](tasks.md)) | Success rate, cost and duration of Stagehand and browser-use agents on 16 tasks |
 | Modal runtime | `cmd/openbase/bench_integration_test.go` ([below](#modal)) | Create and first-CDP latency against local Docker, a burst of 90, checkpoint, restore and fork 20, cost per session-hour |
 | Kubernetes scale and chaos | `scripts/k8s-scale.sh` ([below](#kubernetes)) | Cold and warm create latency, load ramps, replica, partition and node failures on a kind cluster |
@@ -42,7 +42,7 @@ Each case drives a fixture page served by `bench/fixtures/server.ts` on two orig
 | Security | strict CSP, HTTP basic auth |
 | State and lifecycle | cookies persisted through a context, reconnect to a keepAlive session, disconnect ends a session, session timeout, renderer crash recovery, isolation between concurrent sessions |
 | CDP and stealth | network interception, emulation, `navigator.webdriver`, user agent and window metrics |
-| Observability | live-view screencast, recording and replay |
+| Observability | live-view screencast, recording and its rendered video |
 
 **Result: OpenBase 34/34. Local 24/28, with 6 skipped** because local has no session API (so `suite --provider local` exits non-zero: the exit code is the gate's verdict). Local fails the plain-HTTP and simultaneous downloads (no download policy is set for it), WebGL (no GPU and no SwiftShader flag) and the stealth case (headless shell: `navigator.webdriver` is true and the user agent says HeadlessChrome). That is the raw-Chromium baseline, which is why the cases exist.
 
@@ -61,7 +61,7 @@ Every metric reports p50, p95 and p99 with the sample count. A p95 is shown only
 | Heavy page load, recording off / on | - | 530 / 713 ms (p95 951 / 1091) |
 | Session memory, recording off / on (PSS of the session's processes) | - | 644 / 672 MiB |
 | Live-view frame latency (page change to frame received) | - | 66 ms (p95 82) |
-| Replay render / colours seen | - | 1014 ms / 3 of 4 (the first, red, frame was missed) |
+| Recording render / colours seen | - | 1014 ms / 3 of 4 (the first, red, frame was missed) |
 | API latency, 10 concurrent clients | - | 5.5-7.1 ms (p95 12-15) |
 
 OpenBase pays for a container start and a gateway hop: a cold session is about 1 s slower to its first command and CDP adds under 1 ms per call at p50. Recording adds about a third to heavy page load time on this host. Local throughput is higher because it skips the container.
