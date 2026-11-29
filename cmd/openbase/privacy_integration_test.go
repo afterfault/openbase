@@ -123,7 +123,9 @@ func TestPrivacy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.HasPrefix(raw, []byte("OBK1")) || bytes.Contains(raw, []byte("Jane")) || bytes.Contains(raw, []byte("\"type\"")) {
+		// Markers short enough to turn up in random ciphertext would fail
+		// now and then on large frame chunks.
+		if !bytes.HasPrefix(raw, []byte("OBK1")) || bytes.Contains(raw, []byte(privateText)) || bytes.Contains(raw, []byte("\"type\":")) {
 			t.Fatalf("blob %s is not sealed: %q", id, raw[:min(24, len(raw))])
 		}
 	}

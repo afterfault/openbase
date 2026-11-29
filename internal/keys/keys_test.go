@@ -149,7 +149,12 @@ func read(ctx context.Context, t *testing.T, b blob.Store, id string) ([]byte, e
 	return io.ReadAll(f)
 }
 
-var private = bytes.Repeat([]byte("Jane Doe, 1 Main Street, jane@example.com\n"), 5000)
+// privateLine is long enough that random ciphertext never contains it: a
+// short marker like "Jane" turns up in about one in twenty thousand sealed
+// copies of private.
+const privateLine = "Jane Doe, 1 Main Street, jane@example.com"
+
+var private = bytes.Repeat([]byte(privateLine+"\n"), 5000)
 
 func setup(t *testing.T, o Options) (*memDB, *memBlobs, *Manager, *Blobs) {
 	t.Helper()
@@ -169,7 +174,7 @@ func TestBlobsSealPerProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, data := range raw.m {
-		if bytes.Contains(data, []byte("Jane")) {
+		if bytes.Contains(data, []byte(privateLine)) {
 			t.Fatalf("blob %s is stored in the clear", id)
 		}
 	}
@@ -251,7 +256,7 @@ func TestBlobsOutsideProjects(t *testing.T) {
 	if err := b.Put(ctx, "i", bytes.NewReader(private)); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(raw.m["i"], []byte("OBI1")) || bytes.Contains(raw.m["i"], []byte("Jane")) {
+	if !bytes.HasPrefix(raw.m["i"], []byte("OBI1")) || bytes.Contains(raw.m["i"], []byte(privateLine)) {
 		t.Fatal("an object outside projects is not sealed")
 	}
 	if got, err := read(ctx, t, b, "i"); err != nil || !bytes.Equal(got, private) {
