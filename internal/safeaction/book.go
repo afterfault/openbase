@@ -87,6 +87,11 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 	now := b.now().UTC()
 	rec.ID, rec.Status, rec.CreatedAt, rec.UpdatedAt = newID(), contract.ActionPending, now, now
 	rec.Summary = Summary(rec)
+	if b, ok := r.(interface{ Bind(id string) }); ok {
+		// The releaser learns the action it ends before anything can
+		// decide it.
+		b.Bind(rec.ID)
+	}
 	e := &entry{rec: rec, owner: owner, release: r}
 	b.mu.Lock()
 	switch {
@@ -122,14 +127,14 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 		if len(b.back) >= RecordLimit {
 			b.back = b.back[1:]
 		}
-		b.back = append(b.back, contract.ActionReport{Action: out})
+		b.back = append(b.back, contract.ActionReport{Action: out, RequestSalt: out.RequestSalt})
 	}
 	b.mu.Unlock()
 	if out.Status != contract.ActionPending {
 		_ = r.Fail()
 	}
 	if !hold {
-		b.report(contract.ActionReport{Action: out})
+		b.emit(out, nil)
 	}
 	return out
 }
@@ -171,7 +176,32 @@ func (b *Book) Describe(id, element, frameURL, pageURL string, shot []byte) {
 	rec := e.rec
 	b.notify()
 	b.mu.Unlock()
-	b.report(contract.ActionReport{Action: rec, Screenshot: shot})
+	b.emit(rec, shot)
+}
+
+// emit reports rec, with its request salt (each report carries it, since a
+// newer report of an action may replace an older one still queued).
+func (b *Book) emit(rec contract.Action, shot []byte) {
+	b.report(contract.ActionReport{Action: rec, Screenshot: shot, RequestSalt: rec.RequestSalt})
+}
+
+// Complete adds the response to an approved, sent request. Only the first
+// completion of an action counts.
+func (b *Book) Complete(id string, c contract.ActionCompletion) bool {
+	b.mu.Lock()
+	e, ok := b.actions[id]
+	if !ok || e.rec.Status != contract.ActionApproved || e.rec.Completion != nil {
+		b.mu.Unlock()
+		return false
+	}
+	c.At = c.At.UTC()
+	e.rec.Completion = &c
+	e.rec.UpdatedAt = b.now().UTC()
+	rec := e.rec
+	b.notify()
+	b.mu.Unlock()
+	b.emit(rec, nil)
+	return true
 }
 
 // Decide makes the one decision a pending action gets. Only the call that
@@ -230,7 +260,7 @@ func (b *Book) Decide(id string, d contract.ActionDecision) (contract.Action, er
 	// The report is queued before the release stops counting, so a reader
 	// that sees Releasing() == 0 also sees the report (a checkpoint waits
 	// for both).
-	b.report(contract.ActionReport{Action: rec})
+	b.emit(rec, nil)
 	b.mu.Lock()
 	b.releasing--
 	b.mu.Unlock()
@@ -261,7 +291,7 @@ func (b *Book) Detach(owner string) {
 	}
 	b.mu.Unlock()
 	for _, rec := range gone {
-		b.report(contract.ActionReport{Action: rec})
+		b.emit(rec, nil)
 	}
 }
 

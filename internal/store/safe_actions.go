@@ -18,6 +18,31 @@ import (
 // records it may store.
 var ErrActionLimit = errors.New("the session has its maximum number of safe-action records")
 
+// ErrActionChanged is returned for a report that changes what an action
+// asks for (method, URL, headers, body, request digest) or, once set, the
+// page details it was shown with. A receipt binds to the stored record, so
+// it never changes after it is first stored.
+var ErrActionChanged = errors.New("the report changes a held request's fields, which are fixed once stored")
+
+// sameRequest reports whether b asks for what a, the stored record, asked
+// for. The page details (element, frame and page URL, and the summary
+// built from them) arrive in a later report, so they may be filled in
+// once, never changed.
+func sameRequest(a, b contract.Action) bool {
+	fixed := func(x contract.Action) ([]byte, error) {
+		return json.Marshal([]any{x.Method, x.URL, x.Host, x.ResourceType, x.Headers, x.HeadersOmitted, x.Body, x.RequestDigest, x.CreatedAt.UnixMilli()})
+	}
+	fa, err1 := fixed(a)
+	fb, err2 := fixed(b)
+	if err1 != nil || err2 != nil || string(fa) != string(fb) {
+		return false
+	}
+	if a.Element == "" && a.FrameURL == "" && a.PageURL == "" {
+		return true
+	}
+	return a.Element == b.Element && a.FrameURL == b.FrameURL && a.PageURL == b.PageURL && a.Summary == b.Summary
+}
+
 // PutSafeAction stores one safe-action record an agent reported, keeping at
 // most limit records per session. Records only move forward: a pending
 // report for an action already decided keeps the decision (reports can be
@@ -32,7 +57,8 @@ func (s *Store) PutSafeAction(ctx context.Context, session string, a contract.Ac
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('safe-actions'), hashtext($1))", session); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, "SELECT status FROM safe_actions WHERE session_id=$1 AND id=$2", session, a.ID).Scan(&before)
+		var stored contract.Action
+		err := tx.QueryRow(ctx, "SELECT status, record FROM safe_actions WHERE session_id=$1 AND id=$2", session, a.ID).Scan(&before, &stored)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			var n int
@@ -49,6 +75,15 @@ func (s *Store) PutSafeAction(ctx context.Context, session string, a contract.Ac
 		case err != nil:
 			return err
 		}
+		if !sameRequest(stored, a) {
+			// A decided record changes no more anyway, so a late report of
+			// it is ignored, as below; a pending one is refused.
+			after = before
+			if before != contract.ActionPending {
+				return nil
+			}
+			return ErrActionChanged
+		}
 		after = a.Status
 		if before != contract.ActionPending && a.Status == contract.ActionPending {
 			// A late detail report for a decided action: keep the decision
@@ -62,7 +97,11 @@ func (s *Store) PutSafeAction(ctx context.Context, session string, a contract.Ac
 			after = before
 			return nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE safe_actions SET status=$3, record=$4, screenshot=coalesce($5,screenshot), updated_at=greatest(updated_at,$6)
+		// A completion, once reported, stays (the control plane's own copy
+		// of a decision may land after the agent's report of the response).
+		_, err = tx.Exec(ctx, `UPDATE safe_actions SET status=$3,
+			record=CASE WHEN record ? 'completion' AND NOT $4::jsonb ? 'completion' THEN $4::jsonb || jsonb_build_object('completion', record->'completion') ELSE $4::jsonb END,
+			screenshot=coalesce($5,screenshot), updated_at=greatest(updated_at,$6)
 			WHERE session_id=$1 AND id=$2`, session, a.ID, a.Status, rec, nullBytes(shot), a.UpdatedAt)
 		return err
 	})

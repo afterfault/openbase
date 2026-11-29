@@ -20,7 +20,7 @@ func TestViewerActionCardShowsEverything(t *testing.T) {
 		t.Fatal("no card() in viewer.html")
 	}
 	card := page[start:end]
-	for _, want := range []string{"a.headers", "a.headersOmitted", "a.warnings", "body.fieldsOmitted", "body.trailingData", "body.text", "fields.slice(8)", `a.onTimeout === "approve"`} {
+	for _, want := range []string{"a.headers", "a.headersOmitted", "a.warnings", "body.fieldsOmitted", "body.trailingData", "body.text", "fields.slice(8)", `a.onTimeout === "approve"`, "a.shownDigest"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("card() does not use %s", want)
 		}

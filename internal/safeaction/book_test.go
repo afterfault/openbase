@@ -143,3 +143,39 @@ func TestHoldRecordsOnTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestBookComplete(t *testing.T) {
+	b, reports := book(t, contract.SafeActions{Mode: "hold", TimeoutMS: 60000})
+	rec := post()
+	rec.RequestDigest, rec.RequestSalt = "sha256:00", make([]byte, 32)
+	a := b.Hold(rec, Hold, "S1", &fakeRelease{})
+	done := contract.ActionCompletion{At: time.Now(), Status: 200, ResponseDigest: "sha256:11"}
+	if b.Complete(a.ID, done) {
+		t.Fatal("completed a pending action")
+	}
+	if _, err := b.Decide(a.ID, contract.ActionDecision{Decision: "approve", By: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if !b.Complete(a.ID, done) || b.Complete(a.ID, done) {
+		t.Fatal("an approved action must complete exactly once")
+	}
+	if b.Complete("act_000000000000", done) {
+		t.Fatal("completed an unknown action")
+	}
+	last := (*reports)[len(*reports)-1]
+	if last.Action.Completion == nil || last.Action.Completion.Status != 200 || len(last.RequestSalt) != 32 || last.Action.RequestDigest != "sha256:00" {
+		t.Fatalf("completion report %+v", last)
+	}
+	for _, r := range *reports {
+		if len(r.RequestSalt) != 32 {
+			t.Fatalf("a report without the salt: %+v", r)
+		}
+	}
+	r := b.Hold(post(), Hold, "S1", &fakeRelease{})
+	if _, err := b.Decide(r.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if b.Complete(r.ID, done) {
+		t.Fatal("completed a rejected action")
+	}
+}

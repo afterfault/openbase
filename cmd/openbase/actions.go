@@ -24,7 +24,7 @@ import (
 
 const actionsUsage = `usage: openbase actions list SESSION_ID [--all] [--wait SECONDS] [--json]
        openbase actions show SESSION_ID ACTION_ID [--screenshot FILE] [--json]
-       openbase actions approve SESSION_ID ACTION_ID [--reason TEXT]
+       openbase actions approve SESSION_ID ACTION_ID [--shown DIGEST] [--reason TEXT]
        openbase actions reject SESSION_ID ACTION_ID [--reason TEXT]
 
 A session created with safe-action mode (--safe-actions hold) holds each
@@ -44,6 +44,7 @@ func actionsCommand(ctx context.Context, args []string, out io.Writer) error {
 	asJSON := f.Bool("json", false, "print JSON")
 	shot := f.String("screenshot", "", "save the screenshot taken when the action was held to FILE")
 	reason := f.String("reason", "", "why, kept in the action's record")
+	shown := f.String("shown", "", "approve only the record with this shown digest, as \"actions show\" printed it")
 	var id string
 	rest := args[2:]
 	switch verb {
@@ -99,8 +100,22 @@ func actionsCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return printAction(out, a)
 	}
+	decision := map[string]string{"reason": *reason}
+	if verb == "approve" {
+		// The approval names the record it approves: the one "actions show"
+		// printed (--shown), or else the one read now, which the message
+		// below describes. A record that changed since is refused.
+		if *shown == "" {
+			var held contract.Action
+			if err := c.Send(ctx, http.MethodGet, base+"/"+url.PathEscape(id), "", nil, &held); err != nil {
+				return err
+			}
+			*shown = held.ShownDigest
+		}
+		decision["shownDigest"] = *shown
+	}
 	var a contract.Action
-	raw, _ := json.Marshal(map[string]string{"reason": *reason})
+	raw, _ := json.Marshal(decision)
 	if err := c.Send(ctx, http.MethodPost, base+"/"+url.PathEscape(id)+"/"+verb, "application/json", bytes.NewReader(raw), &a); err != nil {
 		return err
 	}
@@ -162,6 +177,9 @@ func printAction(out io.Writer, a contract.Action) error {
 	}
 	if a.DecidedBy != "" {
 		fmt.Fprintf(&b, "decided by  %s%s\n", term.Clean(a.DecidedBy), term.Clean(reasonSuffix(a.Reason)))
+	}
+	if a.ShownDigest != "" && a.Status == contract.ActionPending {
+		fmt.Fprintf(&b, "shown       %s (approve this record: --shown %s)\n", a.ShownDigest, a.ShownDigest)
 	}
 	_, err := io.WriteString(out, b.String())
 	return err
