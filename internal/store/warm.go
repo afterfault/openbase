@@ -81,7 +81,15 @@ func (s *Store) Warms(ctx context.Context) ([]Warm, error) {
 	})
 }
 
-// WarmClaims counts a pool's claims in the last window and drops older ones.
+// WarmMiss records a create the pool had no ready sandbox for; WarmClaims
+// counts it with the claims, as demand.
+func (s *Store) WarmMiss(ctx context.Context, pool string) error {
+	_, err := s.db.Exec(ctx, "INSERT INTO warm_claims(pool) VALUES($1)", pool)
+	return err
+}
+
+// WarmClaims counts a pool's claims and misses in the last window and drops
+// older ones.
 func (s *Store) WarmClaims(ctx context.Context, pool string, window time.Duration) (int, error) {
 	if _, err := s.db.Exec(ctx, "DELETE FROM warm_claims WHERE claimed_at < now()-$1*interval '1 second'", seconds(10*window)); err != nil {
 		return 0, err

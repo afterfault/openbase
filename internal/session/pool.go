@@ -44,8 +44,9 @@ type pools struct {
 	mu     sync.Mutex
 	state  map[string]*poolState
 	pooler runtime.Pooler
-	// cold counts this replica's cold starts in flight: refills wait for
-	// them, so a create the pool could not serve is not slowed by one.
+	// cold counts this replica's cold starts in flight: while there are
+	// any, a pool refills only up to its size, and grows past it after they
+	// end, so a create the pool could not serve is not slowed by growth.
 	cold atomic.Int32
 }
 
@@ -209,6 +210,10 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.Session, l runtime.Launch) (runtime.Instance, error) {
 	w, err := s.db.ClaimWarm(ctx, pool.Name, s.pools.spec[pool.Name], r.ID)
 	if errors.Is(err, contract.ErrNotFound) {
+		// A miss is demand too: a burst larger than the pool grows it.
+		if s.db.WarmMiss(ctx, pool.Name) == nil {
+			_ = s.db.Notify(ctx, "pool")
+		}
 		return runtime.Instance{}, errPoolEmpty
 	}
 	if err != nil {
@@ -388,7 +393,12 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		st.desired, st.ready, st.starting = desired, got.ready, got.starting
 		have := got.ready + got.starting + st.inflight
 		n := min(desired-have, s.cfg.Warm.Parallel-st.inflight)
-		if now.Before(st.backoff) || p.cold.Load() > 0 {
+		if p.cold.Load() > 0 {
+			// Refills run alongside cold starts up to the pool's size, so
+			// steady churn cannot keep the pool empty.
+			n = min(n, c.Size-have)
+		}
+		if now.Before(st.backoff) {
 			n = 0
 		}
 		if n > 0 {
