@@ -89,7 +89,8 @@ func TestComposeFile(t *testing.T) {
 	}
 	for _, want := range []string{"image: ${OPENBASE_IMAGE", "postgres:", "OPENBASE_BOOTSTRAP_API_KEY", "name: ${OPENBASE_SESSION_NETWORK",
 		// Search is on by default; an empty OPENBASE_SEARCH_URL turns it off.
-		"OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL-http://searxng:8080}", "./searxng:/etc/searxng:ro"} {
+		"OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL-http://searxng:8080}", "./searxng:/etc/searxng:ro",
+		"OPENBASE_WARM_POOL_SIZE: ${OPENBASE_WARM_POOL_SIZE:-2}"} {
 		if !strings.Contains(f, want) {
 			t.Errorf("compose file lost %q", want)
 		}
