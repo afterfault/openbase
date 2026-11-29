@@ -77,6 +77,14 @@ func (d *Driver) cached() int {
 	return len(d.open)
 }
 
+// Peek returns a session's open connection without dialing, nil when there
+// is none.
+func (d *Driver) Peek(sessionID string) *Browser {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.open[sessionID]
+}
+
 // Forget closes a session's connection, for example after release.
 func (d *Driver) Forget(sessionID string) {
 	d.mu.Lock()
@@ -111,6 +119,17 @@ type Tab struct {
 	inflight  map[string]bool
 	idleSince time.Time
 	frames    *frameSink
+	// refs holds what snapshots showed for each ref, to find an element
+	// again after the page re-renders it.
+	refs map[int64]refMeta
+	// old holds refs from earlier documents of the tab: Chromium reuses
+	// node IDs across documents, so such a ref may name an unrelated node.
+	old map[int64]bool
+	// busy holds one token while a call acts on the tab (see acquire).
+	busy chan struct{}
+	// opened is closed when a JavaScript dialog opens; nil until a call
+	// waits on it.
+	opened chan struct{}
 	// doc is the main frame's latest document request; navSeq is the
 	// sequence number its navigation started at (the first request of a
 	// redirect chain), for "requests since the last navigation".
@@ -143,6 +162,21 @@ func (t *Tab) markCrashed(reason string) {
 type Dialog struct {
 	Type, Message, DefaultPrompt string
 }
+
+// DialogError means a JavaScript dialog is open: the page waits for an
+// answer, so nothing else can run in it until handle_dialog gives one.
+type DialogError struct{ Dialog Dialog }
+
+func (e *DialogError) Error() string {
+	return fmt.Sprintf("dialog open: %s %q; call handle_dialog (accept true or false) to answer it", e.Dialog.Type, e.Dialog.Message)
+}
+
+// errDialog cancels a call that a dialog blocked.
+var errDialog = errors.New("dialog opened")
+
+// dialogGrace is how long a call made while a dialog is open may run before
+// it is reported as blocked by the dialog.
+const dialogGrace = 2 * time.Second
 
 // LogEntry is one console message, uncaught exception or browser log entry.
 type LogEntry struct {
@@ -457,6 +491,16 @@ func (b *Browser) handle(e event) {
 		}
 		if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
 			tab.URL = p.Frame.URL
+			// A new document: the refs of the old one no longer apply.
+			if len(tab.refs) > 0 {
+				if tab.old == nil || len(tab.old) > maxRefs {
+					tab.old = make(map[int64]bool, len(tab.refs))
+				}
+				for k := range tab.refs {
+					tab.old[k] = true
+				}
+				tab.refs = nil
+			}
 		}
 	case e.method == "Page.javascriptDialogOpening":
 		var p struct {
@@ -464,6 +508,10 @@ func (b *Browser) handle(e event) {
 		}
 		if json.Unmarshal(e.params, &p) == nil {
 			tab.dialog = &Dialog{p.Type, p.Message, p.DefaultPrompt}
+			if tab.opened != nil {
+				close(tab.opened)
+				tab.opened = nil
+			}
 			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
 		}
 	case e.method == "Inspector.targetCrashed":
@@ -728,9 +776,22 @@ func (b *Browser) Mark() int64 {
 // nothing sent: Chromium would never answer. A call already waiting when the
 // renderer dies stops waiting; its write has finished by then, so the
 // browser's connection stays open.
+//
+// A JavaScript dialog blocks the page, and with it most commands, until it
+// is answered. A command that a dialog opened during (or that runs past
+// dialogGrace while one is open) returns a DialogError instead of waiting.
 func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
+	answer := method == "Page.handleJavaScriptDialog"
 	b.mu.Lock()
 	dead := t.dead
+	open := t.dialog != nil
+	var opened chan struct{}
+	if !answer {
+		if t.opened == nil {
+			t.opened = make(chan struct{})
+		}
+		opened = t.opened
+	}
 	b.mu.Unlock()
 	if dead != nil {
 		select {
@@ -739,9 +800,38 @@ func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out a
 		default:
 		}
 	}
-	err := b.c.callAbort(ctx, dead, t.session, method, params, out)
+	var wait <-chan time.Time
+	if open && !answer {
+		timer := time.NewTimer(dialogGrace)
+		defer timer.Stop()
+		wait, opened = timer.C, nil
+	}
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if opened != nil || wait != nil {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-opened:
+				cancel(errDialog)
+			case <-wait:
+				cancel(errDialog)
+			case <-done:
+			}
+		}()
+	}
+	err := b.c.callAbort(cctx, dead, t.session, method, params, out)
 	if errors.Is(err, errAborted) {
 		return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
+	}
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(cctx), errDialog) {
+		b.mu.Lock()
+		d := t.dialog
+		b.mu.Unlock()
+		if d != nil {
+			return &DialogError{*d}
+		}
 	}
 	return err
 }

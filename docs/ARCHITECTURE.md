@@ -139,8 +139,7 @@ Statuses and transitions follow Browserbase's documented behavior exactly:
               |
            RUNNING ---- released (REQUEST_RELEASE) -------> COMPLETED
               |  ------ last client disconnects, no keepAlive -> COMPLETED
-              |  ------ timeout, keepAlive -------------------> COMPLETED
-              |  ------ timeout, no keepAlive ----------------> TIMED_OUT
+              |  ------ timeout (keepAlive or not) -----------> TIMED_OUT
               |  ------ browser crash / OOM / sandbox lost ---> ERROR
 ```
 

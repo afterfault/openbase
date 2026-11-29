@@ -100,18 +100,25 @@ const markdownJS = `function(asText, main) {
 // Extract returns the page's (or target's) visible text or Markdown, cut to
 // maxChars.
 func (b *Browser) Extract(ctx context.Context, tabID string, t Target, markdown, main bool, maxChars int) (string, bool, error) {
-	tab, err := b.tab(tabID)
+	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
 		return "", false, err
 	}
+	defer b.release(tab)
 	var s string
 	if t.Ref != "" || t.Selector != "" {
-		id, err := b.node(ctx, tab, t)
+		err := b.retry(ctx, tab, t, func(t Target) error {
+			id, err := b.node(ctx, tab, t)
+			if err != nil {
+				return err
+			}
+			if err := b.callOn(ctx, tab, id, markdownJS, []any{!markdown, main}, &s); err != nil {
+				return staleError(t, err)
+			}
+			return nil
+		})
 		if err != nil {
 			return "", false, err
-		}
-		if err := b.callOn(ctx, tab, id, markdownJS, []any{!markdown, main}, &s); err != nil {
-			return "", false, staleError(t, err)
 		}
 	} else if err := b.eval(ctx, tab, "("+markdownJS+").call(null, "+fmt.Sprint(!markdown)+", "+fmt.Sprint(main)+")", &s); err != nil {
 		return "", false, err
@@ -135,7 +142,15 @@ type WaitOptions struct {
 	Timeout      time.Duration
 }
 
-const visibleJS = `(sel) => { const e = document.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden"; }`
+// visibleExpr is a JavaScript expression: does an element matching sel
+// (CSS or a Playwright-style selector) show on the page?
+func visibleExpr(sel string) (string, error) {
+	all, err := allExpr(sel)
+	if err != nil {
+		return "", err
+	}
+	return "(" + all + ").some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== \"hidden\"; })", nil
+}
 
 // Wait waits until every condition holds or the timeout passes.
 func (b *Browser) Wait(ctx context.Context, tabID string, o WaitOptions) (string, error) {
@@ -148,6 +163,14 @@ func (b *Browser) Wait(ctx context.Context, tabID string, o WaitOptions) (string
 		case <-time.After(o.Delay):
 		case <-ctx.Done():
 			return "", ctx.Err()
+		}
+	}
+	for _, s := range []string{o.Selector, o.SelectorGone} {
+		if s == "" {
+			continue
+		}
+		if _, err := compileSelector(s); err != nil {
+			return "", err
 		}
 	}
 	if o.Timeout <= 0 {
@@ -195,12 +218,20 @@ func (b *Browser) unmet(ctx context.Context, tab *Tab, o WaitOptions) (string, e
 		return ok, err
 	}
 	if o.Selector != "" {
-		if ok, err := check("(" + visibleJS + ")(" + jsString(o.Selector) + ")"); !ok || err != nil {
+		expr, err := visibleExpr(o.Selector)
+		if err != nil {
+			return "selector " + jsString(o.Selector) + " to be visible", err
+		}
+		if ok, err := check(expr); !ok || err != nil {
 			return "selector " + jsString(o.Selector) + " to be visible", err
 		}
 	}
 	if o.SelectorGone != "" {
-		if ok, err := check("!(" + visibleJS + ")(" + jsString(o.SelectorGone) + ")"); !ok || err != nil {
+		expr, err := visibleExpr(o.SelectorGone)
+		if err != nil {
+			return "selector " + jsString(o.SelectorGone) + " to disappear", err
+		}
+		if ok, err := check("!" + expr); !ok || err != nil {
 			return "selector " + jsString(o.SelectorGone) + " to disappear", err
 		}
 	}

@@ -39,7 +39,7 @@ type snapshotIn struct {
 
 type clickIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	Button    string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
 	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
 	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
@@ -49,14 +49,14 @@ type clickIn struct {
 
 type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
 
 type typeIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
 	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
 	SessionID string `json:"sessionId,omitempty"`
@@ -71,7 +71,7 @@ type field struct {
 
 type fillIn struct {
 	Ref       string  `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
-	Selector  string  `json:"selector,omitempty" jsonschema:"CSS selector, used when no ref is given"`
+	Selector  string  `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
 	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
 	SessionID string  `json:"sessionId,omitempty"`
@@ -193,7 +193,11 @@ type networkIn struct {
 
 func target(ref, selector string) (browser.Target, error) {
 	if ref == "" && selector == "" {
-		return browser.Target{}, errors.New("pass ref (from snapshot) or selector")
+		return browser.Target{}, errors.New(browser.TargetHelp)
+	}
+	if _, err := browser.ParseRef(ref); ref != "" && err != nil && selector == "" {
+		// A selector given as ref: use it as one.
+		return browser.Target{Selector: ref}, nil
 	}
 	return browser.Target{Ref: ref, Selector: selector}, nil
 }
@@ -544,6 +548,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
+			defer k.hold(ctx, k.session)()
 			timeout := 10 * time.Second
 			if in.TimeoutMs > 0 {
 				timeout = time.Duration(min(in.TimeoutMs, 120000)) * time.Millisecond

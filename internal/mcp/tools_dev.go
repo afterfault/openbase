@@ -392,6 +392,7 @@ func (s *Server) devTools() {
 				return result{}, err
 			}
 			k.session = h.SessionID
+			defer k.hold(ctx, h.SessionID)()
 			start := time.Now()
 			deadline := start.Add(timeout)
 			tick := time.NewTicker(time.Second)

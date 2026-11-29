@@ -60,6 +60,7 @@ type Server struct {
 
 	mu    sync.Mutex
 	conns map[*sdk.ServerSession]*conn
+	urls  map[string]string // session id: the page it was last on
 
 	stop context.CancelFunc
 	done chan struct{}
@@ -72,6 +73,7 @@ type conn struct {
 	project store.Project
 	client  string
 	session string          // current OpenBase session
+	last    string          // the session used most recently, kept after it ends
 	owned   map[string]bool // sessions known to belong to the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
@@ -138,6 +140,7 @@ func New(d Deps) *Server {
 		SupportedProtocolVersions: protocolVersions,
 	})
 	s.sessionTools()
+	s.lifetimeTools()
 	s.actionTools()
 	s.pageTools()
 	s.devTools()
@@ -350,6 +353,8 @@ type call struct {
 	session string   // OpenBase session the call used, for its step
 	shot    []byte   // JPEG to attach to the call's step
 	secrets []string // values typed into secret fields, masked in the step
+	warn    string   // a line appended to the result, such as a near end
+	kept    bool     // the call's session was extended already
 	b       *browser.Browser
 	notes   []string // crash notes to put at the top of the response
 }
@@ -390,11 +395,19 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		k := &call{s: s, c: c, req: req}
 		start := time.Now()
 		res, err := h(ctx, k, in)
+		if t.Name != "session_release" && t.Name != "session_extend" {
+			k.touch(ctx)
+		}
 		if err != nil {
-			err = k.lost(ctx, err)
+			err = s.endedCall(ctx, k, k.lost(ctx, err))
+		} else if k.session != "" {
+			s.noteURL(k.session)
 		}
 		if k.b != nil && err == nil {
 			k.remember()
+		}
+		if k.warn != "" && err == nil {
+			res.text = strings.TrimSpace(res.text + "\n" + k.warn)
 		}
 		notes := strings.Join(k.notes, "\n")
 		out := &sdk.CallToolResult{}
@@ -424,7 +437,10 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 
 // describe turns an error into an actionable message for the agent.
 func describe(err error) string {
+	var ended *endedError
 	switch {
+	case errors.As(err, &ended):
+		return ended.msg
 	case errors.Is(err, contract.ErrNotRunning):
 		return "the session is not running (it may have timed out or been released); create a new one with session_create"
 	case errors.Is(err, contract.ErrNotFound):
@@ -433,6 +449,9 @@ func describe(err error) string {
 		return err.Error() + "; check it with session_info or create a new one with session_create"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timed out; the page may still be loading, try wait_for or a longer timeoutMs"
+	}
+	if msg, ok := browser.Plain(err); ok {
+		return msg
 	}
 	if code, msg := api.Problem(err); code != http.StatusServiceUnavailable || msg != "service unavailable" {
 		return msg
@@ -449,6 +468,15 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 	}
 	k.c.mu.Unlock()
 	if id == "" {
+		k.c.mu.Lock()
+		last := k.c.last
+		k.c.mu.Unlock()
+		if last != "" {
+			if r, err := k.s.d.DB.Get(ctx, k.c.project.ID, last); err == nil && r.Status != store.Running {
+				k.session = r.ID
+				return r, k.ended(ctx, r)
+			}
+		}
 		return store.Session{}, errors.New("no current session: call session_create first, or pass sessionId")
 	}
 	if uuid.Validate(id) != nil {
@@ -460,45 +488,10 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 	}
 	k.session = r.ID
 	if r.Status != store.Running {
-		return r, errors.New(k.ended(ctx, r))
+		return r, k.ended(ctx, r)
 	}
 	k.use(r.ID)
-	return r, nil
-}
-
-// ended explains why a session is gone: the reason its row keeps, its newest
-// crash report and the tabs it had open.
-func (k *call) ended(ctx context.Context, r store.Session) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "session %s is %s, not RUNNING", r.ID, r.Status)
-	if r.FailureReason != "" {
-		fmt.Fprintf(&sb, ": %s", r.FailureReason)
-		if r.FailureDetail != "" {
-			fmt.Fprintf(&sb, " (%s)", r.FailureDetail)
-		}
-	}
-	if list, err := k.s.d.DB.CrashReports(ctx, k.c.project.ID, r.ID, 1); err == nil && len(list) > 0 {
-		c := list[0]
-		how := c.Status
-		if c.Signal != "" {
-			how += " " + c.Signal
-		} else if c.ExitCode != nil {
-			how += fmt.Sprintf(" exit %d", *c.ExitCode)
-		}
-		fmt.Fprintf(&sb, "\ncrash report %s: %s (%s), out of memory: %t", c.ID, c.Kind, strings.TrimSpace(how), c.OOM)
-		if c.MemoryLimitBytes > 0 {
-			fmt.Fprintf(&sb, ", memory %d of %d MiB", c.MemoryBytes>>20, c.MemoryLimitBytes>>20)
-		}
-	}
-	k.c.mu.Lock()
-	urls := k.c.tabs[r.ID]
-	k.c.mu.Unlock()
-	if len(urls) > 0 {
-		fmt.Fprintf(&sb, "\nits open tabs were: %s\ncreate a new session with session_create and open them again", strings.Join(urls, " "))
-	} else {
-		sb.WriteString("\ncreate a new one with session_create")
-	}
-	return sb.String()
+	return k.keep(ctx, r)
 }
 
 // lost explains a browser connection that closed under a call: when the
@@ -515,7 +508,7 @@ func (k *call) lost(ctx context.Context, err error) error {
 			return err
 		}
 		if r.Status != store.Running {
-			return errors.New(k.ended(ctx, r))
+			return k.ended(ctx, r)
 		}
 		select {
 		case <-ctx.Done():
@@ -547,6 +540,7 @@ func (k *call) remember() {
 func (k *call) use(id string) {
 	k.c.mu.Lock()
 	k.c.session, k.c.owned[id] = id, true
+	k.c.last = id
 	k.c.mu.Unlock()
 	k.session = id
 }

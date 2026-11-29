@@ -115,6 +115,10 @@ type Session struct {
 	// traffic (0: never); PausedAt is when it was paused, nil while running.
 	IdleTimeoutSec int        `json:"-"`
 	PausedAt       *time.Time `json:"-"`
+	// ActivityTimeoutSec, when set, ends the session that many seconds
+	// after its last tool call instead of at a fixed time (see
+	// ExtendSession).
+	ActivityTimeoutSec int `json:"-"`
 }
 
 // Live reports whether a final transition is still possible.
@@ -131,11 +135,11 @@ func (s Session) Original() Session {
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
 	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources,
-	observe_options,coalesce(crash_report_id,''),bot_auth,idle_timeout_sec,paused_at`
+	observe_options,coalesce(crash_report_id,''),bot_auth,idle_timeout_sec,paused_at,activity_timeout_sec`
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth, &s.IdleTimeoutSec, &s.PausedAt)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth, &s.IdleTimeoutSec, &s.PausedAt, &s.ActivityTimeoutSec)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }

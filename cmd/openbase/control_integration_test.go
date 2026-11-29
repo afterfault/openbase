@@ -466,7 +466,7 @@ func TestControlPlane(t *testing.T) {
 		conn := dial(t, rejoined.ConnectURL)
 		stopReading := keepReading(conn)
 		f.waitStatus(t, b, store.TimedOut, "", 65*time.Second)
-		f.waitStatus(t, keep, store.Completed, "", 10*time.Second)
+		f.waitStatus(t, keep, store.TimedOut, "", 10*time.Second)
 		f.waitStatus(t, abandoned, store.Completed, "", max(time.Until(abandonedBy), 8*time.Second))
 		if err := stopReading(); err != nil {
 			t.Fatalf("rejoined connection failed while waiting: %v", err)
