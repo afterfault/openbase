@@ -71,7 +71,7 @@ evade bot checks. Signing is how its agents get let in honestly.
 Each in-scope `https` request gets three headers, with a fresh 64-byte nonce
 and a 60-second lifetime. Plain `http` is never signed: the signature covers
 the authority but not the scheme, so one sent in the clear could be copied
-and replayed over `https` until it expires.
+and reused over `https` until it expires.
 
 ```http
 Signature-Agent: "https://bots.example.com/.well-known/http-message-signatures-directory"

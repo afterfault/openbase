@@ -14,7 +14,7 @@ would.
 | Coding agent | `mcp.mjs` + `mcp-flow.mjs` | A local dev server through `openbase tunnel`, then `check_page`, `visual_compare`, `record_flow` and a graded run |
 | Human handoff | `handoff.mjs` + `handoff-flow.mjs` | The agent hands the browser to a person, who signs in and presses Done; the agent carries on |
 | Fetch and Search | `api.mjs` + `api-tour.sh` | `/v1/fetch` and `/v1/search` with curl |
-| Screenshots | `shots.mjs` | Dashboard, live view, runs and verdicts, replay, Functions, handoff page, check_page and visual diff results |
+| Screenshots | `shots.mjs` | Dashboard, live view, runs and verdicts, recording, Functions, handoff page, check_page and visual diff results |
 
 `app/` is the small "Fieldnotes" site the coding-agent and handoff scenes work
 on (with two deliberate bugs for `check_page` to find), served by

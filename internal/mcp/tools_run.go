@@ -33,7 +33,7 @@ type runEndIn struct {
 }
 
 func (s *Server) runTools() {
-	add(s, &sdk.Tool{Name: "run_start", Description: "Start an eval run for a task. Every later tool call on this connection is recorded as a step of it (with a screenshot after page steps), shown next to the replay in the dashboard. Without run_start, calls go into an automatic run."},
+	add(s, &sdk.Tool{Name: "run_start", Description: "Start an eval run for a task. Every later tool call on this connection is recorded as a step of it (with a screenshot after page steps), shown next to the session recording in the dashboard. Without run_start, calls go into an automatic run."},
 		func(ctx context.Context, k *call, in runStartIn) (result, error) {
 			if strings.TrimSpace(in.Task) == "" {
 				return result{}, errors.New("task is required")

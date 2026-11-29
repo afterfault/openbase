@@ -936,8 +936,41 @@ func (b *Browser) setFiles(ctx context.Context, tab *Tab, t Target, paths []stri
 		}
 		return staleError(t, err)
 	}
-	return nil
+	// Chromium accepts a path it cannot read and the page sees a file that
+	// fails when read: check each one, and clear the input if any is missing.
+	var unreadable []int
+	if err := b.callOn(ctx, tab, id, unreadableFilesJS, []any{len(paths)}, &unreadable); err != nil {
+		return staleError(t, err)
+	}
+	if len(unreadable) == 0 {
+		return nil
+	}
+	var missing []string
+	for _, i := range unreadable {
+		if i >= 0 && i < len(paths) {
+			missing = append(missing, paths[i])
+		}
+	}
+	return fmt.Errorf("no such file in the browser: %s; the input was left empty", strings.Join(missing, ", "))
 }
+
+// unreadableFilesJS returns the indexes of the input's files whose first
+// chunk cannot be read (a missing path reads as an empty file until then),
+// plus every index past the files the input holds, and empties the input
+// when there are any.
+const unreadableFilesJS = `async function(n) {
+  const files = Array.from(this.files || []), bad = [];
+  for (let i = 0; i < files.length; i++) {
+    try {
+      const r = files[i].stream().getReader();
+      await r.read();
+      r.cancel();
+    } catch (e) { bad.push(i); }
+  }
+  for (let i = files.length; i < n; i++) bad.push(i);
+  if (bad.length) this.value = "";
+  return bad;
+}`
 
 // Viewport is an emulated screen.
 type Viewport struct {

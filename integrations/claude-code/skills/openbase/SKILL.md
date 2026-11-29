@@ -169,7 +169,7 @@ in it. Inboxes expire after a day by default.
   timeout, but an idle one still holds a browser until then.
 - Before you finish, `sessions_list status=RUNNING` and release the sessions
   you opened. Leave other people's sessions alone.
-- `replay` returns the recorded replay once the session has ended; link it
+- `recording` returns the session's recording once the session has ended; link it
   when someone needs to see what happened.
 
 ## Stealth and personal mode
@@ -184,5 +184,5 @@ browsers as blocked; do not retry with tricks.
 
 End with what you checked and how: the session id, the pages, what you saw
 (quote the error lines from `console_logs` or the failed request from
-`network_requests`), and links to screenshots, recordings or the replay.
+`network_requests`), and links to screenshots, or recordings.
 Artifact links work without an API key for 24 hours.

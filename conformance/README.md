@@ -92,7 +92,7 @@ Projects endpoint once, before Vitest starts test workers.
 
 The coverage unit test matches every published and SDK-only operation to an
 explicit row in [COVERAGE.md](../spec/COVERAGE.md). It lists operations without
-cases, including HLS/MP4 replay, certificates, and endpoints beyond Phase 1.
+cases, including HLS/MP4 recordings, certificates, and endpoints beyond Phase 1.
 The black-box suite covers client disconnects and session timeouts. Chromium
 crash, OOM, and control-plane restart require runtime integration fixtures
 with control over the deployment.

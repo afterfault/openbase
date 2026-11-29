@@ -151,7 +151,7 @@ function Replay({ project, id, seek }: { project: string; id: string; seek?: See
   return (
     <div className="panel">
       <div className="head">
-        <h2>Replay</h2>
+        <h2>Recording</h2>
         {data && data.pageCount > 1 && (
           <nav className="pills">
             {data.pages.map((p) => (
@@ -167,7 +167,7 @@ function Replay({ project, id, seek }: { project: string; id: string; seek?: See
         )}
       </div>
       <ErrorLine error={error} />
-      {data && data.pageCount === 0 && <Empty>No replay. Sessions record when created with browserSettings.recordSession; rendering takes a few seconds after the session ends.</Empty>}
+      {data && data.pageCount === 0 && <Empty>No recording. Sessions record when created with browserSettings.recordSession; rendering takes a few seconds after the session ends.</Empty>}
       {current && (
         <>
           <p className="muted url">{current.url}</p>

@@ -104,7 +104,7 @@ try {
     await page.reload();
     return false;
   }, 120000, 5000);
-  await page.evaluate(() => [...document.querySelectorAll("h2")].find((h) => h.textContent === "Replay").closest(".panel").scrollIntoView({ block: "start" }));
+  await page.evaluate(() => [...document.querySelectorAll("h2")].find((h) => h.textContent === "Recording").closest(".panel").scrollIntoView({ block: "start" }));
   await page.evaluate(() => window.scrollBy(0, -16));
   await until("replay frames", () => page.evaluate(() => {
     const v = document.querySelector("video.viewer");

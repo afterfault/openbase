@@ -26,7 +26,7 @@ type createIn struct {
 	Viewport        string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)"`
 	TimeoutSeconds  int            `json:"timeoutSeconds,omitempty" jsonschema:"idle timeout in seconds, 60 to 21600: the session ends this long after its last tool call (default 1800; session_extend changes it)"`
 	KeepAlive       *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
-	RecordSession   *bool          `json:"recordSession,omitempty" jsonschema:"record a replay of the session (default true)"`
+	RecordSession   *bool          `json:"recordSession,omitempty" jsonschema:"record the session (default true)"`
 	Proxies         any            `json:"proxies,omitempty" jsonschema:"proxies, as in POST /v1/sessions: true or a list of proxy objects"`
 	ResourceMapID   string         `json:"resourceMapId,omitempty" jsonschema:"answer the browser's requests from this stored resource map (see resourceMapMode)"`
 	ResourceMapMode string         `json:"resourceMapMode,omitempty" jsonschema:"strict (unmapped requests fail), passthrough (unmapped requests go to the network) or record (capture responses for a new map; no resourceMapId)"`
@@ -236,7 +236,7 @@ func (s *Server) sessionTools() {
 			return textf("live view (valid while the session runs): %s\ndashboard: %s", live, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
 		})
 
-	add(s, &sdk.Tool{Name: "replay", Description: "Get a session's recorded replay: pages, timing and the dashboard link. Replays render after the session ends.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "recording", Description: "Get a session's recording: pages, timing and the dashboard link. Recordings render after the session ends.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in sessionIn) (result, error) {
 			id := in.SessionID
 			if id == "" {
@@ -264,7 +264,7 @@ func (s *Server) sessionTools() {
 				return result{}, err
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "replay of %s: %d page(s)\ndashboard (video and timeline): %s\n", r.ID, len(pages), dash)
+			fmt.Fprintf(&b, "recording of %s: %d page(s)\ndashboard (video and timeline): %s\n", r.ID, len(pages), dash)
 			for _, p := range pages {
 				fmt.Fprintf(&b, "page %d %s %.1fs-%.1fs\n", p.Index, p.URL, float64(p.StartMs)/1000, float64(p.EndMs)/1000)
 			}
