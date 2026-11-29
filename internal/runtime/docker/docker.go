@@ -6,6 +6,7 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,11 @@ const sessionLabel = "openbase.session_id"
 const networkLabel = "openbase.network"
 const warmLabel = "openbase.warm"
 const warmIDLabel = "openbase.warm_id"
+
+// attemptLabel is unique to each container create, so the cleanup of a
+// failed create removes that create's container and never a later one
+// under the same name.
+const attemptLabel = "openbase.create_attempt"
 
 const sessionPrefix = "openbase-session-"
 const warmPrefix = "openbase-warm-"
@@ -190,6 +196,8 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		labels[volumeLabel] = functionVolume
 		mounts = []mount.Mount{{Type: mount.TypeVolume, Source: functionVolume, Target: contract.FunctionMount}}
 	}
+	attempt := rand.Text()
+	labels[attemptLabel] = attempt
 	result, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{Image: cfg.BrowserImage, Labels: labels, Env: []string{
@@ -208,8 +216,8 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 	if err != nil {
 		// dockerd may have created the container although the call failed:
 		// under load its answer can arrive after ctx ended. Nothing else
-		// knows the container's ID, so remove it by its name.
-		go d.abandon(context.WithoutCancel(ctx), name, functionVolume, netName)
+		// knows the container's ID, so remove it by its name and attempt.
+		go d.abandon(context.WithoutCancel(ctx), name, attempt, functionVolume, netName)
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
@@ -245,19 +253,23 @@ var abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * 
 // abandon removes the container a failed create may have left under name,
 // the function volume made for it and its session network (dropNetwork
 // keeps the shared network and networks that are not ours). Only a managed
-// container on the session network that is not running is removed: a name
-// can be reused by a claimed pooled sandbox (Claim renames it), which runs.
-func (d *Driver) abandon(parent context.Context, name, functionVolume, netName string) {
+// container on its session network that carries this create's attempt label
+// is removed: the name is reused by the start's retry and by a claimed
+// pooled sandbox (Claim renames it), and neither is this create's.
+func (d *Driver) abandon(parent context.Context, name, attempt, functionVolume, netName string) {
 	began := time.Now()
 	for _, at := range abandonRetries {
 		time.Sleep(time.Until(began.Add(at)))
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		i, err := d.Inspect(ctx, name)
+		id, mine, err := d.attempted(ctx, name, attempt)
 		switch {
-		case errors.Is(err, contract.ErrNotFound) || err == nil && i.Running:
-			// Not created (yet), or not ours to remove.
-		case err == nil:
-			_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+		case err != nil:
+		case id != "" && !mine:
+			// The name is another create's now; nothing of this one is left.
+			cancel()
+			return
+		case mine:
+			_, err = d.c.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 			if err == nil || errdefs.IsNotFound(err) {
 				if functionVolume != "" {
 					_ = d.removeFunctionVolume(ctx, functionVolume)
@@ -275,6 +287,26 @@ func (d *Driver) abandon(parent context.Context, name, functionVolume, netName s
 		_ = d.removeFunctionVolume(ctx, functionVolume)
 	}
 	_ = d.dropNetwork(ctx, netName)
+}
+
+// attempted looks up the container under name: its ID, and whether it is a
+// managed container on its session network made by the create attempt.
+func (d *Driver) attempted(ctx context.Context, name, attempt string) (id string, mine bool, err error) {
+	r, err := d.c.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	c := r.Container
+	if c.Config == nil || c.HostConfig == nil {
+		return c.ID, false, nil
+	}
+	l := c.Config.Labels
+	_, onOurs := d.runsOn(l, string(c.HostConfig.NetworkMode))
+	mine = l[managed] == "true" && l[attemptLabel] == attempt && onOurs
+	return c.ID, mine, nil
 }
 
 // Inspect gets the private address and definitive exit state.
