@@ -9,6 +9,11 @@
 # TUNNEL_COUNT (default 200) and REPLICAS_COUNT (default 20) are runs per -cpu
 # setting; TestReplicas starts three replicas and five browsers per run, so
 # its 200-run setting takes most of a night. Results go to $OPENBASE_GATE_OUT.
+#
+# The busy loops run at the lowest priority and session starts get
+# OPENBASE_TEST_SESSION_START_TIMEOUT (default here 120s): the load is there
+# to reorder goroutines, and a starved dockerd missing the usual 30 s start
+# timeout would fail TestReplicas without telling anything about races.
 
 set -euo pipefail
 
@@ -16,12 +21,13 @@ out="${OPENBASE_GATE_OUT:-gate-results}"
 mkdir -p "$out"
 tunnel="${TUNNEL_COUNT:-200}"
 replicas="${REPLICAS_COUNT:-20}"
+export OPENBASE_TEST_SESSION_START_TIMEOUT="${OPENBASE_TEST_SESSION_START_TIMEOUT:-120s}"
 
 pids=()
 cleanup() { [ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
 for _ in $(seq "$(nproc)"); do
-	(while :; do :; done) &
+	nice -n 19 bash -c 'while :; do :; done' &
 	pids+=("$!")
 done
 

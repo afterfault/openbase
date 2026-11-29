@@ -3,7 +3,7 @@
 # expect: GATE FAIL kill_sessions_lost
 
 diff --git a/internal/session/service.go b/internal/session/service.go
-index b4836d2..606b9c7 100644
+index 1896089..db3bb0b 100644
 --- a/internal/session/service.go
 +++ b/internal/session/service.go
 @@ -203,6 +203,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {

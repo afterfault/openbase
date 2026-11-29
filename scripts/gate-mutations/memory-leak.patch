@@ -32,7 +32,7 @@ index 0000000..1573a91
 +	gateMu.Unlock()
 +}
 diff --git a/internal/session/service.go b/internal/session/service.go
-index b4836d2..0ea6e56 100644
+index 1896089..3f7a12a 100644
 --- a/internal/session/service.go
 +++ b/internal/session/service.go
 @@ -308,6 +308,7 @@ func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
