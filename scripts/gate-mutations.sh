@@ -42,8 +42,15 @@ job() {
 	soak) OPENBASE_GATE_SOAK_DURATION="${MUT_SOAK_DURATION:-4m}" OPENBASE_GATE_SOAK_SESSIONS="${MUT_SOAK_SESSIONS:-6}" \
 		go test -tags 'integration gate' -count=1 -timeout 40m -v -run '^TestGateSoak$' ./cmd/openbase ;;
 	admission) go test -tags integration -count=1 -timeout 20m -v -run '^TestAdmissionOverCapacity$' ./cmd/openbase ;;
-	race-stress) OPENBASE_GATE_OUT="$out/race-$RANDOM" TUNNEL_COUNT=1 REPLICAS_COUNT=1 scripts/gate-race-stress.sh &&
-		! grep -h 'DATA RACE' "$out"/race-*/*.log ;;
+	race-stress)
+		# The race detector's reports are in the per-test logs; print them
+		# here so the verdict sees them.
+		local runs rc=0
+		runs=$(mktemp -d "${TMPDIR:-/tmp}/gate-race.XXXXXX")
+		OPENBASE_GATE_OUT="$runs" TUNNEL_COUNT=1 REPLICAS_COUNT=1 scripts/gate-race-stress.sh || rc=$?
+		grep -h -A3 'WARNING: DATA RACE' "$runs"/*.log || true
+		rm -rf "$runs"
+		return "$rc" ;;
 	*) echo "unknown job $name" >&2; return 2 ;;
 	esac >"$log" 2>&1
 }

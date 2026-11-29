@@ -3,10 +3,10 @@
 # expect: GATE FAIL pg_error_window
 
 diff --git a/internal/api/api.go b/internal/api/api.go
-index e5341d3..ae7058d 100644
+index eaaeed9..0b0f495 100644
 --- a/internal/api/api.go
 +++ b/internal/api/api.go
-@@ -281,7 +281,7 @@ func (a *API) Public() http.Handler {
+@@ -287,7 +287,7 @@ func (a *API) Public() http.Handler {
  		}
  		fail(w, contract.ErrNotFound)
  	})
@@ -17,10 +17,10 @@ index e5341d3..ae7058d 100644
  	for _, v := range values {
 diff --git a/internal/api/gate_mutation.go b/internal/api/gate_mutation.go
 new file mode 100644
-index 0000000..a4c3e83
+index 0000000..0ada484
 --- /dev/null
 +++ b/internal/api/gate_mutation.go
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,45 @@
 +// SPDX-FileCopyrightText: 2026 Afterfault
 +// SPDX-License-Identifier: AGPL-3.0-only
 +
@@ -29,6 +29,8 @@ index 0000000..a4c3e83
 +package api
 +
 +import (
++	"bufio"
++	"net"
 +	"net/http"
 +	"sync/atomic"
 +	"time"
@@ -39,6 +41,14 @@ index 0000000..a4c3e83
 +type gateWriter struct {
 +	http.ResponseWriter
 +}
++
++func (g gateWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	return http.NewResponseController(g.ResponseWriter).Hijack()
++}
++
++func (g gateWriter) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
++
++func (g gateWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 +
 +func (g gateWriter) WriteHeader(code int) {
 +	if code >= 500 {

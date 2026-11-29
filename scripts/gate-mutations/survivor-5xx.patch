@@ -3,10 +3,10 @@
 # expect: GATE FAIL kill_survivor_5xx
 
 diff --git a/internal/api/api.go b/internal/api/api.go
-index e5341d3..936b6e0 100644
+index eaaeed9..89ee525 100644
 --- a/internal/api/api.go
 +++ b/internal/api/api.go
-@@ -222,7 +222,7 @@ func body(w http.ResponseWriter, r *http.Request, dst any, optional bool) error
+@@ -228,7 +228,7 @@ func body(w http.ResponseWriter, r *http.Request, dst any, optional bool) error
  func (a *API) Public() http.Handler {
  	m := http.NewServeMux()
  	for pattern, fn := range map[string]endpoint{

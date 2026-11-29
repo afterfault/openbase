@@ -3,7 +3,7 @@
 # expect: GATE FAIL cold_p99
 
 diff --git a/internal/session/pool.go b/internal/session/pool.go
-index 0c88867..1405796 100644
+index f4e9dd6..1dd1200 100644
 --- a/internal/session/pool.go
 +++ b/internal/session/pool.go
 @@ -181,6 +181,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
