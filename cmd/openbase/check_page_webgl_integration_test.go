@@ -47,7 +47,7 @@ func TestCheckPageWebGL(t *testing.T) {
 			report, images := a.call("check_page", map[string]any{"url": "data:text/html," + url.PathEscape(webglPage)})
 			took := time.Since(start)
 			t.Logf("start path %s; check_page took %s", path, took.Round(time.Millisecond))
-			if want := map[string]string{"0": "cold", "1": "warm"}[pool]; path != want && !(pool == "0" && path == "cold:pool_empty") {
+			if want := map[string]string{"0": "cold", "1": "warm"}[pool]; path != want && (pool != "0" || path != "cold:pool_empty") {
 				t.Errorf("start path %s, want %s", path, want)
 			}
 			if len(images) != 3 {

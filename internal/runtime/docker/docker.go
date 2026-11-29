@@ -209,7 +209,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		// dockerd may have created the container although the call failed:
 		// under load its answer can arrive after ctx ended. Nothing else
 		// knows the container's ID, so remove it by its name.
-		go d.abandon(name, functionVolume, netName)
+		go d.abandon(context.WithoutCancel(ctx), name, functionVolume, netName)
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
@@ -244,14 +244,14 @@ var abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * 
 
 // abandon removes the container a failed create may have left under name,
 // the function volume made for it and its session network (dropNetwork
-// keeps the shared network and networks that are not ours). Only a managed container on the
-// session network that is not running is removed: a name can be reused by
-// a claimed pooled sandbox (Claim renames it), which runs.
-func (d *Driver) abandon(name, functionVolume, netName string) {
+// keeps the shared network and networks that are not ours). Only a managed
+// container on the session network that is not running is removed: a name
+// can be reused by a claimed pooled sandbox (Claim renames it), which runs.
+func (d *Driver) abandon(parent context.Context, name, functionVolume, netName string) {
 	began := time.Now()
 	for _, at := range abandonRetries {
 		time.Sleep(time.Until(began.Add(at)))
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		i, err := d.Inspect(ctx, name)
 		switch {
 		case errors.Is(err, contract.ErrNotFound) || err == nil && i.Running:
@@ -269,7 +269,7 @@ func (d *Driver) abandon(name, functionVolume, netName string) {
 		}
 		cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	if functionVolume != "" {
 		_ = d.removeFunctionVolume(ctx, functionVolume)
