@@ -175,6 +175,8 @@ export function remoteProvider(name: "openbase" | "browserbase", fx: Fixture): P
     ]),
     async open(opts = {}) {
       const browserSettings: Record<string, unknown> = { viewport: { width: 1024, height: 768 } };
+      // A bench run is automation: never stealth by default.
+      if (name === "openbase") browserSettings.mode = "automation";
       if (opts.context) browserSettings.context = opts.context;
       if (opts.recordSession !== undefined) browserSettings.recordSession = opts.recordSession;
       if (opts.blockResources?.length) {

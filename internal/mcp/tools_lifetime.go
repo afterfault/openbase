@@ -65,7 +65,7 @@ func (s *Server) lifetimeTools() {
 			if name == "" {
 				return result{}, errors.New("name is required, for example contexts_create {name: \"shop-login\"}")
 			}
-			c, err := s.d.DB.CreateContext(ctx, k.c.project.ID, &name)
+			c, err := s.d.DB.CreateContext(ctx, k.c.project.ID, &name, store.ContextOptions{})
 			if errors.Is(err, store.ErrContextNameExists) {
 				return result{}, fmt.Errorf("a context named %q already exists; use it with session_create contextId=%q", name, name)
 			}
@@ -123,7 +123,7 @@ func (s *Server) contextID(ctx context.Context, project, ref string, persist boo
 	if !persist {
 		return "", fmt.Errorf("no context named %q; contexts_list shows this project's contexts, and persistContext=true creates it", ref)
 	}
-	c, err := s.d.DB.CreateContext(ctx, project, &ref)
+	c, err := s.d.DB.CreateContext(ctx, project, &ref, store.ContextOptions{})
 	if errors.Is(err, store.ErrContextNameExists) {
 		return s.contextID(ctx, project, ref, false)
 	}

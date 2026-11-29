@@ -142,6 +142,7 @@ func New(d Deps) *Server {
 	s.sessionTools()
 	s.lifetimeTools()
 	s.actionTools()
+	s.challengeTools()
 	s.pageTools()
 	s.devTools()
 	s.runTools()
@@ -555,6 +556,7 @@ func (k *call) browser(ctx context.Context, id string) (*browser.Browser, error)
 	if err != nil {
 		return nil, err
 	}
+	b.SetHuman(r.Observe.HumanInput)
 	// A crashed page is reloaded before the call uses it, and the response
 	// says so.
 	k.notes = append(k.notes, b.Recover(ctx)...)

@@ -113,6 +113,9 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	if cfg.Browser.Headless {
 		args = append(args, "--headless=new")
 	}
+	if cfg.Browser.Stealth != nil {
+		args = append(args, stealthFlags...)
+	}
 	if cfg.Browser.Locale != "" {
 		args = append(args, "--lang="+cfg.Browser.Locale)
 	}
@@ -260,8 +263,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	// up while the profile, extensions and certificates are prepared.
 	var displayDone <-chan struct{}
 	if !cfg.Browser.Headless {
-		v := cfg.Browser.Viewport
-		x, err := start(env, "", "/usr/bin/Xvfb", ":99", "-screen", "0", fmt.Sprintf("%dx%dx24", v.Width, v.Height), "-nolisten", "tcp")
+		x, err := start(env, "", "/usr/bin/Xvfb", xvfbArgs(cfg.Browser)...)
 		if err != nil {
 			logger.Error("display failed to start")
 			return contract.AgentExitBrowserStart
@@ -288,7 +290,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("saved context unavailable or invalid")
 		return contract.AgentExitConfigInvalid
 	}
-	if err := st.preferences(cfg.Browser.Locale); err != nil {
+	if err := st.preferences(acceptLanguages(cfg.Browser)); err != nil {
 		logger.Error("cannot initialize browser profile")
 		return contract.AgentExitBrowserStart
 	}
@@ -307,6 +309,12 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 	}
 	displayed := time.Now()
+	if cfg.Browser.Stealth != nil && displayDone != nil {
+		if err := waitWorkArea(startup, cfg.Browser); err != nil {
+			// The session still runs; only screen.availHeight reads as the screen's.
+			logger.Warn("display work area could not be set", "error", err.Error())
+		}
+	}
 	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
 	// "downloads" lands in the directory the agent collects from.
 	st.oomBase.Store(oomKills())
@@ -391,6 +399,12 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 			return contract.AgentExitBrowserStart
 		}
 	}
+	if cfg.Browser.Stealth != nil {
+		if err := applyChromeBrand(ctx, ready.Endpoint, *ready); err != nil {
+			logger.Error("stealth browser brand could not be applied", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+	}
 	if types := cfg.Browser.BlockResources; len(types) > 0 {
 		if err := applyOffRecordBlocking(ctx, ready.Endpoint, types); err != nil {
 			logger.Error("resource blocking could not be applied to new browser contexts")
@@ -403,6 +417,11 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	logger.Info("Chromium ready", "browser", ready.Browser, "prepareMs", prepared.Sub(began).Milliseconds(),
 		"displayMs", displayed.Sub(began).Milliseconds(), "readyMs", time.Since(began).Milliseconds())
 	go st.watch(ctx)
+	ch := newChallenges(st, ready.Endpoint)
+	st.challenges.Store(ch)
+	if cfg.Browser.Stealth != nil {
+		go ch.watch(ctx)
+	}
 	if ref := cfg.Browser.Checkpoint; ref != nil {
 		go st.checkpointCookies(ctx, ready.Endpoint, ref)
 	}
@@ -467,6 +486,10 @@ func startupTimeout(c contract.SessionConfig) time.Duration {
 func browserBinary(flavor string, b *contract.SessionConfig) (string, error) {
 	if flavor != contract.BrowserFlavorHeadlessShell {
 		return "chromium", nil
+	}
+	if b.Stealth != nil {
+		// Headless Chromium differs from Chrome in ways pages measure.
+		return "", errors.New("stealth sessions need the default (headful) browser image")
 	}
 	if !navpolicy.GuardsLocalFiles() {
 		return "", errors.New("the headless-shell image needs the CDP filter's file: guard")

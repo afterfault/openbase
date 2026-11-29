@@ -171,7 +171,7 @@ func TestDeletingProjectRefusesWritesAndIsHidden(t *testing.T) {
 	if _, err := s.Authenticate(ctx, auth.Digest("late-cli-key")); !errors.Is(err, contract.ErrUnauthorized) {
 		t.Fatalf("Authenticate: %v", err)
 	}
-	if _, err := s.CreateContext(ctx, id, nil); !store.ProjectDeleted(err) {
+	if _, err := s.CreateContext(ctx, id, nil, store.ContextOptions{}); !store.ProjectDeleted(err) {
 		t.Fatalf("CreateContext: %v", err)
 	}
 	if _, err := s.CreateLabel(ctx, id, "late"); !store.ProjectDeleted(err) {
@@ -210,7 +210,7 @@ func TestDeletingProjectRefusesWritesAndIsHidden(t *testing.T) {
 		t.Fatalf("Lookup, which ending the session needs: %v", err)
 	}
 	// The other project still takes writes.
-	if _, err := s.CreateContext(ctx, other, nil); err != nil {
+	if _, err := s.CreateContext(ctx, other, nil, store.ContextOptions{}); err != nil {
 		t.Fatalf("CreateContext of another project: %v", err)
 	}
 }

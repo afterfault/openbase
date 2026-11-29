@@ -141,7 +141,7 @@ func TestProjectDeletion(t *testing.T) {
 		if _, err := s.UploadExtension(ctx, blobs[4], project, "a.zip", func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CreateContext(ctx, project, nil); err != nil {
+		if _, err := s.CreateContext(ctx, project, nil, store.ContextOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.AddCrashReport(ctx, project, sess.ID, store.CrashReport{SessionID: sess.ID}, 10); err != nil {

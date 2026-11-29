@@ -28,6 +28,12 @@ type ObserveOptions struct {
 	// SafeActions holds state-changing requests for a decision
 	// (browserSettings.safeActions), validated; nil when off.
 	SafeActions *contract.SafeActions `json:"safeActions,omitempty"`
+	// Stealth presents the session as the person's own Chrome
+	// (docs/stealth.md), resolved at create; nil when off.
+	Stealth *StealthOptions `json:"stealth,omitempty"`
+	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
+	// person's (browserSettings.humanInput).
+	HumanInput bool `json:"humanInput,omitempty"`
 }
 
 // ResourceMap is a stored map's metadata; its archive is the blob.

@@ -22,6 +22,8 @@ The response carries `secret` (`whsec_...`) once; store it. `GET` never returns 
 | `functions.invocations.pending` / `.running` / `.completed` / `.failed` | invocation state changes | the invocation |
 | `session.action.held` | a safe-action session holds a request ([safe-actions.md](safe-actions.md)) | `sessionId`, `action` (the record, without the screenshot) |
 | `session.action.decided` | a held request is approved, rejected or times out | `sessionId`, `action` |
+| `session.challenge.detected` | a stealth session's page shows a CAPTCHA or bot challenge ([stealth.md](stealth.md#captchas-and-bot-challenges)) | `sessionId`, `challenge` (without the screenshot) |
+| `session.challenge.resolved` | that challenge is gone from the page | `sessionId`, `challenge` |
 | `run.completed` | an agent run (`/v1/x/runs`, MCP) reaches a final status, including the idle sweep's `aborted` | `runId`, `sessionId`, `source`, `status`, `outcome`, `score`, `stepCount`, `startedAt`, `endedAt` |
 
 `function.invocation.completed` is accepted as an alias of

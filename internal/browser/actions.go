@@ -262,14 +262,17 @@ func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions)
 	if o.Double {
 		clicks = 2
 	}
-	if err := b.mouse(ctx, tab, "mouseMoved", x, y, nil); err != nil {
+	x, y = b.aim(x, y)
+	if err := b.moveTo(ctx, tab, x, y); err != nil {
 		return err
 	}
 	for i := 1; i <= clicks; i++ {
 		ev := map[string]any{"button": button, "clickCount": i}
+		b.pause(ctx, 60, 160)
 		if err := b.mouse(ctx, tab, "mousePressed", x, y, ev); err != nil {
 			return err
 		}
+		b.pause(ctx, 50, 120)
 		if err := b.mouse(ctx, tab, "mouseReleased", x, y, ev); err != nil {
 			return err
 		}
@@ -289,7 +292,7 @@ func (b *Browser) Hover(ctx context.Context, tabID string, t Target) error {
 		if err != nil {
 			return err
 		}
-		return b.mouse(ctx, tab, "mouseMoved", x, y, nil)
+		return b.moveTo(ctx, tab, x, y)
 	})
 }
 
@@ -379,7 +382,7 @@ func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string,
 		}
 	}
 	if text != "" {
-		if err := b.call(ctx, tab, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
+		if err := b.insert(ctx, tab, text); err != nil {
 			return err
 		}
 	}
@@ -435,7 +438,7 @@ func (b *Browser) fill(ctx context.Context, tab *Tab, t Target, value string) er
 		if err := b.press(ctx, tab, "Delete"); err != nil {
 			return err
 		}
-	} else if err := b.call(ctx, tab, "Input.insertText", map[string]any{"text": value}, nil); err != nil {
+	} else if err := b.insert(ctx, tab, value); err != nil {
 		return err
 	}
 	// Date, time and some masked inputs ignore typed text; set them directly.
@@ -564,7 +567,7 @@ func (b *Browser) Scroll(ctx context.Context, tabID string, t Target, dx, dy flo
 			}
 			x, y = m.CSSLayoutViewport.ClientWidth/2, m.CSSLayoutViewport.ClientHeight/2
 		}
-		if err := b.mouse(ctx, tab, "mouseWheel", x, y, map[string]any{"deltaX": dx, "deltaY": dy}); err != nil {
+		if err := b.wheel(ctx, tab, x, y, dx, dy); err != nil {
 			return "", err
 		}
 		time.Sleep(150 * time.Millisecond)

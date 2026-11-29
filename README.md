@@ -38,6 +38,10 @@ you proof, while you watch the same browser live.
 - **Sign in once.** `openbase login URL` opens a live view; you sign in and the
   profile is saved, encrypted, for later sessions
   ([saved logins](docs/quickstart.md#3-sign-in-to-a-site-once)).
+- **Look like your own browser.** Personal sessions carry your login, locale,
+  time zone, screen and network instead of a headless default. OpenBase does
+  not solve CAPTCHAs or evade bot checks: when a page shows a challenge, the
+  agent is told and can hand the step to you ([stealth](docs/stealth.md)).
 - **Keep a record.** Sessions keep console, network and CDP logs and
   recordings with MP4 downloads. `record_flow` makes a captioned MP4 and GIF of
   a flow, and every MCP tool call is saved as a step of a run
@@ -168,7 +172,7 @@ serves `/llms.txt` and `/llms-full.txt` (also in [docs/llms/](docs/llms/)).
 |---|---|
 | **Start** | [Quickstart](docs/quickstart.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
 | **Coding agents** | [MCP server and tools](docs/mcp.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
-| **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) |
+| **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) |
 | **Network** | [Home exit](docs/home-exit.md) · [Navigation policies](docs/navigation-policies.md) · [Deterministic runs](docs/deterministic-runs.md) |
 | **APIs** | [Compatibility](docs/compatibility.md) · [Fetch](docs/fetch.md) · [Search](docs/search.md) · [Functions](docs/functions.md) · [Webhooks](docs/webhooks.md) · [Admin API](docs/admin-api.md) |
 | **Running it** | [Choosing a runtime](docs/choosing-a-runtime.md) · [Kubernetes](docs/kubernetes.md) · [Modal](docs/runtimes/modal.md) · [Configuration](docs/configuration.md) · [Browser image](docs/browser-image.md) |

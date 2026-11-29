@@ -908,8 +908,10 @@ func (x *runner) create(ctx context.Context) (sessionInfo, error) {
 
 // sessionBody is the create request for the cell's session: recorded, with
 // the check's saved login (read only, so cells can share it) and resource map.
+// A check is automation, so its session never runs in stealth, even with a
+// login saved by openbase login (docs/stealth.md).
 func (x *runner) sessionBody() map[string]any {
-	bs := map[string]any{"recordSession": true}
+	bs := map[string]any{"recordSession": true, "mode": "automation"}
 	if c := x.check.Context; c != nil {
 		bs["context"] = map[string]any{"id": c.ID, "persist": false}
 	}

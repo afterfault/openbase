@@ -133,12 +133,12 @@ func TestSessionBody(t *testing.T) {
 	c := mustParse(t, "name: x\nurl: https://a.test/\ncontext: {id: ctx_1}\nresourceMap: {id: map_1}\nsteps: [{goto: /}]\n")
 	x := &runner{check: c}
 	b, _ := json.Marshal(x.sessionBody())
-	want := `{"browserSettings":{"context":{"id":"ctx_1","persist":false},"recordSession":true,"resourceMap":{"id":"map_1","mode":"strict"}},"timeout":1800}`
+	want := `{"browserSettings":{"context":{"id":"ctx_1","persist":false},"mode":"automation","recordSession":true,"resourceMap":{"id":"map_1","mode":"strict"}},"timeout":1800}`
 	if string(b) != want {
 		t.Fatalf("body %s\nwant %s", b, want)
 	}
 	x.check = mustParse(t, "name: x\nurl: https://a.test/\nsteps: [{goto: /}]\n")
-	if b, _ = json.Marshal(x.sessionBody()); string(b) != `{"browserSettings":{"recordSession":true},"timeout":1800}` {
+	if b, _ = json.Marshal(x.sessionBody()); string(b) != `{"browserSettings":{"mode":"automation","recordSession":true},"timeout":1800}` {
 		t.Fatalf("plain body %s", b)
 	}
 }
