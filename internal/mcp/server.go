@@ -340,6 +340,7 @@ var unrecorded = map[string]bool{"run_start": true, "run_end": true, "run_info":
 
 // add registers a tool whose calls are recorded as run steps.
 func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in In) (result, error)) {
+	hint(t)
 	sdk.AddTool(s.srv, t, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
 		c, err := s.conn(req)
 		if err != nil {
