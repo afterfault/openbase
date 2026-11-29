@@ -19,7 +19,7 @@ func TestWithDefaultExit(t *testing.T) {
 		{"proxies false still gets the exit", `{"proxies":false}`, `{"options":{"egress":{"exit":"home"}},"proxies":false}`},
 		{"empty proxy list still gets the exit", `{"options":{"proxies":[]}}`, `{"options":{"egress":{"exit":"home"},"proxies":[]}}`},
 		{"egress fields kept", `{"options":{"egress":{"other":1}}}`, `{"options":{"egress":{"exit":"home","other":1}}}`},
-		{"string options passed on for the server to refuse", `{"options":"{\\"a\\":1}"}`, `{"options":"{\\"a\\":1}"}`},
+		{"string options passed on for the server to refuse", `{"options":"allowedDomains=a.com"}`, `{"options":"allowedDomains=a.com"}`},
 		{"string egress passed on", `{"options":{"egress":"office"}}`, `{"options":{"egress":"office"}}`},
 	}
 	for _, c := range cases {
