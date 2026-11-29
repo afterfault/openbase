@@ -27,5 +27,11 @@
       "optional": true
     }
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "typescript": "^7.0.2"
+  }
 }

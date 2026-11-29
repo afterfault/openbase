@@ -81,6 +81,9 @@ type Config struct {
 	// data; RetentionDays removes it and downloads after the session ends.
 	ObserveMaxBytes int64
 	RetentionDays   int
+	// EventStreamsPerSession and EventStreamsPerToken cap the activity
+	// streams open at once on one replica (0: no cap).
+	EventStreamsPerSession, EventStreamsPerToken int
 	// ResourceMapMaxBytes caps one resource map's bodies (stored or recorded);
 	// CrashReportsKeep is how many crash reports each project keeps.
 	ResourceMapMaxBytes int64
@@ -285,6 +288,12 @@ func Load() (Config, error) {
 	}
 	if c.DownloadMaxFiles, err = strconv.Atoi(setting("DOWNLOAD_MAX_FILES", "200")); err != nil || c.DownloadMaxFiles < 1 || c.DownloadMaxFiles > 100000 {
 		return c, errors.New("OPENBASE_DOWNLOAD_MAX_FILES must be 1 to 100000")
+	}
+	if c.EventStreamsPerSession, err = strconv.Atoi(setting("EVENT_STREAMS_PER_SESSION", "50")); err != nil || c.EventStreamsPerSession < 0 || c.EventStreamsPerSession > 100000 {
+		return c, errors.New("OPENBASE_EVENT_STREAMS_PER_SESSION must be 0 to 100000")
+	}
+	if c.EventStreamsPerToken, err = strconv.Atoi(setting("EVENT_STREAMS_PER_TOKEN", "10")); err != nil || c.EventStreamsPerToken < 0 || c.EventStreamsPerToken > 100000 {
+		return c, errors.New("OPENBASE_EVENT_STREAMS_PER_TOKEN must be 0 to 100000")
 	}
 	if c.SoftwareWebGL, err = strconv.ParseBool(setting("BROWSER_SOFTWARE_WEBGL", "true")); err != nil {
 		return c, errors.New("OPENBASE_BROWSER_SOFTWARE_WEBGL must be true or false")

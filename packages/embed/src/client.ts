@@ -98,7 +98,8 @@ function withAfter(url: string, after: number): string {
  * resumes after the last event it delivered, so no event is lost or
  * delivered twice while the server still keeps it. token is only needed
  * when eventsUrl does not carry one; a function is read on each reconnect,
- * so a renewed token is picked up.
+ * so a renewed token is picked up. A token given here is sent in the
+ * X-OpenBase-Embed-Token header, and replaces any token in eventsUrl.
  */
 export function connect(eventsUrl: string, token?: string | (() => string), opts: ConnectOptions = {}): Connection {
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
@@ -137,8 +138,15 @@ export function connect(eventsUrl: string, token?: string | (() => string), opts
     abort = new AbortController();
     const headers: Record<string, string> = { Accept: "text/event-stream" };
     const tok = typeof token === "function" ? token() : token;
-    if (tok && !new URL(eventsUrl).searchParams.has("token")) headers[TOKEN_HEADER] = tok;
-    const res = await doFetch(withAfter(eventsUrl, lastSeq), { headers, signal: abort.signal, cache: "no-store" });
+    let url = eventsUrl;
+    if (tok) {
+      // The latest token goes in the header, never a stale one in the URL.
+      const u = new URL(eventsUrl);
+      u.searchParams.delete("token");
+      url = u.toString();
+      headers[TOKEN_HEADER] = tok;
+    }
+    const res = await doFetch(withAfter(url, lastSeq), { headers, signal: abort.signal, cache: "no-store" });
     if (res.status === 401 || res.status === 403 || res.status === 404) return "unauthorized";
     if (!res.ok || !res.body) throw new Error("events: HTTP " + res.status);
     setState("open");
@@ -150,6 +158,7 @@ export function connect(eventsUrl: string, token?: string | (() => string), opts
       }
       if (m.event === "end") end = "ended";
       else if (m.event === "revoked") end = "revoked";
+      else if (m.event === "expired") end = "unauthorized";
       else if (m.event === "" && m.data) {
         try {
           deliver(JSON.parse(m.data) as OpenBaseEvent);

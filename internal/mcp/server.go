@@ -396,6 +396,9 @@ type call struct {
 	kept    bool     // the call's session was extended already
 	b       *browser.Browser
 	notes   []string // crash notes to put at the top of the response
+	// halt stops a driving call, with a *humanInControl cause, when a
+	// person takes control while it runs.
+	halt context.CancelCauseFunc
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -437,7 +440,19 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		}
 		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
 		start := time.Now()
-		res, err := h(ctx, k, in)
+		run := ctx
+		if k.driving {
+			// A person taking control mid-call stops the call (watchControl).
+			var halt context.CancelCauseFunc
+			run, halt = context.WithCancelCause(ctx)
+			defer halt(nil)
+			k.halt = halt
+		}
+		res, err := h(run, k, in)
+		var hic *humanInControl
+		if cause := context.Cause(run); err != nil && errors.As(cause, &hic) {
+			err = hic
+		}
 		if res.verdict.has {
 			k.verdict = res.verdict
 		}
@@ -557,6 +572,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 	if err := k.gate(ctx, r); err != nil {
 		return r, err
 	}
+	k.watchControl(ctx, r.ID)
 	return k.keep(ctx, r)
 }
 

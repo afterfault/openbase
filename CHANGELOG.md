@@ -57,9 +57,15 @@ All notable changes to OpenBase. Each release's notes are also in
 - `POST /v1/x/sessions/{id}/embed-tokens` mints `view` or `control` tokens
   that carry no API key or CDP URL; revoking a session's links closes open
   streams within about a second. `openbase embed token SESSION [--control] [--ttl 15m]`.
+  A token is signed with its lifetime, and renewing it never goes past it.
+  Tokens go in the `X-OpenBase-Embed-Token` header or a WebSocket
+  subprotocol; streams are capped per token and per session
+  (`OPENBASE_EVENT_STREAMS_PER_TOKEN`, `OPENBASE_EVENT_STREAMS_PER_SESSION`).
 - Take control and give back: while a person holds the browser, driving MCP
   tools return `human_in_control` at once; `wait_for_human` without a
-  `handoffId` waits for them, and `control_state` shows the holder.
+  `handoffId` waits for them, and `control_state` shows the holder. A
+  running tool stops at its next step, and CDP clients get a
+  `human_in_control` error for commands that act on the page.
 - MCP results carry `_meta.openbase` (session id; on `session_create` and
   `session_use` also viewer and events URLs and a view token).
 - `@openbase/embed` (`packages/embed`, Apache-2.0): `<openbase-browser>`,

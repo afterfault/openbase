@@ -69,6 +69,24 @@ describe("connect", () => {
     expect(s.requests.filter((r) => r.url.includes("/events")).length).toBe(1);
   });
 
+  test("each reconnect sends the latest renewed token, not the one in the URL", async () => {
+    const s = new Server();
+    let current = "t1";
+    const c = connect("https://ob.test/v1/x/sessions/S1/events?token=t1", () => current, { fetch: s.fetch, retryMs: 5 });
+    const first = await s.stream(1);
+    expect(first.headers["X-OpenBase-Embed-Token"]).toBe("t1");
+    first.write(frame(1, "navigation", { tab: "T1", url: "https://a.test/", title: "A" }));
+    // The view renews its token (as /pages does), then the stream drops.
+    current = "t2";
+    first.close();
+    const second = await s.stream(2);
+    expect(second.headers["X-OpenBase-Embed-Token"]).toBe("t2");
+    expect(new URL(second.url).searchParams.has("token")).toBe(false);
+    expect(new URL(second.url).searchParams.get("after")).toBe("1");
+    c.close();
+    expect(await c.closed).toBe("closed");
+  });
+
   test("close stops the stream", async () => {
     const s = new Server();
     const c = connect("https://ob.test/v1/x/sessions/S1/events", "tok", { fetch: s.fetch });

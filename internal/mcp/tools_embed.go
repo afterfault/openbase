@@ -81,6 +81,37 @@ func (k *call) gate(ctx context.Context, r store.Session) error {
 	return nil
 }
 
+// controlPoll is how often a running driving call checks that the agent
+// still has control.
+var controlPoll = 300 * time.Millisecond
+
+// watchControl stops the call, once, if a person takes control of session
+// while it runs: long tools (navigate, fill, record_flow, check_page...)
+// then stop before their next step and return human_in_control.
+func (k *call) watchControl(ctx context.Context, session string) {
+	if !k.driving || k.halt == nil {
+		return
+	}
+	halt := k.halt
+	k.halt = nil // one watcher per call, even when it resolves several sessions
+	go func() {
+		tick := time.NewTicker(controlPoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				c, err := k.s.d.DB.Control(ctx, session)
+				if err == nil && c.Holder == store.HolderHuman {
+					halt(&humanInControl{session: session, ctl: c})
+					return
+				}
+			}
+		}
+	}()
+}
+
 // freeText are argument fields whose values step.started leaves out: what
 // is typed, run or written. step.finished has them, with secrets masked.
 var freeText = map[string]bool{"text": true, "value": true, "values": true, "expression": true, "script": true,

@@ -225,7 +225,10 @@ func serve(ctx context.Context) error {
 	projectKeys := keys.New(cfg.SecretKey, db, keys.Options{Allow: cfg.KMSAllow, AllowHTTP: cfg.KMSAllowHTTP, AllowUnsealed: cfg.AllowUnsealedBlobs})
 	blobs := keys.NewBlobs(files, projectKeys)
 	svc := session.New(ctx, cfg, db, rt, blobs, logger)
-	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger})
+	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger, HumanControl: func(ctx context.Context, session string) (bool, error) {
+		c, err := db.Control(ctx, session)
+		return c.Holder == store.HolderHuman, err
+	}})
 	if err = svc.Start(start, g); err != nil {
 		svc.Close()
 		return fmt.Errorf("could not reconcile session sandboxes with Postgres: %w", err)

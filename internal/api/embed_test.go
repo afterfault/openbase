@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -162,5 +163,122 @@ func TestEmbedTokenScopes(t *testing.T) {
 		if !strings.HasPrefix(l.EventsWSURL, "wss://ob.test/v1/x/sessions/"+rec.ID+"/events/ws?token=") {
 			t.Fatalf("ws link %q", l.EventsWSURL)
 		}
+	}
+}
+
+func TestRenewalStopsAtTheMintedLifetime(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000002", LinkEpoch: 1, Status: store.Running}
+	l := a.Embed(rec, true, 30*time.Second)
+	g, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, time.Now())
+	if !ok || g.Until > time.Now().Add(31*time.Second).Unix() {
+		t.Fatalf("embed token lifetime %+v", g)
+	}
+	// Renewing again and again never passes the minted 30 s.
+	tok := l.Token
+	for range 5 {
+		g, ok := a.signer.VerifyLiveGrant(rec.ID, tok, rec.LinkEpoch, time.Now())
+		if !ok {
+			t.Fatal("renewed token does not verify")
+		}
+		tok = a.renewedLive(rec.ID, liveAccess{input: g.Control, link: true, epoch: rec.LinkEpoch, until: g.Until})
+		next, ok := a.signer.VerifyLiveGrant(rec.ID, tok, rec.LinkEpoch, time.Now())
+		if !ok || !next.Control || next.Expires > g.Until || next.Until != g.Until {
+			t.Fatalf("renewal %+v of %+v", next, g)
+		}
+	}
+	if _, ok := a.signer.VerifyLive(rec.ID, tok, rec.LinkEpoch, time.Now().Add(32*time.Second)); ok {
+		t.Fatal("a renewed token outlived the 30 s it was minted with")
+	}
+	// A live link renews for 15 min at a time, up to liveLinkMaxAge.
+	u, _ := url.Parse(a.liveLink(rec, false, ""))
+	g, ok = a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
+	if !ok || time.Until(time.Unix(g.Expires, 0)) > liveLinkTTL || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
+		t.Fatalf("live link grant %+v", g)
+	}
+}
+
+func TestLinkTokenSources(t *testing.T) {
+	r := httptest.NewRequest("GET", "/e?token=q", nil)
+	if linkToken(r, "token") != "q" {
+		t.Fatal("query")
+	}
+	r = httptest.NewRequest("GET", "/e", nil)
+	r.Header.Set(embedHeader, "h")
+	if linkToken(r, "token") != "h" {
+		t.Fatal("header")
+	}
+	r = httptest.NewRequest("GET", "/e", nil)
+	r.Header.Set("Sec-WebSocket-Protocol", liveSubprotocol+", "+tokenSubprotocol+"1.c.2.ab")
+	if linkToken(r, "live") != "1.c.2.ab" {
+		t.Fatal("subprotocol")
+	}
+	if linkToken(httptest.NewRequest("GET", "/e", nil), "token") != "" {
+		t.Fatal("none")
+	}
+}
+
+func TestStreamCaps(t *testing.T) {
+	a := &API{cfg: config.Config{EventStreamsPerSession: 3, EventStreamsPerToken: 2}}
+	var releases []func()
+	for i := range 2 {
+		rel, ok := a.openStream("s", "tok")
+		if !ok {
+			t.Fatalf("stream %d refused", i)
+		}
+		releases = append(releases, rel)
+	}
+	if _, ok := a.openStream("s", "tok"); ok {
+		t.Fatal("a third stream on one token opened")
+	}
+	rel, ok := a.openStream("s", "other")
+	if !ok {
+		t.Fatal("another token's stream refused")
+	}
+	if _, ok := a.openStream("s", ""); ok {
+		t.Fatal("a fourth stream on one session opened")
+	}
+	if _, ok := a.openStream("t", "x"); !ok {
+		t.Fatal("another session's stream refused")
+	}
+	rel()
+	releases[0]()
+	if _, ok := a.openStream("s", "tok"); !ok {
+		t.Fatal("a released stream still counts")
+	}
+	if code, _ := Problem(errTooManyStreams); code != http.StatusTooManyRequests {
+		t.Fatalf("refusal is %d", code)
+	}
+}
+
+// deadlineWriter records the write deadline in force at each write.
+type deadlineWriter struct {
+	httptest.ResponseRecorder
+	deadline time.Time
+	at       []time.Time
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error { d.deadline = t; return nil }
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	d.at = append(d.at, d.deadline)
+	return d.ResponseRecorder.Write(p)
+}
+func (d *deadlineWriter) WriteString(s string) (int, error) { return d.Write([]byte(s)) }
+
+func TestSSEWritesHaveADeadline(t *testing.T) {
+	d := &deadlineWriter{ResponseRecorder: *httptest.NewRecorder()}
+	rc := http.NewResponseController(d)
+	for range 3 {
+		if err := sseWrite(d, rc, ": ping\n\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, dl := range d.at {
+		if left := time.Until(dl); left <= 0 || left > eventWriteTimeout {
+			t.Fatalf("write %d had deadline %v (in %v)", i, dl, left)
+		}
+	}
+	if len(d.at) != 3 {
+		t.Fatalf("writes %d", len(d.at))
 	}
 }

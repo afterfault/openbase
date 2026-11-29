@@ -215,9 +215,12 @@ type liveAccess struct {
 	// may stay open.
 	hand *store.Handoff
 	// link: a signed live link, valid while the session's link epoch is
-	// epoch; the view closes when the links are revoked.
+	// epoch; the view closes when the links are revoked. until is the
+	// latest the link can be renewed to (Unix seconds); views it opened
+	// close then.
 	link  bool
 	epoch int64
+	until int64
 }
 
 // live resolves a live-view request's session from a signed live link, a
@@ -234,7 +237,7 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 			return store.Session{}, access, contract.ErrUnauthorized
 		}
 		access = liveAccess{input: h.AllowInput, hand: &h}
-	case q.Has("live"):
+	case linkToken(r, "live") != "":
 		// The epoch lives in the session row, so look it up first; an
 		// unknown session is as unauthorized as a bad token.
 		record, err := a.db.Lookup(r.Context(), id)
@@ -243,11 +246,11 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 		} else if err != nil {
 			return record, access, err
 		}
-		control, ok := a.signer.VerifyLive(id, q.Get("live"), record.LinkEpoch, time.Now())
+		grant, ok := a.signer.VerifyLiveGrant(id, linkToken(r, "live"), record.LinkEpoch, time.Now())
 		if !ok {
 			return store.Session{}, access, contract.ErrUnauthorized
 		}
-		access = liveAccess{input: control, link: true, epoch: record.LinkEpoch}
+		access = liveAccess{input: grant.Control, link: true, epoch: record.LinkEpoch, until: grant.Until}
 	default:
 		if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
 			return store.Session{}, access, contract.ErrUnauthorized
@@ -268,13 +271,20 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 }
 
 // endLink closes a live-link viewer's socket once the session's links are
-// revoked, so a revoked link leaves no view open. It returns when ctx ends.
-func (a *API) endLink(ctx context.Context, id string, epoch int64, client *websocket.Conn) {
+// revoked or the link can no longer be renewed (its minted lifetime), so a
+// revoked or expired link leaves no view open. It returns when ctx ends.
+func (a *API) endLink(ctx context.Context, id string, access liveAccess, client *websocket.Conn) {
+	epoch := access.epoch
 	tick := time.NewTicker(handoffPoll)
 	defer tick.Stop()
+	expiry := time.NewTimer(time.Until(time.Unix(access.until+1, 0)))
+	defer expiry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-expiry.C:
+			_ = client.Close(handoffEnded, "link expired")
 			return
 		case <-tick.C:
 			cur, err := a.db.LinkEpoch(ctx, id)
@@ -345,9 +355,10 @@ func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
 	}
 	// An open view renews its link as it polls, so the link a person was
 	// given stops opening views after liveLinkTTL while the view stays up.
-	// Revoking the session's links ends the renewal.
+	// A renewal never goes past the lifetime the link was minted with, and
+	// revoking the session's links ends it.
 	if access.link {
-		w.Header().Set(liveRenewHeader, a.signer.LiveToken(record.ID, access.epoch, time.Now().Add(liveLinkTTL).Unix(), access.input))
+		w.Header().Set(liveRenewHeader, a.renewedLive(record.ID, access))
 	}
 	info, err := a.service.Info(r.Context(), record)
 	if err != nil {
@@ -429,7 +440,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	// liveOrigin has checked the Origin against the public URL and the
 	// allow list (not the Host header, which DNS rebinding controls), so the
 	// library's own Host-based check is skipped.
-	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: []string{liveSubprotocol}})
 	if err != nil {
 		return
 	}
@@ -442,7 +453,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		wg.Go(func() { a.endHandoff(ctx, *access.hand, client) })
 	}
 	if access.link {
-		wg.Go(func() { a.endLink(ctx, record.ID, access.epoch, client) })
+		wg.Go(func() { a.endLink(ctx, record.ID, access, client) })
 	}
 	wg.Go(func() {
 		defer cancel()

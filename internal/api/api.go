@@ -47,8 +47,10 @@ type API struct {
 	// events stores and wakes sessions' activity streams; watch (SetWatcher)
 	// keeps a session's browser watched while a stream is open.
 	events eventHub
-	watch  func(ctx context.Context, session string)
-	log    *slog.Logger
+	// streams counts the open activity streams per session and per token.
+	streams streamCounts
+	watch   func(ctx context.Context, session string)
+	log     *slog.Logger
 }
 
 // New builds the handlers after reconciliation.

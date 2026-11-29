@@ -144,6 +144,44 @@ func (s *Store) DeleteContext(ctx context.Context, project, id string) ([]string
 	return blobs, err
 }
 
+// DeleteContextRemoving deletes a context and its blobs (the profile and
+// any cookie checkpoint) together: remove is called with the blobs while the
+// context row is locked, and the context is marked deleted only once it
+// succeeds. If remove fails nothing changes, so the delete can be retried
+// and no saved profile is left without a row naming it. A context whose
+// writer lease is held cannot be deleted.
+func (s *Store) DeleteContextRemoving(ctx context.Context, project, id string, remove func(context.Context, []string) error) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var blob, journal, holder string
+		if err := tx.QueryRow(ctx, "SELECT coalesce(blob_id,''),coalesce(journal_blob_id,''),coalesce(locked_by,'') FROM contexts WHERE project_id=$1 AND id=$2 AND NOT deleted FOR UPDATE",
+			project, id).Scan(&blob, &journal, &holder); err != nil {
+			return missing(err)
+		}
+		if holder != "" {
+			var live bool
+			if err := tx.QueryRow(ctx, "SELECT "+leaseHeld, id).Scan(&live); err != nil {
+				return err
+			}
+			if live {
+				return ErrContextInUse
+			}
+		}
+		var blobs []string
+		for _, b := range []string{journal, blob} {
+			if b != "" {
+				blobs = append(blobs, b)
+			}
+		}
+		if len(blobs) > 0 {
+			if err := remove(ctx, blobs); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, "UPDATE contexts SET deleted=true,blob_id=NULL,journal_blob_id=NULL,journal_at=NULL,locked_by=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1", id)
+		return err
+	})
+}
+
 // ContextSummary is a context as openbase contexts list shows it.
 type ContextSummary struct {
 	Context

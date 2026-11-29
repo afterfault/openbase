@@ -37,7 +37,13 @@ describe("<openbase-browser>", () => {
   test("starts the screencast of the active tab with a renewed token", async () => {
     const el = await mount();
     const ws = FakeSocket.all[0] as FakeSocket;
-    expect(ws.url).toBe("wss://ob.test/live/S1/ws?pageId=T1&live=renewed");
+    // The token stays out of URLs: a subprotocol for the socket, a header
+    // for requests.
+    expect(ws.url).toBe("wss://ob.test/live/S1/ws?pageId=T1");
+    expect(ws.protocols).toEqual(["openbase.live", "openbase.token.renewed"]);
+    const pages = server.requests.filter((r) => r.url.includes("/pages"));
+    expect(pages[0]?.token).toBe("tok");
+    expect(server.requests.every((r) => !new URL(r.url).searchParams.has("live"))).toBe(true);
     expect(ws.sent[0]?.method).toBe("Page.startScreencast");
     expect(ws.sent.some((m) => m.method === "Page.screencastFrameAck")).toBe(true);
     expect(el.session?.token).toBe("renewed");

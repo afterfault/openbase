@@ -21,8 +21,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type embedLinks struct {
@@ -237,6 +239,7 @@ func TestEmbed(t *testing.T) {
 	gw := command(t, "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network)
 	site, _ := siteServer(t, gw)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
+	t.Setenv("OPENBASE_EVENT_STREAMS_PER_TOKEN", "4")
 	f := newStackOn(t, network)
 	siteHost := strings.TrimPrefix(site, "http://")
 	siteHost = siteHost[:strings.LastIndex(siteHost, ":")]
@@ -429,6 +432,124 @@ func TestEmbed(t *testing.T) {
 			t.Fatalf("stream after the session ended: %q", how)
 		}
 		f.json(t.Context(), "POST", path, f.key, `{}`).expect(t, 409, nil)
+	})
+
+	t.Run("hand-over limits", func(t *testing.T) {
+		b := f.create(t, f.key, `{}`)
+		defer f.release(t, f.key, b.ID)
+		path := "/v1/x/sessions/" + b.ID + "/embed-tokens"
+		control := func(holder string) {
+			t.Helper()
+			f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"`+holder+`"}`).expect(t, 200, nil)
+		}
+
+		// Streams past the per-token cap are refused with 429.
+		var view embedLinks
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"view"}`).expect(t, 201, &view)
+		var open []*eventStream
+		for range 4 {
+			open = append(open, openEvents(t, view.EventsURL, nil))
+		}
+		f.call(t.Context(), "GET", "/v1/x/sessions/"+b.ID+"/events", "", nil, map[string]string{"X-OpenBase-Embed-Token": view.Token}).expect(t, 429, nil)
+		open[0].cancel()
+		time.Sleep(time.Second)
+		open = append(open, openEvents(t, f.base+"/v1/x/sessions/"+b.ID+"/events", map[string]string{"X-OpenBase-Embed-Token": view.Token}))
+		for _, s := range open {
+			s.cancel()
+		}
+
+		// A CDP client on the gateway cannot act while a person holds
+		// control; reading still works.
+		c := dial(t, b.ConnectURL)
+		defer func() { _ = c.CloseNow() }()
+		control("human")
+		time.Sleep(500 * time.Millisecond)
+		cdp(t, c, "Target.getTargets", map[string]any{}, "", nil)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := wsjson.Write(ctx, c, map[string]any{"id": 42, "method": "Target.createTarget", "params": map[string]any{"url": "about:blank"}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var reply struct {
+				ID    int
+				Error *struct{ Message string }
+			}
+			if err := wsjson.Read(ctx, c, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.ID != 42 {
+				continue
+			}
+			if reply.Error == nil || !strings.HasPrefix(reply.Error.Message, "human_in_control") {
+				t.Fatalf("Target.createTarget while a person holds control: %+v", reply)
+			}
+			break
+		}
+		control("agent")
+		time.Sleep(500 * time.Millisecond)
+		cdp(t, c, "Target.createTarget", map[string]any{"url": "about:blank"}, "", nil)
+
+		// A person taking control stops a long driving call at its next
+		// step, with human_in_control.
+		a := connectHTTP(t, f, f.key)
+		a.call("session_use", map[string]any{"sessionId": b.ID})
+		done := make(chan *sdk.CallToolResult, 1)
+		go func() { done <- a.result("navigate", map[string]any{"url": site + "/?slow=20"}) }()
+		time.Sleep(2 * time.Second)
+		control("human")
+		took := time.Now()
+		select {
+		case res := <-done:
+			sc, _ := res.StructuredContent.(map[string]any)
+			if !res.IsError || sc["error"] != "human_in_control" {
+				s, _ := text(res)
+				t.Fatalf("navigate after a person took control: %s %v", s, res.StructuredContent)
+			}
+			t.Logf("navigate stopped %s after the person took control", time.Since(took).Round(10*time.Millisecond))
+		case <-time.After(8 * time.Second):
+			t.Fatal("navigate kept running after a person took control")
+		}
+		control("agent")
+
+		// A 30 s control token stops taking control after 30 s, however
+		// often it is renewed.
+		var short embedLinks
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"control","ttlSeconds":30}`).expect(t, 201, &short)
+		minted := time.Now()
+		tok := short.Token
+		live := "/live/" + b.ID
+		take := func(token string) int {
+			r := f.call(t.Context(), "POST", live+"/control", "", strings.NewReader(`{"holder":"human"}`),
+				map[string]string{"Content-Type": "application/json", "X-OpenBase-Embed-Token": token})
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			return r.status
+		}
+		stream := openEvents(t, f.base+"/v1/x/sessions/"+b.ID+"/events", map[string]string{"X-OpenBase-Embed-Token": tok})
+		for time.Since(minted) < 28*time.Second {
+			r := f.call(t.Context(), "GET", live+"/pages", "", nil, map[string]string{"X-OpenBase-Embed-Token": tok})
+			r.expect(t, 200, nil)
+			renewed := r.header.Get("X-OpenBase-Live")
+			if renewed == "" {
+				t.Fatal("no renewed token")
+			}
+			tok = renewed
+			if code := take(tok); code != 200 {
+				t.Fatalf("renewed token take control: HTTP %d", code)
+			}
+			control("agent")
+			time.Sleep(4 * time.Second)
+		}
+		time.Sleep(time.Until(minted.Add(32 * time.Second)))
+		if code := take(tok); code != 401 {
+			t.Fatalf("a renewed 30 s token took control after %s: HTTP %d", time.Since(minted).Round(time.Second), code)
+		}
+		f.call(t.Context(), "GET", live+"/pages", "", nil, map[string]string{"X-OpenBase-Embed-Token": tok}).expect(t, 401, nil)
+		if how := stream.closed(3 * time.Second); how != "expired" {
+			t.Fatalf("a 30 s token's stream after 32 s: %q", how)
+		}
 	})
 
 	t.Run("connected accounts", func(t *testing.T) {

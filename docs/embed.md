@@ -85,11 +85,20 @@ use the page and give it back. The pieces are:
 | `GET /v1/x/accounts` | API key | Connected accounts: context, domains, last used; never cookie values |
 | `DELETE /v1/x/accounts/{contextId}` | API key | Deletes the account's context and saved sign-in |
 
-On the events endpoints a token goes in the `X-OpenBase-Embed-Token`
-header, or as `?token=` where a header can't be set (`EventSource`,
-WebSocket); the URLs in the response already carry it. The live endpoints take
-it as `?live=`. An embed token reaches only
-the session it was minted for.
+A token goes in the `X-OpenBase-Embed-Token` header wherever a header can
+be set, on the events, live and sign-in endpoints alike. A browser WebSocket
+can't set headers, so it sends the token as a subprotocol: offer
+`["openbase.live", "openbase.token." + token]` and the server answers with
+`openbase.live`. `EventSource` can send neither, so the URLs in the
+response also carry the token as `?token=` (the live endpoints take
+`?live=`). OpenBase does not log request URLs; if a proxy in front of it
+does, have it drop the `token` and `live` query parameters. An embed token
+reaches only the session it was minted for.
+
+At most 10 activity streams can be open at once per token and 50 per session,
+on each server (`OPENBASE_EVENT_STREAMS_PER_TOKEN`,
+`OPENBASE_EVENT_STREAMS_PER_SESSION`); past that a new stream gets `429`.
+A client that stops reading for 10 seconds is disconnected.
 
 ## Activity events
 
@@ -104,8 +113,9 @@ Every event has one envelope:
 any client can pass `?after=SEQ`. The server keeps the last 1000 events of a
 session, so a client that was away for longer starts from the oldest one kept.
 When the session ends the stream sends `session.ended` and then an `end`
-event; when its token is revoked it sends `revoked` (WebSocket: close code
-`4001`). New optional fields may appear in version 1; ignore what you don't
+event (WebSocket: close code `4000`); when its token is revoked it sends
+`revoked` (`4001`), and when the token reaches the end of its lifetime,
+`expired` (`4002`). New optional fields may appear in version 1; ignore what you don't
 know. The JSON Schemas are in [spec/events/](../spec/events/).
 
 | Type | Data |
@@ -151,6 +161,19 @@ starts.
 
 A view token can never take control or send input; its `POST` gets `403`.
 
+**Other clients are held off too.** While a person holds control, a CDP client
+connected through the session's `connectUrl` (Playwright, Puppeteer) gets a
+CDP error whose message starts `human_in_control:` for every command that
+acts on the page: `Input.*`, `Page.navigate`, `Page.reload`,
+`Runtime.evaluate`, `Runtime.callFunctionOn`, DOM changes such as
+`DOM.setAttributeValue` or `DOM.setFileInputFiles`, and
+`Target.createTarget`/`closeTarget`. Reading commands (`DOM.getDocument`,
+`Page.captureScreenshot`, `Target.getTargets`, events) keep working. A
+driving MCP tool that is already running when the person takes control (a
+slow `navigate`, `fill`, `record_flow`, `check_page`) stops at its next
+step, within about a second, and returns `human_in_control`. The REST API has
+no endpoints that act on the page, so there is nothing to hold off there.
+
 ## Security model
 
 - **Tokens carry no secrets.** An embed token is signed by the server and
@@ -167,10 +190,14 @@ A view token can never take control or send input; its `POST` gets `403`.
 - **Origins.** Pages can embed the live view only from
   `OPENBASE_LIVE_ALLOWED_ORIGINS`; other origins get `403` on the events,
   pages and control endpoints.
-- **Expiry and open views.** An open view renews its token as it polls the
-  pages list, so a view that stays open keeps working until the session ends
-  or is revoked; a token copied out of a closed page stops at its expiry.
-  Keep `ttlSeconds` short and mint a new token when a page loads.
+- **Expiry and open views.** A token is signed with the lifetime it was
+  minted with. An open view renews its token as it polls the pages list, and
+  each renewal has the same scope and lasts 15 minutes, but never past that
+  lifetime: a `ttlSeconds: 30` token stops working 30 seconds after it was
+  minted, renewed or not, and its open streams and screens close then. A
+  live link from `openbase live` lasts 15 minutes and an open view can renew
+  it for up to 24 hours. Keep `ttlSeconds` short and mint a new token when a
+  page loads.
 - **What events say.** `step.started` never carries typed or chosen values;
   `step.finished` masks secret values the call used.
 

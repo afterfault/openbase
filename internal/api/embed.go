@@ -176,7 +176,9 @@ type EmbedLinks struct {
 // events; control scope can also send input and take or give back control.
 func (a *API) Embed(r store.Session, control bool, ttl time.Duration) EmbedLinks {
 	exp := time.Now().Add(ttl)
-	tok := a.signer.LiveToken(r.ID, r.LinkEpoch, exp.Unix(), control)
+	// Renewing the token (an open view does, as it polls its pages) never
+	// takes it past this expiry.
+	tok := a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, exp.Unix(), exp.Unix(), control)
 	scope := "view"
 	if control {
 		scope = "control"
@@ -391,30 +393,26 @@ func (a *API) liveControl(w http.ResponseWriter, r *http.Request) {
 }
 
 // eventAccess authorizes an activity stream: an embed or live token (the
-// token query parameter or X-OpenBase-Embed-Token), else the project's API
-// key. A stream reads a session that has ended too, so its last events can
+// token query parameter, X-OpenBase-Embed-Token or the WebSocket
+// subprotocol openbase.token.TOKEN), else the project's API key. A stream reads a session that has ended too, so its last events can
 // be read.
 func (a *API) eventAccess(r *http.Request) (store.Session, liveAccess, error) {
 	id := r.PathValue("id")
 	if uuid.Validate(id) != nil {
 		return store.Session{}, liveAccess{}, contract.ErrNotFound
 	}
-	tok := r.URL.Query().Get("token")
-	if tok == "" {
-		tok = r.Header.Get(embedHeader)
-	}
-	if tok != "" {
+	if tok := linkToken(r, "token"); tok != "" {
 		rec, err := a.db.Lookup(r.Context(), id)
 		if errors.Is(err, contract.ErrNotFound) {
 			return rec, liveAccess{}, contract.ErrUnauthorized
 		} else if err != nil {
 			return rec, liveAccess{}, err
 		}
-		control, ok := a.signer.VerifyLive(id, tok, rec.LinkEpoch, time.Now())
+		grant, ok := a.signer.VerifyLiveGrant(id, tok, rec.LinkEpoch, time.Now())
 		if !ok {
 			return store.Session{}, liveAccess{}, contract.ErrUnauthorized
 		}
-		return rec, liveAccess{input: control, link: true, epoch: rec.LinkEpoch}, nil
+		return rec, liveAccess{input: grant.Control, link: true, epoch: rec.LinkEpoch, until: grant.Until}, nil
 	}
 	p, err := a.Authenticate(r)
 	if err != nil {
@@ -446,7 +444,69 @@ const (
 	streamDone    = "done"    // the client left or the server is stopping
 	streamEnded   = "ended"   // the session ended (or its sign-in finished)
 	streamRevoked = "revoked" // the token's links were revoked
+	streamExpired = "expired" // the token reached the end of its lifetime
 )
+
+// eventWriteTimeout bounds each write to an activity stream, so a client
+// that stops reading cannot hold its stream (and its poller) open.
+var eventWriteTimeout = 10 * time.Second
+
+// streamCounts counts the activity streams open on this replica, per
+// session and per token, against OPENBASE_EVENT_STREAMS_PER_SESSION and
+// OPENBASE_EVENT_STREAMS_PER_TOKEN.
+type streamCounts struct {
+	mu      sync.Mutex
+	session map[string]int
+	token   map[string]int
+}
+
+// errTooManyStreams refuses a stream past either cap.
+var errTooManyStreams = problem{http.StatusTooManyRequests,
+	"too many open activity streams for this session or token; close one (limits: OPENBASE_EVENT_STREAMS_PER_SESSION, OPENBASE_EVENT_STREAMS_PER_TOKEN)"}
+
+// openStream counts a new stream of session, opened with token ("" for the
+// API key), and returns the function that uncounts it; ok is false past a
+// cap (a cap of 0 is no cap).
+func (a *API) openStream(session, token string) (release func(), ok bool) {
+	c := &a.streams
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.session == nil {
+		c.session, c.token = map[string]int{}, map[string]int{}
+	}
+	if n := a.cfg.EventStreamsPerSession; n > 0 && c.session[session] >= n {
+		return nil, false
+	}
+	if n := a.cfg.EventStreamsPerToken; token != "" && n > 0 && c.token[token] >= n {
+		return nil, false
+	}
+	c.session[session]++
+	if token != "" {
+		c.token[token]++
+	}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.session[session]--; c.session[session] <= 0 {
+			delete(c.session, session)
+		}
+		if token != "" {
+			if c.token[token]--; c.token[token] <= 0 {
+				delete(c.token, token)
+			}
+		}
+	}, true
+}
+
+// sseWrite writes one frame of an activity stream and flushes it, within
+// eventWriteTimeout.
+func sseWrite(w io.Writer, rc *http.ResponseController, frame string) error {
+	_ = rc.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
+	if _, err := io.WriteString(w, frame); err != nil {
+		return err
+	}
+	return rc.Flush()
+}
 
 // stream sends the session's events after seq until the session ends, the
 // links are revoked or ctx ends.
@@ -504,6 +564,9 @@ func (a *API) stream(ctx context.Context, rec store.Session, access liveAccess, 
 						continue
 					}
 				}
+			}
+			if access.link && access.until > 0 && time.Now().Unix() > access.until {
+				return streamExpired
 			}
 			st, err := a.db.EventState(ctx, rec.ID)
 			if err != nil {
@@ -578,39 +641,37 @@ func (a *API) eventsSSE(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	release, ok := a.openStream(rec.ID, linkToken(r, "token"))
+	if !ok {
+		fail(w, errTooManyStreams)
+		return
+	}
+	defer release()
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	// retry: how long EventSource waits before reconnecting.
-	_, _ = io.WriteString(w, "retry: 2000\n\n")
-	_ = rc.Flush()
+	if sseWrite(w, rc, "retry: 2000\n\n") != nil {
+		return
+	}
 	send := func(e store.Event) error {
 		raw, err := json.Marshal(e)
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, raw); err != nil {
-			return err
-		}
-		return rc.Flush()
+		return sseWrite(w, rc, fmt.Sprintf("id: %d\ndata: %s\n\n", e.Seq, raw))
 	}
-	ping := func() error {
-		if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
-			return err
-		}
-		return rc.Flush()
-	}
+	ping := func() error { return sseWrite(w, rc, ": ping\n\n") }
 	switch a.stream(r.Context(), rec, access, after, send, ping) {
 	case streamRevoked:
-		_, _ = io.WriteString(w, "event: revoked\ndata: {}\n\n")
-		_ = rc.Flush()
+		_ = sseWrite(w, rc, "event: revoked\ndata: {}\n\n")
 	case streamEnded:
-		_, _ = io.WriteString(w, "event: end\ndata: {}\n\n")
-		_ = rc.Flush()
+		_ = sseWrite(w, rc, "event: end\ndata: {}\n\n")
+	case streamExpired:
+		_ = sseWrite(w, rc, "event: expired\ndata: {}\n\n")
 	}
 }
 
@@ -618,6 +679,7 @@ func (a *API) eventsSSE(w http.ResponseWriter, r *http.Request) {
 const (
 	eventsEnded   websocket.StatusCode = 4000 // the session ended
 	eventsRevoked websocket.StatusCode = 4001 // the links were revoked
+	eventsExpired websocket.StatusCode = 4002 // the token reached the end of its lifetime
 )
 
 func (a *API) eventsWS(w http.ResponseWriter, r *http.Request) {
@@ -635,8 +697,14 @@ func (a *API) eventsWS(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	release, ok := a.openStream(rec.ID, linkToken(r, "token"))
+	if !ok {
+		fail(w, errTooManyStreams)
+		return
+	}
+	defer release()
 	// liveOrigin has checked the Origin, as for the live view.
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: []string{liveSubprotocol}})
 	if err != nil {
 		return
 	}
@@ -661,6 +729,8 @@ func (a *API) eventsWS(w http.ResponseWriter, r *http.Request) {
 		_ = c.Close(eventsRevoked, "links revoked")
 	case streamEnded:
 		_ = c.Close(eventsEnded, "session ended")
+	case streamExpired:
+		_ = c.Close(eventsExpired, "token expired")
 	default:
 		_ = c.Close(websocket.StatusNormalClosure, "")
 	}

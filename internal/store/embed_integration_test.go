@@ -8,6 +8,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -224,6 +225,36 @@ func TestActivityEvents(t *testing.T) {
 		}
 		if list, _ := s.Accounts(ctx, p.ID); len(list) != 0 {
 			t.Fatalf("forgotten account listed: %+v", list)
+		}
+	})
+
+	t.Run("a context whose profile cannot be removed is kept", func(t *testing.T) {
+		cx, err := s.CreateContext(ctx, p.ID, nil, store.ContextOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admin.Exec(ctx, "UPDATE contexts SET blob_id='profile-x', journal_blob_id='journal-x' WHERE id=$1", cx.ID); err != nil {
+			t.Fatal(err)
+		}
+		gone := errors.New("blob store down")
+		err = s.DeleteContextRemoving(ctx, p.ID, cx.ID, func(context.Context, []string) error { return gone })
+		if !errors.Is(err, gone) {
+			t.Fatalf("failed removal returned %v", err)
+		}
+		var blob string
+		var deleted bool
+		if err := admin.QueryRow(ctx, "SELECT coalesce(blob_id,''),deleted FROM contexts WHERE id=$1", cx.ID).Scan(&blob, &deleted); err != nil || deleted || blob != "profile-x" {
+			t.Fatalf("after a failed removal: blob %q deleted %v err %v", blob, deleted, err)
+		}
+		var removed []string
+		if err := s.DeleteContextRemoving(ctx, p.ID, cx.ID, func(_ context.Context, b []string) error { removed = b; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(removed) != "[journal-x profile-x]" {
+			t.Fatalf("removed %v", removed)
+		}
+		if _, err := s.Context(ctx, p.ID, cx.ID); err == nil {
+			t.Fatal("a deleted context is still found")
 		}
 	})
 }

@@ -13,7 +13,7 @@ export interface Stream {
 
 export class Server {
   streams: Stream[] = [];
-  requests: { method: string; url: string; body?: string }[] = [];
+  requests: { method: string; url: string; body?: string; token?: string }[] = [];
   pages = [{ id: "T1", url: "https://site.test/", title: "Site" }];
   control = { holder: "agent", by: "" };
   eventsStatus = 200;
@@ -22,7 +22,8 @@ export class Server {
   fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);
     const method = init.method ?? "GET";
-    this.requests.push({ method, url, body: init.body ? String(init.body) : undefined });
+    const token = (init.headers as Record<string, string> | undefined)?.["X-OpenBase-Embed-Token"];
+    this.requests.push({ method, url, body: init.body ? String(init.body) : undefined, token });
     const path = new URL(url).pathname;
     if (path.endsWith("/events")) {
       if (this.eventsStatus !== 200) return new Response("{}", { status: this.eventsStatus });
@@ -85,7 +86,10 @@ export class FakeSocket {
   onopen: (() => void) | null = null;
   onmessage: ((m: { data: string }) => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols: string[] = [],
+  ) {
     FakeSocket.all.push(this);
     queueMicrotask(() => {
       this.readyState = 1;

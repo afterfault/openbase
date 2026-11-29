@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -288,21 +289,19 @@ func (a *API) releaseConnect(c store.AccountConnect) {
 // has let go of it.
 func (a *API) dropContext(project, id string) {
 	go func() {
+		var err error
 		for range 30 {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			blobs, err := a.db.DeleteContext(ctx, project, id)
-			if err == nil {
-				for _, b := range blobs {
-					_ = a.blobs.Remove(ctx, b)
-				}
-				_ = a.db.ForgetAccount(ctx, project, id)
-			}
+			err = a.removeAccountContext(ctx, project, id)
 			cancel()
-			if !errors.Is(err, store.ErrContextInUse) {
+			if err == nil || errors.Is(err, contract.ErrNotFound) {
 				return
 			}
 			time.Sleep(2 * time.Second)
 		}
+		// The context and its row are kept, so deleting the account later
+		// removes them.
+		a.logger().Warn("a failed sign-in's context could not be deleted", "context_id", id, "error", err.Error())
 	}()
 }
 
@@ -497,12 +496,28 @@ func (a *API) DeleteAccount(ctx context.Context, project, id string) error {
 	} else if !ok {
 		return contract.ErrNotFound
 	}
-	blobs, err := a.db.DeleteContext(ctx, project, id)
+	return a.removeAccountContext(ctx, project, id)
+}
+
+// errProfileNotRemoved: a context's saved profile could not be removed, so
+// the context was kept for another try.
+var errProfileNotRemoved = problem{http.StatusServiceUnavailable, "the saved sign-in could not be removed; nothing was deleted, try again"}
+
+// removeAccountContext removes a connected account's saved profile, then its
+// context and account record. If the profile cannot be removed nothing is
+// deleted, so a retry finds it again.
+func (a *API) removeAccountContext(ctx context.Context, project, id string) error {
+	err := a.db.DeleteContextRemoving(ctx, project, id, func(ctx context.Context, blobs []string) error {
+		for _, b := range blobs {
+			if err := a.blobs.Remove(ctx, b); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				a.logger().Warn("saved profile not removed", "context_id", id, "error", err.Error())
+				return errProfileNotRemoved
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	for _, b := range blobs {
-		_ = a.blobs.Remove(ctx, b)
 	}
 	return a.db.ForgetAccount(ctx, project, id)
 }

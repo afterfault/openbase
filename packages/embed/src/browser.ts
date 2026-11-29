@@ -212,7 +212,12 @@ export class OpenBaseBrowser extends HTMLElement {
 
   private url(path: string): string {
     const v = this.viewer as Viewer;
-    return v.base + "/live/" + encodeURIComponent(v.sessionId) + path + (path.includes("?") ? "&" : "?") + "live=" + encodeURIComponent(v.token);
+    return v.base + "/live/" + encodeURIComponent(v.sessionId) + path;
+  }
+
+  /** The current token, sent in a header to keep it out of URLs. */
+  private auth(): Record<string, string> {
+    return { "X-OpenBase-Embed-Token": (this.viewer as Viewer).token };
   }
 
   private renew(res: Response): void {
@@ -223,7 +228,7 @@ export class OpenBaseBrowser extends HTMLElement {
   private async refreshPages(): Promise<void> {
     if (!this.viewer || this.ended) return;
     try {
-      const res = await fetch(this.url("/pages"), { cache: "no-store" });
+      const res = await fetch(this.url("/pages"), { headers: this.auth(), cache: "no-store" });
       if (res.status === 401 || res.status === 403) return;
       if (!res.ok) return;
       this.renew(res);
@@ -245,7 +250,7 @@ export class OpenBaseBrowser extends HTMLElement {
   private async readControl(): Promise<void> {
     if (!this.viewer) return;
     try {
-      const res = await fetch(this.url("/control"), { cache: "no-store" });
+      const res = await fetch(this.url("/control"), { headers: this.auth(), cache: "no-store" });
       if (!res.ok) return;
       const c = (await res.json()) as { holder: Holder; by?: string };
       this.setHolder(c.holder, c.by ?? "");
@@ -265,7 +270,7 @@ export class OpenBaseBrowser extends HTMLElement {
     try {
       const res = await fetch(this.url("/control"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...this.auth(), "Content-Type": "application/json" },
         body: JSON.stringify({ holder, by: this.getAttribute("person") ?? undefined }),
       });
       if (!res.ok) return false;
@@ -484,7 +489,12 @@ export class OpenBaseBrowser extends HTMLElement {
     this.closeSocket();
     const tab = this.activeTab;
     this.wsTab = tab;
-    const ws = new WebSocket(this.url("/ws?pageId=" + encodeURIComponent(tab)).replace(/^http/, "ws"));
+    // The token rides as a WebSocket subprotocol, since a browser socket
+    // cannot send headers.
+    const ws = new WebSocket(this.url("/ws?pageId=" + encodeURIComponent(tab)).replace(/^http/, "ws"), [
+      "openbase.live",
+      "openbase.token." + (this.viewer as Viewer).token,
+    ]);
     this.ws = ws;
     ws.onopen = () => this.send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 });
     ws.onmessage = (m) => {
