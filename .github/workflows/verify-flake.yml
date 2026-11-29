@@ -1,0 +1,75 @@
+name: Verify flake rate
+
+# Reruns one verify check on a strict resource map many times and fails at a
+# flake rate of 0.5% or more, and times 10 checks at 3 viewports each (30
+# sessions) against a 90 second limit. See docs/verify.md.
+
+on:
+  schedule:
+    - cron: "41 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: How many reruns (1-5000)
+        default: "1000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-flake
+  cancel-in-progress: false
+
+jobs:
+  flake:
+    name: Verify flake rate and timing
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read # the host sweep asks whether earlier runs have completed
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ !github.event.repository.private }}
+      - name: Prepare host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep ffmpeg buildx
+      - name: Build browser image
+        run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
+      - name: Rerun and time
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
+          RUNS: ${{ inputs.runs || '1000' }}
+          OPENBASE_VERIFY_BENCH: "1"
+          OPENBASE_VERIFY_FLAKE_OUT: ${{ runner.temp }}/verify-flake.json
+        run: |
+          if ! [[ "$RUNS" =~ ^[0-9]{1,4}$ ]] || [ "$RUNS" -lt 1 ] || [ "$RUNS" -gt 5000 ]; then
+            echo "::error::runs must be between 1 and 5000"
+            exit 2
+          fi
+          OPENBASE_VERIFY_FLAKE_RUNS="$RUNS" go test -count=1 -tags integration -timeout 220m -v \
+            -run '^(TestVerifyFlake|TestVerifyBench)$' ./cmd/openbase/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: verify-flake
+          path: ${{ runner.temp }}/verify-flake.json
+          if-no-files-found: ignore
+      - name: Remove CI image
+        if: always()
+        run: |
+          docker ps -aq --filter ancestor=openbase/browser:ci-${{ github.run_id }} | xargs -r docker rm -fv
+          docker image rm -f openbase/browser:ci-${{ github.run_id }} openbase/functions:ci-${{ github.run_id }} || true

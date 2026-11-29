@@ -9,13 +9,18 @@ When an agent changes something that acts inside your users' logged-in
 accounts (a checkout, a settings page, an integration that posts on their
 behalf), a reviewer reading the diff has to imagine what the browser will do.
 `openbase verify` runs the flow in a real OpenBase browser session and writes
-down what happened: a screenshot at each step you name, how long each step
-took, what the page logged as an error, which requests failed, and a link to
-the session's recording. Reviewers check that proof first and read the code
-second.
+down what happened: a screenshot at each step you name, a video of the page,
+every request (HAR) and a Chrome trace, how long each step took, what the page
+logged as an error, which requests failed, and a link to the session's
+recording. It can run the same flow at several screen sizes and for several
+inputs at once, each in its own session, starting from a saved login, a
+pinned copy of the site's responses, or a fork of a session you prepared.
+Reviewers check that proof first and read the code second.
 
-The same check runs from a laptop, from an agent's tool call, or in CI, where
-the [GitHub Action](#github-action) posts the result on the pull request.
+The same check runs from a laptop, from an agent's tool call (the
+[`verify_run` MCP tool](#from-an-agent-verify_run)), or in CI, where the
+[GitHub Action](#github-action) posts the result on the pull request and can
+report a check that branch protection requires.
 
 ## A check file
 
@@ -54,6 +59,10 @@ steps:
 | `click: SELECTOR` | Waits for the element to be visible, scrolls to it and clicks it. |
 | `fill: {selector, value}` or `{selector, env}` | Types into a field. `env` reads the value from an environment variable named with `--env`. |
 | `expect: {selector, text, absent}` | Waits until the selector matches a visible element (containing `text`, when given), or until the text is on the page; with `absent: true`, until it is gone. |
+| `expect: {selector, count}` | Waits until exactly `count` visible elements match. |
+| `expect: {selector, attribute: {name, value}}` | Waits until the first match has the attribute (with `value`, that exact value). |
+| `expect: {role, name}` | Waits until an element with that ARIA role (and that exact accessible name) is in the accessibility tree; with `absent: true`, until none is. |
+| `expect: {request: {method, url, status, json}}` | Passes when the page sent a matching request since the last `goto`, `click`, `fill` or `script` step and it was answered as described: `url` is resolved like `goto`, `*` matches any run of characters, and a `url` with no `?` matches any query; `json: {path: user.name, equals: ada}` checks one value of a JSON response (dotted keys and array indexes such as `items.0.id`). |
 | `screenshot: NAME` | Saves `NAME.png`. Names are lower case, digits and dashes. |
 | `wait: DURATION` | Waits, up to `1m`. |
 | `script: {run: [PROGRAM, ARGS...]}` | Runs a program against the same browser: see [Scripts](#scripts-playwright-or-puppeteer). |
@@ -61,6 +70,52 @@ steps:
 Every step also takes `name:` (its label in the proof) and `timeout:` (default
 `15s`, at most `5m`; scripts default to `2m`, at most `15m`). Steps that wait
 poll the page, so they ride out a navigation in progress.
+
+### Viewports, matrices and where a session starts
+
+These top-level fields change how many sessions run and what each one starts
+from:
+
+```yaml
+name: Checkout for each plan
+url: https://preview.example.com/
+viewports: [desktop, tablet, mobile]
+matrix:
+  - name: free
+    vars: {email: free@example.com, plan: Free}
+  - name: pro
+    vars: {email: pro@example.com, plan: Pro}
+context: {id: 9f3c0d6e-...}        # a saved login
+resourceMap: {id: 51a2..., mode: strict}
+steps:
+  - goto: /account?email={{email}}
+  - expect: {selector: ".plan", text: "{{plan}}"}
+```
+
+| Field | What it does |
+| --- | --- |
+| `viewport` | One page size: a preset name or `{width, height, mobile, name}` (200x200 to 3840x2160). Default `desktop`. |
+| `viewports` | Several sizes (up to 10); the check runs once per size. Presets: `desktop` 1280x800, `tablet` 820x1180 and `mobile` 390x844 (both with mobile emulation and touch). Give `viewport` or `viewports`, not both. |
+| `matrix` | Up to 50 entries, each a `name` and `vars`; the check runs once per entry with `{{var}}` filled in the `url` and in every step. Every placeholder must have a value in every entry. |
+| `context` | `{id}` of an OpenBase context (a saved login): every session starts with its cookies and storage. The run reads it and never saves back to it. |
+| `storageState` | A Playwright storage-state file (cookies and local storage), relative to the check file, loaded before the first step. |
+| `resourceMap` | `{id, mode}`: the session answers the page's requests from a [resource map](deterministic-runs.md). `strict` (the default) answers only from the map and adds a claim that every request was answered from it; `passthrough` falls back to the network; `record` (no `id`) records a new one. |
+| `proof` | `{video: false, har: false, trace: false}` turns those parts of the proof off; all are on by default. |
+
+Each viewport and matrix entry pair is a run with its own session and its own
+folder in the proof, `cells/NAME/`, where NAME is `VIEWPORT-ENTRY` (such as
+`mobile-pro`). Runs go in parallel, at most `--parallel` sessions at once
+(default 4, at most 50), and one run may hold at most 500 of them across all
+the check files given.
+
+To pin a page's responses, run the check once with `resourceMap: {mode:
+record}`, save the map from that run's session (its id is in the manifest)
+with `openbase resource-maps create --session SESSION_ID --name NAME`, and
+point the check at the new map with `mode: strict`. In strict mode, a request
+the map doesn't hold fails that claim and is listed in
+`resource-map.json`. Connections the browser opens on its own (its update and
+account services, preconnects, WebSockets) are refused by the map too; they
+don't fail the claim, and the proof notes how many there were.
 
 The file is parsed strictly: an unknown field, a key given twice, a second YAML
 document, a step with two actions or none, and durations written as bare
@@ -78,6 +133,25 @@ openbase verify checkout.yml --url https://pr-142.preview.example.com/ --env QA_
 It prints a line per step and per claim, and writes `./proof` (`--out` to
 change it). `--json` prints the result as JSON instead. `--sha` names the
 commit the proof is for; it defaults to `git rev-parse HEAD`.
+
+Several check files can be given at once; their runs share one proof folder
+and one `--parallel` limit. `--fork-from SESSION_ID` starts every run as a
+fork of a session you have running (signed in, on the right page, with
+whatever tabs it has), so a check doesn't repeat a slow sign-in; a check run
+this way leaves out `context` and `resourceMap`, since the fork keeps the
+session's own. Each run forks when its turn comes, so at most `--parallel`
+forks exist at once, and a run makes at most 50.
+
+`openbase verify check-proof DIR` checks a proof folder against its
+manifest: every file listed with the SHA-256 the manifest records, and nothing
+else. A changed, missing or extra file exits 1, naming the file. That catches
+damage and a file edited on its own, but whoever can edit the files can
+rewrite the manifest's digests too. A signed proof closes that:
+`--public-key FILE` (an Ed25519 public key, PEM as `openssl pkey -pubout`
+writes it, or the 32 bytes in base64) also checks `manifest.sig.json`
+against the manifest's exact bytes, and exits 1 when the proof is unsigned or
+the signature doesn't match. Without the flag, a signed proof is reported as
+"signature not checked".
 
 | Exit | Meaning |
 | --- | --- |
@@ -109,8 +183,14 @@ All of these are checked before a session starts.
 
 | File | What it holds |
 | --- | --- |
-| `manifest.json` | The commit, when and where it ran, the command to run it again, each claim with `pass` or `fail` and the files that show it, what the run does not cover (`notShown`), the session ID and the recording link. |
+| `manifest.json` | The commit, when and where it ran, the command to run it again, each claim with `pass` or `fail` and the files that show it, what the run does not cover (`notShown`), the session ID and the recording link, each run (`cells`: its viewport, matrix entry, session and result) and the SHA-256 of every other file (`digests`). |
+| `manifest.sig.json` | When the run was given a signer (`Options.Signer` of the Go package `internal/verify`; Ed25519 is built in as `Ed25519Signer`): a signature over `manifest.json`'s exact bytes, which covers every file through the digests. `check-proof --public-key` checks it. |
 | `NAME.png` | Each `screenshot` step, and `failure.png` when a step failed. |
+| `video.mp4` | The page as it changed, from the browser's screencast (needs `ffmpeg` where the check runs; without it the proof notes there is no video). |
+| `network.har` | Every request and response: URL (query values masked), status, timings, sizes and headers on the allowlist below. |
+| `trace.json` | A Chrome performance trace of the run, for chrome://tracing or Perfetto, with URLs masked. |
+| `resource-map.json` | With `resourceMap`: how each request was answered (from the map, passed through, missed or refused). |
+| `cells/NAME/` | For a check with several viewports or matrix entries, each run's own files, as above. |
 | `steps.json` | Every step: its kind, result, time and error. |
 | `timings.json` | Milliseconds for session start, connection, each step and the total. |
 | `console-errors.json` | `console.error` and `console.assert` calls, uncaught exceptions, and errors the browser logged. |
@@ -194,12 +274,28 @@ to 1 MB, to `scripts/step-NN.log`) and the files in that folder (to
 A process the script leaves behind can't change the proof after that. Script
 steps run only with `--allow-scripts`.
 
+## From an agent: verify_run
+
+The [MCP server](mcp.md) has a `verify_run` tool: give it a check file's text
+(`check`), the commit (`sha`), and optionally `url`, `allowOrigins` and
+`parallel`, and it runs the check like `openbase verify`, from the server,
+with the calling project's API key. It returns the verdict, each claim, each
+run with its session, and one link to the whole proof folder as a
+`.tar.gz`, whose files `openbase verify check-proof` checks after unpacking.
+As the check runs on the OpenBase server, steps that would run programs or
+read files or environment variables there are refused: `script` steps,
+`fill` with `env`, and `storageState` (use `context` for a saved login).
+A call runs at most 30 sessions, 8 at once, with a proof of at most 256 MB,
+and a project runs one `verify_run` at a time. The pages it opens must be
+reachable from the server's sessions.
+
 ## GitHub Action
 
-`.github/actions/verify` runs a check, uploads the proof folder as an artifact,
-uploads each screenshot (up to six) on its own so the comment can link it, and
-writes one comment on the pull request with the claims table, the timings and
-the screenshot links. A later run updates that comment instead of adding
+`.github/actions/verify` runs one or more checks, uploads the proof folder as
+an artifact, uploads each screenshot (up to six, from the top of the folder
+and then each run's folder) on its own so the comment can link it, and
+writes one comment on the pull request with the claims table, the runs, the
+timings and the screenshot links. A later run updates that comment instead of adding
 another, including a run that wrote no proof (exit 2, 3 or 4): the comment
 then says so, so an earlier "passed" never stands for a newer commit. The same
 text goes to the job summary.
@@ -238,7 +334,10 @@ Inputs:
 | Input | Default | |
 | --- | --- | --- |
 | `server-url`, `api-key` | required | Your OpenBase server and an API key for it, from secrets. |
-| `check` | required | The check file. |
+| `check` | required | The check file, or several, one per line. |
+| `parallel` | `4` | The most sessions to run at once. |
+| `fork-from` | none | A running session each run starts as a fork of. |
+| `check-run-name` | none | Also report the result as a check run with this name (needs `checks: write`); see below. |
 | `target-url` | the check's `url` | The URL to check. |
 | `sha` | the pull request head | The commit the proof is for. |
 | `env` | none | Names of variables `fill` steps may type, one per line. Set their values in the step's `env:`. |
@@ -251,6 +350,16 @@ Inputs:
 
 Outputs: `exit-code` (the exit status, or `skipped` for a pull request from a
 fork), `proof-dir` and `artifact-url`.
+
+**A required check.** With `check-run-name: openbase verify` and
+`checks: write` in the job's permissions, the action reports a check run under
+that fixed name on the commit the proof is for: success when every claim
+passed, failure otherwise, with the claims table as its summary and a link to
+the workflow run. Because the name doesn't depend on the job or workflow
+name, add it under the branch's required status checks in branch protection
+(or a ruleset), and a pull request can't merge until its verify run passed.
+Pull requests from forks get a read-only token, so their result shows in the
+job only; require the job itself if those must pass too.
 
 How it stays safe to run on pull requests:
 
@@ -283,8 +392,11 @@ dashboard to the session on one address (`.github/verify/serve.py`, which
 answers only the session network's addresses), and runs
 [`.github/verify/dogfood.yml`](../.github/verify/dogfood.yml): the fixture
 form refuses an empty email and confirms a real one, the dashboard refuses a
-wrong admin key, and the admin key signs in and lists the projects. The proof
-is posted on the pull request. The job is non-blocking: it builds the server
+wrong admin key, and the admin key signs in and lists the projects. Beside it,
+[`.github/verify/dogfood-matrix.yml`](../.github/verify/dogfood-matrix.yml)
+signs up two addresses at three sizes (six sessions in parallel) with count,
+role, attribute and request assertions. The proof is posted on the pull
+request and reported as the `openbase verify (dogfood)` check. The job is non-blocking: it builds the server
 and browser images on a shared runner, so how long it takes depends on that
 build and the runner's load more than on the check, which itself takes a few
 seconds. A separate job lints the workflow and the action with actionlint and
@@ -293,10 +405,19 @@ zizmor.
 It checks out the pull request's head commit, the one the proof names.
 
 The CLI's behaviour above is covered by `internal/verify` unit tests (parser,
-origin rules, masking, the proof scan and archives, the comment) and by two
-integration tests against a real stack: `cmd/openbase/verify_integration_test.go`
+origin rules, masking, the proof scan and archives, the comment, viewports and
+matrices, the HAR, manifest signatures) and by integration tests against a
+real stack: `cmd/openbase/verify_integration_test.go`
 runs a passing check, a failing check and a refused proof and inspects every
-file written, and `cmd/openbase/verify_review_integration_test.go` checks that
+file written, runs a matrix at two sizes, checks that a changed file or a
+forged manifest fails `check-proof --public-key`, that each new assertion fails when the
+page doesn't match, and covers saved logins, storage state, a strict resource
+map, forks and `verify_run`;
+`cmd/openbase/verify_flake_integration_test.go` reruns one check on a strict
+map `OPENBASE_VERIFY_FLAKE_RUNS` times and fails at a flake rate of 0.5% or
+more, and with `OPENBASE_VERIFY_BENCH=1` times 10 check files at 3 viewports
+each against a 90 second limit (both run weekly, 1,000 reruns by default, in
+[`.github/workflows/verify-flake.yml`](../.github/workflows/verify-flake.yml)); and `cmd/openbase/verify_review_integration_test.go` checks that
 a secret stays out of console lines and failed requests (plain and base64)
 and out of a script log cut at 1 MB, that a redirect to another origin stops
 an `env` value from being typed, and that a process a script leaves behind

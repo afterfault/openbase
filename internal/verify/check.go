@@ -49,14 +49,120 @@ type Check struct {
 	FailOn FailOn `json:"failOn,omitzero"`
 	// NotShown lists what the proof does not cover; it goes in the manifest.
 	NotShown []string `json:"notShown,omitempty"`
-	Steps    []Step   `json:"steps"`
+	// Viewports runs the check once per size, in parallel; each run is a
+	// cell of the proof. Give viewport or viewports, not both.
+	Viewports []Viewport `json:"viewports,omitempty"`
+	// Context starts each session from a saved login (an OpenBase context).
+	// The run reads it and never saves back to it.
+	Context *ContextUse `json:"context,omitempty"`
+	// StorageState is a Playwright storage-state file (cookies and local
+	// storage), relative to the check file, loaded before the first step.
+	StorageState string `json:"storageState,omitempty"`
+	// ResourceMap answers the page's requests from a pinned resource map.
+	ResourceMap *MapUse `json:"resourceMap,omitempty"`
+	// Matrix runs the check once per entry, filling {{name}} placeholders in
+	// the url and the steps from the entry's vars.
+	Matrix []MatrixEntry `json:"matrix,omitempty"`
+	// Proof turns off parts of the proof (video, HAR, trace): all on by default.
+	Proof ProofParts `json:"proof,omitzero"`
+	Steps []Step     `json:"steps"`
 }
 
-// Viewport is a page size.
+// Viewport is a page size. In a check file it is an object or the name of a
+// preset: desktop (1280x800), tablet (820x1180) or mobile (390x844).
 type Viewport struct {
-	Width  int `json:"width"`
-	Height int `json:"height"`
+	// Name labels the viewport's cell (default: the preset, or WIDTHxHEIGHT).
+	Name   string `json:"name,omitempty"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	// Mobile emulates a phone or tablet: a mobile viewport and touch.
+	Mobile bool `json:"mobile,omitempty"`
 }
+
+// viewportPresets are the named sizes a check may use.
+var viewportPresets = map[string]Viewport{
+	"desktop": {Name: "desktop", Width: 1280, Height: 800},
+	"tablet":  {Name: "tablet", Width: 820, Height: 1180, Mobile: true},
+	"mobile":  {Name: "mobile", Width: 390, Height: 844, Mobile: true},
+}
+
+// UnmarshalJSON reads a preset name or a {name, width, height, mobile}
+// object, strictly.
+func (v *Viewport) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		p, ok := viewportPresets[name]
+		if !ok {
+			return fmt.Errorf("viewport %q is not a preset (desktop, tablet or mobile)", name)
+		}
+		*v = p
+		return nil
+	}
+	type plain Viewport
+	var g any
+	if err := json.Unmarshal(b, &g); err != nil {
+		return err
+	}
+	if err := exactKeys(g, reflect.TypeFor[plain](), "viewport"); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var p plain
+	if err := dec.Decode(&p); err != nil {
+		return fmt.Errorf("viewport: %w", err)
+	}
+	*v = Viewport(p)
+	return nil
+}
+
+// label is the viewport's cell name.
+func (v Viewport) label() string {
+	if v.Name != "" {
+		return v.Name
+	}
+	return fmt.Sprintf("%dx%d", v.Width, v.Height)
+}
+
+// ContextUse names a saved login.
+type ContextUse struct {
+	ID string `json:"id"`
+}
+
+// MapUse names a resource map and how the session uses it: strict (only
+// mapped responses, anything else fails), passthrough (mapped responses,
+// the rest from the network) or record (a new map; no id).
+type MapUse struct {
+	ID   string `json:"id,omitempty"`
+	Mode string `json:"mode,omitempty"`
+}
+
+// mode is the map mode, strict by default.
+func (m *MapUse) mode() string {
+	if m.Mode == "" {
+		return "strict"
+	}
+	return m.Mode
+}
+
+// MatrixEntry is one run of a matrix: its name and the values of the
+// check's {{placeholders}}.
+type MatrixEntry struct {
+	Name string            `json:"name"`
+	Vars map[string]string `json:"vars,omitempty"`
+}
+
+// ProofParts turns parts of the proof off.
+type ProofParts struct {
+	// Video is video.mp4, made from the page's frames (needs ffmpeg).
+	Video *bool `json:"video,omitempty"`
+	// HAR is network.har: every request, with headers on an allowlist.
+	HAR *bool `json:"har,omitempty"`
+	// Trace is trace.json, a Chrome performance trace.
+	Trace *bool `json:"trace,omitempty"`
+}
+
+func on(b *bool) bool { return b == nil || *b }
 
 // FailOn names the page problems that fail the run.
 type FailOn struct {
@@ -93,11 +199,47 @@ type Fill struct {
 
 // Expect waits until the page shows something: an element matching
 // Selector, Text in the page (or in that element), or, with Absent, until
-// neither is there.
+// neither is there. Count, Attribute, Role and Request check more:
+//
+//   - count: exactly that many visible elements match Selector;
+//   - attribute: the first element matching Selector has the attribute
+//     (with Value, that value);
+//   - role: an element with that ARIA role (and, with Name, that exact
+//     accessible name) is in the accessibility tree;
+//   - request: the page sent a matching request since the last goto, click,
+//     fill or script step, and it was answered as described.
 type Expect struct {
-	Selector string `json:"selector,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Absent   bool   `json:"absent,omitempty"`
+	Selector  string         `json:"selector,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	Absent    bool           `json:"absent,omitempty"`
+	Count     *int           `json:"count,omitempty"`
+	Attribute *Attribute     `json:"attribute,omitempty"`
+	Role      string         `json:"role,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Request   *RequestExpect `json:"request,omitempty"`
+}
+
+// Attribute is an attribute an element must have.
+type Attribute struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value,omitempty"`
+}
+
+// RequestExpect describes a request the page must have sent. URL is
+// resolved against the target like goto; * matches any run of characters,
+// and a URL with no ? matches whatever query the request had.
+type RequestExpect struct {
+	Method string      `json:"method,omitempty"`
+	URL    string      `json:"url"`
+	Status int         `json:"status,omitempty"`
+	JSON   *JSONExpect `json:"json,omitempty"`
+}
+
+// JSONExpect checks one value in a JSON response body. Path is dotted keys
+// and array indexes, such as user.name or items.0.id.
+type JSONExpect struct {
+	Path   string          `json:"path"`
+	Equals json.RawMessage `json:"equals"`
 }
 
 // Script runs a local program against the session's CDP URL: the escape
@@ -174,7 +316,7 @@ func (s Step) Label() string {
 		return "fill " + s.Fill.Selector
 	case "expect":
 		e := s.Expect
-		what := strings.TrimSpace(strings.Join([]string{e.Selector, quoteIf(e.Text)}, " "))
+		what := e.describe()
 		if e.Absent {
 			return "expect no " + what
 		}
@@ -187,6 +329,33 @@ func (s Step) Label() string {
 		return "script " + strings.Join(s.Script.Run, " ")
 	}
 	return "step"
+}
+
+// describe says what an expect step looks for.
+func (e *Expect) describe() string {
+	switch {
+	case e.Request != nil:
+		r := e.Request
+		w := strings.TrimSpace(strings.ToUpper(r.Method) + " " + r.URL)
+		if r.Status != 0 {
+			w += fmt.Sprintf(" answered %d", r.Status)
+		}
+		if r.JSON != nil {
+			w += fmt.Sprintf(" with %s = %s", r.JSON.Path, string(r.JSON.Equals))
+		}
+		return "request " + w
+	case e.Role != "":
+		return "role " + e.Role + " " + quoteIf(e.Name)
+	case e.Count != nil:
+		return fmt.Sprintf("%d of %s", *e.Count, e.Selector)
+	case e.Attribute != nil:
+		w := e.Selector + "[" + e.Attribute.Name
+		if e.Attribute.Value != nil {
+			w += "=" + quoteIf(*e.Attribute.Value)
+		}
+		return w + "]"
+	}
+	return strings.TrimSpace(strings.Join([]string{e.Selector, quoteIf(e.Text)}, " "))
 }
 
 func quoteIf(s string) string {
@@ -322,8 +491,8 @@ func (c *Check) validate() error {
 	if len(c.Steps) > maxSteps {
 		return fmt.Errorf("check file: more than %d steps", maxSteps)
 	}
-	if c.Viewport != nil && (c.Viewport.Width < 200 || c.Viewport.Width > 3840 || c.Viewport.Height < 200 || c.Viewport.Height > 2160) {
-		return errors.New("check file: viewport must be between 200x200 and 3840x2160")
+	if err := c.validateSetup(); err != nil {
+		return err
 	}
 	if time.Duration(c.Timeout) > maxStepTimeout {
 		return fmt.Errorf("check file: timeout is over %s", maxStepTimeout)
@@ -352,8 +521,8 @@ func (c *Check) validate() error {
 				return fmt.Errorf("%s: %q is not an environment variable name", where, s.Fill.Env)
 			}
 		case "expect":
-			if s.Expect.Selector == "" && s.Expect.Text == "" {
-				return fmt.Errorf("%s: expect needs a selector, text or both", where)
+			if err := s.Expect.validate(); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
 			}
 		case "screenshot":
 			if !shotName.MatchString(s.Screenshot) || reservedShots[s.Screenshot] {

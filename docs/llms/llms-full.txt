@@ -603,7 +603,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
-| Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info` |
+| Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `inbox_create`, `inbox_messages` |
 | Tunnels | `tunnels_list`, `tunnel_attach` |
 | Safe actions | `list_pending_actions`, `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; `approve_action` refuses unless `mcpApprove` is set; see [safe-actions.md](safe-actions.md)) |

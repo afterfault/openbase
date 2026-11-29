@@ -59,6 +59,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # posts or updates the proof comment
+      checks: write # reports the "openbase verify (dogfood)" check run
     env:
       TAG: ci-verify-${{ github.run_id }}-${{ github.run_attempt }}
       # A stack, ports and saved key of its own, apart from other jobs on the host.
@@ -140,8 +141,11 @@ jobs:
         with:
           server-url: ${{ env.OB_API_URL }}
           api-key: ${{ env.OB_API_KEY }}
-          check: .github/verify/dogfood.yml
+          check: |
+            .github/verify/dogfood.yml
+            .github/verify/dogfood-matrix.yml
           target-url: ${{ env.SITE }}/
+          check-run-name: openbase verify (dogfood)
           env: OPENBASE_ADMIN_KEY
           export-recording: "true"
           openbase-bin: ${{ runner.temp }}/openbase-${{ env.TAG }}

@@ -32,6 +32,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/inbox"
+	"github.com/afterfault/openbase/internal/secret"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/tunnel"
@@ -83,7 +84,7 @@ var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const instructions = `OpenBase runs real Chromium sessions for you to see, test and prove web UIs.
 Start with session_create (it becomes the current session; tools also take sessionId). Read pages with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, press, scroll and screenshot accept. To reach a dev server on your machine, run "openbase tunnel <port>" there, then tunnel_attach, then open http://localhost:<port>.
-check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs). inbox_create gives a real address for signup emails. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
+check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs). inbox_create gives a real address for signup emails. verify_run runs a check file (docs/verify.md) at several viewports and saves the proof: video, HAR, trace, screenshots and SHA-256 digests. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
 
 // New builds the server and its tools.
 func New(d Deps) *Server {
@@ -103,6 +104,7 @@ func New(d Deps) *Server {
 	s.devTools()
 	s.runTools()
 	s.observeTools()
+	s.verifyTools()
 	ctx, stop := context.WithCancel(context.Background())
 	s.stop, s.done = stop, make(chan struct{})
 	go s.sweepRuns(ctx)
@@ -155,6 +157,10 @@ type projectKey struct{}
 
 type keyIDKey struct{}
 
+// rawKeyKey holds the request's project API key, for verify_run, whose
+// checks call the REST API as the project.
+type rawKeyKey struct{}
+
 // keyID is the ID of the API key the call's request presented.
 func (k *call) keyID() string {
 	if k.req == nil || k.req.Extra == nil || k.req.Extra.TokenInfo == nil {
@@ -183,7 +189,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		// UserID binds each MCP session to its project.
 		key, _ := r.Context().Value(keyIDKey{}).(string)
-		return &sdkauth.TokenInfo{UserID: p.ID, Expiration: time.Now().Add(time.Hour), Extra: map[string]any{"project": p, "key": key}}, nil
+		extra := map[string]any{"project": p, "key": key}
+		if raw, ok := r.Context().Value(rawKeyKey{}).(secret.Secret); ok {
+			extra["rawKey"] = raw
+		}
+		return &sdkauth.TokenInfo{UserID: p.ID, Expiration: time.Now().Add(time.Hour), Extra: extra}, nil
 	}
 	guarded := sdkauth.RequireBearerToken(verify, nil)(h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +209,15 @@ func (s *Server) Handler() http.Handler {
 		// whole-request read deadline would otherwise cancel them.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 		ctx := context.WithValue(r.Context(), projectKey{}, p)
-		r = r.WithContext(context.WithValue(ctx, keyIDKey{}, api.KeyID(r)))
+		ctx = context.WithValue(ctx, keyIDKey{}, api.KeyID(r))
+		// The admin key acting as a project (X-OpenBase-Project) is not
+		// handed on: it would let a check act as every project.
+		if r.Header.Get("X-OpenBase-Project") == "" {
+			if raw := api.PresentedKey(r); raw != "" {
+				ctx = context.WithValue(ctx, rawKeyKey{}, secret.New(raw))
+			}
+		}
+		r = r.WithContext(ctx)
 		if r.Header.Get("Authorization") == "" {
 			r.Header.Set("Authorization", "Bearer x-bb-api-key")
 		}

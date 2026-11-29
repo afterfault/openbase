@@ -19,8 +19,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/afterfault/openbase/internal/safefile"
@@ -47,6 +49,29 @@ type Manifest struct {
 	SessionID string     `json:"sessionId,omitempty"`
 	Recording *Recording `json:"recording,omitempty"`
 	Files     []string   `json:"files"`
+	// Cells lists the runs of a check over viewports, a matrix or several
+	// check files: each run's folder under cells/ and its result. A run of
+	// one check at one size has none and keeps the flat layout.
+	Cells []CellSummary `json:"cells,omitempty"`
+	// Digests holds the SHA-256 of every other file in the proof, so a
+	// changed, added or missing file is caught (openbase verify check-proof).
+	Digests map[string]string `json:"digests,omitempty"`
+	// Signed names the file holding the manifest's signature, when the run
+	// signed it.
+	Signed string `json:"signed,omitempty"`
+}
+
+// CellSummary is one run of a matrix in the manifest.
+type CellSummary struct {
+	Name      string  `json:"name"`
+	Dir       string  `json:"dir"`
+	Check     string  `json:"check"`
+	Viewport  string  `json:"viewport"`
+	Matrix    string  `json:"matrix,omitempty"`
+	Target    string  `json:"target"`
+	SessionID string  `json:"sessionId,omitempty"`
+	Result    string  `json:"result"`
+	TotalMS   float64 `json:"totalMs"`
 }
 
 // Claim is one thing the run shows true or false.
@@ -134,10 +159,17 @@ func isMedia(b []byte) bool {
 // between the scan and the publish, because no folder it can reach is
 // published.
 type staging struct {
-	out     string
-	files   map[string][]byte
-	size    int64
+	mu    sync.Mutex // cells of a run write at once
+	out   string
+	files map[string][]byte
+	size  int64
+	// limit caps size (maxProofTotal when zero).
+	limit   int64
 	reasons []string
+	// clean is what the last scan passed: each file's bytes, and how many
+	// secrets the scrubber knew then. A later scan checks only what changed.
+	clean      map[string][]byte
+	cleanKnown int
 }
 
 // newStaging checks that out does not exist and that its parent can be
@@ -159,6 +191,8 @@ func newStaging(out string) (*staging, error) {
 // write adds name (a slash path inside the proof). A name is written once,
 // and never both as a file and as a folder.
 func (st *staging) write(name string, data []byte) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if !fs.ValidPath(name) || name == "." || path.Clean(name) != name {
 		return fmt.Errorf("bad proof file name %q", name)
 	}
@@ -178,8 +212,12 @@ func (st *staging) write(name string, data []byte) error {
 	if len(st.files) >= maxProofFiles {
 		return fmt.Errorf("the proof holds more than %d files", maxProofFiles)
 	}
-	if st.size+int64(len(data)) > maxProofTotal {
-		return fmt.Errorf("the proof is over %d MB", maxProofTotal>>20)
+	limit := st.limit
+	if limit <= 0 {
+		limit = maxProofTotal
+	}
+	if st.size+int64(len(data)) > limit {
+		return fmt.Errorf("the proof is over %d MB", limit>>20)
 	}
 	st.files[name] = data
 	st.size += int64(len(data))
@@ -187,6 +225,13 @@ func (st *staging) write(name string, data []byte) error {
 }
 
 // writeJSON writes v indented, after redacting every string in it.
+// refuse notes why the proof can't be published.
+func (st *staging) refuse(reason string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.reasons = append(st.reasons, reason)
+}
+
 func (st *staging) writeJSON(name string, v any, s *scrubber) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -224,12 +269,12 @@ func (st *staging) adopt(dir, prefix string) ([]string, error) {
 		name := path.Join(prefix, rel)
 		switch {
 		case d.Type()&fs.ModeSymlink != 0:
-			st.reasons = append(st.reasons, name+" is a symbolic link")
+			st.refuse(name + " is a symbolic link")
 			return nil
 		case d.IsDir():
 			return nil
 		case !d.Type().IsRegular():
-			st.reasons = append(st.reasons, name+" is not a regular file")
+			st.refuse(name + " is not a regular file")
 			return nil
 		}
 		f, err := root.Open(rel)
@@ -240,7 +285,7 @@ func (st *staging) adopt(dir, prefix string) ([]string, error) {
 		if info, err := f.Stat(); err != nil {
 			return err
 		} else if !info.Mode().IsRegular() {
-			st.reasons = append(st.reasons, name+" is not a regular file")
+			st.refuse(name + " is not a regular file")
 			return nil
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxProofFile+1))
@@ -248,7 +293,7 @@ func (st *staging) adopt(dir, prefix string) ([]string, error) {
 			return err
 		}
 		if len(data) > maxProofFile {
-			st.reasons = append(st.reasons, fmt.Sprintf("%s is over %d MB", name, maxProofFile>>20))
+			st.refuse(fmt.Sprintf("%s is over %d MB", name, maxProofFile>>20))
 			return nil
 		}
 		if err := st.write(name, data); err != nil {
@@ -267,11 +312,39 @@ func (st *staging) adopt(dir, prefix string) ([]string, error) {
 func (st *staging) scan(s *scrubber, confirmUnscanned bool) ([]string, error) {
 	reasons := slices.Clone(st.reasons)
 	names := slices.Sorted(maps.Keys(st.files))
-	for _, name := range names {
-		reasons = append(reasons, checkFile(name, st.files[name], s, confirmUnscanned)...)
+	known := len(s.list())
+	if known != st.cleanKnown {
+		st.clean = nil
+	}
+	// Files are checked at once (a run's traces add up to tens of
+	// megabytes); their reasons keep the files' order.
+	found := make([][]string, len(names))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(names)) {
+		wg.Go(func() {
+			for i := range work {
+				found[i] = checkFile(names[i], st.files[names[i]], s, confirmUnscanned)
+			}
+		})
+	}
+	for i, name := range names {
+		if prev, ok := st.clean[name]; ok && bytes.Equal(prev, st.files[name]) {
+			continue
+		}
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	for _, r := range found {
+		reasons = append(reasons, r...)
 	}
 	if len(reasons) > 0 {
 		return nil, &Refusal{Reasons: reasons}
+	}
+	st.clean, st.cleanKnown = make(map[string][]byte, len(names)), known
+	for _, name := range names {
+		st.clean[name] = st.files[name]
 	}
 	return names, nil
 }

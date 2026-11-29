@@ -119,13 +119,19 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
+// PresentedKey is the API key a request presents, read as Authenticate
+// reads it: X-BB-API-Key, else an Authorization Bearer token (any case).
+func PresentedKey(r *http.Request) string {
+	if key := r.Header.Get("X-BB-API-Key"); key != "" {
+		return key
+	}
+	return bearer(r)
+}
+
 // KeyID identifies the API key a request presents without revealing it: a
 // hex digest. Call it after Authenticate; it is empty without a key.
 func KeyID(r *http.Request) string {
-	key := r.Header.Get("X-BB-API-Key")
-	if key == "" {
-		key = bearer(r)
-	}
+	key := PresentedKey(r)
 	if key == "" {
 		return ""
 	}
