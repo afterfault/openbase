@@ -29,7 +29,13 @@ type Config struct {
 	Memory, NanoCPUs, PIDs, Shm                                                  int64
 	StartTimeout, DisconnectGrace                                                time.Duration
 	DefaultConcurrency                                                           int
-	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes                            int64
+	// MaxSessions caps PENDING and RUNNING sessions across the deployment
+	// (OPENBASE_MAX_SESSIONS, 0 = no cap); a create over it answers 429 at
+	// once with Retry-After CapacityRetryAfter instead of waiting for a
+	// browser that cannot start.
+	MaxSessions                                       int
+	CapacityRetryAfter                                time.Duration
+	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes int64
 	// DownloadMaxFiles and DownloadMaxSessionBytes cap one session's stored downloads.
 	DownloadMaxFiles        int
 	DownloadMaxSessionBytes int64
@@ -267,6 +273,12 @@ func Load() (Config, error) {
 	}
 	if c.DefaultConcurrency, err = Concurrency(); err != nil {
 		return c, err
+	}
+	if c.MaxSessions, err = strconv.Atoi(setting("MAX_SESSIONS", "0")); err != nil || c.MaxSessions < 0 || c.MaxSessions > math.MaxInt32 {
+		return c, errors.New("OPENBASE_MAX_SESSIONS must be 0 (no cap) or a positive 32-bit integer")
+	}
+	if c.CapacityRetryAfter, err = time.ParseDuration(setting("CAPACITY_RETRY_AFTER", "5s")); err != nil || c.CapacityRetryAfter < time.Second || c.CapacityRetryAfter > 10*time.Minute {
+		return c, errors.New("OPENBASE_CAPACITY_RETRY_AFTER must be a duration from 1s to 10m")
 	}
 	if c.Memory, err = byteSize("SESSION_MEMORY", "2g"); err != nil {
 		return c, err

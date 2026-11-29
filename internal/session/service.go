@@ -314,6 +314,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	defer func() { op.End(err, createOutcome(err)) }()
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
+	p.MaxSessions, p.RetryAfter = s.cfg.MaxSessions, s.cfg.CapacityRetryAfter
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
 		return r, err

@@ -15,7 +15,8 @@ import (
 func TestCreateOutcome(t *testing.T) {
 	for err, want := range map[error]string{
 		nil: "created",
-		fmt.Errorf("admit: %w", store.ErrCapacity): "capacity",
+		fmt.Errorf("admit: %w", store.ErrCapacity):    "capacity",
+		&store.Busy{Err: store.ErrDeploymentCapacity}: "deployment_capacity",
 		ErrStart:                       "start_failed",
 		context.Canceled:               "canceled",
 		context.DeadlineExceeded:       "canceled",

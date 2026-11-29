@@ -28,6 +28,25 @@ const (
 // ErrCapacity means admission would exceed the project's concurrency.
 var ErrCapacity = errors.New("project concurrency limit reached")
 
+// ErrDeploymentCapacity refuses a create when the deployment already holds
+// CreateParams.MaxSessions PENDING or RUNNING sessions.
+var ErrDeploymentCapacity = errors.New("deployment session capacity reached")
+
+// Busy is a capacity refusal (ErrCapacity or ErrDeploymentCapacity) that the
+// client may retry after RetryAfter.
+type Busy struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (b *Busy) Error() string { return b.Err.Error() }
+func (b *Busy) Unwrap() error { return b.Err }
+
+// admitLock is the advisory lock key that serializes the deployment-wide
+// capacity check, so concurrent creates in different projects cannot both
+// take the last slot.
+const admitLock = 0x6f62_6164_6d69 // "obadmi"
+
 // ErrUnknownResourceMap rejects a session naming a map its project lacks.
 var ErrUnknownResourceMap = errors.New("browserSettings.resourceMap.id names no resource map of this project")
 
@@ -73,6 +92,10 @@ type CreateParams struct {
 	// FunctionBridge gives the session the socket a function container uses
 	// to reach its browser and egress proxy.
 	FunctionBridge bool
+	// MaxSessions caps PENDING and RUNNING sessions across all projects (0: no
+	// cap). RetryAfter is what a capacity refusal tells the client to wait.
+	MaxSessions int
+	RetryAfter  time.Duration
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -225,7 +248,18 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			return err
 		}
 		if count >= limit {
-			return ErrCapacity
+			return &Busy{ErrCapacity, p.RetryAfter}
+		}
+		if p.MaxSessions > 0 {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&count); err != nil {
+				return err
+			}
+			if count >= p.MaxSessions {
+				return &Busy{ErrDeploymentCapacity, p.RetryAfter}
+			}
 		}
 		if p.Timeout != 0 {
 			timeout = p.Timeout

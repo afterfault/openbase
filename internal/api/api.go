@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,7 +73,20 @@ func bad(text string) error         { return problem{http.StatusBadRequest, text
 func unsupported(name string) error { return bad(name + " is not supported yet") }
 func fail(w http.ResponseWriter, err error) {
 	code, message := Problem(err)
+	if after := RetryAfter(err); after > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(after))
+	}
 	write(w, code, map[string]any{"statusCode": code, "error": http.StatusText(code), "message": message})
+}
+
+// RetryAfter is the Retry-After value, in whole seconds, for a capacity
+// refusal; 0 for any other error.
+func RetryAfter(err error) int {
+	var busy *store.Busy
+	if !errors.As(err, &busy) || busy.RetryAfter <= 0 {
+		return 0
+	}
+	return int((busy.RetryAfter + time.Second - 1) / time.Second)
 }
 
 // Problem maps an error to the HTTP status and message the API reports for it.
@@ -113,6 +127,8 @@ func Problem(err error) (int, string) {
 		p = problem{424, err.Error()}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
+	case errors.Is(err, store.ErrDeploymentCapacity):
+		p = problem{429, "the server is at its session capacity; retry after the Retry-After interval"}
 	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):
 		p = problem{400, err.Error()}
 	case errors.Is(err, session.ErrCheckpointsOff):
