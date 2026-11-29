@@ -274,9 +274,9 @@ func TestGateSLO(t *testing.T) {
 	t.Setenv("OPENBASE_REPLICA_LEASE", "2s")
 	t.Setenv("OPENBASE_TEST_DEFAULT_CONCURRENCY", "10")
 	var (
-		admitted, created int
-		warm, cold        []time.Duration
-		total, bad        int64
+		admitted, refused, created int
+		warm, cold                 []time.Duration
+		total, bad                 int64
 	)
 	for _, pool := range []string{"0", "2"} {
 		t.Run("pool "+pool, func(t *testing.T) {
@@ -297,6 +297,11 @@ func TestGateSLO(t *testing.T) {
 					bad++
 				}
 				if status == 429 {
+					// This stack is never at capacity: a refusal is a
+					// failed create (a session that never ended, a cap
+					// counted wrong).
+					refused++
+					t.Logf("create %d refused (429) after %s: %v", i, took, err)
 					continue
 				}
 				admitted++
@@ -325,6 +330,7 @@ func TestGateSLO(t *testing.T) {
 		})
 	}
 	rep.metric("creates_admitted", admitted)
+	rep.metric("creates_refused", refused)
 	rep.metric("creates_running", created)
 	rep.metric("warm_creates", len(warm))
 	rep.metric("cold_creates", len(cold))
@@ -341,8 +347,8 @@ func TestGateSLO(t *testing.T) {
 		rep.metric("cold_p50_ms", ms(s[len(s)/2]))
 	}
 	success := 0.0
-	if admitted > 0 {
-		success = float64(created) / float64(admitted)
+	if admitted+refused > 0 {
+		success = float64(created) / float64(admitted+refused)
 	}
 	rep.atLeast(t, "create_success", success, sloCreateSuccess, "")
 	if len(warm) == 0 {

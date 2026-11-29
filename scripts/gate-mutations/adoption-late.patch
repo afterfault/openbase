@@ -4,15 +4,15 @@
 # expect: GATE FAIL partition_adoption
 
 diff --git a/internal/store/replicas.go b/internal/store/replicas.go
-index 5ad4e70..5cbd4e6 100644
+index 2055c77..4e2152f 100644
 --- a/internal/store/replicas.go
 +++ b/internal/store/replicas.go
-@@ -95,7 +95,7 @@ func (s *Store) Adopt(ctx context.Context, me string, lease time.Duration, local
+@@ -99,7 +99,7 @@ func (s *Store) Adopt(ctx context.Context, me string, lease time.Duration, local
  		SELECT x.id FROM sessions x WHERE x.status IN ('PENDING','RUNNING') AND NOT (x.id = ANY($3))
- 		AND (x.owner IS NULL OR ($4 AND x.owner=$1) OR (x.owner<>$1 AND NOT EXISTS (
+ 		AND (x.owner IS NULL OR ($4::timestamptz IS NOT NULL AND x.owner=$1 AND x.created_at < $4) OR (x.owner<>$1 AND NOT EXISTS (
  			SELECT FROM control_replicas r WHERE r.id=x.owner AND r.heartbeat_at >= now()-$2*interval '1 second')))
--		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(lease), local, reclaim)
-+		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(2*lease), local, reclaim)
+-		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(lease), local, before)
++		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(2*lease), local, before)
  	if err != nil {
  		return nil, err
  	}
