@@ -97,13 +97,7 @@ func (s *Service) heartbeat() {
 			continue
 		}
 		s.elect()
-		s.mu.Lock()
-		reclaim := s.reclaim
-		s.reclaim = false
-		s.mu.Unlock()
-		if err := s.adopt(ctx, reclaim); err != nil && ctx.Err() == nil {
-			s.logger.Warn("session adoption will retry", "error", err.Error())
-		}
+		s.adoptTick(ctx)
 		if ids, err := s.db.ReleaseRequests(ctx, s.replica); err == nil {
 			for _, id := range ids {
 				s.releaseLocal(id)
@@ -111,6 +105,26 @@ func (s *Service) heartbeat() {
 		}
 		s.recount(ctx, nil, true)
 		cancel()
+	}
+}
+
+// adoptTick runs one adoption, reclaiming this replica's own unattached
+// sessions when a fence asked for it. A failed adoption asks again: sessions
+// this replica fenced, or took over in an adoption that failed partway, are
+// owned here, so while it stays alive no other replica adopts them, and a
+// create waiting on one would wait for good.
+func (s *Service) adoptTick(ctx context.Context) {
+	s.mu.Lock()
+	reclaim := s.reclaim
+	s.reclaim = false
+	s.mu.Unlock()
+	if err := s.adopt(ctx, reclaim); err != nil {
+		s.mu.Lock()
+		s.reclaim = true
+		s.mu.Unlock()
+		if ctx.Err() == nil {
+			s.logger.Warn("session adoption will retry", "error", err.Error())
+		}
 	}
 }
 

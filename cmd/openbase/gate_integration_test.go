@@ -570,6 +570,9 @@ func TestGateSoak(t *testing.T) {
 // soakCycle is one session's life: create, open a page over CDP, run a
 // script on it, release.
 func soakCycle(ctx context.Context, f *stack, w int) error {
+	// A create or page that never answers is a failed cycle, not a hung run.
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
 	id, _, _, err := timedCreate(ctx, f, f.key, "{}")
 	if err != nil {
 		return fmt.Errorf("create: %w", err)
