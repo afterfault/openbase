@@ -1,32 +1,17 @@
-# One cold start in five fails: create success drops below 99.5%.
+# Cold starts fail for about one session in five, the retry included:
+# create success drops below 99.5%.
 # job: slo
 # expect: GATE FAIL create_success
 
-diff --git a/internal/session/gate_mutation.go b/internal/session/gate_mutation.go
-new file mode 100644
-index 0000000..ec0fef3
---- /dev/null
-+++ b/internal/session/gate_mutation.go
-@@ -0,0 +1,10 @@
-+// SPDX-FileCopyrightText: 2026 Afterfault
-+// SPDX-License-Identifier: AGPL-3.0-only
-+
-+// A production-gate mutation (scripts/gate-mutations.sh); never built.
-+
-+package session
-+
-+import "sync/atomic"
-+
-+var gateStarts atomic.Int64
 diff --git a/internal/session/pool.go b/internal/session/pool.go
-index f4e9dd6..e5d0c8d 100644
+index f4e9dd6..6425d51 100644
 --- a/internal/session/pool.go
 +++ b/internal/session/pool.go
 @@ -182,6 +182,9 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
  	if pool == nil {
  		defer s.pools.coldStart()()
  		i, err := s.rt.Start(ctx, l)
-+		if err == nil && gateStarts.Add(1)%5 == 0 {
++		if err == nil && r.ID[0] < '3' {
 +			err = errors.New("gate mutation: start failed")
 +		}
  		if why == "" {

@@ -1,9 +1,10 @@
-# A claimed pool row is never deleted.
+# A claimed pool row is never deleted, and the pool's reconcile does not
+# clean it up either.
 # job: soak
 # expect: GATE FAIL leaked_pool_rows
 
 diff --git a/internal/session/pool.go b/internal/session/pool.go
-index f4e9dd6..4215404 100644
+index f4e9dd6..985f21a 100644
 --- a/internal/session/pool.go
 +++ b/internal/session/pool.go
 @@ -256,7 +256,6 @@ func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.S
@@ -14,3 +15,13 @@ index f4e9dd6..4215404 100644
  	return i, nil
  }
  
+@@ -418,9 +417,6 @@ func (p *pools) drop(ctx context.Context, w store.Warm, inst runtime.Instance, h
+ 	if ok, _ := p.s.db.RetireWarm(ctx, w.ID); !ok && w.State != "claimed" {
+ 		return
+ 	}
+-	if w.State == "claimed" {
+-		_, _ = p.s.db.DeleteWarm(ctx, w.ID)
+-	}
+ 	if has && inst.Pool != "" {
+ 		_ = p.s.rt.Remove(ctx, inst.ID)
+ 	}
