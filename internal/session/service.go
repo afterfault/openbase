@@ -64,14 +64,21 @@ type Service struct {
 	// whose clients connect here while another replica owns them, and the
 	// leader-only workers.
 	replica, nonce string
-	reclaim        bool
-	remoteConns    map[string]string
-	clientQ        chan clientOp
-	recounts       chan string
-	saved          map[string]map[string]struct{}
-	leaderMu       sync.Mutex
-	leaderStop     context.CancelFunc
-	leaderDone     chan struct{}
+	// reclaimBefore, when set, makes the next adoption take back this
+	// replica's own unattached sessions created before it: the time of a
+	// fence or of an adoption that failed. admits holds when each create in
+	// flight began admitting; until it is attached, its row is this
+	// replica's and unattached too, and adoption leaves it alone.
+	reclaimBefore time.Time
+	admits        map[uint64]time.Time
+	admitSeq      uint64
+	remoteConns   map[string]string
+	clientQ       chan clientOp
+	recounts      chan string
+	saved         map[string]map[string]struct{}
+	leaderMu      sync.Mutex
+	leaderStop    context.CancelFunc
+	leaderDone    chan struct{}
 	// leaseUntil is how long the leader lease is known to be held; lastDone
 	// is the latest leader term's, which the next term waits for.
 	leaseUntil time.Time
@@ -132,7 +139,7 @@ type live struct {
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
-		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{},
+		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{}, admits: map[uint64]time.Time{},
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s.pools = newPools(s)
 	if s.cfg.Replica.Lease == 0 {
@@ -173,7 +180,9 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 			}
 		}
 	}
-	if err := s.adopt(ctx, true); err != nil {
+	// Sessions this replica's name owns from before it started have no
+	// lifecycle loop here yet.
+	if err := s.adopt(ctx, time.Now()); err != nil {
 		return err
 	}
 	s.elect()
@@ -190,17 +199,34 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	return nil
 }
 
+// admitSkew allows for the control plane's and Postgres's clocks differing
+// when adoption compares a create's start with its row's created_at.
+const admitSkew = time.Second
+
 // adopt takes over live sessions that no live replica runs and reconciles
 // each with its sandbox: a missing or exited sandbox ends the session, a
-// running one gets a lifecycle loop here.
-func (s *Service) adopt(ctx context.Context, reclaim bool) error {
+// running one gets a lifecycle loop here. With reclaimBefore set it also
+// takes back this replica's own unattached sessions created before then,
+// except creates still in flight.
+func (s *Service) adopt(ctx context.Context, reclaimBefore time.Time) error {
 	s.mu.Lock()
 	local := make([]string, 0, len(s.live))
 	for id := range s.live {
 		local = append(local, id)
 	}
+	cutoff := reclaimBefore
+	for _, began := range s.admits {
+		if !cutoff.IsZero() && began.Add(-admitSkew).Before(cutoff) {
+			cutoff = began.Add(-admitSkew)
+		}
+	}
+	if cutoff != reclaimBefore {
+		// Rows from before the cutoff are reclaimed now, the rest at the
+		// next adoption, when those creates have attached their sessions.
+		s.armReclaim(reclaimBefore)
+	}
 	s.mu.Unlock()
-	records, err := s.db.Adopt(ctx, s.replica, s.cfg.Replica.Lease, local, reclaim)
+	records, err := s.db.Adopt(ctx, s.replica, s.cfg.Replica.Lease, local, cutoff)
 	if err != nil || len(records) == 0 {
 		return err
 	}
@@ -208,7 +234,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 	if err != nil {
 		// Owned now but not attached: the next adoption reclaims them.
 		s.mu.Lock()
-		s.reclaim = true
+		s.armReclaim(time.Now())
 		s.mu.Unlock()
 		return err
 	}
@@ -253,7 +279,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 		if !s.adoptPaused(r, i) {
 			// Still frozen: the next adoption tries again.
 			s.mu.Lock()
-			s.reclaim = true
+			s.armReclaim(time.Now())
 			s.mu.Unlock()
 			continue
 		}
@@ -307,6 +333,21 @@ func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
 	s.wg.Go(func() { s.run(l, r, i, fresh) })
 }
 
+// admitting marks a create in flight until the returned func is called,
+// after its session is attached (or its admission failed).
+func (s *Service) admitting() func() {
+	s.mu.Lock()
+	s.admitSeq++
+	id := s.admitSeq
+	s.admits[id] = time.Now()
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.admits, id)
+		s.mu.Unlock()
+	}
+}
+
 // Create commits admission before launching the sandbox. The worker continues if the caller disconnects.
 func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Session, err error) {
 	ctx, op := telemetry.StartCreate(ctx)
@@ -314,8 +355,10 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
 	p.MaxSessions, p.RetryAfter = s.cfg.MaxSessions, s.cfg.CapacityRetryAfter
+	admitted := s.admitting()
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
+		admitted()
 		return r, err
 	}
 	if fresh {
@@ -323,6 +366,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 		s.emit(r.ProjectID, "session.created", map[string]any{"sessionId": r.ID, "status": r.Status, "createdAt": r.CreatedAt})
 		s.attach(r, runtime.Instance{}, true)
 	}
+	admitted()
 	res, err := s.createResult(ctx, r)
 	if fresh {
 		op.SetPath(metricPath(res.StartPath))

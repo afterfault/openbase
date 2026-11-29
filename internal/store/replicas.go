@@ -85,17 +85,21 @@ func (s *Store) Replicas(ctx context.Context, lease time.Duration) ([]Replica, e
 }
 
 // Adopt takes ownership of live sessions with no owner, a dead owner or, when
-// reclaim is set, this replica as a stale owner. local lists the sessions the
-// replica already runs.
-func (s *Store) Adopt(ctx context.Context, me string, lease time.Duration, local []string, reclaim bool) ([]Session, error) {
+// reclaimBefore is set, this replica as a stale owner of a session created
+// before reclaimBefore. local lists the sessions the replica already runs.
+func (s *Store) Adopt(ctx context.Context, me string, lease time.Duration, local []string, reclaimBefore time.Time) ([]Session, error) {
 	if local == nil {
 		local = []string{}
 	}
+	var before any // NULL: no reclaim
+	if !reclaimBefore.IsZero() {
+		before = reclaimBefore
+	}
 	rows, err := s.db.Query(ctx, `UPDATE sessions SET owner=$1 WHERE id IN (
 		SELECT x.id FROM sessions x WHERE x.status IN ('PENDING','RUNNING') AND NOT (x.id = ANY($3))
-		AND (x.owner IS NULL OR ($4 AND x.owner=$1) OR (x.owner<>$1 AND NOT EXISTS (
+		AND (x.owner IS NULL OR ($4::timestamptz IS NOT NULL AND x.owner=$1 AND x.created_at < $4) OR (x.owner<>$1 AND NOT EXISTS (
 			SELECT FROM control_replicas r WHERE r.id=x.owner AND r.heartbeat_at >= now()-$2*interval '1 second')))
-		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(lease), local, reclaim)
+		ORDER BY x.created_at LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING `+sessionCols, me, seconds(lease), local, before)
 	if err != nil {
 		return nil, err
 	}

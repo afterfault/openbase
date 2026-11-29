@@ -109,22 +109,36 @@ func (s *Service) heartbeat() {
 }
 
 // adoptTick runs one adoption, reclaiming this replica's own unattached
-// sessions when a fence asked for it. A failed adoption asks again: sessions
+// sessions when a fence asked for it. A failed adoption asks again, for the
+// sessions created before the fence or before this adoption began: sessions
 // this replica fenced, or took over in an adoption that failed partway, are
 // owned here, so while it stays alive no other replica adopts them, and a
-// create waiting on one would wait for good.
+// create waiting on one would wait for good. Sessions created since are
+// creates in flight and are not reclaimed.
 func (s *Service) adoptTick(ctx context.Context) {
+	began := time.Now()
 	s.mu.Lock()
-	reclaim := s.reclaim
-	s.reclaim = false
+	before := s.reclaimBefore
+	s.reclaimBefore = time.Time{}
 	s.mu.Unlock()
-	if err := s.adopt(ctx, reclaim); err != nil {
+	if err := s.adopt(ctx, before); err != nil {
+		if before.IsZero() {
+			before = began
+		}
 		s.mu.Lock()
-		s.reclaim = true
+		s.armReclaim(before)
 		s.mu.Unlock()
 		if ctx.Err() == nil {
 			s.logger.Warn("session adoption will retry", "error", err.Error())
 		}
+	}
+}
+
+// armReclaim makes the next adoption reclaim this replica's unattached
+// sessions created before t (or a later time already asked for); mu is held.
+func (s *Service) armReclaim(t time.Time) {
+	if t.After(s.reclaimBefore) {
+		s.reclaimBefore = t
 	}
 }
 
@@ -139,7 +153,7 @@ func (s *Service) fence(why string) {
 		}
 		l.stop()
 	}
-	s.reclaim = true
+	s.armReclaim(time.Now())
 	s.mu.Unlock()
 	if n > 0 {
 		s.logger.Warn("replica fenced; local sessions detached until re-adopted", "reason", why, "sessions", n)

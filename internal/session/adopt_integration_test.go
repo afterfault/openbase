@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
@@ -40,7 +41,7 @@ func TestReclaimSurvivesAFailedAdoption(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.mu.Lock()
-	svc.reclaim = true // as fence leaves it
+	svc.armReclaim(time.Now()) // as fence leaves it
 	svc.mu.Unlock()
 
 	failed, cancel := context.WithCancel(t.Context())
@@ -54,5 +55,74 @@ func TestReclaimSurvivesAFailedAdoption(t *testing.T) {
 	}
 	if got.Live() {
 		t.Fatalf("session still %s with no sandbox after the retry: the reclaim was lost", got.Status)
+	}
+}
+
+// A failed adoption with no fence before it re-arms reclaim only for
+// sessions created before it: a create that commits its admission after
+// that (owner = this replica, not attached yet) is not ended as lost by the
+// next adoption.
+func TestInFlightCreateSurvivesFailedAdoption(t *testing.T) {
+	db, _ := storetest.Postgres(t)
+	svc := New(t.Context(), config.Config{}, db, &fakeSandboxes{}, &fakeBlobs{}, slog.New(slog.DiscardHandler))
+	svc.gateway = noClients{}
+	project, err := db.CreateProject(t.Context(), "inflight", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, cancel := context.WithCancel(t.Context())
+	cancel()
+	svc.adoptTick(failed)
+	time.Sleep(10 * time.Millisecond)
+	// Create: db.Admit has committed, s.attach has not run yet.
+	r, _, err := db.Admit(t.Context(), store.CreateParams{ProjectID: project, Region: "us-west-2", Owner: svc.replica})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.adoptTick(t.Context())
+	got, err := db.Get(t.Context(), project, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Live() {
+		t.Fatalf("in-flight create ended by the next adoption: %s %s %q", got.Status, got.FailureReason, got.FailureDetail)
+	}
+}
+
+// A fence between a create's admission and its attach does not end that
+// create: adoption skips creates in flight, and reclaims the session at a
+// later adoption if its create never attached it.
+func TestFenceSparesACreateInFlight(t *testing.T) {
+	db, _ := storetest.Postgres(t)
+	svc := New(t.Context(), config.Config{}, db, &fakeSandboxes{}, &fakeBlobs{}, slog.New(slog.DiscardHandler))
+	svc.gateway = noClients{}
+	project, err := db.CreateProject(t.Context(), "admitting", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := svc.admitting()
+	r, _, err := db.Admit(t.Context(), store.CreateParams{ProjectID: project, Region: "us-west-2", Owner: svc.replica})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	svc.armReclaim(time.Now()) // as fence leaves it
+	svc.mu.Unlock()
+	svc.adoptTick(t.Context())
+	got, err := db.Get(t.Context(), project, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Live() {
+		t.Fatalf("create in flight ended by the fence's reclaim: %s %s %q", got.Status, got.FailureReason, got.FailureDetail)
+	}
+	// The create gave up without attaching: the deferred reclaim ends it.
+	done()
+	svc.adoptTick(t.Context())
+	if got, err = db.Get(t.Context(), project, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got.Live() {
+		t.Fatalf("session still %s after its create gave up: the deferred reclaim was lost", got.Status)
 	}
 }
