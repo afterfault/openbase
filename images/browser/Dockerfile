@@ -18,8 +18,8 @@ FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f0
 # snapshot that contains it for amd64 and arm64. Bump both together (see
 # docs/browser-image.md, "Updating Chromium"); scripts/chromium-freshness.sh
 # fails when CHROMIUM is more than one major behind Chrome stable.
-ARG SNAPSHOT=20261124T120000Z
-ARG CHROMIUM=156.0.8078.108-1~deb13u1
+ARG SNAPSHOT=20261128T060000Z
+ARG CHROMIUM=156.0.8078.114-1~deb13u1
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}/ trixie-security main" >> /etc/apt/sources.list \

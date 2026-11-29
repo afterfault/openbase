@@ -1,12 +1,12 @@
 # Browser image and CDP gateway
 
-The image ships Debian 13 Chromium `156.0.8078.108-1~deb13u1` (trixie-security, snapshot `20261124T120000Z`), Xvfb, tini,
+The image ships Debian 13 Chromium `156.0.8078.114-1~deb13u1` (trixie-security, snapshot `20261128T060000Z`), Xvfb, tini,
 Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
 security updates and its open-source build supports unpacked extensions.
 The build pins both base-image digests, the Debian archive timestamp and the
 Chromium package version. The Go compiler runs in the builder stage. On amd64,
 Docker Engine 29.1.3 reported 403 MB of image content and 1.35 GB of disk usage.
-[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.108-1~deb13u1/)
+[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.114-1~deb13u1/)
 · [Chromium extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)
 
 ## Browser startup
@@ -297,8 +297,9 @@ Why Debian: its Chromium is open source, loads unpacked extensions, gets
 Debian security updates, and every build is signed and archived on
 snapshot.debian.org for amd64 and arm64, so an image build is reproducible.
 The cost is lag: on 2026-11-25 Chrome stable was 158 while Debian's newest
-build (trixie-security and sid) was 156, so the check fails until Debian
-catches up. Google's Chrome for Testing would be current but is Google-branded,
+build (trixie-security and sid) was 156, and on 2026-11-29 it still was
+(156.0.8078.114, the image's pin), so the check fails until Debian catches up.
+Google's Chrome for Testing would be current but is Google-branded,
 amd64-only on Linux and has redistribution terms to review.
 
 ## Updating Chromium

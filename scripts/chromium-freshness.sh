@@ -29,6 +29,9 @@ snapshot="$(sed -nE 's/^ARG SNAPSHOT=([^[:space:]]+).*/\1/p' "$dockerfile")"
 drift=()
 for flavor in "$dockerfile".*; do
   [[ -f "$flavor" ]] || continue
+  # Dockerfile.dockerignore and Dockerfile.<flavor>.dockerignore are the build
+  # contexts' ignore files, not image flavors.
+  [[ "$flavor" == *.dockerignore ]] && continue
   flavor_pin="$(sed -nE 's/^ARG CHROMIUM=([^[:space:]]+).*/\1/p' "$flavor")"
   flavor_snapshot="$(sed -nE 's/^ARG SNAPSHOT=([^[:space:]]+).*/\1/p' "$flavor")"
   if [[ "$flavor_pin" != "$pinned" || "$flavor_snapshot" != "$snapshot" ]]; then
