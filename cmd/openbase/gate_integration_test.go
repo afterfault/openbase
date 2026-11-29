@@ -234,6 +234,26 @@ func timedCreate(ctx context.Context, f *stack, key, body string) (id string, to
 	return b.ID, took, r.status, nil
 }
 
+// releaseEnds releases a session and waits up to ten seconds for it to leave
+// the live states, so a release that answers but never ends the session is
+// caught even on a stack with room to spare.
+func releaseEnds(ctx context.Context, f *stack, key, id string) error {
+	if err := releaseSession(ctx, f, key, id); err != nil {
+		return err
+	}
+	status := ""
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		r := f.json(ctx, "GET", "/v1/sessions/"+id, key, "")
+		var b browser
+		if r.err == nil && r.status == 200 && json.Unmarshal(r.data, &b) == nil {
+			if status = b.Status; status != string(store.Pending) && status != string(store.Running) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("still %s 10 s after its release", status)
+}
+
 func releaseSession(ctx context.Context, f *stack, key, id string) error {
 	r := f.json(ctx, "POST", "/v1/sessions/"+id, key, `{"status":"REQUEST_RELEASE"}`)
 	if r.err != nil {
@@ -275,6 +295,7 @@ func TestGateSLO(t *testing.T) {
 	t.Setenv("OPENBASE_TEST_DEFAULT_CONCURRENCY", "10")
 	var (
 		admitted, refused, created int
+		notEnded                   int
 		warm, cold                 []time.Duration
 		total, bad                 int64
 	)
@@ -298,8 +319,7 @@ func TestGateSLO(t *testing.T) {
 				}
 				if status == 429 {
 					// This stack is never at capacity: a refusal is a
-					// failed create (a session that never ended, a cap
-					// counted wrong).
+					// failed create (a cap counted wrong).
 					refused++
 					t.Logf("create %d refused (429) after %s: %v", i, took, err)
 					continue
@@ -320,7 +340,10 @@ func TestGateSLO(t *testing.T) {
 					t.Logf("create %d took the %s path with a ready pooled browser", i, path)
 					cold = append(cold, took)
 				}
-				if err := releaseSession(t.Context(), f, f.key, id); err != nil {
+				if err := releaseEnds(t.Context(), f, f.key, id); err != nil {
+					// A session that outlives its release holds capacity
+					// for good: count the create as failed.
+					notEnded++
 					t.Logf("release %s: %v", id, err)
 				}
 			}
@@ -332,6 +355,7 @@ func TestGateSLO(t *testing.T) {
 	rep.metric("creates_admitted", admitted)
 	rep.metric("creates_refused", refused)
 	rep.metric("creates_running", created)
+	rep.metric("releases_not_ended", notEnded)
 	rep.metric("warm_creates", len(warm))
 	rep.metric("cold_creates", len(cold))
 	rep.metric("api_requests", total)
@@ -348,7 +372,7 @@ func TestGateSLO(t *testing.T) {
 	}
 	success := 0.0
 	if admitted+refused > 0 {
-		success = float64(created) / float64(admitted+refused)
+		success = float64(created-notEnded) / float64(admitted+refused)
 	}
 	rep.atLeast(t, "create_success", success, sloCreateSuccess, "")
 	if len(warm) == 0 {

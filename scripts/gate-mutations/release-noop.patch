@@ -1,4 +1,4 @@
-# Release answers without ending the session, so sessions pile up until creates are refused.
+# Release answers without ending the session: the SLO job sees each one still live after its release.
 # job: slo
 # expect: GATE FAIL create_success
 
