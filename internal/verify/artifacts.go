@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/safeexec"
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // Limits on what one cell records.
@@ -243,7 +244,7 @@ func (x *runner) writeFrames(c *conn, page string, ch chan frameMsg) {
 		if len(x.art.frames) < maxFrames {
 			if b, err := base64.StdEncoding.DecodeString(m.data); err == nil {
 				name := fmt.Sprintf("f%06d.jpg", len(x.art.frames)+1)
-				if os.WriteFile(filepath.Join(x.art.dir, name), b, 0o600) == nil {
+				if safefile.Create(filepath.Join(x.art.dir, name), b, 0o600) == nil {
 					ts := m.ts
 					if ts == 0 {
 						ts = float64(time.Now().UnixNano()) / 1e9
@@ -427,7 +428,7 @@ func (x *runner) encodeVideo(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(x.art.dir, "list.txt"), []byte(concatList(x.art.frames)), 0o600); err != nil {
+	if err := safefile.WriteAtomic(filepath.Join(x.art.dir, "list.txt"), []byte(concatList(x.art.frames)), 0o600); err != nil {
 		return err
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)

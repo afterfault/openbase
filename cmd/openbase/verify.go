@@ -244,7 +244,7 @@ func verifyCheckProof(args []string, out io.Writer) error {
 // readPublicKey reads an Ed25519 public key: a PEM "PUBLIC KEY" block (as
 // openssl pkey -pubout writes) or the 32-byte key in base64.
 func readPublicKey(path string) (ed25519.PublicKey, error) {
-	fh, err := os.Open(path)
+	fh, err := os.Open(path) // #nosec G304 -- the key file the user names
 	if err != nil {
 		return nil, err
 	}
