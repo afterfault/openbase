@@ -470,10 +470,16 @@ func TestControlPlane(t *testing.T) {
 		}
 		dockertest.RemoveContainers(t, "openbase-session-"+lost.ID)
 		orphan := command(t, "run", "-d", "--network", f.network, "--label", "openbase.managed=true", "--label", "openbase.session_id="+uuid.NewString(), "--label", "openbase.network="+f.network, "--entrypoint", "sleep", "postgres:17", "90")
+		// Created and never started, as a create whose answer came too late
+		// leaves it.
+		created := command(t, "create", "--network", f.network, "--label", "openbase.managed=true", "--label", "openbase.session_id="+uuid.NewString(), "--label", "openbase.network="+f.network, "--entrypoint", "sleep", "postgres:17", "90")
 		f.start(t)
 		f.waitStatus(t, lost, store.Failed, contract.FailureLost, 5*time.Second)
 		if command(t, "ps", "-aq", "--filter", "id="+orphan) != "" {
 			t.Fatal("orphan retained")
+		}
+		if command(t, "ps", "-aq", "--filter", "id="+created) != "" {
+			t.Fatal("created, never started orphan retained")
 		}
 		conn := dial(t, b.ConnectURL)
 		_ = conn.CloseNow()

@@ -206,10 +206,10 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: {}}},
 	})
 	if err != nil {
-		if functionVolume != "" {
-			_ = d.removeFunctionVolume(context.WithoutCancel(ctx), functionVolume)
-		}
-		_ = d.dropNetwork(context.WithoutCancel(ctx), netName)
+		// dockerd may have created the container although the call failed:
+		// under load its answer can arrive after ctx ended. Nothing else
+		// knows the container's ID, so remove it by its name.
+		go d.abandon(name, functionVolume, netName)
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
@@ -236,6 +236,45 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		return instance, err
 	}
 	return state, nil
+}
+
+// abandonRetries is when abandon looks for the container of a failed create,
+// counted from the failure: dockerd may still be creating it.
+var abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * time.Second, 90 * time.Second}
+
+// abandon removes the container a failed create may have left under name,
+// the function volume made for it and its session network (dropNetwork
+// keeps the shared network and networks that are not ours). Only a managed container on the
+// session network that is not running is removed: a name can be reused by
+// a claimed pooled sandbox (Claim renames it), which runs.
+func (d *Driver) abandon(name, functionVolume, netName string) {
+	began := time.Now()
+	for _, at := range abandonRetries {
+		time.Sleep(time.Until(began.Add(at)))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		i, err := d.Inspect(ctx, name)
+		switch {
+		case errors.Is(err, contract.ErrNotFound) || err == nil && i.Running:
+			// Not created (yet), or not ours to remove.
+		case err == nil:
+			_, err = d.c.ContainerRemove(ctx, i.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+			if err == nil || errdefs.IsNotFound(err) {
+				if functionVolume != "" {
+					_ = d.removeFunctionVolume(ctx, functionVolume)
+				}
+				_ = d.dropNetwork(ctx, netName)
+				cancel()
+				return
+			}
+		}
+		cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if functionVolume != "" {
+		_ = d.removeFunctionVolume(ctx, functionVolume)
+	}
+	_ = d.dropNetwork(ctx, netName)
 }
 
 // Inspect gets the private address and definitive exit state.
