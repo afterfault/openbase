@@ -62,6 +62,11 @@ func TestRetryInBrowser(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>`))
 	})
+	// Short, but complete: no scripts to render anything more.
+	mux.HandleFunc("/static", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><h1>Hello</h1><p>Some <a href="/next">linked</a> text.</p></body></html>`))
+	})
 	mux.HandleFunc("/denied", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "Access Denied", http.StatusForbidden) })
 	mux.HandleFunc("/missing", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not found", http.StatusNotFound) })
 	mux.HandleFunc("/drop", func(w http.ResponseWriter, _ *http.Request) {
@@ -74,7 +79,7 @@ func TestRetryInBrowser(t *testing.T) {
 	defer srv.Close()
 	f := fetcher(t, "127.0.0.0/8")
 	ctx := context.Background()
-	for path, want := range map[string]bool{"/shell": true, "/denied": true, "/drop": true, "/missing": false} {
+	for path, want := range map[string]bool{"/shell": true, "/static": false, "/denied": true, "/drop": true, "/missing": false} {
 		r, err := f.HTTP(ctx, request(t, srv.URL+path))
 		if got := RetryInBrowser(r, err); got != want {
 			t.Errorf("%s: RetryInBrowser = %v, want %v (%v)", path, got, want, err)

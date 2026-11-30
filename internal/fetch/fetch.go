@@ -6,6 +6,7 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -53,7 +54,8 @@ type Result struct {
 	URL        string `json:"-"`
 	Engine     string `json:"-"`
 	Screenshot string `json:"screenshot,omitempty"`
-	// empty marks an HTML page with almost no text (RetryInBrowser).
+	// empty marks an HTML page with almost no text and scripts to render it
+	// (RetryInBrowser).
 	empty bool
 }
 
@@ -184,9 +186,16 @@ func (f *Fetcher) HTTP(ctx context.Context, req Request) (*Result, error) {
 		if req.Format != "text" {
 			t = Text(string(body))
 		}
-		r.empty = len(strings.TrimSpace(t)) < 100
+		// A short page counts as unrendered only when it has scripts to
+		// render it; a small static page is complete as it is.
+		r.empty = len(strings.TrimSpace(t)) < 100 && hasScript(body)
 	}
 	return r, nil
+}
+
+// hasScript reports whether an HTML body has a script element.
+func hasScript(body []byte) bool {
+	return bytes.Contains(bytes.ToLower(body), []byte("<script"))
 }
 
 // readLimit is how much of a page is read: MaxBytes for raw content, more

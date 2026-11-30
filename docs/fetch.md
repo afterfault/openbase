@@ -56,7 +56,7 @@ when the wait ends is returned as it is, with its status.
 The **http** engine sends an honest User-Agent (`OpenBase-Fetch/1`) with the
 browser engine's `Accept-Language` (`en-US`). When a site refuses it (`401`,
 `403`, `429`, `503` or a dropped connection), or the page is HTML with almost
-no text (it needs its scripts), the fetch is tried once more with the browser
+no text and scripts that would render it, the fetch is tried once more with the browser
 engine, when the server has one; `X-OpenBase-Engine` says which engine
 answered. If the browser fails too, the http engine's answer stands.
 
