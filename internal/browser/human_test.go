@@ -133,6 +133,9 @@ func TestHumanPointerAndWheel(t *testing.T) {
 		t.Fatalf("plain move sent %d events", len(got))
 	}
 	b.SetHuman(true)
+	// A fixed seed: the path's bend is random, and an unlucky draw can stay
+	// within 5 px of the straight line, which failed this test at random.
+	b.rand = rand.New(rand.NewPCG(1, 2)) //nolint:gosec // test
 	if err := b.moveTo(ctx, tab, 900, 600); err != nil {
 		t.Fatal(err)
 	}
