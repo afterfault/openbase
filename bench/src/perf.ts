@@ -16,6 +16,7 @@ import { Cdp } from "./cdp.ts";
 import { commandRtt, commands } from "./cmdrtt.ts";
 import { gitCommit, machineSpec } from "./env.ts";
 import type { Fixture } from "./fixture.ts";
+import { minSamples } from "./gate.ts";
 import { evaluate, navigate, type PageCdp, sleep, until } from "./harness.ts";
 import type { Provider, Session, SessionOptions } from "./providers.ts";
 import { redact } from "./redact.ts";
@@ -916,15 +917,28 @@ async function pageView(p: Provider, fx: Fixture, emit: Emit, publicSites: boole
   }
 }
 
+// Past its time box, the throughput loop keeps going until throughput.cycle has
+// the sample its p95 gate needs (gate.ts minSamples), for at most this long: a
+// loaded host finishes fewer cycles in the box than an idle one.
+const throughputTopUpMs = 120_000;
+
 async function throughput(p: Provider, fx: Fixture, emit: Emit, seconds: number, workers: number) {
-  const end = Date.now() + seconds * 1000;
+  const start = Date.now();
+  const end = start + seconds * 1000;
+  const hardEnd = end + throughputTopUpMs;
+  const want = minSamples.p95;
   let done = 0;
+  let started = 0;
   let errors = 0;
   const cycle: number[] = [];
   const firstErrors: string[] = [];
+  // A worker starts another cycle while the time box runs, then only while the
+  // cycles finished or under way are still short of the sample the gate needs.
+  const more = () => Date.now() < end || (started < want && Date.now() < hardEnd);
   await Promise.all(
     Array.from({ length: workers }, async () => {
-      while (Date.now() < end) {
+      while (more()) {
+        started++;
         const t0 = performance.now();
         let s: Session | undefined;
         try {
@@ -936,6 +950,7 @@ async function throughput(p: Provider, fx: Fixture, emit: Emit, seconds: number,
           cycle.push(performance.now() - t0);
         } catch (error) {
           errors++;
+          started--; // a failed cycle adds no sample, so another may take its place
           if (firstErrors.length < 3) firstErrors.push(String(error).slice(0, 200));
           await sleep(1000);
         } finally {
@@ -944,12 +959,14 @@ async function throughput(p: Provider, fx: Fixture, emit: Emit, seconds: number,
       }
     }),
   );
+  // The rate is over the time the loop really ran, top-up included.
+  const ranSeconds = (Date.now() - start) / 1000;
   emit({
     metric: "throughput.sessionsPerMinute",
     unit: "sessions/min",
-    value: Math.round((done / seconds) * 60 * 10) / 10,
+    value: Math.round((done / ranSeconds) * 60 * 10) / 10,
     errors,
-    params: { workers, seconds },
+    params: { workers, seconds, ranSeconds: Math.round(ranSeconds) },
     note: firstErrors.join(" | ") || "create, connect, load a page, release; closed loop",
   });
   emit({
