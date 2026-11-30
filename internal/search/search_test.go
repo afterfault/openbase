@@ -68,7 +68,7 @@ func TestSearXNG(t *testing.T) {
 			http.Error(w, "bad", 400)
 			return
 		}
-		_, _ = w.Write([]byte(`{"results":[{"url":"https://x.test/","title":"X","content":"about x","publishedDate":"2026-03-04T05:06:07","thumbnail":"https://x.test/t.png"}]}`))
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://x.test/","title":"X","content":"about open base","publishedDate":"2026-03-04T05:06:07","thumbnail":"https://x.test/t.png"}]}`))
 	}))
 	defer srv.Close()
 	s, err := NewSearXNG(srv.URL + "/")
@@ -76,7 +76,7 @@ func TestSearXNG(t *testing.T) {
 		t.Fatal(err)
 	}
 	hits, err := s.Search(context.Background(), "open base", 1)
-	if err != nil || len(hits) != 1 || hits[0].Snippet != "about x" || hits[0].Image != "https://x.test/t.png" || hits[0].Published == nil || hits[0].Published.Day() != 4 {
+	if err != nil || len(hits) != 1 || hits[0].Snippet != "about open base" || hits[0].Image != "https://x.test/t.png" || hits[0].Published == nil || hits[0].Published.Day() != 4 {
 		t.Fatalf("%v %+v", err, hits)
 	}
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "nope", http.StatusTooManyRequests) }))

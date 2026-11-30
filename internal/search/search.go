@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Afterfault
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package search answers the Search API from a pluggable backend. The
-// shipped backend is SearXNG, a self-hosted metasearch engine that needs no
-// paid keys.
+// Package search answers the Search API from a pluggable backend. The free
+// default is SearXNG, a self-hosted metasearch engine that needs no paid
+// keys; Exa, Parallel, Brave Search and Tavily are optional providers that
+// use the operator's own key (provider.go).
 package search
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -42,9 +41,11 @@ type Result struct {
 	Rank          int        `json:"rank"`
 }
 
-// Hit is what a backend returns before filtering.
+// Hit is what a backend returns before filtering. Excerpts, when a provider
+// returns several passages, replace the snippet as the result's excerpts.
 type Hit struct {
 	URL, Title, Snippet, Image string
+	Excerpts                   []string
 	Published                  *time.Time
 }
 
@@ -53,25 +54,44 @@ type Backend interface {
 	Search(ctx context.Context, query string, page int) ([]Hit, error)
 }
 
+// RequestBackend is a backend that answers the whole request in one call,
+// so it can pass the result count, domains and dates to its provider. Run
+// prefers it to paging through Backend.Search.
+type RequestBackend interface {
+	SearchRequest(ctx context.Context, req Request) ([]Hit, error)
+}
+
 // ErrBackend means the backend failed or answered something unreadable.
 var ErrBackend = errors.New("search backend unavailable")
+
+// NoUsableError means the backend answered but nothing it returned is
+// usable: every engine was blocked, failed or came back empty, or the
+// results had nothing to do with the query. It is never a silent empty list.
+type NoUsableError struct {
+	// Reasons name each engine and what went wrong, e.g. "duckduckgo: CAPTCHA".
+	Reasons []string
+}
+
+func (e *NoUsableError) Error() string {
+	msg := "no usable results: engines blocked or empty"
+	if len(e.Reasons) > 0 {
+		msg += " (" + strings.Join(e.Reasons, "; ") + ")"
+	}
+	return msg
+}
 
 // Run queries the backend, filters by domain and date, and ranks the rest.
 // It reads up to three backend pages to fill numResults after filtering.
 func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
+	if f, ok := b.(*Fallback); ok {
+		return f.run(ctx, req)
+	}
 	out := []Result{}
 	seen := map[string]bool{}
-	for page := 1; page <= 3 && len(out) < req.NumResults; page++ {
-		hits, err := b.Search(ctx, req.Query, page)
-		if err != nil {
-			return nil, err
-		}
-		if len(hits) == 0 {
-			break
-		}
+	add := func(hits []Hit) {
 		for _, h := range hits {
 			if len(out) == req.NumResults {
-				break
+				return
 			}
 			u, err := url.Parse(h.URL)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || seen[h.URL] || !keep(u.Hostname(), req) || !inRange(h.Published, req) {
@@ -80,13 +100,86 @@ func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
 			seen[h.URL] = true
 			r := Result{ID: strconv.Itoa(len(out) + 1), URL: h.URL, Title: strings.TrimSpace(h.Title), PublishedDate: h.Published,
 				Image: h.Image, Snippet: strings.TrimSpace(h.Snippet), Rank: len(out) + 1}
-			if r.Snippet != "" {
+			for _, x := range h.Excerpts {
+				if x = strings.TrimSpace(x); x != "" {
+					r.Excerpts = append(r.Excerpts, x)
+				}
+			}
+			if r.Snippet == "" && len(r.Excerpts) > 0 {
+				r.Snippet = r.Excerpts[0]
+			}
+			if len(r.Excerpts) == 0 && r.Snippet != "" {
 				r.Excerpts = []string{r.Snippet}
 			}
 			out = append(out, r)
 		}
 	}
+	if rb, ok := b.(RequestBackend); ok {
+		hits, err := rb.SearchRequest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		add(hits)
+		return out, nil
+	}
+	for page := 1; page <= 3 && len(out) < req.NumResults; page++ {
+		hits, err := b.Search(ctx, req.Query, page)
+		if err != nil {
+			if page > 1 {
+				break // keep what the first pages gave
+			}
+			return nil, err
+		}
+		if len(hits) == 0 {
+			break
+		}
+		add(hits)
+	}
 	return out, nil
+}
+
+// Fallback answers from Primary and, when Primary fails, from Secondary:
+// a paid provider first, the free built-in engines after it.
+type Fallback struct {
+	Primary, Secondary Backend
+	Logger             *slog.Logger
+}
+
+// Search implements Backend for callers that page by hand.
+func (f *Fallback) Search(ctx context.Context, query string, page int) ([]Hit, error) {
+	hits, err := f.Primary.Search(ctx, query, page)
+	if err == nil {
+		return hits, nil
+	}
+	f.log(err)
+	return f.Secondary.Search(ctx, query, page)
+}
+
+func (f *Fallback) run(ctx context.Context, req Request) ([]Result, error) {
+	out, err := Run(ctx, f.Primary, req)
+	if err == nil || ctx.Err() != nil {
+		return out, err
+	}
+	f.log(err)
+	out, err2 := Run(ctx, f.Secondary, req)
+	if err2 != nil {
+		return nil, fmt.Errorf("%w; fallback: %w", err, err2)
+	}
+	return out, nil
+}
+
+func (f *Fallback) log(err error) {
+	if f.Logger != nil {
+		f.Logger.Warn("search provider failed; answering from the built-in engines", "error", err.Error())
+	}
+}
+
+// Health reports both backends.
+func (f *Fallback) Health() Status {
+	s := statusOf(f.Primary)
+	fb := statusOf(f.Secondary)
+	s.Fallback = &fb
+	return s
 }
 
 func matches(host, domain string) bool {
@@ -120,73 +213,14 @@ func inRange(p *time.Time, req Request) bool {
 	return (req.StartPublished == nil || !p.Before(*req.StartPublished)) && (req.EndPublished == nil || !p.After(*req.EndPublished))
 }
 
-// SearXNG queries a SearXNG instance's JSON API. The instance must enable the
-// json format (search.formats in settings.yml).
-type SearXNG struct {
-	Base   *url.URL
-	Client *http.Client
-}
-
-// NewSearXNG validates the base URL.
-func NewSearXNG(base string) (*SearXNG, error) {
-	u, err := url.Parse(strings.TrimRight(base, "/"))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("OPENBASE_SEARCH_URL must be an http or https URL")
-	}
-	return &SearXNG{Base: u, Client: &http.Client{Timeout: 20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
-}
-
-// Search runs one page of the query.
-func (s *SearXNG) Search(ctx context.Context, query string, page int) ([]Hit, error) {
-	u := *s.Base
-	u.Path += "/search"
-	u.RawQuery = url.Values{"q": {query}, "format": {"json"}, "pageno": {strconv.Itoa(page)}, "safesearch": {"0"}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	// SearXNG's bot detection wants a forwarded address on direct requests.
-	req.Header.Set("X-Forwarded-For", "127.0.0.1")
-	req.Header.Set("X-Real-IP", "127.0.0.1")
-	resp, err := s.Client.Do(req) // #nosec G704 -- the operator's configured search backend.
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrBackend, "request failed")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: HTTP %d", ErrBackend, resp.StatusCode)
-	}
-	var body struct {
-		Results []struct {
-			URL           string  `json:"url"`
-			Title         string  `json:"title"`
-			Content       string  `json:"content"`
-			PublishedDate *string `json:"publishedDate"`
-			ImgSrc        string  `json:"img_src"`
-			Thumbnail     string  `json:"thumbnail"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
-		return nil, fmt.Errorf("%w: unreadable response", ErrBackend)
-	}
-	hits := make([]Hit, 0, len(body.Results))
-	for _, r := range body.Results {
-		h := Hit{URL: r.URL, Title: r.Title, Snippet: r.Content, Image: r.ImgSrc}
-		if h.Image == "" {
-			h.Image = r.Thumbnail
+// parseTime reads the date formats search backends use.
+func parseTime(s string) *time.Time {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			t = t.UTC()
+			return &t
 		}
-		if r.PublishedDate != nil {
-			for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
-				if t, err := time.Parse(layout, *r.PublishedDate); err == nil {
-					t = t.UTC()
-					h.Published = &t
-					break
-				}
-			}
-		}
-		hits = append(hits, h)
 	}
-	return hits, nil
+	return nil
 }

@@ -1,14 +1,21 @@
 # SearXNG settings for the OpenBase search profile. OpenBase calls
-# /search?format=json, so the JSON format must stay enabled. DuckDuckGo and
-# Brave are left out: the first answers datacenter addresses with a CAPTCHA,
-# the second returns redirect links without a host.
+# /search?format=json, so the JSON format must stay enabled.
+#
+# The engines were chosen by measurement from datacenter addresses (20
+# factual questions, answer in the first ten results): Yahoo 14/20, Yandex
+# 9/20 (2 more together with Yahoo), Wikipedia full-text search for names and
+# facts. Left out: Bing (answer in the top ten for 1/20, mostly unrelated
+# pages), DuckDuckGo and Startpage (CAPTCHA), Google, Qwant and Mojeek
+# (access denied), Brave (too many requests), and the stock wikipedia engine,
+# which looks the query up as a page title and fails on questions.
+# OpenBase checks every enabled engine at start-up and every
+# OPENBASE_SEARCH_PROBE_INTERVAL and stops asking the ones that are blocked;
+# see docs/search.md.
 use_default_settings:
   engines:
     keep_only:
-      - wikipedia
-      - bing
-      - mojeek
-      - startpage
+      - yahoo
+      - yandex
 general:
   instance_name: openbase-search
   # Wikipedia's API policy asks for a contact address; set your own.
@@ -27,11 +34,16 @@ server:
 outgoing:
   request_timeout: 5.0
 engines:
-  - name: wikipedia
+  - name: yahoo
     disabled: false
-  - name: bing
+  - name: yandex
     disabled: false
-  - name: mojeek
-    disabled: false
-  - name: startpage
-    disabled: false
+  # Wikipedia's full-text search: it takes questions, where the stock
+  # wikipedia engine (a page-title lookup) answers HTTP 400.
+  - name: wikipedia text
+    engine: mediawiki
+    shortcut: wpt
+    base_url: "https://{language}.wikipedia.org/"
+    search_type: text
+    categories: [general]
+    timeout: 5.0

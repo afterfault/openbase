@@ -18,6 +18,25 @@ All notable changes to OpenBase. Each release's notes are also in
   likely to close it, with refs, without clicking any of them. Elements inside
   shadow roots are no longer reported as covered by their own host.
 - Text matching ignores the source of inline scripts and styles.
+### Search and fetch
+
+- The default SearXNG engines are now Yahoo, Yandex and Wikipedia's full-text
+  search, chosen by measurement from datacenter addresses; Bing (unrelated
+  results), Startpage and Mojeek (blocked) and the stock Wikipedia engine
+  (fails on questions) are out.
+- OpenBase checks each enabled engine at start-up and every
+  `OPENBASE_SEARCH_PROBE_INTERVAL`, asks only the ones that answer, and shows
+  each engine's state in `GET /healthz`. When nothing usable comes back,
+  `/v1/search` answers `503` with each engine's reason instead of an empty
+  or unrelated list.
+- Optional search providers with your own key: `OPENBASE_SEARCH_PROVIDER` =
+  `exa`, `parallel`, `brave` or `tavily`, with SearXNG as the fallback when
+  `OPENBASE_SEARCH_URL` is set too ([search](docs/search.md)).
+- Fetch: the browser engine waits for in-browser bot checks to finish and for
+  pages that render late; the http engine sends `Accept-Language` and retries
+  refused or script-only pages once in the browser; `markdown` and `text`
+  apply `OPENBASE_FETCH_MAX_BYTES` to the converted output
+  ([fetch](docs/fetch.md)).
 
 ### Docs and dashboard
 

@@ -261,7 +261,48 @@ wait:
 			}
 		}
 	}
-	c.stopEvents()
+	// From here on nothing waits on events, so a goroutine reads them: it
+	// keeps the reader from blocking and notes a later main-frame document,
+	// such as the page a bot check navigates to once the browser passes it.
+	var mu sync.Mutex
+	stopDrain := make(chan struct{})
+	defer func() { close(stopDrain); c.stopEvents() }()
+	go func() {
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case <-c.done:
+				return
+			case m := <-c.events:
+				if m.SessionID != s {
+					continue
+				}
+				mu.Lock()
+				switch m.Method {
+				case "Network.requestWillBeSent":
+					var e struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+						FrameID   string `json:"frameId"`
+					}
+					if json.Unmarshal(m.Params, &e) == nil && e.Type == "Document" && e.FrameID == created.TargetID {
+						docRequest = e.RequestID
+					}
+				case "Network.responseReceived":
+					var e struct {
+						RequestID string      `json:"requestId"`
+						Type      string      `json:"type"`
+						Response  cdpResponse `json:"response"`
+					}
+					if json.Unmarshal(m.Params, &e) == nil && e.RequestID == docRequest && e.Type == "Document" {
+						doc = &e.Response
+					}
+				}
+				mu.Unlock()
+			}
+		}
+	}()
 	if redirect != nil {
 		return &Result{StatusCode: redirect.Status, Headers: lower(redirect.Headers), URL: redirect.URL, Engine: "browser",
 			ContentType: redirect.Headers["content-type"], Encoding: "utf-8"}, nil
@@ -269,11 +310,19 @@ wait:
 	if hops > maxRedirects {
 		return nil, fail(502, "more than %d redirects", maxRedirects)
 	}
-	r := &Result{StatusCode: doc.Status, Headers: lower(doc.Headers), URL: doc.URL, Engine: "browser", Encoding: "utf-8"}
-	r.ContentType = r.Headers["content-type"]
-	if r.ContentType == "" {
-		r.ContentType = doc.MimeType
+	latest := func() cdpResponse {
+		mu.Lock()
+		defer mu.Unlock()
+		return *doc
 	}
+	if isHTML(contentType(latest())) {
+		settle(load, c, s, latest)
+	}
+	mu.Lock()
+	final := *doc
+	mu.Unlock()
+	r := &Result{StatusCode: final.Status, Headers: lower(final.Headers), URL: final.URL, Engine: "browser", Encoding: "utf-8"}
+	r.ContentType = contentType(final)
 	var eval struct {
 		Result struct {
 			Value string `json:"value"`
@@ -286,10 +335,9 @@ wait:
 	if err := c.call(ctx, s, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, &eval); err != nil {
 		return nil, fail(502, "the page content could not be read")
 	}
-	if int64(len(eval.Result.Value)) > f.MaxBytes {
-		return nil, fail(502, "response body exceeds the %d byte limit", f.MaxBytes)
+	if err := f.convert(r, []byte(eval.Result.Value), req.Format); err != nil {
+		return nil, err
 	}
-	r.Content, r.Encoding = content([]byte(eval.Result.Value), r.ContentType, req.Format, r.URL)
 	if req.Screenshot {
 		var shot struct {
 			Data string `json:"data"`
@@ -299,6 +347,88 @@ wait:
 		}
 	}
 	return r, nil
+}
+
+func contentType(d cdpResponse) string {
+	if ct := lower(d.Headers)["content-type"]; ct != "" {
+		return ct
+	}
+	return d.MimeType
+}
+
+// Waits after the load event, all bounded by the fetch's timeout.
+const (
+	// challengeWait is how long a bot-check page ("Just a moment...",
+	// "Performing security verification") gets to finish in the browser,
+	// as it would for a person, and move on to the page.
+	challengeWait = 20 * time.Second
+	// renderWait is how long a page that is still empty at its load event
+	// gets for its scripts to render it.
+	renderWait = 4 * time.Second
+	settlePoll = 500 * time.Millisecond
+)
+
+// settle waits, after the load event, until the page is neither a bot check
+// still running nor empty: a check gets challengeWait to finish on its own,
+// an empty page renderWait to render. It never solves or bypasses a check;
+// a page still checking when the wait ends is returned as it is.
+func settle(ctx context.Context, c *cdpClient, s string, latest func() cdpResponse) {
+	if ctx.Err() != nil {
+		return
+	}
+	start := time.Now()
+	for {
+		var eval struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		var page struct {
+			Title string `json:"t"`
+			Text  string `json:"x"`
+			Len   int    `json:"n"`
+		}
+		err := c.call(ctx, s, "Runtime.evaluate", map[string]any{"returnByValue": true,
+			"expression": "JSON.stringify({t: document.title, x: document.body ? document.body.innerText.slice(0, 600) : '', n: document.body ? document.body.innerText.trim().length : 0})"}, &eval)
+		// A page navigating away answers with an error; keep waiting.
+		if err == nil && json.Unmarshal([]byte(eval.Result.Value), &page) == nil {
+			checking := Challenge(lower(latest().Headers), page.Title, page.Text, page.Len)
+			waited := time.Since(start)
+			if !checking && (page.Len >= 100 || waited >= renderWait) || checking && waited >= challengeWait {
+				return
+			}
+		} else if time.Since(start) >= challengeWait {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settlePoll):
+		}
+	}
+}
+
+// challengePhrases are what interstitial bot checks show while they run.
+var challengePhrases = []string{"just a moment", "performing security verification", "verification successful", "checking your browser",
+	"checking if the site connection is secure", "verifying you are human", "please wait while we verify", "please wait while your request is being verified"}
+
+// Challenge reports whether a page is an interstitial bot check that is
+// still running: Cloudflare marks its challenges with cf-mitigated, and the
+// others show one of a few phrases on an otherwise short page.
+func Challenge(headers map[string]string, title, text string, textLen int) bool {
+	if headers["cf-mitigated"] == "challenge" {
+		return true
+	}
+	if textLen > 3000 {
+		return false
+	}
+	t := strings.ToLower(title + " " + text)
+	for _, p := range challengePhrases {
+		if strings.Contains(t, p) {
+			return true
+		}
+	}
+	return strings.Contains(t, "waiting for") && strings.Contains(t, "to respond")
 }
 
 func lower(h map[string]string) map[string]string {

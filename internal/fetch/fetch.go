@@ -53,6 +53,8 @@ type Result struct {
 	URL        string `json:"-"`
 	Engine     string `json:"-"`
 	Screenshot string `json:"screenshot,omitempty"`
+	// empty marks an HTML page with almost no text (RetryInBrowser).
+	empty bool
 }
 
 // Error carries the HTTP status the API should answer with.
@@ -161,22 +163,73 @@ func (f *Fetcher) HTTP(ctx context.Context, req Request) (*Result, error) {
 	}
 	hr.Header.Set("User-Agent", "Mozilla/5.0 (compatible; OpenBase-Fetch/1)")
 	hr.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	// The browser engine's language, so both engines get the same page.
+	hr.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	resp, err := client.Do(hr) // #nosec G704 -- dials go through the address guard.
 	if err != nil {
 		return nil, transportError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, f.MaxBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, f.readLimit(req.Format)+1))
 	if err != nil {
 		return nil, transportError(ctx, err)
 	}
-	if int64(len(body)) > f.MaxBytes {
-		return nil, fail(502, "response body exceeds the %d byte limit", f.MaxBytes)
-	}
 	r := &Result{StatusCode: resp.StatusCode, Headers: flatten(resp.Header), URL: resp.Request.URL.String(), Engine: "http",
 		ContentType: resp.Header.Get("Content-Type")}
-	r.Content, r.Encoding = content(body, r.ContentType, req.Format, r.URL)
+	if err := f.convert(r, body, req.Format); err != nil {
+		return nil, err
+	}
+	if r.StatusCode == http.StatusOK && isHTML(r.ContentType) && r.Encoding == "utf-8" {
+		t := r.Content
+		if req.Format != "text" {
+			t = Text(string(body))
+		}
+		r.empty = len(strings.TrimSpace(t)) < 100
+	}
 	return r, nil
+}
+
+// readLimit is how much of a page is read: MaxBytes for raw content, more
+// for markdown and text, whose converted output is usually far smaller than
+// the HTML and is what MaxBytes then limits.
+func (f *Fetcher) readLimit(format string) int64 {
+	if format == "markdown" || format == "text" {
+		return 4 * f.MaxBytes
+	}
+	return f.MaxBytes
+}
+
+// convert fills in the content and enforces the size limit: on the body
+// for raw content and non-HTML bodies, on the converted output otherwise.
+func (f *Fetcher) convert(r *Result, body []byte, format string) error {
+	tooBig := fail(502, "response body exceeds the %d byte limit", f.MaxBytes)
+	if int64(len(body)) > f.readLimit(format) || ((format == "raw" || !isHTML(r.ContentType)) && int64(len(body)) > f.MaxBytes) {
+		return tooBig
+	}
+	r.Content, r.Encoding = content(body, r.ContentType, format, r.URL)
+	if int64(len(r.Content)) > f.MaxBytes {
+		return tooBig
+	}
+	return nil
+}
+
+// RetryInBrowser reports whether an http fetch's answer looks like a site
+// refusing plain clients or a page that needs its scripts to render: a
+// 401, 403, 429 or 503, a dropped connection, or an HTML page with almost
+// no text. The browser engine, a real browser, may get the page.
+func RetryInBrowser(r *Result, err error) bool {
+	var fe *Error
+	if errors.As(err, &fe) {
+		return fe.Status == 502 && strings.Contains(fe.Message, "could not be reached or closed the connection")
+	}
+	if err != nil || r == nil {
+		return false
+	}
+	switch r.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	}
+	return r.empty
 }
 
 func transportError(ctx context.Context, err error) error {

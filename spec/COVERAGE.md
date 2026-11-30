@@ -79,7 +79,7 @@ returns `404` like an unknown route).
 | Operation | Phase | Status | Notes |
 | --- | --- | --- | --- |
 | `POST /v1/fetch` | 4 | done | `format` `json` and `schema` answer 501 (no model calls). Extensions: `engine` (`browser` default, `http`), `timeout`, `screenshot`, `contextId`. See `docs/fetch.md`. |
-| `POST /v1/search` | 4 | done | SearXNG via `OPENBASE_SEARCH_URL` (501 without it). `category`, `userLocation`, `moderation`, `objective`, `provider` and `mode` answer 400. See `docs/search.md`. |
+| `POST /v1/search` | 4 | done | SearXNG via `OPENBASE_SEARCH_URL`, or a hosted provider (Exa, Parallel, Brave, Tavily) via `OPENBASE_SEARCH_PROVIDER` with SearXNG as its fallback (501 with neither). Engines are health-checked; nothing usable answers 503 with the reasons. `category`, `userLocation`, `moderation`, `objective`, `provider` and `mode` answer 400. See `docs/search.md`. |
 | `GET /v1/functions` | 4 | done | |
 | `GET /v1/functions/builds` | 4 | done | Also `POST /v1/functions/builds` (multipart upload, as the Browserbase CLI sends) and `openbase functions deploy`. |
 | `GET /v1/functions/builds/{id}` | 4 | done | Extra cause codes: `BUILD_FAILED`, `TIMED_OUT`, `INTERNAL_ERROR`. |
