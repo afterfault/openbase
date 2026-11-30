@@ -30,19 +30,21 @@ export async function waitFile(file, ms, what, exitFile) {
 // splitScene records the scene to <out>/<name>-raw.mp4. right(ctx) drives the
 // right-hand window while the command runs; the recording stops tailMs after
 // the command writes <name>.done.
-export async function splitScene({ name, script, display, out, startUrl, right, tailMs = 2500, timeoutMs = 240000, signedIn = true }) {
+// width, height and termWidth size the display and the terminal column;
+// fontSize is the terminal's, scale the right window's device scale factor.
+export async function splitScene({ name, script, display, out, startUrl, right, tailMs = 2500, timeoutMs = 240000, signedIn = true, width = W, height = H, termWidth = TERM_W, fontSize = 12, scale = 1 }) {
   const e = env();
   mkdirSync(out, { recursive: true });
   const files = { session: join(out, `${name}.session`), done: join(out, `${name}.done`), handoff: join(out, `${name}.handoff`), exit: join(out, `${name}.exit`), err: join(out, `${name}.err`) };
   for (const f of Object.values(files)) rmSync(f, { force: true });
   let close;
   try {
-    await startX(display, W, H);
+    await startX(display, width, height);
     // startUrl null: the right window opens later, when right() calls open(url),
     // so a page that only exists mid-scene (a handoff link) loads as an app
     // window with no address bar.
     const open = async (url) => {
-      const d = await dashboard(signedIn ? e : { ...e, OPENBASE_ADMIN_KEY: "" }, { headed: true, scale: 1, x: TERM_W, y: 0, width: W - TERM_W, height: H, url });
+      const d = await dashboard(signedIn ? e : { ...e, OPENBASE_ADMIN_KEY: "" }, { headed: true, scale, x: termWidth, y: 0, width: width - termWidth, height, url });
       close = d.close;
       return d.page;
     };
@@ -54,10 +56,10 @@ export async function splitScene({ name, script, display, out, startUrl, right, 
       await page.reload();
     }
     await kitty(["bash", "-c", `printf "\\e[?25l\\e[90m$\\e[0m node ${script}\\n"; sleep 1.2; node ${script} 2>\"$DEMOS_ERR_FILE\"; echo $? >\"$DEMOS_EXIT_FILE\"; sleep 600`], {
-      x: 0, y: 0, width: TERM_W, height: H, fontSize: 12, title: `${name}-term`,
+      x: 0, y: 0, width: termWidth, height, fontSize, title: `${name}-term`,
       env: { DEMOS_SESSION_FILE: files.session, DEMOS_DONE_FILE: files.done, DEMOS_HANDOFF_FILE: files.handoff, DEMOS_EXIT_FILE: files.exit, DEMOS_ERR_FILE: files.err, NODE_NO_WARNINGS: "1" },
     });
-    const stop = record(join(out, `${name}-raw.mp4`), { width: W, height: H });
+    const stop = record(join(out, `${name}-raw.mp4`), { width, height });
     const started = Date.now();
     await right?.({ e, page, open, files, wait: (f, what) => waitFile(f, timeoutMs, what, files.exit) });
     await waitFile(files.done, timeoutMs - (Date.now() - started), `${script} to finish`, files.exit);

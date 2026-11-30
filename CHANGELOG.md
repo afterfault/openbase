@@ -5,6 +5,14 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+### Docs and dashboard
+
+- The README leads with what a coding agent can do with OpenBase, restores the
+  feature, media, terminal and docs sections, and has a new hero recorded at
+  1600 px from a scripted coding agent (`scripts/demos/hero-flow.mjs`). The
+  session page header in the dashboard is one line with the status, and the
+  facts sit in a single row.
+
 ### Receipts (v0)
 
 - A person's approval of a held safe action now gets a signed receipt once the

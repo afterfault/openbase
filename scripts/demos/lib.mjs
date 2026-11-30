@@ -43,7 +43,8 @@ const dim = (s) => `\x1b[90m${s}\x1b[0m`;
 const bold = (s) => `\x1b[1m${s}\x1b[0m`;
 const green = (s) => `\x1b[32m${s}\x1b[0m`;
 const red = (s) => `\x1b[31m${s}\x1b[0m`;
-export const style = { dim, bold, green, red };
+const blue = (s) => `\x1b[34m${s}\x1b[0m`;
+export const style = { dim, bold, green, red, blue };
 export async function say(text, pause = 0) {
   process.stdout.write(redact(text) + "\n");
   if (pause) await sleep(pause);
