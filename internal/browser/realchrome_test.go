@@ -106,9 +106,19 @@ func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 	t.Cleanup(srv.Close)
 	d := NewDriver(func(context.Context, string) (string, string, error) { return ws, "", nil }, slog.New(slog.DiscardHandler))
 	t.Cleanup(d.Close)
+	// The driver bounds each CDP handshake at wsrelay.LocalHandshake (5 s). A
+	// loaded CI host (go test -race runs packages in parallel) can take longer
+	// than that to answer a fresh Chrome's first handshake, so keep trying
+	// within the test's own 30 s budget instead of failing on the first try.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	b, err := d.Get(ctx, "s1")
+	var b *Browser
+	for {
+		if b, err = d.Get(ctx, "s1"); err == nil || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
