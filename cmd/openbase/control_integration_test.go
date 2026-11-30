@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +50,7 @@ const liveEmbedOrigin = "https://embed.example.com"
 
 func command(t *testing.T, args ...string) string {
 	t.Helper()
+	args = withTestRunLabel(args)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
@@ -56,6 +58,25 @@ func command(t *testing.T, args ...string) string {
 		t.Fatalf("docker %s: %v: %s", args[0], err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// withTestRunLabel puts the CI job's test-run label (dockertest.RunEnv) on
+// what docker run, docker create and docker network create make, so the job's
+// last step removes them even when a timed-out test binary never ran its
+// cleanups.
+func withTestRunLabel(args []string) []string {
+	n := 0
+	switch {
+	case len(args) > 0 && (args[0] == "run" || args[0] == "create"):
+		n = 1
+	case len(args) > 1 && args[0] == "network" && args[1] == "create":
+		n = 2
+	}
+	label := dockertest.LabelArgs()
+	if n == 0 || label == nil {
+		return args
+	}
+	return slices.Concat(args[:n], label, args[n:])
 }
 
 // removeContainer removes a container that the control plane may be
@@ -129,6 +150,9 @@ func newStackOn(t *testing.T, network string) *stack {
 		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": envOr("OPENBASE_TEST_DEFAULT_CONCURRENCY", "2"), "OPENBASE_DISCONNECT_GRACE": "800ms",
 		"OPENBASE_SESSION_MEMORY": envOr("OPENBASE_TEST_SESSION_MEMORY", "384m"), "OPENBASE_SESSION_SHM": "128m", "OPENBASE_SESSION_START_TIMEOUT": envOr("OPENBASE_TEST_SESSION_START_TIMEOUT", "30s"),
 		"OPENBASE_LIVE_ALLOWED_ORIGINS": liveEmbedOrigin,
+		// The server's sessions and warm browsers carry the CI job's test-run
+		// label too; "" (no extra labels) outside CI.
+		"OPENBASE_SESSION_LABELS": dockertest.RunLabel(),
 	} {
 		t.Setenv(k, v)
 	}

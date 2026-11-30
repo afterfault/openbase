@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"strconv"
@@ -123,7 +124,7 @@ func (d *Driver) Ping(ctx context.Context) error {
 func (d *Driver) Start(ctx context.Context, l runtime.Launch) (_ runtime.Instance, err error) {
 	ctx, done := telemetry.StartRuntime(ctx, "docker")
 	defer func() { done(err) }()
-	labels := map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: d.cfg.SessionNetwork}
+	labels := d.withLabels(map[string]string{managed: "true", sessionLabel: l.SessionID, networkLabel: d.cfg.SessionNetwork})
 	return d.start(ctx, sessionPrefix+l.SessionID, l.SessionID, labels, l.FunctionVolume, l.Token, l.ControlURL, l.Config)
 }
 
@@ -132,8 +133,17 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (_ runtime.Instanc
 func (d *Driver) StartWarm(ctx context.Context, l runtime.WarmLaunch) (_ runtime.Instance, err error) {
 	ctx, done := telemetry.StartRuntime(ctx, "docker")
 	defer func() { done(err) }()
-	labels := map[string]string{managed: "true", warmLabel: l.Pool, warmIDLabel: l.ID, networkLabel: d.cfg.SessionNetwork}
+	labels := d.withLabels(map[string]string{managed: "true", warmLabel: l.Pool, warmIDLabel: l.ID, networkLabel: d.cfg.SessionNetwork})
 	return d.start(ctx, warmPrefix+l.ID, runtime.WarmIdentity(l.ID), labels, "", l.Token, l.ControlURL, l.Config)
+}
+
+// withLabels adds the operator's OPENBASE_SESSION_LABELS to a container's own
+// labels. The driver's own keys win over an extra label with the same key.
+func (d *Driver) withLabels(own map[string]string) map[string]string {
+	out := make(map[string]string, len(d.cfg.SessionLabels)+len(own))
+	maps.Copy(out, d.cfg.SessionLabels)
+	maps.Copy(out, own)
+	return out
 }
 
 // Claim hands a ready pooled sandbox to a session. Docker labels are

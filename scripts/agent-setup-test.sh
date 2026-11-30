@@ -93,8 +93,15 @@ done
 echo "== docs/agents/SETUP.md steps"
 cat "$work/steps.sh"
 echo "== output"
+# A CI job's test-run label (OPENBASE_TEST_RUN) goes on this container and on
+# the sessions of the stack it starts, so the job's last step removes them by
+# label (scripts/ci-test-run-cleanup.sh).
+set --
+if [ -n "${OPENBASE_TEST_RUN:-}" ]; then
+	set -- --label "openbase.test-run=$OPENBASE_TEST_RUN" -e "OPENBASE_SESSION_LABELS=openbase.test-run=$OPENBASE_TEST_RUN"
+fi
 set +e
-docker run --rm --network host --user "$(id -u):$(id -g)" --group-add "$(stat -c %g "$sock")" \
+docker run --rm "$@" --network host --user "$(id -u):$(id -g)" --group-add "$(stat -c %g "$sock")" \
 	-e HOME="$work/home" -e OPENBASE_DOWNLOAD_BASE="http://127.0.0.1:$http_port" \
 	-v "$(command -v docker):/usr/bin/docker:ro" -v "$plugin:/usr/libexec/docker/cli-plugins/docker-compose:ro" \
 	-v "$sock:/var/run/docker.sock" -v "$work:$work" -w "$work/home" \

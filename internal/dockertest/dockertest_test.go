@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestRunLabel(t *testing.T) {
+	t.Setenv(RunEnv, "")
+	if RunLabel() != "" || LabelArgs() != nil {
+		t.Fatalf("unset: got %q %q", RunLabel(), LabelArgs())
+	}
+	t.Setenv(RunEnv, "12-1-integration")
+	if got := LabelArgs(); len(got) != 2 || got[0] != "--label" || got[1] != "openbase.test-run=12-1-integration" {
+		t.Fatalf("set: got %q", got)
+	}
+}
+
 func TestClassify(t *testing.T) {
 	fail := errors.New("exit status 1")
 	for _, c := range []struct {

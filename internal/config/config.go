@@ -38,6 +38,9 @@ type Config struct {
 	// SandboxDebug logs the system calls sandboxes are refused, where the
 	// runtime can (docs/sandbox-debugging.md).
 	SandboxDebug bool
+	// SessionLabels are extra Docker labels on every session, warm-pool and
+	// function-job container (OPENBASE_SESSION_LABELS).
+	SessionLabels map[string]string
 	// ProxyPool is the operator's managed proxy pool (proxies: true); EgressAllow
 	// lists CIDR ranges sessions may reach despite the private-range deny.
 	ProxyPool, EgressAllow []string
@@ -241,6 +244,9 @@ func Load() (Config, error) {
 	}
 	if err = runtimeSettings(&c); err != nil {
 		return c, err
+	}
+	if c.SessionLabels, err = ParseLabels(setting("SESSION_LABELS", "")); err != nil {
+		return c, fmt.Errorf("OPENBASE_SESSION_LABELS: %w", err)
 	}
 	if c.DefaultConcurrency, err = Concurrency(); err != nil {
 		return c, err
