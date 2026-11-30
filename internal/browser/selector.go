@@ -634,42 +634,104 @@ func bracketArg(s string) (string, int, error) {
 }
 
 // findExpr is a JavaScript expression that finds the first element a
-// selector matches, preferring a visible one, or null. Plain CSS runs
-// through the page's querySelector as before.
-func findExpr(sel string) (string, error) {
+// selector matches, preferring a visible one, or null. With visibleOnly it
+// returns null rather than a hidden match. Plain CSS runs as one css step, so
+// it reaches into open shadow roots and same-origin frames too.
+func findExpr(sel string, visibleOnly bool) (string, error) {
 	steps, err := compileSelector(sel)
 	if err != nil {
 		return "", err
 	}
 	if steps == nil {
-		return "document.querySelector(" + jsString(sel) + ")", nil
+		steps = []selStep{{Op: "css", S: sel}}
 	}
 	prog, _ := json.Marshal(steps)
-	return "(" + selectorEngineJS + ")(" + string(prog) + ", false)", nil
+	return "(" + selectorEngineJS + ")(" + string(prog) + ", false, " + fmt.Sprint(visibleOnly) + ")", nil
 }
 
-// allExpr is a JavaScript expression for every element a selector matches.
+// allExpr is a JavaScript expression for every element a selector matches,
+// in page order (open shadow roots and same-origin frames included).
 func allExpr(sel string) (string, error) {
 	steps, err := compileSelector(sel)
 	if err != nil {
 		return "", err
 	}
 	if steps == nil {
-		return "Array.from(document.querySelectorAll(" + jsString(sel) + "))", nil
+		steps = []selStep{{Op: "css", S: sel}}
 	}
 	prog, _ := json.Marshal(steps)
-	return "(" + selectorEngineJS + ")(" + string(prog) + ", true)", nil
+	return "(" + selectorEngineJS + ")(" + string(prog) + ", true, false)", nil
 }
 
 // selectorEngineJS runs compiled steps. With all false it returns the first
-// visible match (or the first match); with all true, every match.
-const selectorEngineJS = `function(steps, all) {
+// visible match (or, unless visibleOnly, the first match); with all true,
+// every match. Open shadow roots and the documents of same-origin frames are
+// searched as part of the page; cross-origin frames cannot be.
+const selectorEngineJS = `function(steps, all, visibleOnly) {
   const norm = s => (s || "").replace(/\s+/g, " ").trim();
   const skip = new Set(["HEAD", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
-  const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
+  const view = e => (e.ownerDocument && e.ownerDocument.defaultView) || window;
+  const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && view(e).getComputedStyle(e).visibility !== "hidden"; };
+  // inner lists what an element holds besides its children: its open shadow
+  // root, or the document of a same-origin frame.
+  const hosts = [];
+  const inner = e => {
+    const out = [];
+    if (e.shadowRoot) { out.push(e.shadowRoot); hosts.push(e); }
+    if (e.tagName === "IFRAME" || e.tagName === "FRAME") {
+      let d = null;
+      try { d = e.contentDocument; } catch (_) {}
+      if (d && d.documentElement) out.push(d);
+    }
+    return out;
+  };
+  // deepQuery runs CSS in root and in every shadow root and same-origin
+  // frame below it, in page order (a host's shadow content right after it).
+  const deepQuery = (root, sel) => {
+    const out = [];
+    const visit = r => {
+      const hits = new Set(r.querySelectorAll(sel));
+      for (const e of r.querySelectorAll("*")) {
+        if (hits.has(e)) out.push(e);
+        for (const s of inner(e)) visit(s);
+      }
+    };
+    if (root.nodeType === 1) for (const s of inner(root)) visit(s);
+    visit(root);
+    return out;
+  };
+  let order = null;
+  const rank = e => {
+    if (!order) { order = new Map(); let i = 0; for (const x of deepQuery(document, "*")) order.set(x, i++); }
+    const r = order.get(e);
+    return r === undefined ? -1 : r;
+  };
+  // kids are an element's children as rendered: its shadow root's, then its own.
+  const kids = e => e.shadowRoot ? [...e.shadowRoot.children, ...e.children] : [...e.children];
+  const deepText = n => {
+    if (n.nodeType === 3) return n.data;
+    if (n.nodeType === 1 && skip.has(n.tagName)) return "";
+    if (n.nodeType !== 1 && n.nodeType !== 11) return "";
+    let list = n.childNodes;
+    if (n.nodeType === 1 && n.shadowRoot) list = n.shadowRoot.childNodes;
+    else if (n.tagName === "SLOT" && n.assignedNodes().length) list = n.assignedNodes();
+    let s = "";
+    for (const c of list) s += deepText(c);
+    return s;
+  };
+  // text is textContent, or the rendered text when a shadow root, script or
+  // style is inside (textContent would count a script's source as text).
+  let mixed = null;
+  const text = e => {
+    if (!mixed) {
+      mixed = new Set();
+      for (const s of deepQuery(document, [...skip].join(","))) for (let a = s.parentNode; a; a = a.parentNode || a.host) mixed.add(a);
+    }
+    return (mixed.has(e) || (hosts.length && hosts.some(h => h === e || e.contains(h)))) ? deepText(e) : e.textContent;
+  };
   const textOf = e => {
-    if (e instanceof HTMLInputElement && ["button", "submit", "reset"].includes(e.type)) return norm(e.value);
-    return norm(e.textContent);
+    if (e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type)) return norm(e.value);
+    return norm(text(e));
   };
   const tester = st => {
     if (st.op.endsWith("Re")) { const re = new RegExp(st.s, st.flags || ""); return t => re.test(t); }
@@ -679,11 +741,11 @@ const selectorEngineJS = `function(steps, all) {
   };
   const descendants = roots => {
     const out = [];
-    for (const r of roots) for (const e of r.querySelectorAll("*")) if (!skip.has(e.tagName)) out.push(e);
+    for (const r of roots) for (const e of deepQuery(r, "*")) if (!skip.has(e.tagName)) out.push(e);
     return out;
   };
   // smallest keeps matching elements none of whose element children match.
-  const smallest = (els, test) => els.filter(e => test(textOf(e)) && ![...e.children].some(c => !skip.has(c.tagName) && test(textOf(c))));
+  const smallest = (els, test) => els.filter(e => test(textOf(e)) && !kids(e).some(c => !skip.has(c.tagName) && test(textOf(c))));
   const implicit = e => {
     switch (e.tagName.toLowerCase()) {
       case "button": case "summary": return "button";
@@ -729,17 +791,17 @@ const selectorEngineJS = `function(steps, all) {
   const roleOf = e => { const r = e.getAttribute("role"); return r ? r.trim().split(/\s+/)[0].toLowerCase() : implicit(e); };
   const nameOf = e => {
     const by = e.getAttribute("aria-labelledby");
-    if (by) { const t = by.split(/\s+/).map(id => { const l = document.getElementById(id); return l ? norm(l.textContent) : ""; }).join(" ").trim(); if (t) return t; }
+    if (by) { const t = by.split(/\s+/).map(id => { const l = e.getRootNode().getElementById(id); return l ? norm(l.textContent) : ""; }).join(" ").trim(); if (t) return t; }
     const al = norm(e.getAttribute("aria-label")); if (al) return al;
     if (e.labels && e.labels.length) { const t = norm([...e.labels].map(l => l.textContent).join(" ")); if (t) return t; }
-    if (e instanceof HTMLImageElement) return norm(e.alt);
-    if (e instanceof HTMLInputElement) {
+    if (e.tagName === "IMG") return norm(e.alt);
+    if (e.tagName === "INPUT") {
       if (["button", "submit", "reset"].includes(e.type)) return norm(e.value) || (e.type === "submit" ? "Submit" : "");
       if (e.type === "image") return norm(e.alt);
       return norm(e.getAttribute("placeholder")) || norm(e.title);
     }
-    if (e instanceof HTMLTextAreaElement || e instanceof HTMLSelectElement) return norm(e.getAttribute("placeholder")) || norm(e.title);
-    return norm(e.textContent) || norm(e.title);
+    if (e.tagName === "TEXTAREA" || e.tagName === "SELECT") return norm(e.getAttribute("placeholder")) || norm(e.title);
+    return norm(text(e)) || norm(e.title);
   };
   const hiddenAX = e => !!e.closest("[aria-hidden=true]") || (e.checkVisibility ? !e.checkVisibility({visibilityProperty: true}) : !visible(e));
   const state = (e, k) => {
@@ -770,19 +832,19 @@ const selectorEngineJS = `function(steps, all) {
     switch (st.op) {
       case "has": cur = cur.filter(e => e.querySelectorAll && run(st.alts[0], [e]).some(d => d !== e)); break;
       case "or": { const out = []; for (const alt of st.alts) out.push(...run(alt, cur)); cur = out; break; }
-      case "css": case "within": { const out = []; for (const r of cur) out.push(...r.querySelectorAll(st.s)); cur = out; break; }
+      case "css": case "within": { const out = []; for (const r of cur) out.push(...deepQuery(r, st.s)); cur = out; break; }
       case "match": cur = cur.filter(e => e.matches && e.matches(st.s)); break;
       case "rel": {
         const out = [];
         for (const e of cur) {
           if (!e.setAttribute) continue;
           e.setAttribute(mark, "");
-          try { out.push(...document.querySelectorAll("[" + mark + "]" + st.s)); } finally { e.removeAttribute(mark); }
+          try { out.push(...e.getRootNode().querySelectorAll("[" + mark + "]" + st.s)); } finally { e.removeAttribute(mark); }
         }
         cur = out; break;
       }
       case "hasText": { const t = tester(st); cur = cur.filter(e => e.nodeType === 1 && t(textOf(e))); break; }
-      case "text": case "textRe": { const t = tester(st); cur = cur.filter(e => e.nodeType === 1 && t(textOf(e)) && ![...e.children].some(c => t(textOf(c)))); break; }
+      case "text": case "textRe": { const t = tester(st); cur = cur.filter(e => e.nodeType === 1 && t(textOf(e)) && !kids(e).some(c => t(textOf(c)))); break; }
       case "textEngine": case "textEngineRe": cur = smallest(descendants(cur), tester(st)); break;
       case "role": { const t = roleTest(st); cur = descendants(cur).filter(t); break; }
       case "visible": cur = cur.filter(e => e.nodeType === 1 && visible(e) === st.exact); break;
@@ -790,18 +852,20 @@ const selectorEngineJS = `function(steps, all) {
       case "xpath": {
         const out = [];
         for (const r of cur) {
-          const x = document.evaluate(st.s, r, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+          const x = (r.ownerDocument || r).evaluate(st.s, r, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
           for (let i = 0; i < x.snapshotLength; i++) if (x.snapshotItem(i).nodeType === 1) out.push(x.snapshotItem(i));
         }
         cur = out; break;
       }
     }
     cur = [...new Set(cur)];
-    if (cur.length > 1) cur.sort((a, b) => a === b ? 0 : (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    if (cur.length > 1) cur.sort((a, b) => rank(a) - rank(b));
   }
   return cur;
   };
   const cur = run(steps, [document]).filter(e => e !== document);
   if (all) return cur;
-  return cur.find(visible) || cur[0] || null;
+  const v = cur.find(visible);
+  if (v || visibleOnly) return v || null;
+  return cur[0] || null;
 }`

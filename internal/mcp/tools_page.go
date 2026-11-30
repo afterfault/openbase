@@ -43,6 +43,7 @@ type clickIn struct {
 	Button    string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
 	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
 	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -50,6 +51,7 @@ type clickIn struct {
 type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -59,6 +61,7 @@ type typeIn struct {
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
 	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -74,6 +77,7 @@ type fillIn struct {
 	Selector  string  `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
 	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
+	TimeoutMs int     `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -82,6 +86,7 @@ type selectIn struct {
 	Ref       string   `json:"ref,omitempty"`
 	Selector  string   `json:"selector,omitempty"`
 	Values    []string `json:"values" jsonschema:"option values or labels to select"`
+	TimeoutMs int      `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
 	SessionID string   `json:"sessionId,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
 }
@@ -190,6 +195,9 @@ type networkIn struct {
 	Tab         string `json:"tab,omitempty"`
 	SessionID   string `json:"sessionId,omitempty"`
 }
+
+// waitFor is an element tool's timeoutMs as a wait (zero: the default).
+func waitFor(ms int) time.Duration { return time.Duration(max(ms, 0)) * time.Millisecond }
 
 func target(ref, selector string) (browser.Target, error) {
 	if ref == "" && selector == "" {
@@ -328,6 +336,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
+			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
 				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
 			})
@@ -339,6 +348,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
+			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
 				return "", b.Hover(ctx, in.Tab, t)
 			})
@@ -350,6 +360,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
+			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
 				k.typed(ctx, b, in.Tab, t, in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
@@ -368,6 +379,7 @@ func (s *Server) pageTools() {
 					if err != nil {
 						return "", fmt.Errorf("field %d: %w", i+1, err)
 					}
+					t.Wait = waitFor(in.TimeoutMs)
 					k.typed(ctx, b, in.Tab, t, f.Value)
 					if err := b.Fill(ctx, in.Tab, t, f.Value); err != nil {
 						return "", fmt.Errorf("field %d (%s): %w", i+1, t, err)
@@ -383,6 +395,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
+			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
 				got, err := b.Select(ctx, in.Tab, t, in.Values)
 				if err != nil {

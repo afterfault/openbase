@@ -65,12 +65,16 @@ func TestCompileSelectorRejects(t *testing.T) {
 }
 
 func TestFindExpr(t *testing.T) {
-	plain, err := findExpr("#a")
-	if err != nil || plain != `document.querySelector("#a")` {
+	plain, err := findExpr("#a", false)
+	if err != nil || !strings.Contains(plain, `[{"op":"css","s":"#a"}]`) || !strings.HasSuffix(plain, ", false, false)") {
 		t.Fatalf("plain CSS: %s %v", plain, err)
 	}
-	ext, err := findExpr("text=Go")
-	if err != nil || !strings.Contains(ext, `"op":"textEngine"`) || !strings.HasSuffix(ext, ", false)") {
+	ext, err := findExpr("text=Go", true)
+	if err != nil || !strings.Contains(ext, `"op":"textEngine"`) || !strings.HasSuffix(ext, ", false, true)") {
 		t.Fatalf("extended: %s %v", ext, err)
+	}
+	all, err := allExpr("li")
+	if err != nil || !strings.HasSuffix(all, ", true, false)") {
+		t.Fatalf("all: %s %v", all, err)
 	}
 }

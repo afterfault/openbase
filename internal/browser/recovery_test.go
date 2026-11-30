@@ -349,7 +349,7 @@ func TestSelectCustomDropdown(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case method == "Runtime.callFunctionOn" && strings.Contains(fn, "HTMLSelectElement"):
+		case method == "Runtime.callFunctionOn" && strings.Contains(fn, "click the option instead"):
 			return map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{"error": "not a <select> element; click the option instead"}}}, ""
 		case method == "Runtime.callFunctionOn" && strings.Contains(fn, "aria-haspopup"):
 			return value("combobox"), ""
