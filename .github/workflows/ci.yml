@@ -142,6 +142,9 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     env:
       OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
+      # Unique per job, run and re-run attempt: several runners share one Docker
+      # daemon, so every image this job builds is named after it.
+      OPENBASE_CI_TAG: ci-integration-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -174,19 +177,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-host-prep.sh sweep ffmpeg buildx searxng
       - name: Build browser image
-        run: make image BROWSER_IMAGE=openbase/browser:ci-${{ github.run_id }}
+        run: make image BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG"
       - name: Integration tests
-        env:
-          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:ci-${{ github.run_id }}
-        run: make test-integration
-      - name: Remove CI image
+        run: OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" make test-integration
+      - name: Remove the run's containers and images
         if: always()
-        run: docker image rm -f openbase/browser:ci-${{ github.run_id }} openbase/functions:ci-${{ github.run_id }} || true
+        run: |
+          # Only what was started from this job's own images; never a global prune.
+          for image in "openbase/browser:$OPENBASE_CI_TAG" "openbase/functions:$OPENBASE_CI_TAG"; do
+            { docker ps -aq --filter "ancestor=$image" 2>/dev/null || true; } | xargs -r docker rm -fv >/dev/null || true
+          done
+          docker image rm -f "openbase/browser:$OPENBASE_CI_TAG" "openbase/functions:$OPENBASE_CI_TAG" || true
 
   conformance:
     name: Conformance suite
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    env:
+      # Unique per job, run and re-run attempt: the Compose project, the images
+      # and the session network are all named after it.
+      OPENBASE_CI_TAG: ci-conformance-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -218,10 +228,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-host-prep.sh sweep buildx compose
       - name: Run conformance against a local stack
-        env:
-          # Unique per run and per re-run attempt: the Compose project, the
-          # images and the session network are all named after it.
-          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           # Free host ports, chosen by the OS: a stack left on the runner host by
           # an earlier job (or the bench's) may still hold 8080 or 2525.
@@ -232,8 +238,6 @@ jobs:
           OPENBASE_PORT=$1 OPENBASE_SMTP_PORT=$2 make conformance
       - name: Remove the run's Docker resources
         if: always()
-        env:
-          OPENBASE_CI_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: ./scripts/conformance-local.sh --cleanup
       - name: Upload results
         if: always()
@@ -249,9 +253,9 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
     env:
-      TAG: ci-examples-${{ github.run_id }}
+      TAG: ci-examples-${{ github.run_id }}-${{ github.run_attempt }}
       # A stack, ports and saved key of its own, apart from other jobs on the host.
-      STACK: ci-examples-${{ github.run_id }}
+      STACK: ci-examples-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -364,7 +368,7 @@ jobs:
           cache: ${{ !github.event.repository.private }}
       - name: Install script against a locally served release
         env:
-          INSTALL_TEST_TAG: ci-${{ github.run_id }}
+          INSTALL_TEST_TAG: ci-installer-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/install-test.sh "$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 
   bench:
@@ -375,24 +379,14 @@ jobs:
     # No job-level concurrency group: GitHub keeps one pending job per group and
     # cancels the older one when another PR's bench queues, which cancelled
     # benches that had waited behind the runner for 50 minutes without starting.
-    # The one self-hosted runner already runs a single job at a time, so the
-    # fixed ports and cached image tags below are never used by two benches at
-    # once; GitHub-hosted runners give each job its own machine.
+    # Several self-hosted runners share one Docker daemon and can run benches
+    # from different pull requests at once, so nothing here is fixed: the stack
+    # (Compose project, session network, state directory) and its image tags are
+    # named after BENCH_TAG (bench/scripts/stack.sh), and the host ports are
+    # picked free per job. Docker's build cache, not a kept tag, reuses layers.
     env:
-      BENCH_TAG: ci-${{ github.run_id }}
-      # Stable tags, kept between runs, so a rebuild reuses cached layers instead
-      # of fetching the Debian snapshot again; stack.sh removes the image a
-      # rebuild replaces.
-      BENCH_BROWSER_IMAGE: openbase/browser:ci-bench
-      BENCH_SERVER_IMAGE: openbase/openbase:ci-bench
-      BENCH_KEEP_IMAGES: "1"
-      OPENBASE_PORT: "18190"
-      # The compose file's test inbox would otherwise take 2525, which the
-      # conformance stack also defaults to.
-      OPENBASE_SMTP_PORT: "18194"
-      FIX_HTTP_PORT: "18191"
-      FIX_HTTPS_PORT: "18192"
-      FIX_PROXY_PORT: "18193"
+      # Unique per job, run and re-run attempt.
+      BENCH_TAG: ci-bench-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -412,8 +406,27 @@ jobs:
           # have completed (actions: read).
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-host-prep.sh sweep buildx compose
+      - name: Pick free host ports
+        run: |
+          # Chosen by the OS, so parallel benches on one host never collide. The
+          # compose file's test inbox would otherwise take 2525, which the
+          # conformance stack also defaults to.
+          set -- $(python3 -c 'import socket
+          s = [socket.socket() for _ in range(5)]
+          for x in s: x.bind(("127.0.0.1", 0))
+          print(*[x.getsockname()[1] for x in s])')
+          {
+            echo "OPENBASE_PORT=$1"
+            echo "OPENBASE_SMTP_PORT=$2"
+            echo "FIX_HTTP_PORT=$3"
+            echo "FIX_HTTPS_PORT=$4"
+            echo "FIX_PROXY_PORT=$5"
+          } >> "$GITHUB_ENV"
       - name: Start an OpenBase stack with the fixture server
-        run: bench/scripts/stack.sh up
+        run: |
+          bench/scripts/stack.sh up
+          . "bench/.state/$BENCH_TAG/env"
+          echo "bench images: $BENCH_BROWSER_IMAGE $BENCH_SERVER_IMAGE (project $BENCH_COMPOSE_PROJECT, network $BENCH_SESSION_NETWORK, port $OPENBASE_PORT)"
       - name: Deterministic suite (light subset, one retry per case)
         working-directory: bench
         run: |
