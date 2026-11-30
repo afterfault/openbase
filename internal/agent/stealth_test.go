@@ -4,12 +4,15 @@
 package agent
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,6 +142,11 @@ func TestChromeMetadata(t *testing.T) {
 // xvfbArgs and reads it back from a new connection, as Chromium does when
 // it starts. Without -noreset, Xvfb resets when setWorkArea disconnects
 // and the property is gone.
+//
+// Xvfb picks a free display itself (-displayfd): a number chosen here can be
+// held by another test run on the host, or by a lock file a killed Xvfb left
+// behind. It is stopped with SIGTERM, which removes its lock file, and the
+// test fails if the lock file stays.
 func TestWorkAreaOnXvfb(t *testing.T) {
 	xvfb, err := exec.LookPath("Xvfb")
 	if err != nil {
@@ -148,18 +156,53 @@ func TestWorkAreaOnXvfb(t *testing.T) {
 	if err != nil {
 		t.Skip("xprop is not installed")
 	}
-	n := 150 + os.Getpid()%300
 	cfg := contract.SessionConfig{Viewport: contract.Viewport{Width: 1024, Height: 768}, Stealth: &contract.Stealth{}}
-	args := xvfbArgs(cfg)
-	args[0] = fmt.Sprintf(":%d", n)
+	args := append(xvfbArgs(cfg)[1:], "-displayfd", "3") // [0] is the display
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
 	cmd := exec.Command(xvfb, args...)
+	cmd.ExtraFiles = []*os.File{w} // fd 3
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	_ = w.Close()
 	var werr error
 	exited := make(chan struct{})
 	go func() { werr = cmd.Wait(); close(exited) }()
-	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
+	n := -1
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Error("Xvfb did not stop on SIGTERM")
+		}
+		if n < 0 {
+			return
+		}
+		if _, err := os.Stat(fmt.Sprintf("/tmp/.X%d-lock", n)); err == nil {
+			t.Errorf("Xvfb :%d left its lock file behind", n)
+		}
+	})
+	// Xvfb writes the display number once it accepts clients.
+	line := make(chan string, 1)
+	go func() { s, _ := bufio.NewReader(r).ReadString('\n'); line <- s }()
+	select {
+	case got := <-line:
+		d, perr := strconv.Atoi(strings.TrimSpace(got))
+		if perr != nil {
+			<-exited
+			t.Fatalf("Xvfb reported no display (%q): %v", got, werr)
+		}
+		n = d
+	case <-time.After(30 * time.Second): // a loaded host can take a while
+		t.Fatal("Xvfb did not report its display")
+	}
 	s := xvfbScreen(cfg)
 	// A loaded host can take a while to bring Xvfb up.
 	deadline := time.Now().Add(30 * time.Second)
