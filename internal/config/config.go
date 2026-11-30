@@ -109,6 +109,7 @@ type Config struct {
 	// Replica and Warm configure horizontal scaling and warm sandbox pools.
 	Replica Replica
 	Warm    Pools
+	Starts  Starts
 	// Telemetry holds the OpenTelemetry export settings (off by default).
 	Telemetry Telemetry
 	Platform

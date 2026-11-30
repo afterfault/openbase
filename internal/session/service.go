@@ -32,7 +32,12 @@ var ErrStart = errors.New("browser did not start")
 
 // StartError is ErrStart with the reason the session row keeps, so callers
 // can say why the browser did not start.
-type StartError struct{ Detail string }
+type StartError struct {
+	Detail string
+	// Retryable is true when a new create may succeed: the browser timed
+	// out or exited while starting, which a busy host explains.
+	Retryable bool
+}
 
 func (e StartError) Error() string {
 	if e.Detail == "" {
@@ -366,7 +371,7 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
 		}
-		return r, StartError{Detail: r.FailureDetail}
+		return r, StartError{Detail: r.FailureDetail, Retryable: retryable(ending{reason: r.FailureReason})}
 	}
 	return r.Original(), nil
 }

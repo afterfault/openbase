@@ -114,7 +114,7 @@ func (s *Service) PoolStatus() []PoolStatus { return s.pools.Status() }
 // session of this pool would get, minus everything applied at claim.
 func (s *Service) warmConfig(pool config.WarmPool, id string) contract.SessionConfig {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(runtime.WarmIdentity(id))))
-	cfg := contract.SessionConfig{Viewport: pool.Viewport, Headless: pool.Headless, DisableSoftwareWebGL: !s.cfg.SoftwareWebGL, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), Warm: true,
+	cfg := contract.SessionConfig{Viewport: pool.Viewport, Headless: pool.Headless, DisableSoftwareWebGL: !s.cfg.SoftwareWebGL, StartTimeoutMS: s.cfg.StartTimeoutLimit().Milliseconds(), Warm: true,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if !s.cfg.EgressDisabled {
 		cfg.Egress = &contract.Egress{Allow: s.cfg.EgressAllow}
@@ -307,7 +307,7 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		switch w.State {
 		case "starting":
 			// A start by an earlier leader that never finished.
-			if inflight[w.Pool] == 0 && now.Sub(w.CreatedAt) > s.cfg.StartTimeout+15*time.Second {
+			if inflight[w.Pool] == 0 && now.Sub(w.CreatedAt) > s.cfg.StartTimeoutLimit()+15*time.Second {
 				p.drop(ctx, w, inst, has)
 				continue
 			}
@@ -462,7 +462,7 @@ func (p *pools) startOne(ctx context.Context, c config.WarmPool) error {
 			_, _ = s.db.DeleteWarm(rm, id)
 		}
 	}()
-	deadline := time.Now().Add(s.cfg.StartTimeout)
+	deadline := time.Now().Add(s.startTimeout())
 	startCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	identity := runtime.WarmIdentity(id)

@@ -148,7 +148,7 @@ func TestUpIsIdempotentAndDownKeepsData(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"OPENBASE_PORT=" + portText, "OPENBASE_SESSION_NETWORK=openbase-sessions-onboard-unit", "OPENBASE_IMAGE=openbase/server:onboard",
-		"OPENBASE_BOOTSTRAP_API_KEY=" + first.APIKey} {
+		"OPENBASE_BOOTSTRAP_API_KEY=" + first.APIKey, "OPENBASE_WARM_POOL_SIZE=2"} {
 		if !strings.Contains(string(envFile), want) {
 			t.Errorf(".env lacks %s", want)
 		}

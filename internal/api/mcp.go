@@ -217,6 +217,9 @@ func (a *API) adminMCP(w http.ResponseWriter, r *http.Request) error {
 		if err := a.db.SetMCPEvaluate(r.Context(), id, *v.Evaluate); err != nil {
 			return fmt.Errorf("set mcp evaluate: %w", err)
 		}
+		if a.mcpChanged != nil {
+			a.mcpChanged(id)
+		}
 	}
 	on, err := a.db.MCPEvaluate(r.Context(), id)
 	if err != nil {
