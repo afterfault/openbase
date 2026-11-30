@@ -20,6 +20,9 @@ const webglPage = `<!doctype html><title>webgl</title><style>html,body{margin:0;
 // check_page on a page that renders WebGL every frame works from a cold
 // start and from a claimed pooled browser alike.
 func TestCheckPageWebGL(t *testing.T) {
+	// Software WebGL at three viewports needs more than the test stack's
+	// 384 MiB sessions; production sessions get 2 GiB.
+	t.Setenv("OPENBASE_TEST_SESSION_MEMORY", envOr("OPENBASE_TEST_SESSION_MEMORY", "1g"))
 	for _, pool := range []string{"0", "1"} {
 		t.Run("warm pool "+pool, func(t *testing.T) {
 			t.Setenv("OPENBASE_WARM_POOL_SIZE", pool)

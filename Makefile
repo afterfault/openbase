@@ -32,7 +32,7 @@ test:
 # cmd/openbase alone took 846 s of the old 15 m on main (2026-11-28), so a
 # busy runner host ran it out of time; the timeout is a hang guard.
 test-integration:
-	go test -race -count=1 -tags integration -timeout 25m ./...
+	go test -race -count=1 -tags integration -timeout 40m ./...
 
 # License layout (LICENSE, docs/licensing.md): SPDX headers, no Apache-2.0
 # file importing AGPL code, manifest license fields.
