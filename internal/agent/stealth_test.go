@@ -162,7 +162,7 @@ func TestWorkAreaOnXvfb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	cmd := exec.Command(xvfb, args...)
 	cmd.ExtraFiles = []*os.File{w} // fd 3
 	if err := cmd.Start(); err != nil {
