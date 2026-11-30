@@ -554,8 +554,10 @@ claude plugin install openbase@openbase
 ```
 
 The bridge reads the key `openbase up` saved, or the server URL and API key
-set in the plugin's options. Use the plugin or `openbase connect claude-code`,
-not both; the plugin says so once per session when it finds both.
+set in the plugin's options; `OPENBASE_URL` and `OPENBASE_API_KEY` in the
+shell that starts Claude Code take precedence. Use the plugin or
+`openbase connect claude-code`, not both; the plugin says so once per session
+when it finds both.
 
 ### Where each tool keeps its config
 
