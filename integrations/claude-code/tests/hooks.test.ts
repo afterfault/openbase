@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
+import { resultImage } from '../hooks/lib'
 
 type On = Parameters<TestBody>[1]
 
@@ -100,4 +101,12 @@ test('with requireBrowserCheck, Stop asks for a browser check until one runs', {
   await $.classic.PostToolUse(edit('/app/src/Navbar.tsx'))
   await $.tool.call({ tool: 'mcp__plugin_openbase_openbase__check_page', url: 'http://localhost:3000' })
   expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('a screenshot result yields its image in either block shape', async () => {
+  const mcp = [{ type: 'text', text: 'saved: x' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }]
+  expect(resultImage(mcp)).toEqual({ data: 'AAAA', mimeType: 'image/png' })
+  const api = [{ type: 'text', text: 'saved: x' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/' } }]
+  expect(resultImage(api)).toEqual({ data: '/9j/', mimeType: 'image/jpeg' })
+  expect(resultImage([{ type: 'text', text: 'no picture' }])).toBe(undefined)
 })

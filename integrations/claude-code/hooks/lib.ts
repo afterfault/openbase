@@ -43,7 +43,7 @@ export function editedFile(tool: string, input: unknown): string | undefined {
   return typeof p === 'string' ? p : undefined
 }
 
-type Block = { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown }
+type Block = { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown; source?: unknown }
 
 /** Every content block in a tool result, however the engine wrapped it. */
 export function blocks(result: unknown, depth = 0): Block[] {
@@ -69,8 +69,15 @@ export function resultText(result: unknown): string {
 /** The first image in a tool result, as base64 with its type. */
 export function resultImage(result: unknown): { data: string; mimeType: string } | undefined {
   for (const b of blocks(result)) {
-    if (b.type === 'image' && typeof b.data === 'string' && b.data.length > 0) {
+    if (b.type !== 'image') continue
+    // MCP shape {data, mimeType}, or the API shape the tool.call hook sees:
+    // {source: {type: 'base64', media_type, data}}.
+    if (typeof b.data === 'string' && b.data.length > 0) {
       return { data: b.data, mimeType: typeof b.mimeType === 'string' ? b.mimeType : 'image/jpeg' }
+    }
+    const src = b.source as Record<string, unknown> | undefined
+    if (src && typeof src === 'object' && src.type === 'base64' && typeof src.data === 'string' && src.data.length > 0) {
+      return { data: src.data, mimeType: typeof src.media_type === 'string' ? src.media_type : 'image/jpeg' }
     }
   }
   return undefined

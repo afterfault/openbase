@@ -126,7 +126,7 @@ export const register: Register = (on, options: PluginOptions) => {
           const st = await readStatus()
       const cur = await read($, current)
       if (!st.reachable) {
-        $.ui.status('OpenBase: not reachable (openbase up)')
+        $.ui.status('not reachable (run openbase up)')
         return
       }
       const mine = cur ? st.sessions.find(s => s.id === cur.id) : undefined
@@ -136,11 +136,11 @@ export const register: Register = (on, options: PluginOptions) => {
       if (mine) {
         dashboard = mine.dashboardUrl
         const who = live.holder === 'human' ? ' · you have control' : ''
-        $.ui.status(`OpenBase: ${mine.id.slice(0, 8)} running${who} · ${mine.dashboardUrl}`)
+        $.ui.status(`session ${mine.id.slice(0, 8)} running${who} · ${mine.dashboardUrl}`)
       } else if (st.sessions.length > 0) {
-        $.ui.status(`OpenBase: ready · ${st.sessions.length} running · ${st.sessions[0]!.dashboardUrl}`)
+        $.ui.status(`ready · ${st.sessions.length} running · ${st.sessions[0]!.dashboardUrl}`)
       } else {
-        $.ui.status('OpenBase: ready, no session')
+        $.ui.status('ready, no session')
       }
     }
 
@@ -317,8 +317,21 @@ export const register: Register = (on, options: PluginOptions) => {
       return control
     }
 
+    // The session to follow: the one this conversation used, or else (after
+    // /clear, or a session started elsewhere) the server's first running one.
+    async function follow(): Promise<{ cur: Current | null; reachable: boolean }> {
+      const cur = await read($, current)
+      if (cur && cur.status === 'running') return { cur, reachable: true }
+      const st = await readStatus()
+      const first = st.reachable ? st.sessions[0] : undefined
+      if (!first) return { cur, reachable: st.reachable }
+      const adopted: Current = { id: first.id, status: 'running' }
+      await update($, current, () => adopted)
+      return { cur: adopted, reachable: true }
+    }
+
     async function setHolder(holder: 'human' | 'agent'): Promise<string> {
-          const cur = await read($, current)
+      const { cur } = await follow()
       if (!cur || cur.status !== 'running') return 'No OpenBase session is running.'
       try {
         const c = await controlToken(cur.id)
@@ -347,16 +360,8 @@ export const register: Register = (on, options: PluginOptions) => {
     }
 
     async function openPane(): Promise<string> {
-          let cur = await read($, current)
-      if (!cur || cur.status !== 'running') {
-        const st = await readStatus()
-        if (!st.reachable) return 'OpenBase is not reachable. Start it with `openbase up`.'
-        const first = st.sessions[0]
-        if (first) {
-          cur = { id: first.id, status: 'running' }
-          await update($, current, () => cur)
-        }
-      }
+      const { cur, reachable } = await follow()
+      if (!reachable) return 'OpenBase is not reachable. Start it with `openbase up`.'
       const r = await $.ui.open({ id: PANE, title: 'OpenBase', columns: 90 })
       if (!r.isPlaced) return `The OpenBase pane is open but not shown: ${r.reason}`
       return cur ? `Showing OpenBase session ${cur.id}.` : 'The OpenBase pane is open; it shows the browser once a session starts.'
@@ -378,11 +383,21 @@ export const register: Register = (on, options: PluginOptions) => {
     }
 
     api = { redraw, cli, readStatus, refreshStatus, soonStatus, stopWatch, want, setHolder, openPane, card }
-    await $.command.register({
-      name: 'openbase',
-      description: 'OpenBase live browser: view (open the pane), close, status, take (take control), give (give it back)',
-    })
     $.clock.after(0, () => void refreshStatus())
+    // After /reload-plugins the previous load's /openbase can still be listed
+    // for a moment, and registering again is refused; try again shortly.
+    const command = async (tries: number): Promise<void> => {
+      try {
+        await $.command.register({
+          name: 'openbase',
+          description: 'OpenBase live browser: view (open the pane), close, status, take (take control), give (give it back)',
+        })
+      } catch (err) {
+        if (tries > 1) $.clock.after(1000, () => void command(tries - 1))
+        else $.ui.toast(`OpenBase: /openbase is not available (${err instanceof Error ? err.message : String(err)})`)
+      }
+    }
+    await command(5)
     $.clock.every(5000, () => {
       if (watch && now() - lastRender > 15000) stopWatch()
     })

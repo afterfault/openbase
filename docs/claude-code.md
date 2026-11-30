@@ -25,7 +25,7 @@ Then, in Claude Code:
 ```
 
 `/mcp` lists the `openbase` server with its tools, and the status line
-reads `OpenBase: ready`. The same commands work from a shell as
+reads `openbase: ready, no session`. The same commands work from a shell as
 `claude plugin marketplace add afterfault/openbase` and
 `claude plugin install openbase@openbase`. A git URL or the path of a clone
 works in place of `afterfault/openbase`.
@@ -67,7 +67,9 @@ by name (`/openbase:verify-ui-change`).
 | `check-page-responsive` | Phone, tablet and desktop in one call: overflow, contrast, accessibility, a screenshot each; pixel diffs against a baseline. |
 | `debug-in-browser` | Blank screens, dead buttons, slow pages: reproduce, then read the console, network and timings before fixing. |
 | `signup-with-inbox` | Flows that send mail: a throwaway inbox, the verification or reset link, followed in the browser. |
-| `openbase` | General use of the tools: sessions, saved logins, forks, safe actions. |
+| `browser-sessions` | Everything else: reading a page, a one-off form, saved logins, forks, safe actions. |
+
+![verify-ui-change answering "I changed the navbar, check it looks right"](media/claude-code/skill-run.png)
 
 ### The browser-tester agent
 
