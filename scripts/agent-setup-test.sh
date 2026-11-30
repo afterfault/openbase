@@ -30,7 +30,17 @@ image=openbase-agentsetup:$tag
 server=""
 cleanup() {
 	if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
-	HOME="$work/home" "$work/build/openbase" down --name "$stack" --volumes >/dev/null 2>&1 || true
+	# OPENBASE_HOME is set explicitly: a job that exported its own (CI's Examples
+	# job does) would otherwise send down to another home, and the stack leaked.
+	OPENBASE_HOME="$work/home/.openbase" HOME="$work/home" "$work/build/openbase" down --name "$stack" --volumes >/dev/null 2>&1 || true
+	# Then whatever is left of this stack only, by its Compose project and session
+	# network: down cannot see a stack whose files never got written.
+	label=label=com.docker.compose.project=openbase-$stack
+	docker ps -aq --filter "label=openbase.network=openbase-sessions-$stack" | xargs -r docker rm -f >/dev/null 2>&1 || true
+	docker ps -aq --filter "$label" | xargs -r docker rm -fv >/dev/null 2>&1 || true
+	docker volume ls -q --filter "$label" | xargs -r docker volume rm -f >/dev/null 2>&1 || true
+	docker network ls -q --filter "$label" | xargs -r docker network rm >/dev/null 2>&1 || true
+	docker network rm "openbase-sessions-$stack" >/dev/null 2>&1 || true
 	docker image rm -f "$image" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
