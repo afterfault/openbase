@@ -29,7 +29,9 @@ import (
 // sandbox is what Docker reports about a session's container.
 type sandbox struct {
 	name, ip, gateway, network, token, control string
-	published                                  bool
+	// addrs are its addresses on every network it is on.
+	addrs     []string
+	published bool
 }
 
 func inspectSandbox(t *testing.T, id string) sandbox {
@@ -56,8 +58,13 @@ func inspectSandbox(t *testing.T, id string) sandbox {
 			s.published = true
 		}
 	}
-	for _, n := range c[0].NetworkSettings.Networks {
-		s.ip, s.gateway = n.IPAddress, n.Gateway
+	for name, n := range c[0].NetworkSettings.Networks {
+		if name == s.network {
+			s.ip, s.gateway = n.IPAddress, n.Gateway
+		}
+		if n.IPAddress != "" {
+			s.addrs = append(s.addrs, n.IPAddress)
+		}
 	}
 	for _, e := range c[0].Config.Env {
 		if v, ok := strings.CutPrefix(e, contract.EnvAgentToken+"="); ok {

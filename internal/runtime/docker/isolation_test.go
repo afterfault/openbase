@@ -115,3 +115,34 @@ func TestControlHost(t *testing.T) {
 		t.Fatal("bad URL accepted")
 	}
 }
+
+// A sandbox joins the installation network only when something allowed is
+// on it: a container's address there or a range over its subnet, not its
+// gateway (the host) or a range elsewhere.
+func TestNeedsInstallation(t *testing.T) {
+	subnets := []netip.Prefix{pfx("172.30.0.0/16")}
+	gateways := []netip.Addr{netip.MustParseAddr("172.30.0.1")}
+	for _, c := range []struct {
+		allow string
+		want  bool
+	}{
+		{"", false},
+		{"172.30.0.5/32", true},
+		{"172.30.4.0/24", true},
+		{"172.16.0.0/12", true},
+		{"172.30.0.1/32", false},
+		{"172.30.0.1/32,10.20.0.0/16", false},
+		{"172.31.0.5/32", false},
+		{"10.0.0.0/8", false},
+	} {
+		var allow []netip.Prefix
+		for _, s := range strings.Split(c.allow, ",") {
+			if s != "" {
+				allow = append(allow, pfx(s))
+			}
+		}
+		if got := needsInstallation(allow, subnets, gateways); got != c.want {
+			t.Errorf("allow %q: joins the installation network %v, want %v", c.allow, got, c.want)
+		}
+	}
+}

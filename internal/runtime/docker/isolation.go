@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +38,9 @@ import (
 // connections to the agent only from the control plane and refuses the
 // sandbox's own connections to private, link-local (cloud metadata) and other
 // special ranges and to the host's addresses, except the control plane's
-// internal port and what OPENBASE_EGRESS_ALLOW opens.
+// internal port and what OPENBASE_EGRESS_ALLOW opens. When what it opens is
+// on the installation network itself, the sandbox is attached to that network
+// too (joinInstallation), behind the same firewall.
 
 // sessionNetLabel names, on a sandbox, the network it runs on.
 const sessionNetLabel = "openbase.session_network"
@@ -71,6 +74,11 @@ type isolation struct {
 	hostAt time.Time
 
 	joined sync.Map // session network name -> struct{}
+
+	instMu       sync.Mutex
+	instRead     bool
+	instSubnets  []netip.Prefix
+	instGateways []netip.Addr
 }
 
 // SetInternalURL records the address sandboxes call the control plane on, so
@@ -457,9 +465,19 @@ func (d *Driver) firewallFor(ctx context.Context, name, control string) (firewal
 	if f.host, err = d.hostAddresses(ctx, self); err != nil {
 		return firewall{}, err
 	}
+	if f.allow, err = d.allowed(ctx); err != nil {
+		return firewall{}, err
+	}
+	return f, nil
+}
+
+// allowed is what the operator opened to sandboxes: OPENBASE_EGRESS_ALLOW
+// and the proxy pool's addresses.
+func (d *Driver) allowed(ctx context.Context) ([]netip.Prefix, error) {
+	var allow []netip.Prefix
 	for _, s := range d.cfg.EgressAllow {
 		if p, err := netip.ParsePrefix(s); err == nil {
-			f.allow = append(f.allow, p.Masked())
+			allow = append(allow, p.Masked())
 		}
 	}
 	for _, s := range d.cfg.ProxyPool {
@@ -469,13 +487,82 @@ func (d *Driver) firewallFor(ctx context.Context, name, control string) (firewal
 		}
 		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", u.Hostname())
 		if err != nil {
-			return firewall{}, fmt.Errorf("resolve proxy pool host %s: %w", u.Hostname(), err)
+			return nil, fmt.Errorf("resolve proxy pool host %s: %w", u.Hostname(), err)
 		}
 		for _, a := range addrs {
-			f.allow = append(f.allow, single(a.Unmap()))
+			a = a.Unmap()
+			allow = append(allow, netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
-	return f, nil
+	return allow, nil
+}
+
+// installationNetwork reads the subnets and gateways of
+// OPENBASE_SESSION_NETWORK once.
+func (d *Driver) installationNetwork(ctx context.Context) ([]netip.Prefix, []netip.Addr, error) {
+	d.iso.instMu.Lock()
+	defer d.iso.instMu.Unlock()
+	if d.iso.instRead {
+		return d.iso.instSubnets, d.iso.instGateways, nil
+	}
+	n, err := d.c.NetworkInspect(ctx, d.cfg.SessionNetwork, client.NetworkInspectOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	var subnets []netip.Prefix
+	var gateways []netip.Addr
+	for _, c := range n.Network.IPAM.Config {
+		if c.Subnet.IsValid() {
+			subnets = append(subnets, c.Subnet.Masked())
+		}
+		if c.Gateway.IsValid() {
+			gateways = append(gateways, c.Gateway)
+		}
+	}
+	d.iso.instSubnets, d.iso.instGateways, d.iso.instRead = subnets, gateways, true
+	return subnets, gateways, nil
+}
+
+// needsInstallation reports whether an allowed range holds an address on the
+// installation network other than its gateway. The gateway is the host, which
+// a sandbox reaches through its own network; a container on the installation
+// network (a staging app, a test fixture) it can neither route to nor look up
+// by name from a network of its own.
+func needsInstallation(allow, subnets []netip.Prefix, gateways []netip.Addr) bool {
+	for _, p := range allow {
+		for _, s := range subnets {
+			if !p.Overlaps(s) {
+				continue
+			}
+			if p.IsSingleIP() && slices.Contains(gateways, p.Addr()) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// joinInstallation also attaches a created sandbox to the installation
+// network when the operator allowed sessions to reach something on it. The
+// sandbox's firewall still refuses every address there that is not allowed,
+// and admits nothing from it.
+func (d *Driver) joinInstallation(ctx context.Context, id string) error {
+	subnets, gateways, err := d.installationNetwork(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect the session network: %w", err)
+	}
+	allow, err := d.allowed(ctx)
+	if err != nil {
+		return err
+	}
+	if !needsInstallation(allow, subnets, gateways) {
+		return nil
+	}
+	if _, err := d.c.NetworkConnect(ctx, d.cfg.SessionNetwork, client.NetworkConnectOptions{Container: id, EndpointConfig: &network.EndpointSettings{}}); err != nil {
+		return fmt.Errorf("attach the sandbox to %s for OPENBASE_EGRESS_ALLOW: %w", d.cfg.SessionNetwork, err)
+	}
+	return nil
 }
 
 // hostAddresses lists the host's own addresses, refreshed every

@@ -213,6 +213,11 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
+	if netName != cfg.SessionNetwork {
+		if err := d.joinInstallation(ctx, result.ID); err != nil {
+			return instance, err
+		}
+	}
 	if _, err = d.c.ContainerStart(ctx, result.ID, client.ContainerStartOptions{}); err != nil {
 		return instance, err
 	}
