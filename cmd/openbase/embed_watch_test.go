@@ -217,7 +217,7 @@ func TestEmbedWatch(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.CloseNow()
+		defer func() { _ = c.CloseNow() }()
 		ctx := r.Context()
 		for {
 			var msg struct {
