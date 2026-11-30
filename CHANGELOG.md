@@ -5,6 +5,20 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+### Element targeting
+
+- Selectors wait for their element: `click`, `hover`, `type`, `fill` and
+  `select_option` look until a visible, clickable match appears, for up to 3
+  seconds by default; `timeoutMs` sets the wait per call (at most 30000). An
+  invalid selector still fails at once.
+- Selectors search open shadow roots and same-origin iframes, for CSS, `text=`,
+  `role=`, `:has-text()` and `nth=` alike. A selector that matches nothing on
+  a page with cross-origin frames says so and gives their URLs.
+- A click blocked by a cookie banner, consent box or modal names the buttons
+  likely to close it, with refs, without clicking any of them. Elements inside
+  shadow roots are no longer reported as covered by their own host.
+- Text matching ignores the source of inline scripts and styles.
+
 ### Docs and dashboard
 
 - The README leads with what a coding agent can do with OpenBase, restores the

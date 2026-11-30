@@ -464,8 +464,8 @@ const ariaOptionJS = "function(want, opened) {\n" + ariaVisJS + `
 const ariaKindJS = `function() {
   const role = (this.getAttribute("role") || "").toLowerCase();
   if (role === "listbox" || role === "menu") return "listbox";
-  if (role === "combobox" || this.getAttribute("aria-haspopup") || this.hasAttribute("aria-expanded")) return (this instanceof HTMLInputElement) ? "input" : "combobox";
-  if (this instanceof HTMLInputElement && this.hasAttribute("list")) return "input";
+  if (role === "combobox" || this.getAttribute("aria-haspopup") || this.hasAttribute("aria-expanded")) return this.tagName === "INPUT" ? "input" : "combobox";
+  if (this.tagName === "INPUT" && this.hasAttribute("list")) return "input";
   if (this.closest('[role=combobox]')) return "combobox";
   return "";
 }`

@@ -17,6 +17,42 @@ import (
 type Target struct {
 	Ref      string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
 	Selector string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
+	// Wait is how long to wait for the element to appear, show and not be
+	// covered (DefaultWait when zero, at most MaxWait).
+	Wait time.Duration `json:"-"`
+}
+
+// DefaultWait is how long an element tool waits for its element to appear
+// and be ready to act on; MaxWait bounds a per-call wait.
+const (
+	DefaultWait = 3 * time.Second
+	MaxWait     = 30 * time.Second
+)
+
+// pollEvery is how often a waiting lookup looks again.
+const pollEvery = 100 * time.Millisecond
+
+func (t Target) deadline() time.Time {
+	w := t.Wait
+	if w <= 0 {
+		w = DefaultWait
+	}
+	return time.Now().Add(min(w, MaxWait))
+}
+
+// sleepUntil waits pollEvery, or less when the deadline is nearer; false
+// means the deadline or the context ended.
+func sleepUntil(ctx context.Context, deadline time.Time) bool {
+	d := min(pollEvery, time.Until(deadline))
+	if d <= 0 {
+		return false
+	}
+	select {
+	case <-time.After(d):
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (t Target) String() string {
@@ -33,10 +69,22 @@ func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }
 type NoMatchError struct {
 	Selector   string
 	Candidates []string
+	// Waited is how long the lookup waited for a match.
+	Waited time.Duration
+	// Frames are cross-origin frames on the page, which selectors cannot
+	// search.
+	Frames []string
 }
 
 func (e *NoMatchError) Error() string {
 	msg := "no element matches selector " + jsString(e.Selector)
+	if e.Waited > 0 {
+		msg += fmt.Sprintf(" (waited %.1f s)", e.Waited.Seconds())
+	}
+	if len(e.Frames) > 0 {
+		msg += "; the page has cross-origin frames that selectors cannot search (" + strings.Join(e.Frames, ", ") +
+			"): to act inside one, navigate to its URL"
+	}
 	if len(e.Candidates) > 0 {
 		msg += "; selectors that match on this page: " + strings.Join(e.Candidates, ", ") + " (or take a snapshot and use a ref)"
 	} else {
@@ -59,6 +107,25 @@ const landmarksJS = `(() => {
   return out;
 })()`
 
+// crossFramesJS lists up to 3 cross-origin frames on the page (in the
+// document, open shadow roots and same-origin frames), by URL.
+const crossFramesJS = `(() => {
+  const out = [];
+  const walk = root => {
+    for (const e of root.querySelectorAll("*")) {
+      if (out.length >= 3) return;
+      if (e.shadowRoot) walk(e.shadowRoot);
+      if (e.tagName !== "IFRAME" && e.tagName !== "FRAME") continue;
+      let d = null;
+      try { d = e.contentDocument; } catch (_) {}
+      if (d && d.documentElement) walk(d);
+      else if (/^https?:/.test(e.src)) out.push(JSON.stringify(e.src.slice(0, 120)));
+    }
+  };
+  walk(document);
+  return out;
+})()`
+
 // staleError explains a ref that no longer resolves.
 func staleError(t Target, err error) error {
 	msg := err.Error()
@@ -71,8 +138,13 @@ func staleError(t Target, err error) error {
 	return err
 }
 
-// node resolves a target to a backend node ID.
+// node resolves a target to a backend node ID; a selector waits for a
+// visible match (see find).
 func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
+	return b.nodeBy(ctx, tab, t, t.deadline())
+}
+
+func (b *Browser) nodeBy(ctx context.Context, tab *Tab, t Target, deadline time.Time) (int64, error) {
 	if t.Ref != "" {
 		id, err := ParseRef(t.Ref)
 		if err != nil {
@@ -90,27 +162,51 @@ func (b *Browser) node(ctx context.Context, tab *Tab, t Target) (int64, error) {
 	if t.Selector == "" {
 		return 0, errors.New(TargetHelp)
 	}
-	expr, err := findExpr(t.Selector)
+	return b.find(ctx, tab, t, deadline)
+}
+
+// find resolves a selector, waiting until the deadline for a visible match.
+// At the deadline it settles for a hidden match, so the caller can say what
+// hides it; with none it reports what does match on the page.
+func (b *Browser) find(ctx context.Context, tab *Tab, t Target, deadline time.Time) (int64, error) {
+	start := time.Now()
+	strict, err := findExpr(t.Selector, true)
 	if err != nil {
 		return 0, err
 	}
+	loose, _ := findExpr(t.Selector, false)
 	var r struct {
 		Result           remoteObject `json:"result"`
 		ExceptionDetails *struct {
 			Exception remoteObject `json:"exception"`
 		} `json:"exceptionDetails"`
 	}
-	if err := b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr}, &r); err != nil {
-		return 0, err
-	}
-	if r.ExceptionDetails != nil {
-		desc, _, _ := strings.Cut(r.ExceptionDetails.Exception.Description, "\n")
-		return 0, fmt.Errorf("invalid selector %s: %s; %s", jsString(t.Selector), desc, selectorHelp)
+	for {
+		waiting := time.Now().Before(deadline)
+		expr := loose
+		if waiting {
+			expr = strict
+		}
+		r.Result, r.ExceptionDetails = remoteObject{}, nil
+		if err := b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr}, &r); err != nil {
+			return 0, err
+		}
+		if r.ExceptionDetails != nil {
+			desc, _, _ := strings.Cut(r.ExceptionDetails.Exception.Description, "\n")
+			return 0, fmt.Errorf("invalid selector %s: %s; %s", jsString(t.Selector), desc, selectorHelp)
+		}
+		if r.Result.ObjectID != "" || !waiting {
+			break
+		}
+		if !sleepUntil(ctx, deadline) && ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 	}
 	if r.Result.ObjectID == "" {
-		var cands []string
-		_ = b.eval(ctx, tab, landmarksJS, &cands)
-		return 0, &NoMatchError{Selector: t.Selector, Candidates: cands}
+		ne := &NoMatchError{Selector: t.Selector, Waited: time.Since(start).Round(100 * time.Millisecond)}
+		_ = b.eval(ctx, tab, landmarksJS, &ne.Candidates)
+		_ = b.eval(ctx, tab, crossFramesJS, &ne.Frames)
+		return 0, ne
 	}
 	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
 	var d struct {
@@ -157,11 +253,22 @@ func (b *Browser) callOn(ctx context.Context, tab *Tab, backend int64, fn string
 	return nil
 }
 
+// topAtJS finds the element that receives a click at (x, y), inside open
+// shadow roots too; within reports whether a is b or inside it, across shadow
+// boundaries.
+const topAtJS = `
+  const topAt = (x, y) => {
+    let e = document.elementFromPoint(x, y);
+    while (e && e.shadowRoot) { const d = e.shadowRoot.elementFromPoint(x, y); if (!d || d === e) break; e = d; }
+    return e;
+  };
+  const within = (a, b) => { for (let n = a; n; n = n.parentNode || n.host) if (n === b) return true; return false; };`
+
 const hitTestJS = `function(x, y) {
-  if (window !== window.top) return "";
-  const e = document.elementFromPoint(x, y);
-  if (!e || e === this || this.contains(e) || e.contains(this)) return "";
-  if (this.labels) for (const l of this.labels) if (l === e || l.contains(e)) return "";
+  if (window !== window.top) return "";` + topAtJS + `
+  const e = topAt(x, y);
+  if (!e || within(e, this) || within(this, e)) return "";
+  if (this.labels) for (const l of this.labels) if (within(e, l)) return "";
   let d = e.tagName.toLowerCase();
   if (e.id) d += "#" + e.id;
   if (typeof e.className === "string" && e.className.trim()) d += "." + e.className.trim().split(/\s+/).slice(0, 2).join(".");
@@ -172,30 +279,54 @@ const hitTestJS = `function(x, y) {
 // point scrolls an element into view and returns its center in viewport
 // coordinates.
 func (b *Browser) point(ctx context.Context, tab *Tab, t Target) (int64, float64, float64, error) {
-	id, err := b.node(ctx, tab, t)
+	id, x, y, _, err := b.pointBy(ctx, tab, t, t.deadline())
+	return id, x, y, err
+}
+
+// pointBy is point with a deadline shared with the caller, which it also
+// returns: an element that has no box yet (still rendering or animating in)
+// is looked at again until then.
+func (b *Browser) pointBy(ctx context.Context, tab *Tab, t Target, deadline time.Time) (int64, float64, float64, time.Time, error) {
+	id, err := b.nodeBy(ctx, tab, t, deadline)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, deadline, err
 	}
+	x, y, err := b.box(ctx, tab, t, id, deadline)
+	return id, x, y, deadline, err
+}
+
+// box scrolls an element into view and returns its center, waiting until
+// the deadline for it to get a box.
+func (b *Browser) box(ctx context.Context, tab *Tab, t Target, id int64, deadline time.Time) (float64, float64, error) {
+	for {
+		x, y, ok, err := b.boxOnce(ctx, tab, t, id)
+		if err != nil || ok {
+			return x, y, err
+		}
+		if !sleepUntil(ctx, deadline) {
+			return 0, 0, b.hiddenError(ctx, tab, id, t)
+		}
+	}
+}
+
+func (b *Browser) boxOnce(ctx context.Context, tab *Tab, t Target, id int64) (float64, float64, bool, error) {
 	if err := b.call(ctx, tab, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": id}, nil); err != nil {
 		if err := staleError(t, err); !isHidden(err) {
-			return 0, 0, 0, err
+			return 0, 0, false, err
 		}
 	}
 	x, y, ok, err := b.center(ctx, tab, id)
 	if err != nil {
-		return 0, 0, 0, staleError(t, err)
+		return 0, 0, false, staleError(t, err)
 	}
 	if !ok {
 		// Off-screen or lazily laid out: bring it to the middle and look again.
 		b.scrollCenter(ctx, tab, id)
 		if x, y, ok, err = b.center(ctx, tab, id); err != nil {
-			return 0, 0, 0, staleError(t, err)
+			return 0, 0, false, staleError(t, err)
 		}
 	}
-	if !ok {
-		return 0, 0, 0, b.hiddenError(ctx, tab, id, t)
-	}
-	return id, x, y, nil
+	return x, y, ok, nil
 }
 
 // TargetHelp is the error for an element tool called without an element.
@@ -209,6 +340,96 @@ func (b *Browser) coveredBy(ctx context.Context, tab *Tab, id int64, x, y float6
 		return ""
 	}
 	return cover
+}
+
+// CoveredError is a click that another element would take: the target's
+// center is under it. Dismiss names the buttons that likely close it (a
+// cookie banner's or a dialog's), as refs; none is clicked.
+type CoveredError struct {
+	Target  Target
+	Cover   string
+	Dismiss []string
+}
+
+func (e *CoveredError) Error() string {
+	msg := fmt.Sprintf("element %s is covered by %s at its center", e.Target, e.Cover)
+	if len(e.Dismiss) == 0 {
+		return msg + "; close or scroll past it first, or pass force=true"
+	}
+	msg += "; it looks like a banner or dialog, likely closed by " + e.Dismiss[0]
+	if len(e.Dismiss) > 1 {
+		msg += " (its other buttons: " + strings.Join(e.Dismiss[1:], ", ") + ")"
+	}
+	return msg + ": click one, then retry; or pass force=true"
+}
+
+// dismissJS returns the i-th most likely button to close what covers the
+// element (this) at (x, y): the outermost fixed, sticky or dialog layer
+// around the covering element that does not hold the target, else an open
+// dialog or banner on the page. Close buttons rank first, then accept, then
+// reject. It only finds them; it clicks nothing.
+const dismissJS = `function(x, y, i) {` + topAtJS + `
+  const top = topAt(x, y);
+  if (!top) return null;
+  const target = this;
+  const norm = s => (s || "").replace(/\s+/g, " ").trim();
+  const up = n => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
+  const layer = a => {
+    const cs = getComputedStyle(a), role = a.getAttribute("role");
+    return cs.position === "fixed" || cs.position === "sticky" || role === "dialog" || role === "alertdialog" || a.getAttribute("aria-modal") === "true" || a.tagName === "DIALOG";
+  };
+  const roots = [];
+  let outer = null;
+  for (let a = top; a && a !== document.body && a !== document.documentElement; a = up(a)) if (layer(a) && !within(target, a)) outer = a;
+  if (outer) roots.push(outer);
+  const deep = (root, sel) => {
+    const out = [...root.querySelectorAll(sel)];
+    if (root.shadowRoot) out.push(...deep(root.shadowRoot, sel));
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) out.push(...deep(e.shadowRoot, sel));
+    return out;
+  };
+  const banners = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true], [id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [class*=modal i], [class*=popup i], [class*=newsletter i], [class*=overlay i]';
+  for (const e of deep(document, banners)) if (vis(e) && !within(target, e) && !roots.some(r => within(e, r))) roots.push(e);
+  const label = c => norm([c.getAttribute("aria-label"), c.textContent, c.getAttribute("title"), c.tagName === "INPUT" ? c.value : ""].filter(Boolean).join(" ")).toLowerCase();
+  const marks = c => (((typeof c.className === "string") ? c.className : "") + " " + c.id).toLowerCase();
+  const score = c => {
+    const l = label(c);
+    if (l.length > 40) return 0;
+    if (/^(?:[×✕✖╳x]|close\b.*|dismiss\b.*|no,? thanks.*|not now|maybe later|skip\b.*|cancel)$/.test(l)) return 3;
+    if (l.length < 3 && /close|dismiss/.test(marks(c))) return 3;
+    if (/\b(?:accept|agree|allow|got it|okay|ok|i understand|understood|continue|consent)\b/.test(l)) return 2;
+    if (/\b(?:reject|decline|deny|refuse|disagree)\b|necessary only|only necessary|essential only|only essential/.test(l)) return 1;
+    return 0;
+  };
+  const controls = 'button, [role=button], a, input[type=button], input[type=submit], [aria-label], [class*=close i]';
+  const seen = new Set(), found = [];
+  roots.forEach((r, ri) => {
+    for (const c of [r, ...deep(r, controls)]) {
+      if (seen.has(c) || !c.matches(controls) || !vis(c) || within(target, c)) continue;
+      seen.add(c);
+      const s = score(c);
+      if (s > 0) found.push({c, s, ri, n: found.length});
+    }
+  });
+  found.sort((a, b) => a.ri - b.ri || b.s - a.s || a.n - b.n);
+  return found[i] ? found[i].c : null;
+}`
+
+// coveredError says what covers the target and names, as refs, the buttons
+// most likely to close it.
+func (b *Browser) coveredError(ctx context.Context, tab *Tab, id int64, x, y float64, t Target, cover string) error {
+	ce := &CoveredError{Target: t, Cover: cover}
+	for i := range 3 {
+		c, err := b.callOnElem(ctx, tab, id, dismissJS, []any{x, y, i})
+		if err != nil || c == 0 {
+			break
+		}
+		var desc string
+		_ = b.callOn(ctx, tab, c, describeJS, nil, &desc)
+		ce.Dismiss = append(ce.Dismiss, fmt.Sprintf("%s [ref=%s]", desc, Ref(c)))
+	}
+	return ce
 }
 
 func (b *Browser) mouse(ctx context.Context, tab *Tab, kind string, x, y float64, extra map[string]any) error {
@@ -237,20 +458,27 @@ func (b *Browser) Click(ctx context.Context, tabID string, t Target, o ClickOpti
 }
 
 func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions) error {
-	id, x, y, err := b.point(ctx, tab, t)
+	id, x, y, deadline, err := b.pointBy(ctx, tab, t, t.deadline())
 	if err != nil {
 		return err
 	}
 	if !o.Force {
 		if cover := b.coveredBy(ctx, tab, id, x, y); cover != "" {
 			// A sticky header or footer often covers an element scrolled to
-			// the edge: bring it to the middle and look again.
+			// the edge: bring it to the middle and look again. An overlay
+			// that is going away (a spinner, a closing menu) gets until the
+			// deadline.
 			b.scrollCenter(ctx, tab, id)
-			if nx, ny, ok, err := b.center(ctx, tab, id); err == nil && ok {
-				x, y = nx, ny
-			}
-			if cover := b.coveredBy(ctx, tab, id, x, y); cover != "" {
-				return fmt.Errorf("element %s is covered by %s at its center; close or scroll past it first, or pass force=true", t, cover)
+			for {
+				if nx, ny, ok, err := b.center(ctx, tab, id); err == nil && ok {
+					x, y = nx, ny
+				}
+				if cover = b.coveredBy(ctx, tab, id, x, y); cover == "" {
+					break
+				}
+				if !sleepUntil(ctx, deadline) {
+					return b.coveredError(ctx, tab, id, x, y, t, cover)
+				}
 			}
 		}
 	}
@@ -300,7 +528,8 @@ func (b *Browser) Hover(ctx context.Context, tabID string, t Target) error {
 // scrolled to the middle and tried again; if it stays hidden the error names
 // the control that likely shows it.
 func (b *Browser) focus(ctx context.Context, tab *Tab, t Target) (int64, error) {
-	id, err := b.node(ctx, tab, t)
+	deadline := t.deadline()
+	id, err := b.nodeBy(ctx, tab, t, deadline)
 	if err != nil {
 		return 0, err
 	}
@@ -309,13 +538,17 @@ func (b *Browser) focus(ctx context.Context, tab *Tab, t Target) (int64, error) 
 		return id, err
 	}
 	b.scrollCenter(ctx, tab, id)
-	if err = b.focusNode(ctx, tab, id, t); err == nil {
-		return id, nil
+	for {
+		if err = b.focusNode(ctx, tab, id, t); err == nil {
+			return id, nil
+		}
+		if !isHidden(err) {
+			return 0, err
+		}
+		if !sleepUntil(ctx, deadline) {
+			return 0, b.hiddenError(ctx, tab, id, t)
+		}
 	}
-	if isHidden(err) {
-		return 0, b.hiddenError(ctx, tab, id, t)
-	}
-	return 0, err
 }
 
 const shownJS = `function() { const r = this.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(this).visibility !== "hidden"; }`
@@ -341,8 +574,9 @@ func (b *Browser) focusNode(ctx context.Context, tab *Tab, id int64, t Target) e
 // input, a one-time code or card field, or a name that says so.
 const maskedFieldJS = `function() {
   const e = this;
-  if (!(e instanceof Element)) return false;
-  if (e instanceof HTMLInputElement && e.type === "password") return true;
+  // Tag checks, not instanceof: an element in a frame has its frame's classes.
+  if (!e || e.nodeType !== 1) return false;
+  if (e.tagName === "INPUT" && e.type === "password") return true;
   const attr = n => (e.getAttribute(n) || "").toLowerCase();
   if (/password|one-time-code|cc-number|cc-csc|cc-exp/.test(attr("autocomplete"))) return true;
   const names = [attr("name"), e.id.toLowerCase(), attr("aria-label"), attr("placeholder")].join(" ");
@@ -393,9 +627,9 @@ func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string,
 }
 
 const selectAllJS = `function() {
-  if (this instanceof HTMLInputElement && ["checkbox","radio","file","submit","button","image","reset","range","color"].includes(this.type))
+  if (this.tagName === "INPUT" && ["checkbox","radio","file","submit","button","image","reset","range","color"].includes(this.type))
     return "fill does not work on <input type=" + this.type + ">; use " + (this.type === "file" ? "upload_file" : "click");
-  if (this instanceof HTMLSelectElement) return "fill does not work on <select>; use select_option";
+  if (this.tagName === "SELECT") return "fill does not work on <select>; use select_option";
   if (typeof this.select === "function") { try { this.select(); } catch (e) {} }
   else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
   return "";
@@ -450,7 +684,7 @@ func (b *Browser) fill(ctx context.Context, tab *Tab, t Target, value string) er
 }
 
 const selectJS = `function(want) {
-  if (!(this instanceof HTMLSelectElement)) return {error: "not a <select> element; click the option instead"};
+  if (this.tagName !== "SELECT") return {error: "not a <select> element; click the option instead"};
   const picked = [];
   for (const o of this.options) {
     const hit = want.includes(o.value) || want.includes(o.label) || want.includes(o.text.trim());
