@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { atom, read, update } from 'claude-code'
 import type { Elements, PluginOptions, Register } from 'claude-code'
 

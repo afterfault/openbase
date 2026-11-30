@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Pure helpers for the OpenBase mod: nothing here touches the engine.
 
 /** The tool name of an OpenBase MCP tool, from this plugin or from `openbase connect`. */
