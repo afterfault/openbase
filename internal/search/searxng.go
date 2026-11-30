@@ -168,16 +168,33 @@ func (b *sxBody) hits() []Hit {
 // Search runs one page of the query on the engines that answered the last
 // probe. The first page fails with a NoUsableError when no engine returned
 // anything, or when the results have nothing to do with the query.
+//
+// An engine that timed out on one page of a Run is not asked for the next
+// pages, so one stalled engine costs one timeout, not one per page.
 func (s *SearXNG) Search(ctx context.Context, query string, page int) ([]Hit, error) {
-	body, err := s.query(ctx, query, page, s.route())
+	engines := s.route()
+	pg := pagesOf(ctx)
+	if pg != nil && page > 1 {
+		s.mu.Lock()
+		all := slices.Clone(s.order)
+		s.mu.Unlock()
+		var ok bool
+		if engines, ok = pg.without(engines, all); !ok {
+			return nil, nil
+		}
+	}
+	body, err := s.query(ctx, query, page, engines)
 	if err != nil {
 		return nil, err
 	}
 	s.observe(body.Unresponsive)
 	for _, u := range body.Unresponsive {
 		if len(u) >= 2 {
-			_, reason := ClassifyReason(u[1])
+			state, reason := ClassifyReason(u[1])
 			note(ctx, u[0]+": "+reason)
+			if pg != nil && state == StateError && reason == "timeout" {
+				pg.markSlow(u[0])
+			}
 		}
 	}
 	hits := body.hits()

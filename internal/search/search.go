@@ -103,6 +103,48 @@ func (n *Notes) List() []string {
 	return append([]string(nil), n.list...)
 }
 
+// pages carries what the earlier pages of one Run learned, so a later page
+// does not wait again for an engine that timed out on this query.
+type pages struct {
+	mu   sync.Mutex
+	slow map[string]bool
+}
+
+type pagesKey struct{}
+
+func pagesOf(ctx context.Context) *pages {
+	p, _ := ctx.Value(pagesKey{}).(*pages)
+	return p
+}
+
+func (p *pages) markSlow(engine string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slow[engine] = true
+}
+
+// without drops the slow engines from engines (all, when engines is nil). ok
+// is false when every engine is slow, so the page is not worth asking for.
+func (p *pages) without(engines, all []string) (out []string, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.slow) == 0 {
+		return engines, true
+	}
+	if engines == nil {
+		engines = all
+	}
+	if len(engines) == 0 {
+		return nil, true // engines not known yet: ask the default set
+	}
+	for _, e := range engines {
+		if !p.slow[e] {
+			out = append(out, e)
+		}
+	}
+	return out, len(out) > 0
+}
+
 func note(ctx context.Context, s string) {
 	n, _ := ctx.Value(notesKey{}).(*Notes)
 	if n == nil {
@@ -160,6 +202,7 @@ func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
 		add(hits)
 		return out, nil
 	}
+	ctx = context.WithValue(ctx, pagesKey{}, &pages{slow: map[string]bool{}})
 	for page := 1; page <= 3 && len(out) < req.NumResults; page++ {
 		hits, err := b.Search(ctx, req.Query, page)
 		if err != nil {

@@ -38,6 +38,9 @@ engines:
     disabled: false
   - name: yandex
     disabled: false
+    # Yandex answers in about a second here but sometimes stalls until the
+    # timeout; a stalled Yandex should not hold every search for 5 seconds.
+    timeout: 2.5
   # Wikipedia's full-text search: it takes questions, where the stock
   # wikipedia engine (a page-title lookup) answers HTTP 400.
   - name: wikipedia text

@@ -184,6 +184,48 @@ func TestSearchNotesUnresponsiveEngines(t *testing.T) {
 	}
 }
 
+// TestTimedOutEngineSkippedOnLaterPages: an engine that timed out on page 1
+// is not asked for page 2 of the same search.
+func TestTimedOutEngineSkippedOnLaterPages(t *testing.T) {
+	var mu sync.Mutex
+	asked := map[string]string{} // pageno -> engines
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/config" {
+			_, _ = w.Write([]byte(`{"engines":[{"name":"fast","enabled":true,"categories":["general"]},{"name":"slow","enabled":true,"categories":["general"]}]}`))
+			return
+		}
+		q, eng, page := r.URL.Query().Get("q"), r.URL.Query().Get("engines"), r.URL.Query().Get("pageno")
+		answer := ""
+		for _, p := range probes {
+			if p.query == q {
+				answer = p.answer
+			}
+		}
+		body := map[string]any{"results": []map[string]string{{"url": "https://" + eng + page + ".test/", "title": q + " " + answer, "content": "about " + q}}}
+		if answer == "" {
+			mu.Lock()
+			asked[page] = eng
+			mu.Unlock()
+			if page == "1" {
+				body["unresponsive_engines"] = [][]string{{"slow", "timeout"}}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+	s, _ := NewSearXNG(srv.URL)
+	if err := s.Probe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(context.Background(), s, Request{Query: "capital of australia", NumResults: 5})
+	if err != nil || len(res) < 2 {
+		t.Fatalf("%v %v", res, err)
+	}
+	if asked["1"] != "" || asked["2"] != "fast" {
+		t.Fatalf("engines asked per page: %v", asked)
+	}
+}
+
 func TestSearXNGNoUsableResults(t *testing.T) {
 	f := &fakeSearXNG{blockAll: true}
 	srv := httptest.NewServer(f)
