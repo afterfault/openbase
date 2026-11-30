@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
-import { resultImage } from '../hooks/lib'
+import { cliEnv, redact, resultImage } from '../hooks/lib'
 
 type On = Parameters<TestBody>[1]
 
@@ -15,11 +15,15 @@ const ran = (stdout: string, exitCode = 0) => ({
   value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
 })
 
-function engine(on: On, status: string) {
+function engine(on: On, status: string, shell: Record<string, string> = {}, runs: { env?: Record<string, string> }[] = []) {
   on('command.register', () => ({ value: { command: 'openbase' } }))
+  on('env.get', (_, e) => ({ value: shell[e.name] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('ui.status', () => ({ value: undefined }))
-  on('process.run', () => ran(status))
+  on('process.run', (_, e) => {
+    runs.push({ env: e.init?.env ? { ...e.init.env } : undefined })
+    return ran(status)
+  })
   on('tool.call', () => ({ result: {} }))
   on('tool.list', () => ({ value: [] }))
 }
@@ -33,6 +37,17 @@ test('SessionStart adds one line when OpenBase answers, with the live link', asy
   expect(r.additionalContext?.length).toBe(1)
   expect(r.additionalContext?.[0]).toContain('OpenBase is reachable at http://127.0.0.1:8080')
   expect(r.additionalContext?.[0]).toContain('/dashboard/#/p/p1/s/sess-1')
+})
+
+test('with two sessions running, SessionStart gives no live link', async ($, on) => {
+  mock.clock(on)
+  const two = JSON.stringify({ ...JSON.parse(UP), sessions: [{ id: 'other-1', dashboardUrl: 'http://x/s/other-1' }, { id: 'sess-1', dashboardUrl: 'http://x/s/sess-1' }] })
+  engine(on, two)
+  on('classic.SessionStart', () => ({}))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const r = await $.classic.SessionStart({ source: 'startup' })
+  expect(r.additionalContext?.[0]).toContain('2 running')
+  expect(r.additionalContext?.[0]).not.toContain('Live view')
 })
 
 test('SessionStart adds nothing when OpenBase is down', async ($, on) => {
@@ -109,4 +124,39 @@ test('a screenshot result yields its image in either block shape', async () => {
   const api = [{ type: 'text', text: 'saved: x' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/' } }]
   expect(resultImage(api)).toEqual({ data: '/9j/', mimeType: 'image/jpeg' })
   expect(resultImage([{ type: 'text', text: 'no picture' }])).toBe(undefined)
+})
+
+test('the shell\'s OPENBASE_URL and key win over the plugin options, as in .mcp.json', async () => {
+  const opts = { server_url: 'https://opt.example', api_key: 'opt-key' }
+  expect(cliEnv(opts, { OPENBASE_URL: 'https://shell.example', OPENBASE_API_KEY: 'shell-key' })).toEqual({})
+  expect(cliEnv(opts, {})).toEqual({ OPENBASE_URL: 'https://opt.example', OPENBASE_API_KEY: 'opt-key' })
+  expect(cliEnv(opts, { OPENBASE_URL: '', OPENBASE_API_KEY: ' ' })).toEqual({ OPENBASE_URL: 'https://opt.example', OPENBASE_API_KEY: 'opt-key' })
+  expect(cliEnv({ server_url: '', api_key: '' }, {})).toEqual({})
+})
+
+test('with the shell set, the CLI runs on the shell\'s values', { options: { server_url: 'https://opt.example', api_key: 'opt-key' } }, async ($, on) => {
+  mock.clock(on)
+  const runs: { env?: Record<string, string> }[] = []
+  engine(on, UP, { OPENBASE_URL: 'https://shell.example', OPENBASE_API_KEY: 'shell-key' }, runs)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'openbase', args: 'status', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  expect(runs.length).toBeGreaterThan(0)
+  for (const r of runs) {
+    expect(r.env?.OPENBASE_URL).toBeUndefined()
+    expect(r.env?.OPENBASE_API_KEY).toBeUndefined()
+  }
+})
+
+test('with the shell unset, the CLI runs on the plugin options', { options: { server_url: 'https://opt.example', api_key: 'opt-key' } }, async ($, on) => {
+  mock.clock(on)
+  const runs: { env?: Record<string, string> }[] = []
+  engine(on, UP, {}, runs)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'openbase', args: 'status', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+  expect(runs.at(-1)?.env).toEqual({ OPENBASE_URL: 'https://opt.example', OPENBASE_API_KEY: 'opt-key' })
+})
+
+test('link tokens never reach text a person sees', async () => {
+  expect(redact('Get "http://h/v1/x/sessions/a/events/ws?after=0&token=SECRET": refused')).toBe('Get "http://h/v1/x/sessions/a/events/ws?after=0&token=…": refused')
+  expect(redact('http://h/live/a/ws?live=SECRET')).toBe('http://h/live/a/ws?live=…')
 })

@@ -32,7 +32,8 @@ You need the `openbase` CLI on your PATH and a running server
 
 A git URL or the path of a clone works in place of `afterfault/openbase`.
 For a server other than the one `openbase up` saved, set `server_url` and
-`api_key` in the plugin's options (`/plugin`).
+`api_key` in the plugin's options (`/plugin`), or export `OPENBASE_URL` and
+`OPENBASE_API_KEY` in your shell, which take precedence.
 
 If you already added OpenBase with `openbase connect claude-code`, remove
 that entry (`openbase connect claude-code --remove`), so the tools are not

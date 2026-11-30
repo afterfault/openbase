@@ -41,6 +41,9 @@ later from `/plugin`, under the plugin's options):
 | `api_key` | The API key for that server. Stored as a secret by Claude Code, never in a project file. |
 | `requireBrowserCheck` | When on, Claude cannot end a turn in which it edited frontend files without checking them in a browser. Off by default. |
 
+`OPENBASE_URL` and `OPENBASE_API_KEY` set in the shell that starts Claude
+Code take precedence over these options, for the tools and the pane alike.
+
 ### Already used `openbase connect claude-code`?
 
 Use the plugin or `openbase connect`, not both, or every tool is listed
@@ -106,6 +109,8 @@ its URL and title, and what the agent is doing.
   browser with **Open in browser**; while you hold it, the agent's
   browser tools stop with `human_in_control` and it waits (`wait_for_human`)
   until you press **Give back** (or `g`).
+- When someone else holds control, such as a person on a handoff link, take
+  and give leave it with them and say who has it. `--force` overrides them.
 - **Open in browser** opens the full live view in your browser.
 
 The terminal draws frames as pictures where it supports images, and as
@@ -113,10 +118,16 @@ coloured character cells otherwise. The desktop app draws them as images.
 
 | Command | What it does |
 |---|---|
-| `/openbase view` | Open the pane (it never opens by itself) |
+| `/openbase view [id]` | Open the pane (it never opens by itself) |
 | `/openbase close` | Close it |
-| `/openbase take`, `/openbase give` | Take control of the current session, give it back |
+| `/openbase take [id] [--force]`, `/openbase give [id] [--force]` | Take control of the current session, give it back |
 | `/openbase status` | Print the server, its reachability and running sessions |
+
+The pane, take and give follow the session this conversation started or
+used. Other running sessions, such as another agent's, are left alone: with
+none of its own, the conversation lists the running sessions, and you can
+name one (`/openbase take <id>`). `/openbase view` shows the only running
+session when there is exactly one.
 
 The pane reads frames with `openbase embed watch` and mints short-lived embed
 tokens with `openbase embed token`; tokens live in memory and are never

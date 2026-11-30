@@ -171,7 +171,8 @@ func TestEmbedWatch(t *testing.T) {
 		_, _ = w.Write([]byte(`{"sessionId":"s1","scope":"view","token":"tok","viewerUrl":"http://ob/live/s1?live=tok","expiresAt":"2026-01-01T00:00:00Z"}`))
 	})
 	mux.HandleFunc("GET /v1/x/sessions/s1/events/ws", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("token") != "tok" {
+		// The token travels in a header: a URL carrying it would show in dial errors.
+		if r.Header.Get("X-OpenBase-Embed-Token") != "tok" || r.URL.Query().Has("token") {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}

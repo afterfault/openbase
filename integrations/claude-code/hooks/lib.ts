@@ -85,16 +85,24 @@ export function resultImage(result: unknown): { data: string; mimeType: string }
 
 export type SessionChange = { id: string; status: 'running' | 'released' }
 
+/** The session tools whose result text names the session they made current or ended. */
+const SESSION_TOOLS = new Set(['session_create', 'session_use', 'session_release'])
+
 /**
- * Which session a tool call made current, or ended, read from its text:
- * "session ID running (now current ...)", "session ID is now current",
- * "session ID released (...)".
+ * Which session a tool call made current, or ended. The text is read only for
+ * the session tools, which print "session ID running (now current ...)",
+ * "session ID is now current" or "session ID released (...)": other tools'
+ * text (a snapshot, an extract, console logs) comes from the page, and page
+ * content must never move the session. Otherwise the call's own sessionId
+ * argument names it.
  */
 export function sessionChange(tool: string, input: unknown, text: string): SessionChange | undefined {
-  let m = /^session (\S+) \S+ \(now current/m.exec(text) ?? /^session (\S+) is now current/m.exec(text)
-  if (m) return { id: m[1]!, status: 'running' }
-  m = /^session (\S+) released/m.exec(text)
-  if (m) return { id: m[1]!, status: 'released' }
+  if (SESSION_TOOLS.has(tool)) {
+    let m = /^session (\S+) \S+ \(now current/.exec(text) ?? /^session (\S+) is now current/.exec(text)
+    if (m) return { id: m[1]!, status: 'running' }
+    m = /^session (\S+) released/.exec(text)
+    if (m) return { id: m[1]!, status: 'released' }
+  }
   if (tool !== 'sessions_list' && typeof input === 'object' && input !== null) {
     const id = (input as Record<string, unknown>).sessionId
     if (typeof id === 'string' && /^[\w-]{4,80}$/.test(id) && tool !== 'session_release') {
@@ -145,12 +153,28 @@ export function actionOf(type: string, data: Record<string, unknown>): string | 
   return undefined
 }
 
-/** Process environment for the openbase CLI from the plugin's options. */
-export function cliEnv(options: Readonly<Record<string, unknown>>): Record<string, string> {
+const filled = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+
+/**
+ * Process environment for the openbase CLI, in the order .mcp.json gives the
+ * MCP server (`${OPENBASE_URL:-${user_config.server_url}}`): a non-empty
+ * OPENBASE_URL or OPENBASE_API_KEY in the shell wins, since children inherit
+ * it; else the plugin's option, when set. So the pane and the tools always
+ * talk to the same server with the same key.
+ */
+export function cliEnv(
+  options: Readonly<Record<string, unknown>>,
+  shell: { OPENBASE_URL?: string; OPENBASE_API_KEY?: string },
+): Record<string, string> {
   const env: Record<string, string> = {}
   const url = options.server_url
   const key = options.api_key
-  if (typeof url === 'string' && url.trim() !== '') env.OPENBASE_URL = url.trim()
-  if (typeof key === 'string' && key.trim() !== '') env.OPENBASE_API_KEY = key.trim()
+  if (!filled(shell.OPENBASE_URL) && filled(url)) env.OPENBASE_URL = url.trim()
+  if (!filled(shell.OPENBASE_API_KEY) && filled(key)) env.OPENBASE_API_KEY = key.trim()
   return env
+}
+
+/** Hides link tokens (`token=`, `live=`) in text shown to a person, such as a dial error that quotes its URL. */
+export function redact(text: string): string {
+  return text.replace(/([?&](?:token|live)=)[^&\s"'<>]+/gi, '$1…')
 }

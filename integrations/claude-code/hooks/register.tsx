@@ -11,6 +11,7 @@ import {
   hasClash,
   isFrontendFile,
   openbaseTool,
+  redact,
   resultImage,
   resultText,
   sessionChange,
@@ -63,7 +64,8 @@ const asText = (v: unknown) => (typeof v === 'string' ? v : '')
 const linkable = (url: string) => url.replace(/^http:\/\/(?:127\.0\.0\.1|\[::1\])(?=[:/]|$)/, 'http://localhost')
 
 export const register: Register = (on, options: PluginOptions) => {
-  const env = cliEnv(options)
+  // Set at session.start, once the shell's own OPENBASE_* values are read.
+  let env: Record<string, string> = {}
   const requireCheck = options.requireBrowserCheck === true
 
   type Api = {
@@ -74,8 +76,10 @@ export const register: Register = (on, options: PluginOptions) => {
     soonStatus: () => void
     stopWatch: () => void
     want: (id: string, cols: number, rows: number) => void
-    setHolder: (holder: 'human' | 'agent') => Promise<string>
-    openPane: () => Promise<string>
+    setHolder: (holder: 'human' | 'agent', id: string, force: boolean) => Promise<{ ok: boolean; text: string }>
+    changeControl: (holder: 'human' | 'agent', explicit: string | undefined, force: boolean) => Promise<string>
+    openPane: (explicit: string | undefined) => Promise<string>
+    follow: (id: string) => Promise<void>
     card: (id: string, data: string) => void
   }
   let api: Api | undefined
@@ -85,11 +89,20 @@ export const register: Register = (on, options: PluginOptions) => {
   let live: Live = { url: '', title: '', action: '', holder: 'agent' }
   let graphics = ''
   let wanted: { cols: number; rows: number } | undefined
-  let lastRender = 0
+  /** 5-second ticks since the pane last drew or took a frame. */
+  let idleTicks = 0
   let lastTerminalRender = 0
   let lastRemoteRender = 0
   let lastInvalidate = 0
   let restartTimer: { cancel: () => void } | undefined
+  /** Watcher exits in a row that ended in an error: the next start waits longer. */
+  let failures = 0
+  /**
+   * The sessions this Claude Code session created or used, newest last. Kept in
+   * the module, so it outlives /clear (which resets `current`): take and give
+   * act on these and never on another agent's session unless named.
+   */
+  const owned: string[] = []
   let control: { token: string; viewerUrl: string; until: number; id: string } | undefined
   let nudged = false
   let clashTold = false
@@ -101,6 +114,10 @@ export const register: Register = (on, options: PluginOptions) => {
   const now = () => Date.now()
 
   on('session.start', async ($, e, next) => {
+    env = cliEnv(options, {
+      OPENBASE_URL: await $.env.get('OPENBASE_URL'),
+      OPENBASE_API_KEY: await $.env.get('OPENBASE_API_KEY'),
+    })
     const redraw = (force = false) => {
       const t = now()
       if (!force && t - lastInvalidate < 250) return
@@ -137,8 +154,10 @@ export const register: Register = (on, options: PluginOptions) => {
         dashboard = mine.dashboardUrl
         const who = live.holder === 'human' ? ' · you have control' : ''
         $.ui.status(`session ${mine.id.slice(0, 8)} running${who} · ${mine.dashboardUrl}`)
+      } else if (st.sessions.some(s => owned.includes(s.id))) {
+        $.ui.status(`ready · ${st.sessions.length} running · /openbase view shows this conversation's`)
       } else if (st.sessions.length > 0) {
-        $.ui.status(`ready · ${st.sessions.length} running · ${st.sessions[0]!.dashboardUrl}`)
+        $.ui.status(`ready · ${st.sessions.length} running, none from this conversation`)
       } else {
         $.ui.status('ready, no session')
       }
@@ -150,8 +169,11 @@ export const register: Register = (on, options: PluginOptions) => {
     }
 
     function stopWatch() {
+      restartTimer?.cancel()
+      restartTimer = undefined
       watch?.stop()
       watch = undefined
+      frame = undefined
     }
 
     function onLine(w: Watch, line: string) {
@@ -170,6 +192,7 @@ export const register: Register = (on, options: PluginOptions) => {
           break
         }
         case 'ready':
+          failures = 0
           live.viewerUrl = asText(msg.viewerUrl) || live.viewerUrl
           live.error = undefined
           redraw(true)
@@ -206,7 +229,7 @@ export const register: Register = (on, options: PluginOptions) => {
           void showFrame()
           break
         case 'error':
-          live.error = asText(msg.message)
+          live.error = redact(asText(msg.message))
           redraw()
           break
         case 'end':
@@ -222,13 +245,19 @@ export const register: Register = (on, options: PluginOptions) => {
       const t = now()
       if (t - lastRemoteRender < 10000) redraw()
       if (t - lastTerminalRender > 10000) return
+      let r: { deny?: string } = { deny: 'no picture' }
       if (graphics && frame.png) {
-        const r = await $.ui.blit({ requestId: PANE, key: 'frame', source: { png: frame.png } })
-        if (r.deny) redraw()
+        r = await $.ui.blit({ requestId: PANE, key: 'frame', source: { png: frame.png } })
       } else if (frame.cells && frame.cols && frame.rows) {
-        const r = await $.ui.blit({ requestId: PANE, key: 'frame', cells: frame.cells, columns: frame.cols, rows: frame.rows })
-        if (r.deny) redraw()
+        r = await $.ui.blit({ requestId: PANE, key: 'frame', cells: frame.cells, columns: frame.cols, rows: frame.rows })
       }
+      // A blit that lands means the pane is mounted: it counts as a draw, so
+      // the idle stop below only stops a watcher nobody can see.
+      if (!r.deny) {
+        idleTicks = 0
+        lastTerminalRender = now()
+      }
+      else redraw()
     }
 
     function startWatch(id: string, cols: number, rows: number) {
@@ -267,10 +296,11 @@ export const register: Register = (on, options: PluginOptions) => {
             }
             const res = await stream.result.catch(() => undefined)
             if (w.gen === gen && res && res.code !== 0 && res.code !== null) {
-              const why = errText.trim().split('\n').pop() ?? ''
+              const why = redact(errText.trim().split('\n').pop() ?? '')
               live.error = /usage: openbase embed token/.test(errText)
                 ? 'This openbase CLI has no "embed watch": update it to the version of your server.'
                 : why || `openbase embed watch exited ${res.code}`
+              failures += 1
               watch = undefined
               redraw(true)
             }
@@ -278,7 +308,8 @@ export const register: Register = (on, options: PluginOptions) => {
             if (w.gen === gen) {
               live.error = /ENOENT|not found/i.test(String(err))
                 ? 'The openbase CLI is not on PATH: install it (see docs/claude-code.md).'
-                : String(err)
+                : redact(String(err))
+              failures += 1
               watch = undefined
               redraw(true)
             }
@@ -290,6 +321,7 @@ export const register: Register = (on, options: PluginOptions) => {
     function scheduleRestart(delay = 600) {
       restartTimer?.cancel()
       restartTimer = $.clock.after(delay, () => {
+        restartTimer = undefined
         void (async () => {
           const cur = await read($, current)
           if (!cur || cur.status !== 'running' || !wanted) return
@@ -299,13 +331,15 @@ export const register: Register = (on, options: PluginOptions) => {
     }
 
     /** Called while drawing: makes the watcher follow id at this size. */
+    // A start already waiting reads the latest size when it fires, so a redraw
+    // never pushes it back. With no watcher (it failed, the pane was closed, or
+    // it stopped while nothing drew) the next draw starts one; after failures
+    // it waits 1, 2, 4 ... up to 30 s.
     function want(id: string, cols: number, rows: number) {
       wanted = { cols, rows }
-      if (!watch || watch.id !== id) {
-        if (!restartTimer || watch) scheduleRestart(watch ? 600 : 0)
-        return
-      }
-      if (watch.cols !== cols || watch.rows !== rows) scheduleRestart(600)
+      if (restartTimer) return
+      if (!watch) scheduleRestart(failures === 0 ? 0 : Math.min(30_000, 1000 * 2 ** (failures - 1)))
+      else if (watch.id !== id || watch.cols !== cols || watch.rows !== rows) scheduleRestart(600)
     }
 
     async function controlToken(id: string) {
@@ -317,26 +351,79 @@ export const register: Register = (on, options: PluginOptions) => {
       return control
     }
 
-    // The session to follow: the one this conversation used, or else (after
-    // /clear, or a session started elsewhere) the server's first running one.
-    async function follow(): Promise<{ cur: Current | null; reachable: boolean }> {
+    /** Makes id the session the pane and the status line follow. */
+    async function follow(id: string) {
       const cur = await read($, current)
-      if (cur && cur.status === 'running') return { cur, reachable: true }
-      const st = await readStatus()
-      const first = st.reachable ? st.sessions[0] : undefined
-      if (!first) return { cur, reachable: st.reachable }
-      const adopted: Current = { id: first.id, status: 'running' }
-      await update($, current, () => adopted)
-      return { cur: adopted, reachable: true }
+      if (cur && cur.id === id && cur.status === 'running') return
+      await update($, current, () => ({ id, status: 'running' }))
+      live = { url: '', title: '', action: '', holder: 'agent' }
+      frame = undefined
+      redraw(true)
+      soonStatus()
     }
 
-    async function setHolder(holder: 'human' | 'agent'): Promise<string> {
-      const { cur } = await follow()
-      if (!cur || cur.status !== 'running') return 'No OpenBase session is running.'
+    type Target = { st: Status; id?: string; missing?: string }
+
+    /**
+     * The session a command acts on: the one named; else the one this
+     * conversation follows; else the only running one it created or used. With
+     * adoptLone (view, which only watches), also the only running session.
+     * Never "the newest running one": that may be another agent's.
+     */
+    async function target(explicit: string | undefined, adoptLone: boolean): Promise<Target> {
+      const st = await readStatus()
+      if (!st.reachable) return { st }
+      const running = st.sessions
+      if (explicit) {
+        const exact = running.find(s => s.id === explicit)
+        const byPrefix = explicit.length >= 4 ? running.filter(s => s.id.startsWith(explicit)) : []
+        const hit = exact ?? (byPrefix.length === 1 ? byPrefix[0] : undefined)
+        if (!hit) return { st, missing: explicit }
+        await follow(hit.id)
+        return { st, id: hit.id }
+      }
+      const isRunning = (id: string) => running.some(s => s.id === id)
+      const cur = await read($, current)
+      if (cur && cur.status === 'running' && isRunning(cur.id)) return { st, id: cur.id }
+      const mine = owned.filter(isRunning)
+      const id = mine.length > 0 ? mine[mine.length - 1] : adoptLone && running.length === 1 ? running[0]!.id : undefined
+      if (id) await follow(id)
+      return { st, id }
+    }
+
+    const listing = (st: Status) => st.sessions.map(s => `  ${s.id}  ${s.dashboardUrl}`).join('\n')
+
+    async function readHolder(base: string, id: string, token: string) {
+      const res = await $.http.fetch(`${base}/live/${encodeURIComponent(id)}/control`, {
+        method: 'GET',
+        headers: { 'x-openbase-embed-token': token },
+      })
+      if (!res.ok) throw new Error(`could not read who holds control (HTTP ${res.status})`)
+      return JSON.parse(res.text) as { holder?: string; by?: string; since?: string }
+    }
+
+    async function setHolder(holder: 'human' | 'agent', id: string, force: boolean): Promise<{ ok: boolean; text: string }> {
       try {
-        const c = await controlToken(cur.id)
+        const c = await controlToken(id)
         const base = (live.server || (await readStatus()).url || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-        const res = await $.http.fetch(`${base}/live/${encodeURIComponent(cur.id)}/control`, {
+        const held = await readHolder(base, id, c.token)
+        // A person who took control elsewhere (a handoff or viewer link, the
+        // dashboard) keeps it unless the command says --force.
+        if (held.holder === 'human' && held.by !== 'Claude Code' && !force) {
+          const who = held.by ? `a person on a ${held.by} link` : 'a person'
+          const since = held.since ? ` since ${held.since}` : ''
+          const verb = holder === 'human' ? 'take' : 'give'
+          return {
+            ok: false,
+            text: `Session ${id} is controlled by ${who}${since}. Left as it is; to override them, run /openbase ${verb} ${id} --force.`,
+          }
+        }
+        if (held.holder === holder) {
+          live.holder = holder
+          redraw(true)
+          return { ok: true, text: holder === 'human' ? 'You already have control.' : 'Control is already with the agent.' }
+        }
+        const res = await $.http.fetch(`${base}/live/${encodeURIComponent(id)}/control`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-openbase-embed-token': c.token },
           body: JSON.stringify({ holder, by: 'Claude Code' }),
@@ -346,27 +433,58 @@ export const register: Register = (on, options: PluginOptions) => {
           try {
             why = (JSON.parse(res.text) as { detail?: string; title?: string }).detail ?? why
           } catch {}
-          return `OpenBase refused: ${cut(why, 200)}`
+          return { ok: false, text: `OpenBase refused: ${cut(redact(why), 200)}` }
         }
         live.holder = holder
         redraw(true)
         soonStatus()
-        return holder === 'human'
-          ? 'You have control. The agent waits until you give it back; use "Open in browser" to act on the page.'
-          : 'Control is back with the agent.'
+        return {
+          ok: true,
+          text:
+            holder === 'human'
+              ? 'You have control. The agent waits until you give it back; use "Open in browser" to act on the page.'
+              : 'Control is back with the agent.',
+        }
       } catch (err) {
-        return `Could not change control: ${String(err)}`
+        return { ok: false, text: `Could not change control: ${redact(String(err))}` }
       }
     }
 
-    async function openPane(): Promise<string> {
-      const { cur, reachable } = await follow()
-      if (!reachable) return 'OpenBase is not reachable. Start it with `openbase up`.'
-      const r = await $.ui.open({ id: PANE, title: 'OpenBase', columns: 90 })
-      if (!r.isPlaced) return `The OpenBase pane is open but not shown: ${r.reason}`
-      return cur ? `Showing OpenBase session ${cur.id}.` : 'The OpenBase pane is open; it shows the browser once a session starts.'
+    /** /openbase take and give: only on this conversation's session, or one named. */
+    async function changeControl(holder: 'human' | 'agent', explicit: string | undefined, force: boolean): Promise<string> {
+      const verb = holder === 'human' ? 'take' : 'give'
+      const t = await target(explicit, false)
+      if (!t.st.reachable) return 'OpenBase is not reachable. Start it with `openbase up`.'
+      if (t.missing) {
+        const list = listing(t.st)
+        return `No running session matches ${t.missing}.${list ? ` Running sessions:\n${list}` : ''}`
+      }
+      if (!t.id) {
+        if (t.st.sessions.length === 0) return 'No OpenBase session is running.'
+        return (
+          `This conversation has no OpenBase session of its own, so /openbase ${verb} changes nothing. Running sessions (they may be other agents'):\n` +
+          `${listing(t.st)}\nTo act on one anyway, run /openbase ${verb} <id>.`
+        )
+      }
+      return (await setHolder(holder, t.id, force)).text
     }
 
+    async function openPane(explicit: string | undefined): Promise<string> {
+      const t = await target(explicit, true)
+      if (!t.st.reachable) return 'OpenBase is not reachable. Start it with `openbase up`.'
+      if (t.missing) {
+        const list = listing(t.st)
+        return `No running session matches ${t.missing}.${list ? ` Running sessions:\n${list}` : ''}`
+      }
+      const r = await $.ui.open({ id: PANE, title: 'OpenBase', columns: 90 })
+      if (!r.isPlaced) return `The OpenBase pane is open but not shown: ${r.reason}`
+      if (t.id) return `Showing OpenBase session ${t.id}.`
+      if (t.st.sessions.length === 0) return 'The OpenBase pane is open; it shows the browser once a session starts.'
+      return (
+        `The OpenBase pane is open. ${t.st.sessions.length} sessions are running and none is this conversation's:\n` +
+        `${listing(t.st)}\nShow one with /openbase view <id>.`
+      )
+    }
 
     function card(id: string, data: string) {
       $.clock.after(0, () => {
@@ -382,7 +500,7 @@ export const register: Register = (on, options: PluginOptions) => {
       })
     }
 
-    api = { redraw, cli, readStatus, refreshStatus, soonStatus, stopWatch, want, setHolder, openPane, card }
+    api = { redraw, cli, readStatus, refreshStatus, soonStatus, stopWatch, want, setHolder, changeControl, openPane, follow, card }
     $.clock.after(0, () => void refreshStatus())
     // After /reload-plugins the previous load's /openbase can still be listed
     // for a moment, and registering again is refused; try again shortly.
@@ -398,19 +516,28 @@ export const register: Register = (on, options: PluginOptions) => {
       }
     }
     await command(5)
+    // Nothing drew the pane for 15 s (it is hidden or closed): stop watching.
+    // The next draw starts the watcher again.
     $.clock.every(5000, () => {
-      if (watch && now() - lastRender > 15000) stopWatch()
+      idleTicks += 1
+      if (watch && idleTicks >= 3) {
+        stopWatch()
+        redraw(true)
+      }
     })
     return next(e)
   })
 
   on('command.run', { command: 'openbase' }, async ($, e) => {
-    const arg = (e.args ?? '').trim().toLowerCase()
-    switch (arg) {
+    const words = (e.args ?? '').trim().split(/\s+/).filter(Boolean)
+    const verb = (words[0] ?? '').toLowerCase()
+    const force = words.includes('--force')
+    const id = words.slice(1).find(w => !w.startsWith('--'))
+    switch (verb) {
       case '':
       case 'view':
       case 'open':
-        return { text: await (api?.openPane() ?? 'OpenBase is not started yet.') }
+        return { text: await (api?.openPane(id) ?? 'OpenBase is not started yet.') }
       case 'close':
         api?.stopWatch()
         await $.ui.close({ id: PANE })
@@ -419,19 +546,19 @@ export const register: Register = (on, options: PluginOptions) => {
         if (!api) return { text: 'OpenBase is not started yet.' }
         const st = await api.readStatus()
         await api.refreshStatus()
-        if (!st.reachable) return { text: `OpenBase is not reachable${st.error ? `: ${st.error}` : ''}. Start it with \`openbase up\`.` }
+        if (!st.reachable) return { text: `OpenBase is not reachable${st.error ? `: ${redact(st.error)}` : ''}. Start it with \`openbase up\`.` }
         const list = st.sessions.map(s => `  ${s.id}  ${s.dashboardUrl}`).join('\n')
         return { text: `OpenBase at ${st.url} answers; ${st.sessions.length} running session(s).${list ? `\n${list}` : ''}` }
       }
       case 'take':
       case 'control':
-        return { text: await (api?.setHolder('human') ?? 'OpenBase is not started yet.') }
+        return { text: await (api?.changeControl('human', id, force) ?? 'OpenBase is not started yet.') }
       case 'give':
       case 'give-back':
       case 'release':
-        return { text: await (api?.setHolder('agent') ?? 'OpenBase is not started yet.') }
+        return { text: await (api?.changeControl('agent', id, force) ?? 'OpenBase is not started yet.') }
     }
-    return { text: 'Usage: /openbase [view | close | status | take | give]' }
+    return { text: 'Usage: /openbase [view [id] | close | status | take [id] [--force] | give [id] [--force]]' }
   })
 
   on('turn.start', async ($, e, next) => {
@@ -457,21 +584,24 @@ export const register: Register = (on, options: PluginOptions) => {
     }
     if (ran.deny !== undefined) return ran
     const text = resultText(ran.result)
-    const change = sessionChange(name, e, text)
+    const change = ran.isError ? undefined : sessionChange(name, e, text)
     if (change) {
       const cur = await read($, current)
       if (change.status === 'released') {
+        const at = owned.indexOf(change.id)
+        if (at >= 0) owned.splice(at, 1)
         if (cur?.id === change.id) {
           await update($, current, () => ({ id: change.id, status: 'ended' }))
           api?.stopWatch()
           live.ended = 'released'
           api?.redraw(true)
         }
-      } else if (!cur || cur.id !== change.id || cur.status !== 'running') {
-        await update($, current, () => ({ id: change.id, status: 'running' }))
-        live = { url: '', title: '', action: '', holder: 'agent' }
-        frame = undefined
-        api?.redraw(true)
+      } else {
+        const at = owned.indexOf(change.id)
+        if (at >= 0) owned.splice(at, 1)
+        owned.push(change.id)
+        while (owned.length > 20) owned.shift()
+        await api?.follow(change.id)
       }
       api?.soonStatus()
     }
@@ -487,10 +617,11 @@ export const register: Register = (on, options: PluginOptions) => {
     if (!api) return r
     const st = await api.readStatus()
     if (!st.reachable) return r
-    const first = st.sessions[0]
+    // A live link only when one session runs: with more, the newest may be another agent's.
+    const only = st.sessions.length === 1 ? st.sessions[0] : undefined
     const line =
       `OpenBase is reachable at ${st.url} with ${st.sessions.length} running browser session(s); its tools are the openbase MCP server's, and the openbase skills say when to use them.` +
-      (first ? ` Live view: ${first.dashboardUrl}` : '')
+      (only ? ` Live view: ${only.dashboardUrl}` : '')
     return { ...r, additionalContext: [...(r.additionalContext ?? []), line] }
   }).catch(($, e, next) => next(e))
 
@@ -522,7 +653,7 @@ export const register: Register = (on, options: PluginOptions) => {
     const pics = els as Partial<Elements['terminal'] & Elements['desktop']>
     const surface = e.surface
     const t = now()
-    lastRender = t
+    idleTicks = 0
     if (surface === 'terminal') lastTerminalRender = t
     else lastRemoteRender = t
     const cols = Math.max(20, e.props.bodyColumns)
@@ -548,6 +679,10 @@ export const register: Register = (on, options: PluginOptions) => {
     if (surface === 'terminal') api?.want(cur.id, cols, bodyRows)
     else if (!watch || watch.id !== cur.id) api?.want(cur.id, wanted?.cols ?? 80, wanted?.rows ?? 24)
 
+    const press = async (holder: 'human' | 'agent') => {
+      const r = await api?.setHolder(holder, cur.id, false)
+      if (r && !r.ok) $.ui.toast(`OpenBase: ${r.text}`)
+    }
     const human = live.holder === 'human'
     const href = human && control?.viewerUrl ? control.viewerUrl : live.viewerUrl
     const title = live.title || 'Untitled'
@@ -564,9 +699,9 @@ export const register: Register = (on, options: PluginOptions) => {
         <Box flexDirection="row" gap={2}>
           <Text dimColor>{cut(state, Math.max(10, cols - 40))}</Text>
           {human ? (
-            <Button key="give" label="Give back" hotkey="g" onPress={() => void api?.setHolder('agent')} />
+            <Button key="give" label="Give back" hotkey="g" onPress={() => void press('agent')} />
           ) : (
-            <Button key="take" label="Take control" hotkey="t" onPress={() => void api?.setHolder('human')} />
+            <Button key="take" label="Take control" hotkey="t" onPress={() => void press('human')} />
           )}
           {href ? <Link href={linkable(href)} label="Open in browser" /> : null}
         </Box>

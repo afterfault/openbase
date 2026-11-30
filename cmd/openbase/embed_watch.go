@@ -349,8 +349,10 @@ func (w *watcher) run(ctx context.Context, token string) string {
 
 func (w *watcher) events(ctx context.Context, token string, pages chan string) string {
 	for ctx.Err() == nil {
-		u := wsBase(w.base) + "/v1/x/sessions/" + url.PathEscape(w.id) + "/events/ws?" + url.Values{"token": {token}, "after": {strconv.FormatInt(w.seq, 10)}}.Encode()
-		ws, res, err := websocket.Dial(ctx, u, nil)
+		// The token goes in a header, not the URL: a dial error quotes its URL,
+		// and that error is shown to the person watching.
+		u := wsBase(w.base) + "/v1/x/sessions/" + url.PathEscape(w.id) + "/events/ws?" + url.Values{"after": {strconv.FormatInt(w.seq, 10)}}.Encode()
+		ws, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: http.Header{"X-OpenBase-Embed-Token": {token}}})
 		if res != nil && res.Body != nil {
 			_ = res.Body.Close()
 		}
