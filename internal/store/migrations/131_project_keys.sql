@@ -6,7 +6,7 @@
 -- key: the installation's local key, or the project's Vault transit key.
 -- Deleting a project's rows here makes everything sealed under them
 -- unreadable (crypto-shred).
-CREATE TABLE project_key_providers (
+CREATE TABLE IF NOT EXISTS project_key_providers (
     project_id text PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
     provider text NOT NULL CHECK (provider IN ('local', 'vault')),
     kek_id text NOT NULL CHECK (length(kek_id) BETWEEN 1 AND 1024),
@@ -19,7 +19,7 @@ CREATE TABLE project_key_providers (
     updated_at timestamptz NOT NULL DEFAULT now(),
     CHECK ((provider = 'vault') = (sealed_token IS NOT NULL))
 );
-CREATE TABLE project_keys (
+CREATE TABLE IF NOT EXISTS project_keys (
     project_id text NOT NULL REFERENCES projects ON DELETE CASCADE,
     version integer NOT NULL CHECK (version > 0),
     wrapped bytea NOT NULL CHECK (length(wrapped) BETWEEN 1 AND 8192),

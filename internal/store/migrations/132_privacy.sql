@@ -3,5 +3,5 @@
 
 -- A project's privacy setting: what its sessions may store of the pages they
 -- see. Sessions run at the stricter of this and their own setting.
-ALTER TABLE projects ADD COLUMN privacy text NOT NULL DEFAULT 'standard'
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS privacy text NOT NULL DEFAULT 'standard'
     CHECK (privacy IN ('standard', 'strict'));

@@ -5,5 +5,5 @@
 -- for MCP clients, a client label. MCP lists and drives a client's own
 -- sessions by default; another client's need an explicit force. Sessions from
 -- before this migration have no creator and stay open to every key holder.
-ALTER TABLE sessions ADD COLUMN creator_key text NOT NULL DEFAULT '',
-    ADD COLUMN creator_client text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS creator_key text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS creator_client text NOT NULL DEFAULT '';
