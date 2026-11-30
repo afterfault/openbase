@@ -277,3 +277,18 @@ await conn.closed; // "ended", "revoked", "unauthorized" or "closed"
 
 It reconnects with backoff, resumes from the last `seq` without duplicates,
 and stops on `401`, `403` or `404`.
+
+## In a terminal
+
+Three commands show a session live without a web page. The
+[Claude Code plugin](claude-code.md) draws its pane with them, and any other
+terminal tool can do the same.
+
+| Command | What it prints |
+|---|---|
+| `openbase embed status [--json]` | the server URL, whether it is reachable, and the running sessions with their dashboard links |
+| `openbase embed watch SESSION [--cells COLSxROWS] [--png WIDTH] [--jpeg WIDTH] [--fps N]` | one JSON object per line: `hello` (`graphics`, `server`), `ready` (`viewerUrl`), `page`, `event` (each [activity event](#activity-events)), `frame` (`width`, `height`, and the picture as base64 `png` or `jpeg`, or as character cells: `cols`, `rows`, `cells`), `error`, and `end` (`reason`) when the session ends |
+| `openbase embed frame [--cells COLSxROWS] [--png WIDTH] [--jpeg WIDTH]` | one `frame` line for a PNG or JPEG read on stdin, such as a `screenshot` result |
+
+`watch` mints a view token with this machine's key, keeps it in memory and
+never prints the key; it sends at most `--fps` frames a second (default 4).

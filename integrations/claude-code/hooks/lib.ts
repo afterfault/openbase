@@ -1,0 +1,149 @@
+// Pure helpers for the OpenBase mod: nothing here touches the engine.
+
+/** The tool name of an OpenBase MCP tool, from this plugin or from `openbase connect`. */
+const TOOL = /^mcp__(?:plugin_openbase_openbase|openbase)__([a-z_]+)$/
+
+export function openbaseTool(name: string): string | undefined {
+  return TOOL.exec(name)?.[1]
+}
+
+/** Which install a tool name comes from: the plugin's or `openbase connect`'s. */
+export function toolSource(name: string): 'plugin' | 'connect' | undefined {
+  if (name.startsWith('mcp__plugin_openbase_openbase__')) return 'plugin'
+  if (name.startsWith('mcp__openbase__')) return 'connect'
+  return undefined
+}
+
+/** True when both installs list their tools: each tool would show twice. */
+export function hasClash(names: readonly string[]): boolean {
+  let plugin = false
+  let connect = false
+  for (const n of names) {
+    const s = toolSource(n)
+    if (s === 'plugin') plugin = true
+    if (s === 'connect') connect = true
+  }
+  return plugin && connect
+}
+
+const FRONTEND = /\.(tsx|jsx|vue|svelte|astro|html?|css|scss|sass|less|styl|mdx)$/i
+const NOT_UI = /(^|[/\\])(node_modules|dist|build|\.next)[/\\]|\.(test|spec|stories)\.[a-z]+$/i
+
+/** True for a file whose change shows in a browser. */
+export function isFrontendFile(path: unknown): path is string {
+  return typeof path === 'string' && FRONTEND.test(path) && !NOT_UI.test(path)
+}
+
+/** The file a file-editing tool call names, if any. */
+export function editedFile(tool: string, input: unknown): string | undefined {
+  if (!['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) return undefined
+  if (typeof input !== 'object' || input === null) return undefined
+  const rec = input as Record<string, unknown>
+  const p = rec.file_path ?? rec.notebook_path
+  return typeof p === 'string' ? p : undefined
+}
+
+type Block = { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown }
+
+/** Every content block in a tool result, however the engine wrapped it. */
+export function blocks(result: unknown, depth = 0): Block[] {
+  if (depth > 4 || result === null || typeof result !== 'object') return []
+  if (Array.isArray(result)) return result.flatMap(r => blocks(r, depth + 1))
+  const rec = result as Record<string, unknown>
+  if (typeof rec.type === 'string') return [rec as Block]
+  for (const k of ['content', 'result', 'output']) {
+    if (k in rec) return blocks(rec[k], depth + 1)
+  }
+  return []
+}
+
+/** The text of a tool result, its text blocks joined. */
+export function resultText(result: unknown): string {
+  if (typeof result === 'string') return result
+  return blocks(result)
+    .map(b => (b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** The first image in a tool result, as base64 with its type. */
+export function resultImage(result: unknown): { data: string; mimeType: string } | undefined {
+  for (const b of blocks(result)) {
+    if (b.type === 'image' && typeof b.data === 'string' && b.data.length > 0) {
+      return { data: b.data, mimeType: typeof b.mimeType === 'string' ? b.mimeType : 'image/jpeg' }
+    }
+  }
+  return undefined
+}
+
+export type SessionChange = { id: string; status: 'running' | 'released' }
+
+/**
+ * Which session a tool call made current, or ended, read from its text:
+ * "session ID running (now current ...)", "session ID is now current",
+ * "session ID released (...)".
+ */
+export function sessionChange(tool: string, input: unknown, text: string): SessionChange | undefined {
+  let m = /^session (\S+) \S+ \(now current/m.exec(text) ?? /^session (\S+) is now current/m.exec(text)
+  if (m) return { id: m[1]!, status: 'running' }
+  m = /^session (\S+) released/m.exec(text)
+  if (m) return { id: m[1]!, status: 'released' }
+  if (tool !== 'sessions_list' && typeof input === 'object' && input !== null) {
+    const id = (input as Record<string, unknown>).sessionId
+    if (typeof id === 'string' && /^[\w-]{4,80}$/.test(id) && tool !== 'session_release') {
+      return { id, status: 'running' }
+    }
+  }
+  return undefined
+}
+
+/** Parses the lines a child printed so far; keeps the unfinished tail. */
+export function splitLines(buffer: string, chunk: string): { lines: string[]; rest: string } {
+  const all = (buffer + chunk).split('\n')
+  const rest = all.pop() ?? ''
+  return { lines: all.filter(l => l.trim() !== ''), rest }
+}
+
+/** An SVG that shows one JPEG frame, for surfaces that draw SVG. */
+export function frameSvg(jpeg: string, width: number, height: number): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">` +
+    `<image href="data:image/jpeg;base64,${jpeg}" width="${width}" height="${height}"/></svg>`
+  )
+}
+
+/** Cuts text to n columns with an ellipsis. */
+export function cut(text: string, n: number): string {
+  if (n <= 1) return ''
+  return text.length <= n ? text : text.slice(0, n - 1) + '…'
+}
+
+/** The words for an activity event the pane shows as the agent's action. */
+export function actionOf(type: string, data: Record<string, unknown>): string | undefined {
+  const tool = typeof data.tool === 'string' ? data.tool.replace(/_/g, ' ') : ''
+  switch (type) {
+    case 'step.started':
+      return tool ? `${tool}…` : undefined
+    case 'step.finished':
+      if (!tool) return undefined
+      if (data.ok === false) return `${tool} failed${typeof data.errorCode === 'string' ? ` (${data.errorCode})` : ''}`
+      return `${tool} done`
+    case 'dialog.opened':
+      return 'a dialog is open'
+    case 'hold.created':
+      return 'an action waits for approval'
+    case 'session.expiring':
+      return 'the session ends soon'
+  }
+  return undefined
+}
+
+/** Process environment for the openbase CLI from the plugin's options. */
+export function cliEnv(options: Readonly<Record<string, unknown>>): Record<string, string> {
+  const env: Record<string, string> = {}
+  const url = options.server_url
+  const key = options.api_key
+  if (typeof url === 'string' && url.trim() !== '') env.OPENBASE_URL = url.trim()
+  if (typeof key === 'string' && key.trim() !== '') env.OPENBASE_API_KEY = key.trim()
+  return env
+}

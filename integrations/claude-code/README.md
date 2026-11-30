@@ -1,51 +1,48 @@
 # OpenBase plugin for Claude Code
 
-This plugin connects Claude Code to OpenBase and teaches it how to use it:
+Gives Claude Code a real browser through OpenBase, and the habits to use it.
+Full guide: [docs/claude-code.md](../../docs/claude-code.md).
 
 - **MCP server**: runs `openbase mcp`, the stdio bridge to your OpenBase
-  server, so Claude Code gets the browser tools (`session_create`,
-  `navigate`, `snapshot`, `click`, `check_page`, `handoff` and the rest;
-  see [docs/mcp.md](../../docs/mcp.md)).
-- **Skill** (`openbase`): when to open a session, reuse a saved login, fork,
-  verify a change, hold state-changing actions, hand off to a person, read
-  console and network, and close sessions. Source:
-  [skills/openbase/SKILL.md](skills/openbase/SKILL.md).
+  server (tools: [docs/mcp.md](../../docs/mcp.md)).
+- **Skills**: `verify-ui-change`, `test-user-flow`, `login-with-handoff`,
+  `prove-it-for-a-pr`, `check-page-responsive`, `debug-in-browser`,
+  `signup-with-inbox` and the general `openbase` skill ([skills/](skills/)).
+- **Agent**: `browser-tester` runs a check in its own context and returns
+  PASS or FAIL with evidence links ([agents/](agents/)).
+- **Hooks and pane** ([hooks/register.tsx](hooks/register.tsx)):
+  - one line of context at session start when OpenBase is reachable;
+  - one reminder per turn to check frontend edits in a browser;
+  - an opt-in check that stops a turn ending with unchecked frontend edits
+    (`requireBrowserCheck`);
+  - `/openbase view`: a live pane of the current session with Take control,
+    Give back and Open in browser;
+  - a status line, and screenshots drawn under the tool call.
 
 ## Install
 
 You need the `openbase` CLI on your PATH and a running server
 (`openbase up`; see [docs/agents/SETUP.md](../../docs/agents/SETUP.md)).
 
-From GitHub:
-
-```sh
-claude plugin marketplace add afterfault/openbase
-claude plugin install openbase@openbase
+```text
+/plugin marketplace add afterfault/openbase
+/plugin install openbase@openbase
+/reload-plugins
 ```
 
-From a git URL or a local clone, pass that instead of `afterfault/openbase`:
-
-```sh
-claude plugin marketplace add https://github.com/afterfault/openbase.git
-claude plugin marketplace add ./openbase      # the root of a clone
-```
-
-Then start a new Claude Code session (or run `/reload-plugins`). `/mcp`
-lists the `openbase` server and its tools.
-
-## Which server it talks to
-
-`openbase mcp` reads the key that `openbase up` saved on this machine and
-talks to that server. For another server, set `OPENBASE_URL` and
-`OPENBASE_API_KEY` in the environment Claude Code starts in; the bridge uses
-them instead.
+A git URL or the path of a clone works in place of `afterfault/openbase`.
+For a server other than the one `openbase up` saved, set `server_url` and
+`api_key` in the plugin's options (`/plugin`).
 
 If you already added OpenBase with `openbase connect claude-code`, remove
-that entry (`openbase connect claude-code --remove`) or keep only one of the
-two, so the tools are not listed twice.
+that entry (`openbase connect claude-code --remove`), so the tools are not
+listed twice.
 
-## Uninstall
+## Develop
 
 ```sh
-claude plugin uninstall openbase@openbase
+claude plugin validate .
+claude plugin test .              # tests/*.test.ts(x)
+claude plugin eval . --runs 3     # evals/: do the skills fire on the right prompts?
+claude --plugin-dir .             # a session with this working copy loaded
 ```
