@@ -65,7 +65,8 @@ down() {
   if [[ -n "$left" ]]; then docker rm -f $left >/dev/null 2>&1 || true; fi
   docker network rm "$network" >/dev/null 2>&1 || true
   if [[ "${BENCH_KEEP_IMAGES:-0}" != 1 && "${BENCH_SKIP_BUILD:-0}" != 1 ]]; then
-    docker image rm "$browser_image" "$server_image" >/dev/null 2>&1 || true
+    # make image also builds the functions image, named as the Makefile names it.
+    docker image rm "$browser_image" "${browser_image/\/browser:/\/functions:}" "$server_image" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$state"
 }
