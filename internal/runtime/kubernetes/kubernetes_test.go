@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,12 +287,27 @@ func TestStartReportsFailures(t *testing.T) {
 	})
 	t.Run("unschedulable pods time out with the reason", func(t *testing.T) {
 		d, c := newDriver(t, testConfig())
-		go kubelet(t, c, PodPrefix+"s4", func(p *corev1.Pod) {
-			p.Status.Phase = corev1.PodPending
-			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable"}}
-		})
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		// The deadline passes once the status with the reason is written and
+		// Start reads the Pod again, not after a fixed time: a loaded host can
+		// spend any fixed time before the status is even written. The minute
+		// only bounds the test if that never happens.
+		parent, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
+		ctx := newExpiringContext(parent)
+		var written atomic.Bool
+		c.PrependReactor("get", "pods", func(k8stesting.Action) (bool, pkgruntime.Object, error) {
+			if written.Load() {
+				ctx.expire()
+			}
+			return false, nil, nil
+		})
+		go func() {
+			kubelet(t, c, PodPrefix+"s4", func(p *corev1.Pod) {
+				p.Status.Phase = corev1.PodPending
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable"}}
+			})
+			written.Store(true)
+		}()
 		i, err := d.Start(ctx, launch("s4"))
 		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "Unschedulable") || i.ID == "" {
 			t.Fatalf("got %+v, %v", i, err)
@@ -333,6 +349,39 @@ func TestStartReportsFailures(t *testing.T) {
 			t.Fatal("stale secret kept")
 		}
 	})
+}
+
+// expiringContext is a context whose deadline passes when the test calls
+// expire, or when its parent ends.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringContext(parent context.Context) *expiringContext {
+	c := &expiringContext{Context: parent, done: make(chan struct{})}
+	go func() {
+		select {
+		case <-parent.Done():
+			c.expire()
+		case <-c.done:
+		}
+	}()
+	return c
+}
+
+func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 func addPod(t *testing.T, c *fake.Clientset, name, installation string, mutate func(*corev1.Pod)) string {
