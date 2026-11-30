@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -195,6 +196,44 @@ func TestRenewalStopsAtTheMintedLifetime(t *testing.T) {
 	g, ok = a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
 	if !ok || time.Until(time.Unix(g.Expires, 0)) > liveLinkTTL || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
 		t.Fatalf("live link grant %+v", g)
+	}
+}
+
+// An embed token minted with an explicit ttl is never renewed past it, however
+// long the ttl, and its lifetime cannot be edited in the token; only a live
+// link minted without a ttl renews up to liveLinkMaxAge.
+func TestExplicitTTLIsTheRenewalLimit(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000003", LinkEpoch: 2, Status: store.Running}
+	for _, ttl := range []time.Duration{embedTTLMin * time.Second, 20 * time.Minute, 2 * time.Hour, embedTTLMax * time.Second} {
+		minted := time.Now()
+		l := a.Embed(rec, true, ttl)
+		g, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, minted)
+		if !ok || g.Until > minted.Add(ttl).Unix()+1 || g.Expires != g.Until {
+			t.Fatalf("ttl %s: minted grant %+v", ttl, g)
+		}
+		renewed := a.renewedLive(rec.ID, liveAccess{input: g.Control, link: true, epoch: rec.LinkEpoch, until: g.Until})
+		next, ok := a.signer.VerifyLiveGrant(rec.ID, renewed, rec.LinkEpoch, time.Now())
+		if !ok || next.Until != g.Until || next.Expires > g.Until {
+			t.Fatalf("ttl %s: renewed grant %+v of %+v", ttl, next, g)
+		}
+		if _, ok := a.signer.VerifyLive(rec.ID, renewed, rec.LinkEpoch, time.Unix(g.Until+1, 0)); ok {
+			t.Fatalf("ttl %s: renewed token works past its ttl", ttl)
+		}
+		// Raising the lifetime inside the token breaks its signature.
+		parts := strings.Split(l.Token, ".")
+		if len(parts) != 4 {
+			t.Fatalf("token shape %q", l.Token)
+		}
+		parts[2] = strconv.FormatInt(g.Until+int64(liveLinkMaxAge/time.Second), 10)
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, strings.Join(parts, "."), rec.LinkEpoch, minted); ok {
+			t.Fatalf("ttl %s: a token with an edited lifetime verifies", ttl)
+		}
+	}
+	u, _ := url.Parse(a.liveLink(rec, true, ""))
+	g, ok := a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
+	if !ok || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
+		t.Fatalf("a live link without a ttl renews only to %s", time.Unix(g.Until, 0))
 	}
 }
 

@@ -168,7 +168,10 @@ acts on the page: `Input.*`, `Page.navigate`, `Page.reload`,
 `Runtime.evaluate`, `Runtime.callFunctionOn`, DOM changes such as
 `DOM.setAttributeValue` or `DOM.setFileInputFiles`, and
 `Target.createTarget`/`closeTarget`. Reading commands (`DOM.getDocument`,
-`Page.captureScreenshot`, `Target.getTargets`, events) keep working. A
+`Page.captureScreenshot`, `Target.getTargets`, events) keep working. If
+OpenBase cannot check who holds control (its database is unreachable), those
+same commands get a CDP error starting `human_in_control_unknown:` with
+`data` `"retryable"`: retry after a short wait. A
 driving MCP tool that is already running when the person takes control (a
 slow `navigate`, `fill`, `record_flow`, `check_page`) stops at its next
 step, within about a second, and returns `human_in_control`. The REST API has

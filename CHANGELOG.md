@@ -65,7 +65,8 @@ All notable changes to OpenBase. Each release's notes are also in
   tools return `human_in_control` at once; `wait_for_human` without a
   `handoffId` waits for them, and `control_state` shows the holder. A
   running tool stops at its next step, and CDP clients get a
-  `human_in_control` error for commands that act on the page.
+  `human_in_control` error for commands that act on the page (or a retryable
+  `human_in_control_unknown` error when the holder cannot be read).
 - MCP results carry `_meta.openbase` (session id; on `session_create` and
   `session_use` also viewer and events URLs and a view token).
 - `@openbase/embed` (`packages/embed`, Apache-2.0): `<openbase-browser>`,

@@ -50,11 +50,32 @@ func TestControlGateRefusesActingCommandsWhileAPersonHoldsControl(t *testing.T) 
 	if reply := g.refuse(ctx, []byte(`{"id":2,"method":"Input.dispatchKeyEvent"}`)); reply != nil {
 		t.Fatalf("refused with the agent in control: %s", reply)
 	}
-	// A holder that cannot be read keeps the last known state.
-	human, fail = true, errors.New("db down")
+	// A holder that cannot be read refuses acting commands with a retryable
+	// error, and still lets reading commands through.
+	human, fail = false, errors.New("db down")
 	g.read = time.Now().Add(-time.Second)
-	if reply := g.refuse(ctx, []byte(`{"id":3,"method":"Page.navigate"}`)); reply != nil {
-		t.Fatalf("refused on a failed read: %s", reply)
+	reply := g.refuse(ctx, []byte(`{"id":3,"sessionId":"T","method":"Page.navigate"}`))
+	var r struct {
+		ID        int
+		SessionID string
+		Error     struct {
+			Code    int
+			Data    string
+			Message string
+		}
+	}
+	if json.Unmarshal(reply, &r) != nil || r.ID != 3 || r.SessionID != "T" || r.Error.Data != "retryable" ||
+		!strings.HasPrefix(r.Error.Message, "human_in_control_unknown:") {
+		t.Fatalf("failed read: reply %s", reply)
+	}
+	if reply := g.refuse(ctx, []byte(`{"id":5,"method":"DOM.getDocument"}`)); reply != nil {
+		t.Fatalf("read-only refused on a failed read: %s", reply)
+	}
+	// Once the store answers again, the command goes through.
+	fail = nil
+	g.read = time.Now().Add(-time.Second)
+	if reply := g.refuse(ctx, []byte(`{"id":6,"method":"Page.navigate"}`)); reply != nil {
+		t.Fatalf("refused after the store recovered: %s", reply)
 	}
 	// No HumanControl: never refused.
 	if (&controlGate{}).refuse(ctx, []byte(`{"id":4,"method":"Page.navigate"}`)) != nil {

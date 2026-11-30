@@ -44,12 +44,14 @@ type controlGate struct {
 	mu      sync.Mutex
 	read    time.Time
 	held    bool
+	unknown bool // the last read failed
 }
 
 // refuse returns the CDP error reply for msg if it acts on the page while a
-// person holds control, else nil. A holder that cannot be read lets the
-// command through: control is a hand-over between collaborators, and the
-// agent already stops on its own side.
+// person holds control, else nil. A holder that cannot be read refuses
+// acting commands too, with a retryable human_in_control_unknown error:
+// letting them through could act on a page a person is using. Reading
+// commands always pass.
 func (c *controlGate) refuse(ctx context.Context, msg []byte) []byte {
 	if c == nil || c.human == nil {
 		return nil
@@ -65,19 +67,25 @@ func (c *controlGate) refuse(ctx context.Context, msg []byte) []byte {
 	c.mu.Lock()
 	if time.Since(c.read) >= controlCacheFor {
 		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if held, err := c.human(rctx, c.session); err == nil {
-			c.held = held
-		}
+		held, err := c.human(rctx, c.session)
 		cancel()
+		c.held, c.unknown = held, err != nil
 		c.read = time.Now()
 	}
-	held := c.held
+	held, unknown := c.held, c.unknown
 	c.mu.Unlock()
-	if !held {
+	var e map[string]any
+	switch {
+	case unknown:
+		e = map[string]any{"code": -32000, "data": "retryable",
+			"message": "human_in_control_unknown: could not check who controls this session; retry " + m.Method + " shortly"}
+	case held:
+		e = map[string]any{"code": -32000,
+			"message": "human_in_control: a person has control of this session; " + m.Method + " is refused until they give it back"}
+	default:
 		return nil
 	}
-	r := map[string]any{"id": m.ID, "error": map[string]any{"code": -32000,
-		"message": "human_in_control: a person has control of this session; " + m.Method + " is refused until they give it back"}}
+	r := map[string]any{"id": m.ID, "error": e}
 	if m.SessionID != "" {
 		r["sessionId"] = m.SessionID
 	}
