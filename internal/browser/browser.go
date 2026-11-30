@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -213,6 +215,13 @@ type Browser struct {
 	requests []*Request
 	pending  map[string]*Request // session + requestId
 	attached map[string]bool     // targets attached or being attached
+
+	// human paces input like a person (human.go); pointer is where the
+	// last move left the mouse.
+	human      atomic.Bool
+	rand       *rand.Rand
+	pointer    point
+	pointerSet bool
 }
 
 func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger) (*Browser, error) {

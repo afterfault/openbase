@@ -80,6 +80,11 @@ func (a *API) createContext(w http.ResponseWriter, r *http.Request, p store.Proj
 	var v struct {
 		ProjectID *string
 		Name      *string
+		// Personal, Locale and Timezone are OpenBase extensions: the
+		// context holds a person's own logins, so sessions using it run in
+		// stealth by default and report the person's locale and zone.
+		Personal         bool
+		Locale, Timezone string
 	}
 	if err := body(w, r, &v, true); err != nil {
 		return err
@@ -90,7 +95,13 @@ func (a *API) createContext(w http.ResponseWriter, r *http.Request, p store.Proj
 	if v.Name != nil && (*v.Name == "" || len(*v.Name) > 128) {
 		return bad("name must be 1 to 128 characters")
 	}
-	c, err := a.db.CreateContext(r.Context(), p.ID, v.Name)
+	if v.Locale != "" && !localeTag.MatchString(v.Locale) {
+		return bad("locale must be a BCP 47 tag such as de-DE")
+	}
+	if v.Timezone != "" && !validZone(v.Timezone) {
+		return bad("timezone must be an IANA zone such as Europe/Berlin")
+	}
+	c, err := a.db.CreateContext(r.Context(), p.ID, v.Name, store.ContextOptions{Personal: v.Personal, Locale: v.Locale, Timezone: v.Timezone})
 	if err != nil {
 		return err
 	}

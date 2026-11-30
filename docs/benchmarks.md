@@ -528,6 +528,93 @@ make image BROWSER_IMAGE=openbase/browser:core-s2
 OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:core-s2 OPENBASE_BENCH=docker-warm OPENBASE_BENCH_N=50   OPENBASE_BENCH_GAP_MS=3000 OPENBASE_BENCH_OUT=bench/core/runs/warm-claim.jsonl   go test -tags integration -run '^TestBenchmark$' -v ./cmd/openbase
 ```
 
+## Stealth
+
+Measured by `bench/stealth/run.ts` at commit `534a7e5` on 2026-11-28, on the same shared 8-vCPU host, with the browser image built from that commit. Both modes left directly from the host's data-centre address in India (no upstream proxy), with a context set to locale `en-US` and time zone `Asia/Kolkata`. Rerun with:
+
+```sh
+cd bench && bun install
+bench/scripts/stack.sh up
+STATE_ENV=.state/$BENCH_TAG/env BENCH_LOCALE=en-US BENCH_TIMEZONE=Asia/Kolkata node stealth/run.ts all
+```
+
+Set `BENCH_PROXY` to an http, https or socks5 URL to leave through a proxy in both modes. The script needs Node 22.18 or later.
+
+### Fingerprint
+
+One session per mode reads the signals on example.com, then loads bot.sannysoft.com and CreepJS.
+
+| Signal | Stealth off | Stealth on |
+|---|---|---|
+| navigator.webdriver is false | pass | pass |
+| user agent has no HeadlessChrome | pass | pass |
+| Client Hints brand is Google Chrome | fail | pass |
+| plugins and mimeTypes present | pass | pass |
+| window.chrome present | pass | pass |
+| Notification matches permissions.query | pass | pass |
+| WebGL renderer is not SwiftShader | fail | fail |
+| screen is a desktop screen holding the window | fail | pass |
+| window inside the screen | fail | pass |
+| languages match the locale | pass | pass |
+| time zone is not UTC | fail | pass |
+| common fonts present (4 or more) | pass | pass |
+| speech voices present | fail | fail |
+| no CDP console-getter leak | pass | pass |
+| bot.sannysoft.com rows failed or warned | 1 | 1 |
+| CreepJS "like headless" | 50% | 44% |
+
+- The one sannysoft row both modes fail is the WebGL renderer: the host has no GPU, so Chromium renders WebGL with SwiftShader.
+- Speech voices are empty because the image has no speech engine.
+- Without stealth the session's time zone is the server's (UTC) even with a context time zone set; stealth applies the context's.
+
+### Real sites
+
+Thirty public retail, airline, hotel and bank sign-in pages, one load each in a fresh session per mode (`bench/stealth/sites.txt`). Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.
+
+| Outcome | Stealth off | Stealth on |
+|---|---|---|
+| ok | 19 | 20 |
+| ok+widget | 1 | 0 |
+| challenge | 2 | 2 |
+| blocked | 8 | 8 |
+
+| Site | Stealth off | Stealth on |
+|---|---|---|
+| www.amazon.com | ok (202) | ok (202) |
+| www.walmart.com | ok (200) | ok (200) |
+| www.target.com | ok+widget (200) | ok (200) |
+| www.bestbuy.com | ok (200) | ok (200) |
+| www.homedepot.com | ok (200) | ok (200) |
+| www.lowes.com | ok (200) | ok (200) |
+| www.costco.com | ok (200) | ok (200) |
+| www.macys.com | blocked (200) | blocked (200) |
+| www.kohls.com | blocked (200) | blocked (200) |
+| www.nike.com | blocked (403) | blocked (403) |
+| www.ebay.com | ok (200) | blocked (403) |
+| www.etsy.com | challenge (403) | blocked (403) |
+| www.united.com | ok (200) | ok (200) |
+| www.delta.com | ok (200) | ok (200) |
+| www.aa.com | blocked (200) | blocked (200) |
+| www.southwest.com | ok (200) | ok (200) |
+| www.ryanair.com | ok (200) | ok (200) |
+| www.lufthansa.com | blocked (403) | blocked (403) |
+| www.booking.com | ok (202) | ok (202) |
+| www.expedia.com | challenge (429) | challenge (429) |
+| www.marriott.com | blocked (200) | ok (200, empty title) |
+| www.hilton.com | blocked (403) | blocked (403) |
+| www.airbnb.com | ok (200) | ok (200) |
+| www.hotels.com | blocked (429) | challenge (429) |
+| secure.chase.com | ok (200) | ok (200) |
+| www.bankofamerica.com | ok (200) | ok (200) |
+| connect.secure.wellsfargo.com | ok (200) | ok (200) |
+| verified.capitalone.com | ok (200) | ok (200) |
+| online.citi.com | ok (200) | ok (200) |
+| www.americanexpress.com | ok (200) | ok (200) |
+
+- **From a data-centre address, the address decides most outcomes.** The same eight sites block or challenge both modes, and the totals barely move. Stealth removes what the browser gives away; it cannot make a data-centre address look residential. Personal sessions get the most from it through the person's own network: an upstream proxy they control or a home exit.
+- The differences on single sites (eBay, Etsy, Marriott, Hotels.com) are one load each and flip between runs, so read them as noise, not as stealth helping or hurting.
+- Seven sites first failed to start a session while the host was busy. They were loaded again in a second pass, and the table shows that pass.
+
 ## Reproduce
 
 ```sh

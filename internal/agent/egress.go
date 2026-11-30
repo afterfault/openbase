@@ -6,9 +6,6 @@ package agent
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +25,7 @@ import (
 	"github.com/afterfault/openbase/internal/hostmatch"
 	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/netguard"
+	updial "github.com/afterfault/openbase/internal/upstream"
 )
 
 // errDenied means the destination is in a range sessions may not reach.
@@ -38,9 +36,11 @@ var errDenied = errors.New("destination address is not allowed")
 var deniedRanges = netguard.Ranges
 
 type route struct {
-	pattern  *regexp.Regexp
-	upstream *url.URL // nil routes directly
-	trusted  bool
+	pattern *regexp.Regexp
+	// server is the upstream's URL, credentials included; nil routes
+	// directly. Each connection builds its Dialer from it (package internal/upstream).
+	server  *url.URL
+	trusted bool
 }
 
 // egress is the session's forward proxy. Chromium sends every request through
@@ -105,6 +105,9 @@ type egressRules struct {
 	// mirrors ignoreCertificateErrors for origins behind the interceptor.
 	diet     string
 	insecure bool
+	// stealth keeps the diet from changing how traffic looks: no TLS
+	// interception and no rewritten plain-http requests (contract.Egress).
+	stealth bool
 	// plain relays plain-http requests for diet sessions.
 	plain *http.Transport
 	// exit names the session's home exit: every connection that is not a
@@ -208,7 +211,7 @@ func compileRules(cfg *contract.Egress) (*egressRules, error) {
 	e.nav, e.policy = nav, cfg.Navigation
 	switch cfg.Diet {
 	case "", dietAgent, dietStrict:
-		e.diet, e.insecure = cfg.Diet, cfg.IgnoreCertificateErrors
+		e.diet, e.insecure, e.stealth = cfg.Diet, cfg.IgnoreCertificateErrors, cfg.Stealth
 	default:
 		return nil, fmt.Errorf("invalid bandwidth diet %q", cfg.Diet)
 	}
@@ -232,13 +235,13 @@ func compileRules(cfg *contract.Egress) (*egressRules, error) {
 		}
 		if r.Server != "" {
 			u, err := url.Parse(r.Server)
-			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			if err != nil || u.Host == "" || !updial.Supported(u.Scheme) {
 				return nil, errors.New("invalid proxy server")
 			}
 			if r.Username != "" {
 				u.User = url.UserPassword(r.Username, r.Password)
 			}
-			rt.upstream, rt.trusted = u, r.Trusted
+			rt.server, rt.trusted = u, r.Trusted
 		}
 		e.routes = append(e.routes, rt)
 	}
@@ -449,7 +452,7 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 	}
 	host, addr := t.host, t.addr
 	r := rules.match(host)
-	if r.upstream == nil {
+	if r.server == nil {
 		c, err := e.dialChecked(ctx, addr)
 		if errors.Is(err, errDenied) {
 			e.refused(contract.ViolationPrivateNetwork, addr, "")
@@ -459,152 +462,41 @@ func (e *egress) dialWith(ctx context.Context, rules *egressRules, addr string, 
 		}
 		return &counted{Conn: c, all: &e.all}, nil
 	}
-	c, err := e.dialUpstream(ctx, r)
+	d, err := updial.New(r.server, upstreamNetwork{e: e, trusted: r.trusted})
+	if err != nil {
+		return nil, err
+	}
+	c, err := d.DialContext(ctx, addr)
 	if errors.Is(err, errDenied) {
 		e.refused(contract.ViolationPrivateNetwork, addr, "proxy server address")
 	}
 	if err != nil {
 		return nil, err
 	}
-	c = &counted{Conn: c, n: &e.bytes, all: &e.all}
-	if r.upstream.Scheme == "socks5" {
-		err = socksConnect(c, r.upstream.User, addr)
-	} else {
-		// httpConnect returns a nil conn on failure; keep c to close it.
-		var hc net.Conn
-		if hc, err = httpConnect(c, r.upstream.User, addr); err == nil {
-			c = hc
-		}
-	}
-	if err != nil {
-		_ = c.Close()
-		return nil, err
-	}
 	return c, nil
 }
 
-func (e *egress) dialUpstream(ctx context.Context, r route) (net.Conn, error) {
-	u := r.upstream
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443", "socks5": "1080"}[u.Scheme]
-	}
-	addr := net.JoinHostPort(u.Hostname(), port)
+// upstreamNetwork is how a route's upstream Dialer reaches its proxy:
+// through the destination checks unless the route is the operator's own
+// (trusted) pool, counted as upstream bytes.
+type upstreamNetwork struct {
+	e       *egress
+	trusted bool
+}
+
+func (n upstreamNetwork) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	var c net.Conn
 	var err error
-	if r.trusted {
-		c, err = e.dialer.DialContext(ctx, "tcp", addr)
+	if n.trusted {
+		c, err = n.e.dialer.DialContext(ctx, "tcp", addr)
 	} else {
 		// A client-supplied proxy must not be a way into private ranges.
-		c, err = e.dialChecked(ctx, addr)
+		c, err = n.e.dialChecked(ctx, addr)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if u.Scheme == "https" {
-		t := tls.Client(c, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
-		if err := t.HandshakeContext(ctx); err != nil {
-			_ = c.Close()
-			return nil, err
-		}
-		c = t
-	}
-	return c, nil
-}
-
-func httpConnect(c net.Conn, user *url.Userinfo, addr string) (net.Conn, error) {
-	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
-	req := "CONNECT " + addr + " HTTP/1.1\r\nHost: " + addr + "\r\n"
-	if user != nil {
-		pass, _ := user.Password()
-		req += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user.Username()+":"+pass)) + "\r\n"
-	}
-	if _, err := io.WriteString(c, req+"\r\n"); err != nil {
-		return nil, err
-	}
-	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		return nil, err
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upstream proxy answered HTTP %d", resp.StatusCode)
-	}
-	_ = c.SetDeadline(time.Time{})
-	if br.Buffered() > 0 {
-		return &buffered{Conn: c, r: br}, nil
-	}
-	return c, nil
-}
-
-// socksConnect performs a SOCKS5 CONNECT (RFC 1928) with optional
-// username/password authentication (RFC 1929). The proxy resolves the name.
-func socksConnect(c net.Conn, user *url.Userinfo, addr string) error {
-	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
-	defer c.SetDeadline(time.Time{}) //nolint:errcheck // clearing a deadline
-	host, portText, err := net.SplitHostPort(addr)
-	if err != nil {
-		return err
-	}
-	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || len(host) > 255 {
-		return errors.New("invalid SOCKS destination")
-	}
-	methods := []byte{5, 1, 0}
-	if user != nil {
-		methods = []byte{5, 1, 2}
-	}
-	if _, err := c.Write(methods); err != nil {
-		return err
-	}
-	reply := make([]byte, 2)
-	if _, err := io.ReadFull(c, reply); err != nil || reply[0] != 5 || reply[1] != methods[2] {
-		return errors.New("SOCKS proxy refused the authentication method")
-	}
-	if user != nil {
-		pass, _ := user.Password()
-		name := user.Username()
-		if len(name) > 255 || len(pass) > 255 {
-			return errors.New("SOCKS credentials are too long")
-		}
-		msg := append([]byte{1, byte(len(name))}, name...)  // #nosec G115 -- checked above
-		msg = append(append(msg, byte(len(pass))), pass...) // #nosec G115 -- checked above
-		if _, err := c.Write(msg); err != nil {
-			return err
-		}
-		if _, err := io.ReadFull(c, reply); err != nil || reply[1] != 0 {
-			return errors.New("SOCKS proxy rejected the credentials")
-		}
-	}
-	msg := []byte{5, 1, 0}
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Is4() {
-		b := ip.As4()
-		msg = append(append(msg, 1), b[:]...)
-	} else if err == nil {
-		b := ip.As16()
-		msg = append(append(msg, 4), b[:]...)
-	} else {
-		msg = append(append(msg, 3, byte(len(host))), host...) // #nosec G115 -- checked above
-	}
-	msg = binary.BigEndian.AppendUint16(msg, uint16(port))
-	if _, err := c.Write(msg); err != nil {
-		return err
-	}
-	head := make([]byte, 4)
-	if _, err := io.ReadFull(c, head); err != nil || head[1] != 0 {
-		return errors.New("SOCKS proxy could not connect")
-	}
-	skip := map[byte]int{1: 4, 4: 16}[head[3]]
-	if head[3] == 3 {
-		var n [1]byte
-		if _, err := io.ReadFull(c, n[:]); err != nil {
-			return err
-		}
-		skip = int(n[0])
-	}
-	_, err = io.CopyN(io.Discard, c, int64(skip+2))
-	return err
+	return &counted{Conn: c, n: &n.e.bytes, all: &n.e.all}, nil
 }
 
 // counted adds the bytes a connection carries to n (upstream proxy bytes,
@@ -686,7 +578,7 @@ func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if rules := e.rules.Load(); rules.diet != "" && rules.plain != nil && r.Header.Get("Upgrade") == "" && !e.firstPartyURL(r.URL) {
+	if rules := e.rules.Load(); rules.diet != "" && !rules.stealth && rules.plain != nil && r.Header.Get("Upgrade") == "" && !e.firstPartyURL(r.URL) {
 		e.dietServe(w, r, rules, "http", hostPort(r.URL), rules.plain, dietStreamWindow, "", nil)
 		return
 	}
@@ -769,7 +661,8 @@ func (e *egress) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rules.diet != "" && e.mitm != nil {
-		if e.dietRoute(r.Host) == routeIntercept {
+		// A stealth session's TLS reaches the site as Chromium sent it.
+		if !rules.stealth && e.dietRoute(r.Host) == routeIntercept {
 			e.intercept(client, buf.Reader, upstream, r.Host, rules)
 			return
 		}

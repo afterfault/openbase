@@ -83,6 +83,8 @@ type state struct {
 	oomBase        atomic.Int64
 	// safe holds state-changing requests in safe-action mode; nil otherwise.
 	safe atomic.Pointer[safeHold]
+	// challenges detects CAPTCHAs and bot challenges (challenge.go).
+	challenges atomic.Pointer[challenges]
 }
 
 type stamp struct {

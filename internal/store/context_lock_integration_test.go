@@ -37,7 +37,7 @@ func TestUnlockStaleSparesASaveInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cx, err := s.CreateContext(ctx, p.ID, nil)
+	cx, err := s.CreateContext(ctx, p.ID, nil, store.ContextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestContextWriterLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cx, err := s.CreateContext(ctx, p.ID, nil)
+	cx, err := s.CreateContext(ctx, p.ID, nil, store.ContextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestContextLeaseEdges(t *testing.T) {
 	}
 	newContext := func() string {
 		t.Helper()
-		cx, err := s.CreateContext(ctx, p.ID, nil)
+		cx, err := s.CreateContext(ctx, p.ID, nil, store.ContextOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

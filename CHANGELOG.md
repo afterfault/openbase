@@ -28,6 +28,37 @@ All notable changes to OpenBase. Each release's notes are also in
   fields are fixed once stored. The live view and `openbase actions approve`
   send it (`actions approve --shown DIGEST`).
 
+### Stealth mode for personal sessions
+
+- Personal sessions (a context from `openbase login`, a context created with
+  `personal: true`, or `browserSettings.mode: "personal"`) run in stealth mode
+  by default: no automation flags, Chrome's own brands in User-Agent Client
+  Hints, a desktop screen and work area the window fits on, and the person's
+  locale and time zone. `browserSettings.stealth` (or Browserbase's
+  `advancedStealth`) turns it on or off for any session, and
+  `/v1/x/stealth/settings` sets a project's default and default proxies
+  ([stealth](docs/stealth.md)).
+- Stealth sessions never sign with Web Bot Auth; asking for both is refused.
+  Automation sessions sign as before.
+- The bandwidth diet relays a stealth session's traffic untouched, so the TLS
+  fingerprint a site sees is Chromium's own.
+- External proxies accept `socks5` and `https` with credentials, and a
+  `geolocation` that sets a stealth session's time zone and locale.
+- CAPTCHA and bot-challenge detection (Cloudflare and Turnstile, reCAPTCHA,
+  hCaptcha, DataDome, HUMAN): `session.challenge.detected` and
+  `.resolved` webhooks, `GET /v1/x/sessions/{id}/challenges` with screenshots
+  and boxes, and the MCP `list_challenges` tool. OpenBase does not solve
+  them; the agent hands the step to a person (`handoff`, `wait_for_human`),
+  and `browserSettings.solveCaptchas` is still refused with `400`.
+- MCP `session_create` takes `stealth`, `mode` and `humanInput` and resolves
+  stealth the same way as `POST /v1/sessions`.
+- `openbase verify`, the eval tasks and the bench create their sessions with
+  `mode: "automation"`, so they never run in stealth.
+- `browserSettings.humanInput` paces the MCP tools' clicks, typing and
+  scrolling like a person.
+- `bench/stealth` compares sessions with stealth off and on
+  ([results](docs/benchmarks.md#stealth)).
+
 ## v0.1.0 (first release)
 
 OpenBase is an open-source browser for AI agents: each session runs in its

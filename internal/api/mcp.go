@@ -53,18 +53,10 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
 		return store.Session{}, contract.ErrUnauthorized
 	}
-	nav, err := a.db.NavigationPolicy(ctx, p.ID)
+	in, err := a.sessionParams(ctx, p, v)
 	if err != nil {
 		return store.Session{}, err
 	}
-	in, err := v.params(a.cfg, p, nav)
-	if err != nil {
-		return store.Session{}, err
-	}
-	if err := a.checkExit(ctx, p.ID, v); err != nil {
-		return store.Session{}, err
-	}
-	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	return a.service.Create(ctx, in)
 }
 

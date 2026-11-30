@@ -163,7 +163,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 
 | Group | Tools |
 | --- | --- |
-| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, any other `POST /v1/sessions` field in `options`), `sessions_list`, `session_use`, `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
+| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), any other `POST /v1/sessions` field in `options`), `sessions_list`, `session_use`, `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
@@ -171,6 +171,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `inbox_create`, `inbox_messages` |
 | Tunnels | `tunnels_list`, `tunnel_attach` |
+| Challenges | `list_challenges` (CAPTCHAs and bot challenges on the session's pages, with a screenshot and each one's box). OpenBase does not solve them: hand the step to a person with `handoff` and `wait_for_human` (see [stealth.md](stealth.md#captchas-and-bot-challenges)) |
 | Safe actions | `list_pending_actions`, `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; `approve_action` refuses unless `mcpApprove` is set; see [safe-actions.md](safe-actions.md)) |
 | Diagnosing | `explain_slow` (where a session's or step's time went: network by phase and host, main thread, browser, OpenBase overhead, with stall, burst, slow-TTFB and slow-DNS flags), `crash_reports` (see [observability.md](observability.md#crash-reports)) |
 

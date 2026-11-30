@@ -104,6 +104,8 @@ const (
 	RunCompleted        = "run.completed"
 	ActionHeld          = "session.action.held"
 	ActionDecided       = "session.action.decided"
+	ChallengeDetected   = "session.challenge.detected"
+	ChallengeResolved   = "session.challenge.resolved"
 )
 
 var types = map[string]string{
@@ -111,6 +113,7 @@ var types = map[string]string{
 	InvocationPending: InvocationPending, InvocationRunning: InvocationRunning, InvocationCompleted: InvocationCompleted, InvocationFailed: InvocationFailed,
 	SessionCreated: SessionCreated, SessionStarted: SessionStarted, SessionEnded: SessionEnded, RecordingReady: RecordingReady, RunCompleted: RunCompleted,
 	ActionHeld: ActionHeld, ActionDecided: ActionDecided,
+	ChallengeDetected: ChallengeDetected, ChallengeResolved: ChallengeResolved,
 	// Singular alias of the Browserbase name.
 	"function.invocation.completed": InvocationCompleted,
 }
