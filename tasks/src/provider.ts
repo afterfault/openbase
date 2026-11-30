@@ -151,7 +151,10 @@ export function providerConfig(name: ProviderName, runner: RunnerName): Provider
       requirements.add(feature);
     }
   }
-  return { requirements, attempt: (requires) => remoteAttempt(sdk, remote, runner, requires) };
+  return {
+    requirements,
+    attempt: (requires) => remoteAttempt(sdk, remote, runner, requires, name === "openbase"),
+  };
 }
 
 async function localAttempt(
@@ -321,6 +324,7 @@ async function remoteAttempt(
   remote: RemoteOptions,
   runner: RunnerName,
   requires: readonly Requirement[],
+  openbase: boolean,
 ): Promise<Attempt> {
   const contextId = requires.includes("contexts") ? (await sdk.contexts.create()).id : undefined;
   const keepAlive = requires.includes("keepAlive");
@@ -358,6 +362,8 @@ async function remoteAttempt(
           browserSettings: {
             viewport: { width: 1440, height: 1000 },
             ...(contextId && { context: { id: contextId, persist: true } }),
+            // An eval run is automation: never stealth, even with a personal context.
+            ...(openbase && { mode: "automation" }),
           },
           ...(extensionId && { extensionId }),
         };

@@ -38,19 +38,22 @@ export function SessionView({ project, id }: { project: string; id: string }) {
       {s && (
         <>
           <div className="head">
-            <h1 className="mono">{s.id}</h1>
+            <div className="title-row">
+              <h1>
+                Session <span className="mono">{s.id.slice(0, 8)}</span>
+              </h1>
+              <Status value={s.status} />
+            </div>
             {live(s.status) && (
               <button type="button" onClick={release}>
                 End session
               </button>
             )}
           </div>
-          <dl className="facts">
+          <dl className="facts inline">
             <div>
-              <dt>Status</dt>
-              <dd>
-                <Status value={s.status} />
-              </dd>
+              <dt>ID</dt>
+              <dd className="mono">{s.id}</dd>
             </div>
             <div>
               <dt>Started</dt>
@@ -113,8 +116,10 @@ function LiveView({ project, id }: { project: string; id: string }) {
   const { data, error } = useData(() => api.debug(project, id), [project, id]);
   return (
     <div className="panel">
-      <h2>Live view</h2>
-      <p className="muted">You can click and type in the page. Watching does not keep the session alive.</p>
+      <div className="head">
+        <h2>Live view</h2>
+        <p className="muted hint">Click or type in the page to take over. Watching does not keep the session alive.</p>
+      </div>
       <ErrorLine error={error} />
       {data && <iframe className="viewer" title="Live view" src={sameOrigin(data.debuggerFullscreenUrl)} />}
     </div>

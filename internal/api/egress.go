@@ -15,6 +15,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/hostmatch"
+	"github.com/afterfault/openbase/internal/upstream"
 )
 
 // egressParams reads proxies, browserSettings.allowedDomains,
@@ -127,10 +128,18 @@ func proxyRoutes(cfg config.Config, raw json.RawMessage) ([]contract.ProxyRoute,
 			}
 			u, err := url.Parse(server)
 			if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" ||
-				(u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+				!upstream.Supported(u.Scheme) {
 				return nil, bad("external proxy server must be host:port or an http, https or socks5 URL without credentials")
 			}
 			u.Path = ""
+			// Geolocation states where the proxy exits; a stealth session
+			// takes its timezone and locale from it (sessionGeo).
+			if _, err := parseGeo(p.Geolocation); err != nil {
+				return nil, err
+			}
+			if p.ProxyID != nil {
+				return nil, unsupported("proxies proxyId")
+			}
 			if len(p.Username) > 255 || len(p.Password) > 255 {
 				return nil, bad("proxy credentials are too long")
 			}

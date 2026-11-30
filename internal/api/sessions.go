@@ -54,6 +54,18 @@ type settings struct {
 	// SafeActions is an OpenBase extension: hold state-changing requests
 	// for a decision (docs/safe-actions.md). Off by default.
 	SafeActions *contract.SafeActions
+
+	// Stealth presents the session as the person's own Chrome
+	// (docs/stealth.md): true or false, or absent for the project's
+	// default. AdvancedStealth (Browserbase's name) true is the same as
+	// Stealth true.
+	Stealth *bool
+	// Mode is "personal" (a person's own browsing: stealth by default) or
+	// "automation"; absent, a session is personal when its context is.
+	Mode string
+	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
+	// person's. Off by default.
+	HumanInput bool
 }
 type createRequest struct {
 	ProjectID             *string
@@ -87,7 +99,7 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 		name string
 		set  bool
 	}{
-		{"browserSettings.blockAds", b.BlockAds}, {"browserSettings.solveCaptchas", b.SolveCaptchas}, {"browserSettings.advancedStealth", b.AdvancedStealth},
+		{"browserSettings.blockAds", b.BlockAds}, {"browserSettings.solveCaptchas", b.SolveCaptchas},
 		{"browserSettings.verified", b.Verified}, {"browserSettings.os", b.OS != nil},
 		{"browserSettings.riskPolicyId", b.RiskPolicyID != nil}, {"riskPolicyId", v.RiskPolicyID != nil},
 		{"browserSettings.captchaImageSelector", b.CaptchaImageSelector != nil}, {"browserSettings.captchaInputSelector", b.CaptchaInputSelector != nil},
@@ -281,22 +293,11 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 			return err
 		}
 	}
-	nav, err := a.db.NavigationPolicy(r.Context(), p.ID)
+	in, err := a.sessionParams(r.Context(), p, v)
 	if err != nil {
-		return err
-	}
-	in, err := v.params(a.cfg, p, nav)
-	if err != nil {
-		return err
-	}
-	if err := a.checkExit(r.Context(), p.ID, v); err != nil {
-		return err
-	}
-	if in.BotAuth, err = a.botAuthParams(r.Context(), p.ID, v.BrowserSettings.BotAuth); err != nil {
 		return err
 	}
 	in.IdempotencyKey = key
-	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	record, err := a.service.Create(r.Context(), in)
 	if err != nil {
 		return err

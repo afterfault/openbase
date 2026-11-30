@@ -28,20 +28,33 @@ type Context struct {
 	ProjectID string    `json:"projectId"`
 	Name      *string   `json:"name,omitempty"`
 	BlobID    string    `json:"-"`
+	// Personal marks a context that holds a person's own logins; sessions
+	// using it run in stealth by default (docs/stealth.md). Locale and
+	// Timezone are that person's, for those sessions.
+	Personal bool   `json:"personal,omitempty"`
+	Locale   string `json:"locale,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
 }
 
-const contextCols = "id,created_at,updated_at,project_id,name,coalesce(blob_id,'')"
+// ContextOptions are what a new context records about its person.
+type ContextOptions struct {
+	Personal         bool
+	Locale, Timezone string
+}
+
+const contextCols = "id,created_at,updated_at,project_id,name,coalesce(blob_id,''),personal,coalesce(locale,''),coalesce(timezone,'')"
 
 func scanContext(row pgx.Row) (Context, error) {
 	var c Context
-	err := row.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID)
+	err := row.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID, &c.Personal, &c.Locale, &c.Timezone)
 	return c, missing(err)
 }
 
 // CreateContext creates an empty context.
 // Names are unique per project among contexts that are not deleted.
-func (s *Store) CreateContext(ctx context.Context, project string, name *string) (Context, error) {
-	c, err := scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name) VALUES($1,$2) RETURNING "+contextCols, project, name))
+func (s *Store) CreateContext(ctx context.Context, project string, name *string, o ContextOptions) (Context, error) {
+	c, err := scanContext(s.db.QueryRow(ctx, "INSERT INTO contexts(project_id,name,personal,locale,timezone) VALUES($1,$2,$3,nullif($4,''),nullif($5,'')) RETURNING "+contextCols,
+		project, name, o.Personal, o.Locale, o.Timezone))
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return c, ErrContextNameExists
@@ -154,7 +167,7 @@ func (s *Store) Contexts(ctx context.Context, project string, name *string, limi
 	list := []ContextSummary{}
 	for rows.Next() {
 		var c ContextSummary
-		if err := rows.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID, &c.Saved, &c.InUse); err != nil {
+		if err := rows.Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt, &c.ProjectID, &c.Name, &c.BlobID, &c.Personal, &c.Locale, &c.Timezone, &c.Saved, &c.InUse); err != nil {
 			return nil, err
 		}
 		list = append(list, c)

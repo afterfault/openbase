@@ -87,6 +87,12 @@ tr.level-warning td { background: var(--wait-fill); }
 dt { color: var(--muted); font-size: 0.86em; }
 dd { margin: 0; font-weight: 550; }
 .facts .status { background: var(--bg); }
+/* Session header: one quiet line of facts instead of tiles. */
+.title-row { display: flex; align-items: center; gap: 0.75rem; }
+.facts.inline { gap: 0.35rem 2rem; }
+.facts.inline div { background: none; padding: 0; min-width: 0; }
+.facts.inline dd.mono { font-size: 0.86em; font-weight: 500; line-height: 1.75; }
+.head .hint { margin: 0; font-size: 0.86em; }
 .figures dd { font-size: 1.75rem; font-weight: 600; letter-spacing: -0.02em; }
 .panel { background: var(--surface); border-radius: 10px; padding: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
 .viewer { width: 100%; aspect-ratio: 16 / 10; border: 0; border-radius: 6px; background: #111214; }

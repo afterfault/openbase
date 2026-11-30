@@ -6,18 +6,20 @@ the IETF Web Bot Auth drafts: HTTP Message Signatures (RFC 9421), a
 `Signature-Agent` header, and a key directory that verifiers fetch. Cloudflare
 verifies these signatures for its customers today.
 
-## Why declare, not disguise
+## Signing or stealth
 
 Sites block automated traffic because they cannot tell a well-behaved agent
-from abuse. The usual answer is evasion: spoofed fingerprints, residential
-proxies, CAPTCHA solvers. Evasion is an arms race. It breaks without warning,
-it costs more each round, and it fails the site owner.
+from abuse. A signed request states "this is agent X, run by operator Y", and
+it can be checked with a public key, not guessed from heuristics. A site or
+its CDN can then allow, rate-limit or charge that agent on purpose. OpenBase
+does not solve CAPTCHAs or evade bot checks.
 
-A signed request takes the other road. It states "this is agent X, run by
-operator Y", and it can be checked with a public key, not guessed from
-heuristics. A site or its CDN can then allow, rate-limit or charge that
-agent on purpose. OpenBase does not spoof fingerprints, solve CAPTCHAs or
-evade bot checks. Signing is how its agents get let in honestly.
+Signing is for sessions where the agent acts as itself: tests, evals, CI and
+crawls. A personal session, where the agent acts in a person's own logged-in
+browser, runs in [stealth mode](stealth.md) instead and does not sign: it
+looks like that person's own browser (their locale, time zone and screen)
+instead of a headless default, not like an agent. A session cannot do both;
+asking for `botAuth` and `stealth: true` together is refused with `400`.
 
 ## Setup in 5 steps
 

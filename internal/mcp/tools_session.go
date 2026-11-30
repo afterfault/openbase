@@ -33,6 +33,9 @@ type createIn struct {
 	WireTiming      bool           `json:"wireTiming,omitempty" jsonschema:"record per-phase network timing for explain_slow"`
 	StatsTimeline   bool           `json:"statsTimeline,omitempty" jsonschema:"sample browser memory, JS heap, CPU and open tabs every second"`
 	SafeActions     map[string]any `json:"safeActions,omitempty" jsonschema:"hold state-changing requests (form posts, purchases, sends) for a decision: {mode: hold or block, rules, timeoutMs, onTimeout, mcpApprove (lets approve_action approve; off by default)}; see list_pending_actions"`
+	Stealth         *bool          `json:"stealth,omitempty" jsonschema:"look like the person's own browser, not a headless default (docs/stealth.md); default: the project's setting, which is on for a personal context or mode personal"`
+	Mode            string         `json:"mode,omitempty" jsonschema:"personal (a person's own browsing: stealth by default) or automation (never stealth by default)"`
+	HumanInput      bool           `json:"humanInput,omitempty" jsonschema:"pace typing, clicks and scrolls like a person's"`
 	Options         map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
 }
 
@@ -42,6 +45,19 @@ type listIn struct {
 
 type useIn struct {
 	SessionID string `json:"sessionId" jsonschema:"session to make current"`
+}
+
+// stealthSettings adds the stealth fields to the session's browserSettings.
+func (in createIn) stealthSettings(bs map[string]any) {
+	if in.Stealth != nil {
+		bs["stealth"] = *in.Stealth
+	}
+	if in.Mode != "" {
+		bs["mode"] = in.Mode
+	}
+	if in.HumanInput {
+		bs["humanInput"] = true
+	}
 }
 
 func (s *Server) sessionTools() {
@@ -88,6 +104,7 @@ func (s *Server) sessionTools() {
 			if in.SafeActions != nil {
 				bs["safeActions"] = in.SafeActions
 			}
+			in.stealthSettings(bs)
 			if len(bs) > 0 {
 				body["browserSettings"] = bs
 			}

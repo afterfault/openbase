@@ -175,6 +175,7 @@ var projectPurge = []purgeStep{
 	{"botauth_keys", ofProject, ""},
 	{"botauth_settings", ofProject, ""},
 	{"exits", ofProject, ""},
+	{"stealth_settings", ofProject, ""},
 	{"api_keys", ofProject, ""},
 }
 

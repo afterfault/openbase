@@ -276,6 +276,9 @@ type SessionConfig struct {
 	// SafeActions holds state-changing requests for a decision
 	// (docs/safe-actions.md). Nil holds nothing.
 	SafeActions *SafeActions `json:"safeActions,omitempty"`
+	// Stealth presents the session as the person's own Chrome
+	// (docs/stealth.md). Nil runs an automation browser.
+	Stealth *Stealth `json:"stealth,omitempty"`
 	// StartTimeoutMS bounds how long the agent waits for Chromium to become
 	// ready: the control plane's OPENBASE_SESSION_START_TIMEOUT, so slow
 	// runtimes such as gVisor get the time the control plane allows. Zero
@@ -403,6 +406,10 @@ type Egress struct {
 	// connection of the session; the server's own address is never used, so
 	// when the exit cannot carry a connection it fails. Empty: no exit.
 	Exit string `json:"exit,omitempty"`
+	// Stealth keeps the proxy from changing how the session's traffic looks:
+	// a diet never terminates TLS or rewrites plain-http requests, it only
+	// refuses ad and tracker hosts at CONNECT.
+	Stealth bool `json:"stealth,omitempty"`
 }
 
 // UnmarshalJSON decodes egress settings. For a home exit session it refuses

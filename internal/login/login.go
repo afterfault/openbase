@@ -122,10 +122,26 @@ func (c *Client) Context(ctx context.Context, id string) (Context, error) {
 	return v, err
 }
 
-// CreateContext creates an empty named context.
+// CreateContext creates an empty named context for the person running
+// openbase login: personal, so sessions using it run in stealth by default
+// (docs/stealth.md), with this machine's locale and timezone when known.
 func (c *Client) CreateContext(ctx context.Context, name string) (string, error) {
 	var v struct{ ID string }
-	err := c.do(ctx, http.MethodPost, "/v1/contexts", map[string]string{"name": name}, &v)
+	body := map[string]any{"name": name, "personal": true}
+	if l := localLocale(); l != "" {
+		body["locale"] = l
+	}
+	if z := localZone(); z != "" {
+		body["timezone"] = z
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/contexts", body, &v)
+	var e *Error
+	if _, sent := body["timezone"]; sent && errors.As(err, &e) && e.Status == http.StatusBadRequest {
+		// The server does not know this machine's zone. The person never
+		// typed it, so log in without one rather than fail.
+		delete(body, "timezone")
+		err = c.do(ctx, http.MethodPost, "/v1/contexts", body, &v)
+	}
 	return v.ID, err
 }
 

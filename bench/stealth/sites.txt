@@ -1,0 +1,32 @@
+# Public pages for the stealth bench: retail, airline, hotel and bank login
+# pages. Each is loaded once per mode; nothing is submitted.
+https://www.amazon.com/
+https://www.walmart.com/
+https://www.target.com/
+https://www.bestbuy.com/
+https://www.homedepot.com/
+https://www.lowes.com/
+https://www.costco.com/
+https://www.macys.com/
+https://www.kohls.com/
+https://www.nike.com/
+https://www.ebay.com/
+https://www.etsy.com/
+https://www.united.com/
+https://www.delta.com/
+https://www.aa.com/
+https://www.southwest.com/
+https://www.ryanair.com/
+https://www.lufthansa.com/
+https://www.booking.com/
+https://www.expedia.com/
+https://www.marriott.com/
+https://www.hilton.com/
+https://www.airbnb.com/
+https://www.hotels.com/
+https://secure.chase.com/web/auth/dashboard
+https://www.bankofamerica.com/
+https://connect.secure.wellsfargo.com/auth/login/present
+https://verified.capitalone.com/auth/signin
+https://online.citi.com/US/login.do
+https://www.americanexpress.com/en-us/account/login

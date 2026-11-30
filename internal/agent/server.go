@@ -165,6 +165,18 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if p := r.URL.EscapedPath(); p == contract.AgentPathChallenges || strings.HasPrefix(p, contract.AgentPathChallenges+"/") {
+		var c *challenges
+		if s.state != nil {
+			c = s.state.challenges.Load()
+		}
+		if c == nil {
+			wsrelay.HTTPError(w, http.StatusServiceUnavailable, "the browser is not ready")
+			return
+		}
+		c.serve(w, r, p)
+		return
+	}
 	if s.state != nil && s.serveState(w, r, r.URL.EscapedPath()) {
 		return
 	}

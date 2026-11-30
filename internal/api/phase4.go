@@ -96,6 +96,14 @@ func (a *API) SessionParams(ctx context.Context, p store.Project, raw json.RawMe
 			return store.CreateParams{}, bad("sessionCreateParams must be a session create object")
 		}
 	}
+	return a.sessionParams(ctx, p, v)
+}
+
+// sessionParams resolves a create request the way every session is
+// created, through POST /v1/sessions, the MCP session_create tool or the
+// fetch API: its options, home exit, Web Bot Auth, stealth (with the
+// project's default proxies) and human input.
+func (a *API) sessionParams(ctx context.Context, p store.Project, v createRequest) (store.CreateParams, error) {
 	nav, err := a.db.NavigationPolicy(ctx, p.ID)
 	if err != nil {
 		return store.CreateParams{}, err
@@ -104,7 +112,30 @@ func (a *API) SessionParams(ctx context.Context, p store.Project, raw json.RawMe
 	if err != nil {
 		return in, err
 	}
-	return in, a.checkExit(ctx, p.ID, v)
+	if err := a.checkExit(ctx, p.ID, v); err != nil {
+		return in, err
+	}
+	if in.BotAuth, err = a.botAuthParams(ctx, p.ID, v.BrowserSettings.BotAuth); err != nil {
+		return in, err
+	}
+	stealth, err := a.resolveStealth(ctx, p, v, in)
+	if err != nil {
+		return in, err
+	}
+	if stealth.proxies != nil {
+		// A stealth session with no proxies of its own leaves through the
+		// project's default ones.
+		v.Proxies = stealth.proxies
+		bot := in.BotAuth
+		if in, err = v.params(a.cfg, p, nav); err != nil {
+			return in, err
+		}
+		in.BotAuth = bot
+	}
+	in.Observe.Stealth = stealth.options
+	in.Observe.HumanInput = v.BrowserSettings.HumanInput
+	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
+	return in, nil
 }
 
 // ---- Fetch ----
@@ -130,7 +161,8 @@ func (b fetchBrowsers) Open(ctx context.Context, o fetch.BrowserOptions) (fetch.
 	if err != nil {
 		return fetch.Browser{}, err
 	}
-	bs := map[string]any{"recordSession": false, "logSession": false, "viewport": map[string]int{"width": 1280, "height": 800}}
+	// A fetch is automation, even with a person's saved login.
+	bs := map[string]any{"recordSession": false, "logSession": false, "viewport": map[string]int{"width": 1280, "height": 800}, "mode": "automation"}
 	if o.AllowInsecureSSL {
 		bs["ignoreCertificateErrors"] = true
 	}
@@ -146,7 +178,6 @@ func (b fetchBrowsers) Open(ctx context.Context, o fetch.BrowserOptions) (fetch.
 	if err != nil {
 		return fetch.Browser{}, err
 	}
-	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	s, err := a.service.Create(ctx, in)
 	if err != nil {
 		return fetch.Browser{}, err
