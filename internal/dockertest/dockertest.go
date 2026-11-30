@@ -12,6 +12,7 @@ package dockertest
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -52,6 +53,34 @@ func Classify(out string, err error) Outcome {
 
 // networkNotFound is docker's "network NAME not found".
 var networkNotFound = regexp.MustCompile(`(?m)\bnetwork [^\s]+ not found\b`)
+
+// RunEnv names the variable CI sets to a value unique to one job of one run
+// (run id, attempt and job name). When it is set, the containers and networks
+// tests and test stacks create carry the label RunLabelKey=<value>, and the
+// job's last step removes everything with that label
+// (scripts/ci-test-run-cleanup.sh). That also covers what a test binary
+// killed by go test's -timeout leaves behind: its t.Cleanup never runs.
+const RunEnv = "OPENBASE_TEST_RUN"
+
+// RunLabelKey is the label RunEnv's value is written under.
+const RunLabelKey = "openbase.test-run"
+
+// RunLabel returns "openbase.test-run=<value>", or "" when RunEnv is unset.
+func RunLabel() string {
+	if v := os.Getenv(RunEnv); v != "" {
+		return RunLabelKey + "=" + v
+	}
+	return ""
+}
+
+// LabelArgs returns the docker CLI flags that put RunLabel on a container or
+// network, or nil when RunEnv is unset.
+func LabelArgs() []string {
+	if l := RunLabel(); l != "" {
+		return []string{"--label", l}
+	}
+	return nil
+}
 
 // Wait is how long a removal keeps retrying.
 const Wait = 2 * time.Minute

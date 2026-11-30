@@ -120,7 +120,7 @@ func (d *Driver) RunJob(ctx context.Context, j runtime.Job, onLine func([]byte, 
 		Name: "openbase-job-" + j.ID,
 		Config: &container.Config{Image: j.Image, Env: j.Env, User: functionUID + ":" + functionUID, OpenStdin: true, StdinOnce: true,
 			AttachStdin: true, AttachStdout: true, AttachStderr: true,
-			Labels: map[string]string{jobLabel: j.ID, jobOwnerLabel: j.Owner, networkLabel: d.cfg.SessionNetwork}},
+			Labels: d.withLabels(map[string]string{jobLabel: j.ID, jobOwnerLabel: j.Owner, networkLabel: d.cfg.SessionNetwork})},
 		HostConfig: hc,
 	})
 	if err != nil {

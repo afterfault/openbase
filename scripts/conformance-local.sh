@@ -182,6 +182,22 @@ printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=%s\nOPENBASE_BROWSER_
   "$OPENBASE_SECRET_KEY" "$OPENBASE_BOOTSTRAP_API_KEY" "$browser_image" "$function_image" "$server_image" "$browser_image" "$server_image" > "$scratch/.env"
 printf 'services:\n  openbase:\n    image: %s\n    environment:\n      OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY}\n      OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY}\n      OPENBASE_BROWSER_IMAGE: ${OPENBASE_BROWSER_IMAGE}\n      OPENBASE_FUNCTION_IMAGE: ${OPENBASE_FUNCTION_IMAGE}\n      OPENBASE_FUNCTIONS_ENABLED: "true"\n' "$server_image" > "$scratch/images.yml"
 
+# A CI job's test-run label (OPENBASE_TEST_RUN) goes on every container of the
+# stack and on the sessions its control plane starts, so the job's last step
+# removes them by label (scripts/ci-test-run-cleanup.sh).
+if [[ -n "${OPENBASE_TEST_RUN:-}" ]]; then
+  [[ "$OPENBASE_TEST_RUN" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] || fail "OPENBASE_TEST_RUN must be letters, digits, '.', '_' or '-'"
+  export OPENBASE_SESSION_LABELS="openbase.test-run=$OPENBASE_TEST_RUN"
+  services="$("${compose[@]}" config --services)" || fail "could not list the stack's services"
+  {
+    printf 'services:\n'
+    for service in $services; do
+      printf '  %s:\n    labels:\n      openbase.test-run: "%s"\n' "$service" "$OPENBASE_TEST_RUN"
+    done
+  } > "$scratch/test-run.yml"
+  compose+=(-f "$scratch/test-run.yml")
+fi
+
 # Preflight the resolved stack without emitting any interpolated secret values.
 base_url="$("${compose[@]}" config --format json 2>/dev/null | node -e '
   try {

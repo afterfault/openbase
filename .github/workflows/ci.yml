@@ -145,6 +145,9 @@ jobs:
       # Unique per job, run and re-run attempt: several runners share one Docker
       # daemon, so every image this job builds is named after it.
       OPENBASE_CI_TAG: ci-integration-${{ github.run_id }}-${{ github.run_attempt }}
+      # Labels the containers and networks this job's tests and stacks create;
+      # the last step removes everything with it (scripts/ci-test-run-cleanup.sh).
+      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-integration
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -178,6 +181,8 @@ jobs:
         run: scripts/ci-host-prep.sh sweep ffmpeg buildx searxng
       - name: Build browser image
         run: make image BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG"
+      - name: The test-run cleanup removes only its own label
+        run: scripts/ci-test-run-cleanup-test.sh
       - name: Integration tests
         run: OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" make test-integration
       - name: Remove the run's containers and images
@@ -188,6 +193,11 @@ jobs:
             { docker ps -aq --filter "ancestor=$image" 2>/dev/null || true; } | xargs -r docker rm -fv >/dev/null || true
           done
           docker image rm -f "openbase/browser:$OPENBASE_CI_TAG" "openbase/functions:$OPENBASE_CI_TAG" || true
+      # Last: what a test binary killed by its timeout, or a cancelled stack,
+      # left behind. Only this job's own label, never another job's.
+      - name: Remove the job's labelled containers and networks
+        if: always()
+        run: scripts/ci-test-run-cleanup.sh
 
   conformance:
     name: Conformance suite
@@ -197,6 +207,9 @@ jobs:
       # Unique per job, run and re-run attempt: the Compose project, the images
       # and the session network are all named after it.
       OPENBASE_CI_TAG: ci-conformance-${{ github.run_id }}-${{ github.run_attempt }}
+      # Labels the containers and networks this job's tests and stacks create;
+      # the last step removes everything with it (scripts/ci-test-run-cleanup.sh).
+      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-conformance
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -246,6 +259,11 @@ jobs:
           name: conformance-results
           path: conformance/.results/
           if-no-files-found: ignore
+      # Last: what a test binary killed by its timeout, or a cancelled stack,
+      # left behind. Only this job's own label, never another job's.
+      - name: Remove the job's labelled containers and networks
+        if: always()
+        run: scripts/ci-test-run-cleanup.sh
 
   examples:
     name: Examples (openbase up, every framework, no LLM key)
@@ -256,6 +274,9 @@ jobs:
       TAG: ci-examples-${{ github.run_id }}-${{ github.run_attempt }}
       # A stack, ports and saved key of its own, apart from other jobs on the host.
       STACK: ci-examples-${{ github.run_id }}-${{ github.run_attempt }}
+      # Labels the containers and networks this job's tests and stacks create;
+      # the last step removes everything with it (scripts/ci-test-run-cleanup.sh).
+      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-examples
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -299,6 +320,8 @@ jobs:
           for x in s: x.bind(("127.0.0.1", 0))
           print(*[x.getsockname()[1] for x in s])')
           echo "PAGE_PORT=$3" >> "$GITHUB_ENV"
+          # The stack's sessions carry the job's test-run label too.
+          export OPENBASE_SESSION_LABELS="openbase.test-run=$OPENBASE_TEST_RUN"
           up() {
             "$RUNNER_TEMP/openbase-$TAG" up --name "$STACK" --port "$1" --smtp-port "$2" \
               --image openbase/openbase:$TAG --browser-image openbase/browser:$TAG > "$RUNNER_TEMP/up-$TAG.txt"
@@ -343,6 +366,11 @@ jobs:
         if: always()
         run: |
           docker image rm -f openbase/browser:$TAG openbase/openbase:$TAG openbase/functions:$TAG || true
+      # Last: what a test binary killed by its timeout, or a cancelled stack,
+      # left behind. Only this job's own label, never another job's.
+      - name: Remove the job's labelled containers and networks
+        if: always()
+        run: scripts/ci-test-run-cleanup.sh
 
   installer:
     name: Installer (ubuntu, debian, alpine; checksum mismatch refused)
@@ -387,6 +415,9 @@ jobs:
     env:
       # Unique per job, run and re-run attempt.
       BENCH_TAG: ci-bench-${{ github.run_id }}-${{ github.run_attempt }}
+      # Labels the containers and networks this job's tests and stacks create;
+      # the last step removes everything with it (scripts/ci-test-run-cleanup.sh).
+      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-bench
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -450,3 +481,8 @@ jobs:
       - name: Stop the stack
         if: always()
         run: bench/scripts/stack.sh down
+      # Last: what a test binary killed by its timeout, or a cancelled stack,
+      # left behind. Only this job's own label, never another job's.
+      - name: Remove the job's labelled containers and networks
+        if: always()
+        run: scripts/ci-test-run-cleanup.sh

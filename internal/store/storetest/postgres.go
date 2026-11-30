@@ -28,8 +28,11 @@ func Postgres(t *testing.T) (*store.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := docker.Command(ctx, "run", "--detach", "--rm", "--name", name,
-		"-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:17")
+	// The CI job's test-run label (dockertest.RunEnv) lets the job remove the
+	// container even when a timed-out test binary never runs its cleanups.
+	args := append([]string{"run", "--detach", "--rm", "--name", name}, dockertest.LabelArgs()...)
+	args = append(args, "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:17")
+	cmd := docker.Command(ctx, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("start disposable Postgres: %v: %s", err, out)
 	}

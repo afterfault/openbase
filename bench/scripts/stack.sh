@@ -43,6 +43,26 @@ export OPENBASE_PORT="$port" OPENBASE_SESSION_NETWORK="$network"
 export FIX_HTTP_PORT="${FIX_HTTP_PORT:-18110}" FIX_HTTPS_PORT="${FIX_HTTPS_PORT:-18143}" FIX_PROXY_PORT="${FIX_PROXY_PORT:-18112}"
 export BENCH_FIXTURE_DIR="$root/bench/fixtures" BENCH_CERT_DIR="$state/certs"
 compose=(docker compose --env-file "$state/.env" -f deploy/compose/docker-compose.yml -f bench/compose.bench.yml -p "$project")
+# A CI job's test-run label (OPENBASE_TEST_RUN) goes on every container of the
+# stack, through an overlay written by up, and on the sessions its control
+# plane starts, so the job's last step removes them by label
+# (scripts/ci-test-run-cleanup.sh).
+labels_file="$state/test-run.yml"
+if [[ -n "${OPENBASE_TEST_RUN:-}" ]]; then
+  [[ "$OPENBASE_TEST_RUN" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] || fail "OPENBASE_TEST_RUN must be letters, digits, '.', '_' or '-'"
+  export OPENBASE_SESSION_LABELS="openbase.test-run=$OPENBASE_TEST_RUN"
+fi
+if [[ -f "$labels_file" ]]; then compose+=(-f "$labels_file"); fi
+
+# test_run_labels writes the overlay that labels every service of the stack.
+test_run_labels() {
+  local services s
+  services="$("${compose[@]}" config --services)" || fail "could not list the stack's services"
+  printf 'services:\n'
+  for s in $services; do
+    printf '  %s:\n    labels:\n      openbase.test-run: "%s"\n' "$s" "$OPENBASE_TEST_RUN"
+  done
+}
 
 down() {
   if [[ -f "$state/.env" ]]; then
@@ -118,6 +138,10 @@ up() {
         docker image rm "$id" >/dev/null 2>&1 || true
       fi
     done
+  fi
+  if [[ -n "${OPENBASE_TEST_RUN:-}" ]]; then
+    test_run_labels > "$labels_file"
+    compose+=(-f "$labels_file")
   fi
   "${compose[@]}" up -d --wait fixture
   local fixture ip
