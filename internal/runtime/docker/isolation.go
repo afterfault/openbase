@@ -404,8 +404,10 @@ func (f firewall) rules() (v4, v6 string) {
 	return v4, v6
 }
 
-// firewallFor works out a sandbox's firewall from its network.
-func (d *Driver) firewallFor(ctx context.Context, name, control string) (firewall, error) {
+// firewallFor works out a sandbox's firewall from its network. onInstallation
+// says the sandbox is attached to the installation network too
+// (joinInstallation).
+func (d *Driver) firewallFor(ctx context.Context, name, control string, onInstallation bool) (firewall, error) {
 	self, err := d.locate(ctx)
 	if err != nil {
 		return firewall{}, err
@@ -448,6 +450,13 @@ func (d *Driver) firewallFor(ctx context.Context, name, control string) (firewal
 	if self != "" {
 		f.agentFrom, f.controlTo = replicas, replicas
 		f.refuseFirst = gateways
+		if onInstallation {
+			inst, err := d.c.NetworkInspect(ctx, d.cfg.SessionNetwork, client.NetworkInspectOptions{})
+			if err != nil {
+				return firewall{}, err
+			}
+			f.controlTo = append(f.controlTo, controlOnInstallation(n.Network.Containers, inst.Network.Containers)...)
+		}
 	} else {
 		for _, g := range gateways {
 			f.agentFrom = append(f.agentFrom, single(g))
@@ -544,25 +553,48 @@ func needsInstallation(allow, subnets []netip.Prefix, gateways []netip.Addr) boo
 }
 
 // joinInstallation also attaches a created sandbox to the installation
-// network when the operator allowed sessions to reach something on it. The
-// sandbox's firewall still refuses every address there that is not allowed,
-// and admits nothing from it.
-func (d *Driver) joinInstallation(ctx context.Context, id string) error {
+// network when the operator allowed sessions to reach something on it, and
+// reports whether it did. The sandbox's firewall still refuses every address
+// there that is not allowed, except the control plane's internal port, and
+// admits nothing from it.
+func (d *Driver) joinInstallation(ctx context.Context, id string) (bool, error) {
 	subnets, gateways, err := d.installationNetwork(ctx)
 	if err != nil {
-		return fmt.Errorf("inspect the session network: %w", err)
+		return false, fmt.Errorf("inspect the session network: %w", err)
 	}
 	allow, err := d.allowed(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !needsInstallation(allow, subnets, gateways) {
-		return nil
+		return false, nil
 	}
 	if _, err := d.c.NetworkConnect(ctx, d.cfg.SessionNetwork, client.NetworkConnectOptions{Container: id, EndpointConfig: &network.EndpointSettings{}}); err != nil {
-		return fmt.Errorf("attach the sandbox to %s for OPENBASE_EGRESS_ALLOW: %w", d.cfg.SessionNetwork, err)
+		return false, fmt.Errorf("attach the sandbox to %s for OPENBASE_EGRESS_ALLOW: %w", d.cfg.SessionNetwork, err)
 	}
-	return nil
+	return true, nil
+}
+
+// controlOnInstallation lists, for a sandbox attached to the installation
+// network too, the control plane's addresses there: those of the containers
+// on the sandbox's own network that are not sandboxes (the replicas). The
+// control plane carries the name sandboxes call it by on the installation
+// network as well, and Docker's DNS answers that name from there, so without
+// them the sandbox could not reach the control plane at all (no downloads, no
+// saved context). Only the internal port is opened to them.
+func controlOnInstallation(own, inst map[string]network.EndpointResource) []netip.Prefix {
+	var out []netip.Prefix
+	for id, ep := range own {
+		if strings.HasPrefix(ep.Name, sessionPrefix) || strings.HasPrefix(ep.Name, warmPrefix) {
+			continue
+		}
+		if e, ok := inst[id]; ok && e.IPv4Address.IsValid() {
+			a := e.IPv4Address.Addr()
+			out = append(out, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	return out
 }
 
 // hostAddresses lists the host's own addresses, refreshed every

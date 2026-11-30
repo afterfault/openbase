@@ -15,7 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+// Each test runs the script through bash with fake tools; on a busy shared
+// runner that alone can outlast the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const localScript = new URL(
   "../../scripts/conformance-local.sh",

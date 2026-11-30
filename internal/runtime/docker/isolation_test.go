@@ -6,8 +6,11 @@ package docker
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/moby/moby/api/types/network"
 
 	"github.com/afterfault/openbase/internal/config"
 )
@@ -144,5 +147,36 @@ func TestNeedsInstallation(t *testing.T) {
 		if got := needsInstallation(allow, subnets, gateways); got != c.want {
 			t.Errorf("allow %q: joins the installation network %v, want %v", c.allow, got, c.want)
 		}
+	}
+}
+
+// A sandbox attached to the installation network too reaches the control
+// plane there only: its replicas' addresses on that network, never another
+// sandbox's or another container's.
+func TestControlOnInstallation(t *testing.T) {
+	ep := func(name, ip string) network.EndpointResource {
+		return network.EndpointResource{Name: name, IPv4Address: pfx(ip)}
+	}
+	own := map[string]network.EndpointResource{
+		"cp1": ep("openbase-1", "10.9.0.2/24"),
+		"cp2": ep("openbase-2", "10.9.0.4/24"),
+		"sb":  ep(sessionPrefix+"a", "10.9.0.3/24"),
+	}
+	inst := map[string]network.EndpointResource{
+		"cp1":     ep("openbase-1", "172.30.0.3/16"),
+		"sb":      ep(sessionPrefix+"a", "172.30.0.9/16"),
+		"fixture": ep("fixture-1", "172.30.0.5/16"),
+		"other":   ep(warmPrefix+"b", "172.30.0.6/16"),
+	}
+	got := controlOnInstallation(own, inst)
+	if want := []netip.Prefix{pfx("172.30.0.3/32")}; !slices.Equal(got, want) {
+		t.Fatalf("controlOnInstallation = %v, want %v", got, want)
+	}
+	v4, _ := firewall{controlTo: got, controlPort: 8081}.rules()
+	if !strings.Contains(v4, "-A OUTPUT -d 172.30.0.3/32 -p tcp --dport 8081 -j ACCEPT") {
+		t.Fatalf("the control plane's installation address is not opened on its port:\n%s", v4)
+	}
+	if strings.Contains(v4, "172.30.0.5") || strings.Contains(v4, "172.30.0.6") {
+		t.Fatalf("a container other than the control plane is opened:\n%s", v4)
 	}
 }

@@ -213,8 +213,9 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
+	onInstallation := false
 	if netName != cfg.SessionNetwork {
-		if err := d.joinInstallation(ctx, result.ID); err != nil {
+		if onInstallation, err = d.joinInstallation(ctx, result.ID); err != nil {
 			return instance, err
 		}
 	}
@@ -222,7 +223,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		return instance, err
 	}
 	if !cfg.SessionFirewallOff {
-		f, err := d.firewallFor(ctx, netName, control)
+		f, err := d.firewallFor(ctx, netName, control, onInstallation)
 		if err == nil {
 			err = d.applyFirewall(ctx, result.ID, f)
 		}
