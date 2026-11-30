@@ -276,7 +276,7 @@ func TestMCPCreateSharesStealth(t *testing.T) {
 		t.Fatalf("stealth and humanInput: %+v %v, %v", in.Observe.Stealth, in.Observe.HumanInput, err)
 	}
 	for _, raw := range []string{`{"browserSettings":{"solveCaptchas":true}}`, `{"browserSettings":{"mode":"robot"}}`} {
-		_, err := a.CreateSession(ctx, p, json.RawMessage(raw))
+		_, err := a.CreateSession(ctx, p, json.RawMessage(raw), "", "")
 		var pr problem
 		if !errors.As(err, &pr) || pr.code != 400 {
 			t.Errorf("MCP create %s: %v, want 400", raw, err)
