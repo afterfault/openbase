@@ -111,9 +111,13 @@ func TestFallback(t *testing.T) {
 		"no results":       &stub{err: &NoUsableError{Reasons: []string{"exa: no results"}}},
 	} {
 		f := &Fallback{Primary: primary, Secondary: good}
-		res, err := Run(context.Background(), f, Request{Query: "q", NumResults: 3})
+		ctx, notes := WithNotes(context.Background())
+		res, err := Run(ctx, f, Request{Query: "q", NumResults: 3})
 		if err != nil || len(res) != 1 || res[0].URL != "https://b.test/" {
 			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+		if l := notes.List(); len(l) != 1 || !strings.HasPrefix(l[0], "provider failed") {
+			t.Fatalf("%s: notes %q", name, l)
 		}
 	}
 	f := &Fallback{Primary: &stub{pages: [][]Hit{{{URL: "https://a.test/", Title: "A"}}}}, Secondary: good}

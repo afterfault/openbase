@@ -138,6 +138,12 @@ operator, not per request.
 `id` and `rank` count from 1 in the order the backend returned, after
 filtering and de-duplication.
 
+When the search answered but not at full strength, the *OpenBase extension*
+header `X-OpenBase-Search-Degraded` says why, so an agent can weigh the
+results: each engine that did not respond to this query and its reason
+(`duckduckgo: CAPTCHA; bing: timeout`), or that the provider failed and the
+built-in engines answered. The body keeps the Browserbase shape.
+
 | Case | Answer |
 | --- | --- |
 | No usable results (above) | `503`, with each engine's reason |

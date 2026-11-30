@@ -28,7 +28,8 @@ All notable changes to OpenBase. Each release's notes are also in
   `OPENBASE_SEARCH_PROBE_INTERVAL`, asks only the ones that answer, and shows
   each engine's state in `GET /healthz`. When nothing usable comes back,
   `/v1/search` answers `503` with each engine's reason instead of an empty
-  or unrelated list.
+  or unrelated list. A search that answered with some engines down, or from
+  the fallback, says so in `X-OpenBase-Search-Degraded`.
 - Optional search providers with your own key: `OPENBASE_SEARCH_PROVIDER` =
   `exa`, `parallel`, `brave` or `tavily`, with SearXNG as the fallback when
   `OPENBASE_SEARCH_URL` is set too ([search](docs/search.md)).

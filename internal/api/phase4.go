@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -363,6 +364,7 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	ctx, notes := search.WithNotes(ctx)
 	results, err := search.Run(ctx, a.platform.Search, search.Request{Query: q, NumResults: n, IncludeDomains: v.IncludeDomains, ExcludeDomains: v.ExcludeDomains,
 		StartPublished: start, EndPublished: v.EndPublishedDate})
 	var nu *search.NoUsableError
@@ -372,8 +374,29 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	if err != nil {
 		return problem{502, "the search backend failed: " + err.Error()}
 	}
+	if l := notes.List(); len(l) > 0 {
+		w.Header().Set("X-OpenBase-Search-Degraded", headerValue(strings.Join(l, "; "), 1024))
+	}
 	write(w, 200, map[string]any{"requestId": uuid.NewString(), "query": v.Query, "results": results})
 	return nil
+}
+
+// headerValue makes s safe as one header value: control characters become
+// spaces and it is cut to at most n bytes on a rune boundary.
+func headerValue(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // functionRoute dispatches /v1/functions/... by method and path segments.

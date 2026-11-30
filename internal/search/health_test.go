@@ -129,6 +129,9 @@ func (f *fakeSearXNG) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(eng, "junk") || eng == "" {
 			body.Results = append(body.Results, unrelated)
 		}
+		if eng == "" {
+			body.Unresponsive = [][]string{{"captcha", "Suspended: CAPTCHA"}}
+		}
 	}
 	_ = json.NewEncoder(w).Encode(body)
 }
@@ -164,6 +167,20 @@ func TestSearXNGProbesAndRoutesAroundBadEngines(t *testing.T) {
 	}
 	if f.engines[0] != "good" {
 		t.Fatalf("routed to %q, want only the working engine", f.engines[0])
+	}
+}
+
+func TestSearchNotesUnresponsiveEngines(t *testing.T) {
+	srv := httptest.NewServer(&fakeSearXNG{})
+	defer srv.Close()
+	s, _ := NewSearXNG(srv.URL)
+	ctx, notes := WithNotes(context.Background())
+	res, err := Run(ctx, s, Request{Query: "capital of australia", NumResults: 1})
+	if err != nil || len(res) != 1 {
+		t.Fatalf("%v %v", res, err)
+	}
+	if l := notes.List(); len(l) != 1 || l[0] != "captcha: CAPTCHA" {
+		t.Fatalf("notes %q", l)
 	}
 }
 

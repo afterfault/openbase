@@ -174,6 +174,12 @@ func (s *SearXNG) Search(ctx context.Context, query string, page int) ([]Hit, er
 		return nil, err
 	}
 	s.observe(body.Unresponsive)
+	for _, u := range body.Unresponsive {
+		if len(u) >= 2 {
+			_, reason := ClassifyReason(u[1])
+			note(ctx, u[0]+": "+reason)
+		}
+	}
 	hits := body.hits()
 	if page > 1 {
 		return hits, nil

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/afterfault/openbase/internal/hostmatch"
@@ -78,6 +79,43 @@ func (e *NoUsableError) Error() string {
 		msg += " (" + strings.Join(e.Reasons, "; ") + ")"
 	}
 	return msg
+}
+
+// Notes collects what degraded a search that still answered: engines that
+// did not respond, a provider that failed over to the built-in engines.
+type Notes struct {
+	mu   sync.Mutex
+	list []string
+}
+
+type notesKey struct{}
+
+// WithNotes returns a context whose searches record their notes in n.
+func WithNotes(ctx context.Context) (context.Context, *Notes) {
+	n := &Notes{}
+	return context.WithValue(ctx, notesKey{}, n), n
+}
+
+// List returns the notes in the order they were made, without repeats.
+func (n *Notes) List() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.list...)
+}
+
+func note(ctx context.Context, s string) {
+	n, _ := ctx.Value(notesKey{}).(*Notes)
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, x := range n.list {
+		if x == s {
+			return
+		}
+	}
+	n.list = append(n.list, s)
 }
 
 // Run queries the backend, filters by domain and date, and ranks the rest.
@@ -161,6 +199,7 @@ func (f *Fallback) run(ctx context.Context, req Request) ([]Result, error) {
 		return out, err
 	}
 	f.log(err)
+	note(ctx, "provider failed, answered by the built-in engines: "+err.Error())
 	out, err2 := Run(ctx, f.Secondary, req)
 	if err2 != nil {
 		return nil, fmt.Errorf("%w; fallback: %w", err, err2)
