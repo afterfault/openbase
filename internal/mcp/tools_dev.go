@@ -620,7 +620,12 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	if err != nil {
 		return result{}, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	keepDir := false // finishHeld removes it
+	defer func() {
+		if !keepDir {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	width := in.Width
 	if width <= 0 {
 		width = 1280
@@ -672,9 +677,10 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 			}
 			held = append(held, got...)
 			k.c.track(r.ID, got...)
-			if err != nil && slices.ContainsFunc(got, blocksPage) {
+			if !blocked && slices.ContainsFunc(got, blocksPage) {
 				// The step got its page load held, which stops the page
-				// whatever the step then said: the flow stops there.
+				// whatever the step then said (even when it finished just
+				// before the hold showed up): the flow stops there.
 				stepErr, blocked, err = err, true, nil
 			}
 		} else {
@@ -725,28 +731,36 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		}
 		_ = rec.Mark(ctx)
 	}
-	var frames []browser.Frame
+	if safe && stoppedAt < 0 {
+		// The last step's page load can be held after its watch ended
+		// (a form posted from a timer): stopping the recording would then
+		// wait on the frozen page.
+		if got := s.heldSince(ctx, r, known); slices.ContainsFunc(got, blocksPage) {
+			held = append(held, got...)
+			k.c.track(r.ID, got...)
+			stoppedAt = len(in.Steps) - 1
+		}
+	}
 	if stoppedAt >= 0 {
-		// The held page answers nothing until the decision: keep what was
-		// recorded up to it, if the recorder still stops.
-		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		frames, err = rec.StopUnresponsive(sctx)
-		cancel()
-		stopped = true
+		// The agent must hear about the hold while it can still decide it.
+		// Stopping the frozen page's screencast and encoding the video take
+		// seconds, more than a short hold timeout on a busy host, so they
+		// run after the call returns and the next call to the session
+		// reports the video.
+		stopped, keepDir = true, true
+		go s.finishHeld(context.WithoutCancel(ctx), k, rec, dir, time.Now(), in.GIF == nil || *in.GIF)
 		st := in.Steps[stoppedAt]
 		text := fmt.Sprintf("%s\nrecorded %d of %d steps: step %d (%s) got a page load held, so the flow stopped there", heldText(held, time.Now()), stoppedAt, len(in.Steps), stoppedAt+1, st.Action)
 		if stepErr != nil {
 			text += " (the step reported: " + describe(stepErr) + ")"
 		}
-		if err != nil || len(frames) == 0 {
-			return result{text: text + "; no video was saved"}, nil
+		text += "\nthe video is still being saved: your next call to this session gives its links"
+		if len(shots) > 0 {
+			text += "\n" + strings.Join(shots, "\n")
 		}
-		clip, err := s.saveClip(ctx, k, dir, frames, in.GIF == nil || *in.GIF)
-		if err != nil {
-			return result{text: text + "; no video was saved: " + err.Error()}, nil
-		}
-		return result{text: text + "\n" + clip + strings.Join(shots, "\n")}, nil
+		return result{text: text}, nil
 	}
+	var frames []browser.Frame
 	caption("")
 	frames, err = rec.Stop(ctx)
 	stopped = true
@@ -769,6 +783,35 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		sb.WriteString(l + "\n")
 	}
 	return result{text: strings.TrimRight(sb.String(), "\n")}, nil
+}
+
+// finishHeld stops the recording of a flow that stopped at a held page
+// load, saves its video and leaves the links for the connection's next call
+// to the session. It runs after record_flow has returned, and removes dir.
+func (s *Server) finishHeld(ctx context.Context, k *call, rec *browser.Recording, dir string, heldAt time.Time, gif bool) {
+	defer func() { _ = os.RemoveAll(dir) }()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	const what = "record_flow video of the flow up to the held page load"
+	// The held page answers nothing until the decision: keep what was
+	// recorded up to it, if the recorder still stops.
+	sctx, scancel := context.WithTimeout(ctx, 5*time.Second)
+	frames, err := rec.StopUnresponsive(sctx)
+	scancel()
+	// Frames from after the hold show what the decision did, not the flow.
+	if i := slices.IndexFunc(frames, func(f browser.Frame) bool { return f.At.After(heldAt.Add(time.Second)) }); i > 0 {
+		frames = frames[:i]
+	}
+	if err != nil || len(frames) == 0 {
+		k.c.later(k.session, what+": none was saved, the recording did not stop")
+		return
+	}
+	clip, err := s.saveClip(ctx, k, dir, frames, gif)
+	if err != nil {
+		k.c.later(k.session, what+": none was saved: "+describe(err))
+		return
+	}
+	k.c.later(k.session, what+": "+strings.TrimRight(clip, "\n"))
 }
 
 // saveClip encodes a recording's frames to an MP4 (and a GIF) and saves

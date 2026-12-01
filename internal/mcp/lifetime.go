@@ -28,7 +28,12 @@ const (
 // how to carry on.
 type endedError struct{ msg string }
 
-func (e *endedError) Error() string { return e.msg }
+func (e *endedError) Error() string {
+	if e.msg == "" {
+		return "the session is no longer running; create a new one with session_create"
+	}
+	return e.msg
+}
 
 // ended describes a session that is no longer running.
 func (k *call) ended(ctx context.Context, r store.Session) error {
