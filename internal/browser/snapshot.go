@@ -347,6 +347,9 @@ func (r *renderer) iframe(n *axNode, depth int) {
 		r.line(depth+1, "- (cross-origin frame: content not inspected)")
 		return
 	}
+	// The frame's elements get refs like the page's, so remember them too:
+	// otherwise a ref here whose id an earlier page used reads as stale.
+	r.b.remember(r.tab, treeRefs(sub))
 	for _, id := range sub.root.ChildIDs {
 		r.walk(sub, sub.nodes[id], depth+1, "")
 	}
