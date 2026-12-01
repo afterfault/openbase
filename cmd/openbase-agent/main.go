@@ -43,6 +43,12 @@ func run() int {
 	if len(os.Args) == 2 && os.Args[1] == "seccomp-log" {
 		return seccompLog()
 	}
+	if len(os.Args) == 2 && os.Args[1] == "firewall" {
+		return agent.Firewall(os.Stderr)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "host-addresses" {
+		return agent.HostAddresses(os.Stdout, os.Stderr)
+	}
 	var tokenPipe io.Reader
 	if len(os.Args) == 2 && os.Args[1] == "--token-stdin" {
 		tokenPipe = os.Stdin

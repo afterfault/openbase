@@ -60,8 +60,10 @@ func deletion(row pgx.Row) (ProjectDeletion, error) {
 const notDeleting = "NOT EXISTS (SELECT FROM project_deletions d WHERE d.project_id=p.id)"
 
 // BeginProjectDeletion starts deleting a project, or resumes a deletion that
-// already started (Resumed). Starting revokes the project's API keys and stops
-// new sessions, keys and every other row from being added to it (096). It
+// already started (Resumed). Starting revokes the project's API keys,
+// destroys its data encryption keys, so nothing stored for it can be opened
+// again, and stops new sessions, keys and every other row from being added to
+// it (096). It
 // returns the record and the project's live sessions, which the caller ends
 // before PurgeProject. Without force, a project with live sessions is refused
 // with ErrProjectBusy and nothing changes. An unknown project is
@@ -106,7 +108,16 @@ func (s *Store) BeginProjectDeletion(ctx context.Context, id string, force bool)
 				return e
 			}
 		}
-		_, e = tx.Exec(ctx, "DELETE FROM api_keys WHERE project_id=$1", id)
+		if _, e = tx.Exec(ctx, "DELETE FROM api_keys WHERE project_id=$1", id); e != nil {
+			return e
+		}
+		// Crypto-shred: without its data keys, nothing sealed for the
+		// project can be read again, wherever a copy of it survives.
+		tag, e := tx.Exec(ctx, "DELETE FROM project_keys WHERE project_id=$1", id)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, "UPDATE project_deletions SET removed_rows=removed_rows+$2 WHERE project_id=$1", id, tag.RowsAffected())
 		return e
 	})
 	return d, live, err
@@ -176,6 +187,8 @@ var projectPurge = []purgeStep{
 	{"botauth_settings", ofProject, ""},
 	{"exits", ofProject, ""},
 	{"stealth_settings", ofProject, ""},
+	{"project_keys", ofProject, ""},
+	{"project_key_providers", ofProject, ""},
 	{"api_keys", ofProject, ""},
 }
 

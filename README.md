@@ -177,6 +177,7 @@ serves `/llms.txt` and `/llms-full.txt` (also in [docs/llms/](docs/llms/)).
 | **APIs** | [Compatibility](docs/compatibility.md) · [Fetch](docs/fetch.md) · [Search](docs/search.md) · [Functions](docs/functions.md) · [Webhooks](docs/webhooks.md) · [Admin API](docs/admin-api.md) |
 | **Running it** | [Choosing a runtime](docs/choosing-a-runtime.md) · [Kubernetes](docs/kubernetes.md) · [Modal](docs/runtimes/modal.md) · [Configuration](docs/configuration.md) · [Browser image](docs/browser-image.md) |
 | **Operating it** | [Observability](docs/observability.md) · [OpenTelemetry](docs/telemetry.md) · [Sandbox debugging](docs/sandbox-debugging.md) · [Benchmarks](docs/benchmarks.md) · [Agent task suite](docs/tasks.md) |
+| **Security** | [Security model](docs/security-model.md) · [Privacy](docs/privacy.md) · [Encryption at rest](docs/encryption-at-rest.md) |
 | **Project** | [Architecture](docs/ARCHITECTURE.md) · [Guardrails](docs/guardrails.md) · [Licensing](docs/licensing.md) · [v0.1.0 notes](docs/releases/v0.1.0.md) · [Changelog](CHANGELOG.md) |
 
 ## How it works
@@ -260,7 +261,8 @@ make test-integration   # Postgres, Docker and Chromium
 
 Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [code of conduct](CODE_OF_CONDUCT.md). Report security issues privately as
-described in [SECURITY.md](SECURITY.md).
+described in [SECURITY.md](SECURITY.md). For a security review, start with the
+[security model](docs/security-model.md).
 
 ## License
 

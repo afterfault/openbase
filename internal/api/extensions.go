@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/google/uuid"
 )
@@ -124,7 +125,7 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, p store.Project) er
 		return err
 	}
 	id := uuid.NewString()
-	v, err := a.db.UploadExtension(r.Context(), id, p.ID, files[0].Filename, func() error { return a.blobs.Put(r.Context(), id, file) })
+	v, err := a.db.UploadExtension(r.Context(), id, p.ID, files[0].Filename, func() error { return a.blobs.Put(keys.ForProject(r.Context(), p.ID), id, file) })
 	if err != nil {
 		return err
 	}

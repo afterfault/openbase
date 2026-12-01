@@ -372,8 +372,8 @@ func (b *Browser) scratchTab(ctx context.Context) (*Tab, string, func(), error) 
 }
 
 // Capture loads url at a viewport and returns a PNG of it (full page when
-// fullPage), for visual baselines.
-func (b *Browser) Capture(ctx context.Context, tabID, url string, v Viewport, fullPage bool) ([]byte, error) {
+// fullPage), for visual baselines. With mask, form fields are painted over.
+func (b *Browser) Capture(ctx context.Context, tabID, url string, v Viewport, fullPage, mask bool) ([]byte, error) {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return nil, err
@@ -398,7 +398,7 @@ func (b *Browser) Capture(ctx context.Context, tabID, url string, v Viewport, fu
 	// Freeze animations and the caret so repeated captures compare equal.
 	_ = b.eval(ctx, tab, `(() => { const s = document.createElement("style"); s.textContent = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}"; document.documentElement.appendChild(s); return document.fonts ? document.fonts.ready.then(() => true) : true; })()`, nil)
 	time.Sleep(200 * time.Millisecond)
-	return b.screenshot(ctx, tab, ScreenshotOptions{FullPage: fullPage, Format: "png"})
+	return b.screenshot(ctx, tab, ScreenshotOptions{FullPage: fullPage, Format: "png", Mask: mask})
 }
 
 // Metrics are a page load's performance measurements in milliseconds (CLS is

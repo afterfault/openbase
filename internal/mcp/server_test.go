@@ -40,8 +40,9 @@ func TestRedact(t *testing.T) {
 	}
 }
 
-// TestRedactTypedValues covers values typed into fields: the browser flags
-// password inputs (secrets), and secret-looking targets are masked by name.
+// TestRedactTypedValues covers values typed into fields: every one is kept
+// only as its length, and the typed secrets the browser flagged are masked
+// wherever they appear.
 func TestRedactTypedValues(t *testing.T) {
 	cases := []struct {
 		name, in string
@@ -50,10 +51,10 @@ func TestRedactTypedValues(t *testing.T) {
 		kept     []string
 	}{
 		{"fill value into a password input", `{"ref":"e7","value":"Sup3r-secret!"}`, []string{"Sup3r-secret!"}, []string{"Sup3r-secret!"}, []string{"e7"}},
-		{"fill fields by secret-looking selector", `{"fields":[{"selector":"#email","value":"a@b.test"},{"selector":"input[name=pwd]","value":"hunter22"}]}`, nil, []string{"hunter22"}, []string{"a@b.test"}},
+		{"fill fields by secret-looking selector", `{"fields":[{"selector":"#email","value":"a@b.test"},{"selector":"input[name=pwd]","value":"hunter22"}]}`, nil, []string{"hunter22", "a@b.test"}, []string{"#email", "[8 chars]"}},
 		{"type text into an OTP field", `{"selector":"#otp-code","text":"492817"}`, nil, []string{"492817"}, nil},
 		{"type text the browser flagged", `{"ref":"e3","text":"correct horse"}`, []string{"correct horse"}, []string{"correct horse"}, nil},
-		{"record_flow steps", `{"steps":[{"action":"fill","selector":"#user","value":"ada"},{"action":"fill","ref":"e9","value":"letmein99"},{"action":"type","selector":"#card-number","text":"4242424242424242"}]}`, []string{"letmein99"}, []string{"letmein99", "4242424242424242"}, []string{"ada"}},
+		{"record_flow steps", `{"steps":[{"action":"fill","selector":"#user","value":"ada"},{"action":"fill","ref":"e9","value":"letmein99"},{"action":"type","selector":"#card-number","text":"4242424242424242"}]}`, []string{"letmein99"}, []string{"letmein99", "4242424242424242", "ada"}, []string{"#user", "[3 chars]"}},
 		{"URL secrets in arguments", `{"url":"https://app.test/reset?token=abc123def&next=/home"}`, nil, []string{"abc123def"}, []string{"next=/home"}},
 	}
 	for _, c := range cases {
@@ -77,6 +78,7 @@ func TestRedactTypedValues(t *testing.T) {
 func TestScrubOutput(t *testing.T) {
 	in := strings.Join([]string{
 		"live view: https://ob.test/live/s1?signingKey=eyJhbGciOi.secret.sig",
+		"watch: https://ob.test/live/s2?live=1700000900.v.5eed5eed",
 		"CDP connect URL: wss://ob.test/?signingKey=eyJhbGciOi.other.sig",
 		"handoff: https://ob.test/handoff/h1?token=0123456789abcdef",
 		"har: https://ob.test/v1/x/artifacts/a1?token=feedface&expires=1700000000",
@@ -85,7 +87,7 @@ func TestScrubOutput(t *testing.T) {
 		"typed: hunter22",
 	}, "\n")
 	out := scrub(in, []string{"hunter22"})
-	for _, secret := range []string{"eyJhbGciOi", "0123456789abcdef", "feedface", "c0ffee", "deadbeef", "AKIAEXAMPLE", "hunter22"} {
+	for _, secret := range []string{"eyJhbGciOi", "5eed5eed", "0123456789abcdef", "feedface", "c0ffee", "deadbeef", "AKIAEXAMPLE", "hunter22"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("scrub kept %q:\n%s", secret, out)
 		}

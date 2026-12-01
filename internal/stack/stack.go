@@ -518,6 +518,17 @@ func Down(ctx context.Context, o Options) error {
 	if err = r.stream(ctx, r.compose(args...)...); err != nil {
 		return err
 	}
+	// Each session ran on a network of its own, which the control plane
+	// removes as the session ends; these are the ones it left.
+	nets, err := r.output(ctx, "network", "ls", "--quiet", "--filter", "label=openbase.network="+network)
+	if err != nil {
+		return err
+	}
+	if f := strings.Fields(nets); len(f) > 0 {
+		if _, err = r.output(ctx, append([]string{"network", "rm"}, f...)...); err != nil {
+			return err
+		}
+	}
 	if o.Volumes {
 		vols, err := r.output(ctx, "volume", "ls", "--quiet", "--filter", "label=openbase.network="+network)
 		if err != nil {

@@ -8,6 +8,7 @@ package mcp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +35,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/inbox"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/secret"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
@@ -71,10 +75,12 @@ type Server struct {
 type conn struct {
 	mu      sync.Mutex
 	project store.Project
-	client  string
+	client  string          // MCP client name and version
+	key     string          // API key id
+	label   string          // owner label: client name and process or connection id
 	session string          // current OpenBase session
 	last    string          // the session used most recently, kept after it ends
-	owned   map[string]bool // sessions known to belong to the project
+	owned   map[string]bool // sessions this connection created or chose to use, all in the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
 	// tabs are the URLs each session had open after its last browser call,
@@ -284,9 +290,22 @@ func (s *Server) conn(req *sdk.CallToolRequest) (*conn, error) {
 	defer s.mu.Unlock()
 	c := s.conns[ss]
 	if c == nil {
-		c = &conn{project: p, owned: map[string]bool{}, shots: true}
+		key, _ := req.Extra.TokenInfo.Extra["key"].(string)
+		c = &conn{project: p, key: key, owned: map[string]bool{}, shots: true}
+		name := ""
 		if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil {
 			c.client = strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
+			name = ip.ClientInfo.Name
+		}
+		if req.Extra.Header != nil {
+			c.label = clientLabel(req.Extra.Header.Get(ClientHeader))
+		}
+		if c.label == "" {
+			id := ss.ID()
+			if len(id) > 8 {
+				id = id[:8]
+			}
+			c.label = clientLabel(cmp.Or(clientLabel(name), "mcp") + " #" + id)
 		}
 		s.conns[ss] = c
 		go func() {
@@ -464,6 +483,13 @@ func describe(err error) string {
 // session resolves the session a call acts on: the given id or the
 // connection's current one. It must belong to the project and be running.
 func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) {
+	return k.sessionFor(ctx, id, "session_use", false)
+}
+
+// sessionFor is sessionID for a tool that takes force: a session another
+// client started is refused, naming its owner, unless force is set or this
+// connection has used it before.
+func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (store.Session, error) {
 	k.c.mu.Lock()
 	if id == "" {
 		id = k.c.session
@@ -491,6 +517,12 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 	k.session = r.ID
 	if r.Status != store.Running {
 		return r, k.ended(ctx, r)
+	}
+	k.c.mu.Lock()
+	used := k.c.owned[r.ID]
+	k.c.mu.Unlock()
+	if !force && !used && !owns(r, k.c.key, k.c.label) {
+		return r, notYours(r, tool)
 	}
 	k.use(r.ID)
 	return k.keep(ctx, r)
@@ -571,12 +603,12 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 	k.c.mu.Lock()
 	shots := k.c.shots
 	k.c.mu.Unlock()
-	if shot == nil && res.step && callErr == nil && shots && k.session != "" {
+	if shot == nil && res.step && callErr == nil && shots && k.session != "" && !k.strict(ctx) {
 		// The step's screenshot is best effort: a browser that needs
 		// reconnecting must not hold the call's answer back.
 		shotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if b, err := s.driver.Get(shotCtx, k.session); err == nil {
-			shot, _ = b.Screenshot(shotCtx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45})
+			shot, _ = b.Screenshot(shotCtx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
 		}
 		cancel()
 	}
@@ -631,22 +663,39 @@ func (s *Server) linkRun(ctx context.Context, c *conn, session string) {
 
 var secretKeys = []string{"password", "secret", "token", "contentbase64", "content"}
 
-// secretTarget matches a selector or field name that looks like it takes a
-// secret; values typed into it are masked even when the browser could not
-// say (record_flow steps, fields the call never reached).
-var secretTarget = regexp.MustCompile(`(?i)pass|pwd|secret|token|otp|one-time|cvv|cvc|card.?num|api.?key|(^|[^a-z])pin([^a-z]|$)`)
-
-// typedKeys hold values a tool types into a field.
+// typedKeys hold values a tool types into a field or selects; a step keeps
+// only their length, whatever the field.
 var typedKeys = []string{"value", "text", "values"}
 
 // secretParam matches a URL query parameter that carries a credential:
-// signing keys of live-view and CDP links, handoff, artifact and grader
+// signing keys of CDP links, live-view, handoff, artifact and grader
 // tokens, OAuth codes and cloud-storage signatures.
-var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|token|access_token|refresh_token|id_token|code|signature|sig|api_?key|key|x-amz-[a-z-]+|x-goog-[a-z-]+)=)[^&#\s"'<>]+`)
+var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|live|token|access_token|refresh_token|id_token|code|signature|sig|api_?key|key|x-amz-[a-z-]+|x-goog-[a-z-]+)=)[^&#\s"'<>]+`)
 
-// scrub removes credentials from text kept in a step: secret query values
-// in links, and the given typed secrets.
+// fieldValue matches the value of a form field in page text: a value="..."
+// attribute, or the quoted value that ends a snapshot line, after an
+// element's ref ([ref=e12]: "..." in the tree, = "..." in the compact form).
+var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\[ref=[^\]\s]+\]: )("(?:[^"\\\n]|\\.)*")[ \t]*$|(^[ \t]*\[[^\]\s]+\] [^\n]*? = )("(?:[^"\\\n]|\\.)*")[ \t]*$`)
+
+// scrub removes from text kept in a step what a page's fields hold and
+// credentials: field values (kept as their length), secret query values in
+// links, and the given typed secrets.
 func scrub(s string, secrets []string) string {
+	s = fieldValue.ReplaceAllStringFunc(s, func(m string) string {
+		g := fieldValue.FindStringSubmatch(m)
+		for i := 1; i+1 < len(g); i += 2 {
+			if g[i] != "" {
+				v := g[i+1]
+				if u, err := strconv.Unquote(v); err == nil {
+					v = u
+				} else {
+					v = v[1 : len(v)-1]
+				}
+				return g[i] + fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v))
+			}
+		}
+		return m
+	})
 	s = secretParam.ReplaceAllString(s, "${1}[redacted]")
 	for _, v := range secrets {
 		if v != "" {
@@ -669,9 +718,10 @@ func mask(v any) any {
 	return v
 }
 
-// redact keeps a step's input small and drops values that look secret: keys
-// named like secrets, values typed into secret-looking targets, the typed
-// secrets the browser flagged, and credentials in links.
+// redact keeps a step's input small and drops what a page was given or
+// what looks secret: typed and selected values (kept as their length), keys
+// named like secrets, the typed secrets the browser flagged, and credentials
+// in links.
 func redact(args json.RawMessage, secrets []string) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(args, &m) != nil {
@@ -681,20 +731,15 @@ func redact(args json.RawMessage, secrets []string) json.RawMessage {
 	walk = func(v any) any {
 		switch x := v.(type) {
 		case map[string]any:
-			target := ""
-			for _, key := range []string{"selector", "name", "label", "ref"} {
-				if s, ok := x[key].(string); ok {
-					target += " " + s
-				}
-			}
-			if secretTarget.MatchString(target) {
-				for _, key := range typedKeys {
-					if val, ok := x[key]; ok {
-						x[key] = mask(val)
-					}
+			for _, key := range typedKeys {
+				if val, ok := x[key]; ok {
+					x[key] = mask(val)
 				}
 			}
 			for key, val := range x {
+				if slices.Contains(typedKeys, key) {
+					continue
+				}
 				lk := strings.ToLower(key)
 				hidden := false
 				for _, s := range secretKeys {
@@ -741,7 +786,7 @@ func clip(s string, n int) string {
 func (s *Server) saveArtifact(ctx context.Context, project, sessionID, kind, name, contentType string, r io.Reader) (store.Artifact, error) {
 	id := uuid.NewString()
 	counter := &countingReader{r: r}
-	if err := s.d.Blobs.Put(ctx, id, counter); err != nil {
+	if err := s.d.Blobs.Put(keys.ForProject(ctx, project), id, counter); err != nil {
 		_ = s.d.Blobs.Remove(context.WithoutCancel(ctx), id)
 		return store.Artifact{}, err
 	}

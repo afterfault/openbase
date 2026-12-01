@@ -183,6 +183,40 @@ func (s *Store) Handoff(ctx context.Context, project, id string) (Handoff, error
 	return handoff(s.db.QueryRow(ctx, "SELECT "+handoffCols+" FROM handoffs WHERE project_id=$1 AND id=$2", project, id))
 }
 
+// RevokeLinks invalidates every live-view and recording link of one of the
+// project's sessions and ends its open handoffs. It returns the session's
+// new link epoch.
+func (s *Store) RevokeLinks(ctx context.Context, project, id string) (epoch int64, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "UPDATE sessions SET link_epoch=link_epoch+1 WHERE project_id=$1 AND id=$2 RETURNING "+linkEpoch, project, id).Scan(&epoch); err != nil {
+			return missing(err)
+		}
+		_, err := tx.Exec(ctx, "UPDATE handoffs SET done_at=now(), note=CASE WHEN note='' THEN 'links revoked' ELSE note END WHERE session_id=$1 AND done_at IS NULL", id)
+		return err
+	})
+	return epoch, err
+}
+
+// RevokeProjectLinks invalidates every live-view and recording link issued
+// so far for any of the project's sessions, and ends their open handoffs. It
+// returns the project's new link epoch.
+func (s *Store) RevokeProjectLinks(ctx context.Context, project string) (epoch int64, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "UPDATE projects SET link_epoch=link_epoch+1 WHERE id=$1 RETURNING link_epoch", project).Scan(&epoch); err != nil {
+			return missing(err)
+		}
+		_, err := tx.Exec(ctx, "UPDATE handoffs SET done_at=now(), note=CASE WHEN note='' THEN 'links revoked' ELSE note END WHERE project_id=$1 AND done_at IS NULL", project)
+		return err
+	})
+	return epoch, err
+}
+
+// LinkEpoch returns the epoch a session's links are signed for now.
+func (s *Store) LinkEpoch(ctx context.Context, id string) (epoch int64, err error) {
+	err = missing(s.db.QueryRow(ctx, "SELECT "+linkEpoch+" FROM sessions WHERE id=$1", id).Scan(&epoch))
+	return epoch, err
+}
+
 // FinishHandoff marks a handoff done; later calls keep the first note.
 func (s *Store) FinishHandoff(ctx context.Context, id, note string) (Handoff, error) {
 	return handoff(s.db.QueryRow(ctx, `UPDATE handoffs SET done_at=coalesce(done_at,now()),

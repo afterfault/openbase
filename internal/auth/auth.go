@@ -81,8 +81,45 @@ func (s Signer) VerifyAgent(id, token string) bool {
 	return hmac.Equal([]byte(s.AgentToken(id)), []byte(token))
 }
 
-// ReplayToken signs a session's replay segment and MP4 download URLs.
-func (s Signer) ReplayToken(id string) string { return hex.EncodeToString(s.mac("replay:", id)) }
+// LiveToken signs a live-view link for one session: it opens a view until
+// expires (Unix seconds) while the session's link epoch is epoch. A control
+// link may send input; a view link may only watch.
+func (s Signer) LiveToken(id string, epoch, expires int64, control bool) string {
+	mode := "v"
+	if control {
+		mode = "c"
+	}
+	exp := strconv.FormatInt(expires, 10)
+	return exp + "." + mode + "." + hex.EncodeToString(s.mac("live:", id+"|"+strconv.FormatInt(epoch, 10)+"|"+exp+"|"+mode))
+}
+
+// VerifyLive checks a live-view token for a session in constant time and
+// says whether it may send input. It refuses the token once now is past its
+// expiry or the session's links were revoked (a newer epoch).
+func (s Signer) VerifyLive(id, token string, epoch int64, now time.Time) (control, ok bool) {
+	exp, rest, ok1 := strings.Cut(token, ".")
+	mode, _, ok2 := strings.Cut(rest, ".")
+	expires, err := strconv.ParseInt(exp, 10, 64)
+	if !ok1 || !ok2 || err != nil || (mode != "v" && mode != "c") || id == "" || now.Unix() > expires {
+		return false, false
+	}
+	if !hmac.Equal([]byte(s.LiveToken(id, epoch, expires, mode == "c")), []byte(token)) {
+		return false, false
+	}
+	return mode == "c", true
+}
+
+// MediaToken signs a session's recording segment and MP4 download URLs
+// until expires (Unix seconds), for the session's link epoch.
+func (s Signer) MediaToken(id string, epoch, expires int64) string {
+	return hex.EncodeToString(s.mac("media:", id+"|"+strconv.FormatInt(epoch, 10)+"|"+strconv.FormatInt(expires, 10)))
+}
+
+// VerifyMedia checks a media token in constant time and refuses it once now
+// is past its expiry or the session's links were revoked.
+func (s Signer) VerifyMedia(id, token string, epoch, expires int64, now time.Time) bool {
+	return id != "" && now.Unix() <= expires && hmac.Equal([]byte(s.MediaToken(id, epoch, expires)), []byte(token))
+}
 
 // GraderToken lets an external grader post verdicts for one run without an
 // API key.

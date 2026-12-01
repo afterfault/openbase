@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/afterfault/openbase/internal/privacy"
 )
 
 // Target names an element by snapshot ref or CSS selector.
@@ -1314,6 +1316,9 @@ type ScreenshotOptions struct {
 	FullPage bool
 	Format   string // png or jpeg
 	Quality  int
+	// Mask paints the page's form fields over the image. A capture whose
+	// fields cannot be measured fails rather than returning them unmasked.
+	Mask bool
 }
 
 // Screenshot captures the viewport, the full page, or one element.
@@ -1350,6 +1355,7 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 		p["quality"] = q
 	}
 	var m layoutMetrics
+	var clip *[3]float64 // x, y and width in the document, for a clipped capture
 	if o.FullPage || o.Target.Ref != "" || o.Target.Selector != "" {
 		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
 			return nil, err
@@ -1387,12 +1393,21 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 		if maxX-minX < 1 || maxY-minY < 1 {
 			return nil, fmt.Errorf("element %s is not visible (zero-size)", o.Target)
 		}
-		p["clip"] = map[string]any{"x": minX + m.CSSLayoutViewport.PageX, "y": minY + m.CSSLayoutViewport.PageY, "width": maxX - minX, "height": maxY - minY, "scale": 1}
+		clip = &[3]float64{minX + m.CSSLayoutViewport.PageX, minY + m.CSSLayoutViewport.PageY, maxX - minX}
+		p["clip"] = map[string]any{"x": clip[0], "y": clip[1], "width": clip[2], "height": maxY - minY, "scale": 1}
 		p["captureBeyondViewport"] = true
 	case o.FullPage:
 		h := min(m.CSSContentSize.Height, 16000)
+		clip = &[3]float64{0, 0, m.CSSContentSize.Width}
 		p["clip"] = map[string]any{"x": 0, "y": 0, "width": m.CSSContentSize.Width, "height": h, "scale": 1}
 		p["captureBeyondViewport"] = true
+	}
+	var before privacy.Fields
+	if o.Mask {
+		var err error
+		if before, err = b.fields(ctx, tab, clip != nil, true); err != nil {
+			return nil, fmt.Errorf("measure form fields to mask: %w", err)
+		}
 	}
 	var r struct {
 		Data string `json:"data"`
@@ -1400,7 +1415,18 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 	if err := b.call(ctx, tab, "Page.captureScreenshot", p, &r); err != nil {
 		return nil, err
 	}
-	return base64.StdEncoding.DecodeString(r.Data)
+	img, err := base64.StdEncoding.DecodeString(r.Data)
+	if err != nil || !o.Mask {
+		return img, err
+	}
+	after, err := b.fields(ctx, tab, clip != nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("measure form fields to mask: %w", err)
+	}
+	if clip == nil {
+		return privacy.Mask(img, after.W, privacy.Between(before, after))
+	}
+	return privacy.Mask(img, clip[2], clipBoxes(before, after, clip[0], clip[1]))
 }
 
 // SetFiles sets the files of an <input type=file> to paths inside the session.

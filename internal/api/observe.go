@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -79,7 +81,7 @@ func (a *API) storeObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blobID := uuid.NewString()
-	if err := a.blobs.Put(r.Context(), blobID, strings.NewReader(string(body))); err != nil {
+	if err := a.blobs.Put(keys.ForProject(r.Context(), record.ProjectID), blobID, strings.NewReader(string(body))); err != nil {
 		fail(w, err)
 		return
 	}
@@ -104,8 +106,11 @@ func (a *API) eachLine(ctx context.Context, session, kind string, fn func([]byte
 	}
 	for _, c := range chunks {
 		f, err := a.blobs.Open(ctx, c)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue // Removed by retention while reading.
+		}
+		if err != nil {
+			return err
 		}
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
@@ -116,6 +121,9 @@ func (a *API) eachLine(ctx context.Context, session, kind string, fn func([]byte
 			}
 		}
 		_ = f.Close()
+		if err := sc.Err(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -126,9 +134,17 @@ func (a *API) recording(w http.ResponseWriter, r *http.Request, p store.Project)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, "[")
+	// The response starts with the first event, so a chunk that cannot be
+	// opened (its project's key refused, say) is reported as an error.
+	started := false
+	start := func() {
+		if !started {
+			started = true
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = io.WriteString(w, "[")
+		}
+	}
 	first := true
 	err = a.eachLine(r.Context(), record.ID, "recording", func(line []byte) error {
 		var batch struct {
@@ -146,6 +162,7 @@ func (a *API) recording(w http.ResponseWriter, r *http.Request, p store.Project)
 				e.Data = json.RawMessage("{}")
 			}
 			b, _ := json.Marshal(map[string]any{"data": e.Data, "sessionId": record.ID, "timestamp": e.Timestamp, "type": e.Type})
+			start()
 			if !first {
 				_, _ = io.WriteString(w, ",")
 			}
@@ -156,6 +173,10 @@ func (a *API) recording(w http.ResponseWriter, r *http.Request, p store.Project)
 		}
 		return nil
 	})
+	if err != nil && !started {
+		return err
+	}
+	start()
 	_, _ = io.WriteString(w, "]")
 	return err
 }
@@ -186,30 +207,87 @@ func (a *API) observeEntries(kind string) endpoint {
 	}
 }
 
-// live resolves a live-view request's session from its signing key or from
-// a handoff link. A handoff viewer gets the handoff too: it says whether the
-// viewer may send input and bounds how long the view may stay open.
-func (a *API) live(r *http.Request) (store.Session, *store.Handoff, error) {
+// liveAccess is what a live-view request's credential allows.
+type liveAccess struct {
+	// input: the viewer may send input and decide held actions.
+	input bool
+	// hand is the handoff of a handoff link; it bounds how long the view
+	// may stay open.
+	hand *store.Handoff
+	// link: a signed live link, valid while the session's link epoch is
+	// epoch; the view closes when the links are revoked.
+	link  bool
+	epoch int64
+}
+
+// live resolves a live-view request's session from a signed live link, a
+// handoff link or the session's signing key (whose holder can drive the
+// browser over CDP anyway). Links never carry the signing key.
+func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 	id := r.PathValue("id")
 	q := r.URL.Query()
-	var hand *store.Handoff
-	if q.Has("handoff") {
+	var access liveAccess
+	switch {
+	case q.Has("handoff"):
 		h, err := a.openHandoff(r.Context(), q.Get("handoff"), q.Get("token"))
 		if err != nil || h.SessionID != id || h.DoneAt != nil {
-			return store.Session{}, nil, contract.ErrUnauthorized
+			return store.Session{}, access, contract.ErrUnauthorized
 		}
-		hand = &h
-	} else if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
-		return store.Session{}, nil, contract.ErrUnauthorized
+		access = liveAccess{input: h.AllowInput, hand: &h}
+	case q.Has("live"):
+		// The epoch lives in the session row, so look it up first; an
+		// unknown session is as unauthorized as a bad token.
+		record, err := a.db.Lookup(r.Context(), id)
+		if errors.Is(err, contract.ErrNotFound) {
+			return record, access, contract.ErrUnauthorized
+		} else if err != nil {
+			return record, access, err
+		}
+		control, ok := a.signer.VerifyLive(id, q.Get("live"), record.LinkEpoch, time.Now())
+		if !ok {
+			return store.Session{}, access, contract.ErrUnauthorized
+		}
+		access = liveAccess{input: control, link: true, epoch: record.LinkEpoch}
+	default:
+		if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
+			return store.Session{}, access, contract.ErrUnauthorized
+		}
+		access.input = true
 	}
 	record, err := a.db.Lookup(r.Context(), id)
 	if err != nil {
-		return record, nil, err
+		return record, access, err
 	}
 	if record.Status != store.Running {
-		return record, nil, contract.ErrNotRunning
+		return record, access, contract.ErrNotRunning
 	}
-	return record, hand, nil
+	if access.link && record.LinkEpoch != access.epoch {
+		return store.Session{}, access, contract.ErrUnauthorized
+	}
+	return record, access, nil
+}
+
+// endLink closes a live-link viewer's socket once the session's links are
+// revoked, so a revoked link leaves no view open. It returns when ctx ends.
+func (a *API) endLink(ctx context.Context, id string, epoch int64, client *websocket.Conn) {
+	tick := time.NewTicker(handoffPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			cur, err := a.db.LinkEpoch(ctx, id)
+			if err != nil && !errors.Is(err, contract.ErrNotFound) {
+				continue
+			}
+			if err == nil && cur == epoch {
+				continue
+			}
+		}
+		_ = client.Close(handoffEnded, "link revoked")
+		return
+	}
 }
 
 // handoffEnded is the close code a handoff viewer's socket gets when someone
@@ -256,10 +334,16 @@ func (a *API) liveViewer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
-	record, _, err := a.live(r)
+	record, access, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	// An open view renews its link as it polls, so the link a person was
+	// given stops opening views after liveLinkTTL while the view stays up.
+	// Revoking the session's links ends the renewal.
+	if access.link {
+		w.Header().Set(liveRenewHeader, a.signer.LiveToken(record.ID, access.epoch, time.Now().Add(liveLinkTTL).Unix(), access.input))
 	}
 	info, err := a.service.Info(r.Context(), record)
 	if err != nil {
@@ -314,12 +398,12 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		fail(w, problem{http.StatusForbidden, "origin not allowed for the live view; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
 		return
 	}
-	record, hand, err := a.live(r)
+	record, access, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	input := hand == nil || hand.AllowInput
+	input := access.input
 	target := r.URL.Query().Get("pageId")
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
@@ -350,8 +434,11 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var wg sync.WaitGroup
-	if hand != nil {
-		wg.Go(func() { a.endHandoff(ctx, *hand, client) })
+	if access.hand != nil {
+		wg.Go(func() { a.endHandoff(ctx, *access.hand, client) })
+	}
+	if access.link {
+		wg.Go(func() { a.endLink(ctx, record.ID, access.epoch, client) })
 	}
 	wg.Go(func() {
 		defer cancel()

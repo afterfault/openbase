@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,10 +43,12 @@ type createIn struct {
 
 type listIn struct {
 	Status string `json:"status,omitempty" jsonschema:"RUNNING, PENDING, COMPLETED, ERROR or TIMED_OUT (default all)"`
+	All    bool   `json:"all,omitempty" jsonschema:"also list sessions other clients and keys of the project started"`
 }
 
 type useIn struct {
 	SessionID string `json:"sessionId" jsonschema:"session to make current"`
+	Force     bool   `json:"force,omitempty" jsonschema:"use a session another client started"`
 }
 
 // stealthSettings adds the stealth fields to the session's browserSettings.
@@ -120,7 +124,7 @@ func (s *Server) sessionTools() {
 				body["proxies"] = in.Proxies
 			}
 			raw, _ := json.Marshal(body)
-			r, err := s.d.API.CreateSession(ctx, k.c.project, raw)
+			r, err := s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label)
 			if err != nil {
 				return result{}, err
 			}
@@ -134,7 +138,7 @@ func (s *Server) sessionTools() {
 					return result{}, err
 				}
 			}
-			connect, _ := s.d.API.Links(r)
+			connect, _, _ := s.d.API.Links(r)
 			// The live view link is long and signed; live_view gives it when a
 			// person needs it.
 			text := fmt.Sprintf("session %s %s (now current on this connection), ends %s unless used: each tool call keeps it %d s more\nlive view: call live_view for a link", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), window)
@@ -157,7 +161,7 @@ func (s *Server) sessionTools() {
 			return result{text: text}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "sessions_list", Description: "List this project's sessions, newest first (at most 20).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "sessions_list", Description: "List the sessions this client started, newest first (at most 20); all=true lists every session of the project, with who started it.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in listIn) (result, error) {
 			list, err := s.d.DB.List(ctx, k.c.project.ID, strings.ToUpper(in.Status))
 			if err != nil {
@@ -165,7 +169,18 @@ func (s *Server) sessionTools() {
 			}
 			k.c.mu.Lock()
 			current := k.c.session
+			used := maps.Clone(k.c.owned)
 			k.c.mu.Unlock()
+			others := 0
+			if !in.All {
+				list = slices.DeleteFunc(list, func(r store.Session) bool {
+					mine := used[r.ID] || owns(r, k.c.key, k.c.label)
+					if !mine {
+						others++
+					}
+					return !mine
+				})
+			}
 			var b strings.Builder
 			for i, r := range list {
 				if i == 20 {
@@ -176,7 +191,13 @@ func (s *Server) sessionTools() {
 				if r.ID == current {
 					mark = " (current)"
 				}
+				if in.All && !used[r.ID] && !owns(r, k.c.key, k.c.label) {
+					mark += ", started by " + ownerName(r)
+				}
 				fmt.Fprintf(&b, "%s %s created %s%s\n", r.ID, r.Status, r.CreatedAt.UTC().Format(time.RFC3339), mark)
+			}
+			if others > 0 {
+				fmt.Fprintf(&b, "%d session(s) other clients started are not listed; all=true lists them\n", others)
 			}
 			if b.Len() == 0 {
 				return textf("no sessions; start one with session_create"), nil
@@ -184,11 +205,14 @@ func (s *Server) sessionTools() {
 			return result{text: strings.TrimRight(b.String(), "\n")}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "session_use", Description: "Make an existing running session the current one."},
+	add(s, &sdk.Tool{Name: "session_use", Description: "Make an existing running session the current one. A session another client started needs force=true."},
 		func(ctx context.Context, k *call, in useIn) (result, error) {
-			r, err := k.sessionID(ctx, in.SessionID)
+			r, err := k.sessionFor(ctx, in.SessionID, "session_use", in.Force)
 			if err != nil {
 				return result{}, err
+			}
+			if !owns(r, k.c.key, k.c.label) {
+				return textf("session %s is now current (started by %s)", r.ID, ownerName(r)), nil
 			}
 			return textf("session %s is now current", r.ID), nil
 		})
@@ -246,14 +270,14 @@ func (s *Server) sessionTools() {
 			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s (or call recording sessionId=%s)", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID), r.ID), nil
 		})
 
-	add(s, &sdk.Tool{Name: "live_view", Description: "Get a link to watch and control the session live in a browser (for you to give a person). For a time-limited link use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "live_view", Description: "Get live-view links for a person: one that only watches and one that can also control the session. Each opens a view for 15 minutes. For a link that waits for the person to finish, use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in sessionIn) (result, error) {
 			r, err := k.sessionID(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
-			_, live := s.d.API.Links(r)
-			return textf("live view (valid while the session runs): %s\ndashboard: %s", live, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
+			_, watch, control := s.d.API.Links(r)
+			return textf("live view links, each opens a view for 15 minutes (call live_view again for fresh ones):\nwatch only: %s\nwatch and control: %s\ndashboard: %s", watch, control, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
 		})
 
 	add(s, &sdk.Tool{Name: "recording", Description: "Get a session's recording: pages, timing and the dashboard link. Recordings render after the session ends.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},

@@ -38,6 +38,7 @@ case "$1 $2" in
 "image inspect") echo sha256:abc ;;
 "ps --all") echo "s1 s2" ;;
 "volume ls") echo "fn1" ;;
+"network ls") echo "n1" ;;
 compose*)
 	case "$*" in
 	*" ps "*) echo "$FAKE_RUNNING" ;;
@@ -175,6 +176,9 @@ func TestUpIsIdempotentAndDownKeepsData(t *testing.T) {
 	down := strings.Index(got, ".env down --remove-orphans")
 	if stop < 0 || rm < stop || down < rm || strings.Contains(got, "--volumes\n") || strings.Contains(got, "volume rm") {
 		t.Fatalf("down must stop the control plane, remove its sessions, then keep volumes:\n%s", got)
+	}
+	if nets := strings.Index(got, "network rm n1"); nets < down || !strings.Contains(got, "network ls --quiet --filter label=openbase.network=openbase-sessions-onboard-unit") {
+		t.Fatalf("down must remove the per-session networks the control plane left:\n%s", got)
 	}
 	if _, err = os.Stat(filepath.Join(d, "stack.json")); err != nil {
 		t.Fatal("down without --volumes must keep the stack settings")

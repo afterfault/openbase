@@ -20,6 +20,7 @@ import (
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/search"
 	"github.com/afterfault/openbase/internal/session"
@@ -40,6 +41,8 @@ type API struct {
 	platform Platform
 	// directories caches signed bot auth key directories.
 	directories botAuthDirectories
+	// keys manages the projects' data encryption keys (SetKeys).
+	keys *keys.Manager
 }
 
 // New builds the handlers after reconciliation.
@@ -91,6 +94,11 @@ func Problem(err error) (int, string) {
 		p = problem{400, "the default project cannot be deleted; it holds OPENBASE_BOOTSTRAP_API_KEY"}
 	case errors.Is(err, session.ErrProjectEnding):
 		p = problem{503, err.Error()}
+	case errors.Is(err, keys.ErrInvalid):
+		p = problem{400, err.Error()}
+	case keys.Refused(err):
+		// The message names the key and the reason, never a token.
+		p = problem{424, err.Error()}
 	case errors.Is(err, store.ErrCapacity):
 		p = problem{429, "project concurrency limit reached"}
 	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):
@@ -231,6 +239,8 @@ func (a *API) Public() http.Handler {
 	a.runRoutes(m)
 	a.mcpRoutes(m)
 	a.navigationRoutes(m)
+	a.privacyRoutes(m)
+	a.encryptionRoutes(m)
 	a.botAuthRoutes(m)
 	for pattern, fn := range a.stealthRoutes() {
 		m.HandleFunc(pattern, a.secured(fn))
@@ -315,7 +325,7 @@ func (a *API) Internal() http.Handler {
 			fail(w, contract.ErrNotFound)
 			return
 		}
-		f, err := a.blobs.Open(r.Context(), ext)
+		f, err := a.blobs.Open(keys.ForProject(r.Context(), record.ProjectID), ext)
 		if err != nil {
 			fail(w, err)
 			return

@@ -15,7 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+// Each test runs the script through bash with fake tools; on a busy shared
+// runner that alone can outlast the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const localScript = new URL(
   "../../scripts/conformance-local.sh",
@@ -104,6 +108,15 @@ function setup({
       ].join("\n"),
     );
     fake("make", 'echo "make $*" >> "$COMMAND_LOG"');
+    // The hostile-neighbour checks; HOSTILE_EXIT=1 makes them find a leak.
+    fake(
+      "go",
+      [
+        'echo "go $* project=$OPENBASE_HOSTILE_PROJECT" >> "$COMMAND_LOG"',
+        '[[ -n "$OPENBASE_HOSTILE_KEY" && "$OPENBASE_HOSTILE_KEY_B" == second-test-credential ]] || exit 98',
+        'exit "${HOSTILE_EXIT:-0}"',
+      ].join("\n"),
+    );
     fake("bun", 'echo "bun $*" >> "$COMMAND_LOG"');
     fake(
       "bunx",
@@ -173,6 +186,7 @@ test.each([
   "docker",
   "bun",
   "node",
+  "go",
 ])("fails fast when %s is missing", (tool) => {
   const { result, log } = run({ omit: tool });
   expect(result.status).toBe(1);
@@ -197,7 +211,7 @@ test("tears down and preserves the suite exit code without printing credentials"
     /make image-server SERVER_IMAGE=openbase\/openbase:conformance-unit/,
   );
   expect(log).toMatch(
-    /--wait[\s\S]*projects create[\s\S]*keys create[\s\S]*bunx vitest run[\s\S]*down -v --remove-orphans/,
+    /--wait[\s\S]*projects create[\s\S]*keys create[\s\S]*go test -tags integration -count=1 -run \^TestHostileNeighbourStack\$ -v \.\/cmd\/openbase project=openbase-conformance-conformance-unit[\s\S]*bunx vitest run[\s\S]*down -v --remove-orphans/,
   );
   expect(log).toContain("docker image rm openbase/openbase:conformance-unit");
   expect(log).toContain("docker image rm openbase/browser:conformance-unit");
@@ -220,6 +234,14 @@ test("removes the log reader and function volumes on its network", () => {
   expect(log).toMatch(
     /docker ps -aq --filter label=openbase.seccomp_log --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker rm -fv reader-1[\s\S]*docker volume ls -q --filter label=openbase.network=openbase-sessions-conformance-unit[\s\S]*docker volume rm fn-volume-1[\s\S]*docker network rm openbase-sessions-conformance-unit/,
   );
+});
+
+test("fails and tears down when a session reaches another", () => {
+  const { result, log } = run({ env: { HOSTILE_EXIT: "1" } });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("TestHostileNeighbourStack");
+  expect(log).not.toContain("bunx vitest");
+  expect(log).toMatch(/go test[\s\S]*down -v --remove-orphans/);
 });
 
 test("never removes a session network it was given", () => {

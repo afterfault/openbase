@@ -41,6 +41,7 @@ type stack struct {
 	ctx                                                         context.Context
 	base, network, key, otherKey, project, otherProject, secret string
 	dsn                                                         string
+	blobs                                                       string // the blob directory
 	db                                                          *store.Store
 	stop                                                        func()
 }
@@ -51,7 +52,8 @@ const liveEmbedOrigin = "https://embed.example.com"
 func command(t *testing.T, args ...string) string {
 	t.Helper()
 	args = withTestRunLabel(args)
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	// A loaded CI host can take tens of seconds to start a container.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
@@ -136,7 +138,7 @@ func newStackOn(t *testing.T, network string) *stack {
 	if err = ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f := &stack{ctx: t.Context(), db: db, dsn: dsn, base: "http://" + addr, network: network, secret: uuid.NewString()}
+	f := &stack{ctx: t.Context(), db: db, dsn: dsn, blobs: t.TempDir(), base: "http://" + addr, network: network, secret: uuid.NewString()}
 	f.key, err = auth.NewAPIKey()
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +149,7 @@ func newStackOn(t *testing.T, network string) *stack {
 		"OPENBASE_LISTEN_ADDR": addr, "OPENBASE_PUBLIC_URL": f.base, "OPENBASE_CONNECT_URL": "",
 		"OPENBASE_INTERNAL_LISTEN_ADDR": "", "OPENBASE_INTERNAL_URL": "", "OPENBASE_SESSION_NETWORK": f.network,
 		"OPENBASE_DATABASE_URL": appDSN, "OPENBASE_DATABASE_MIGRATE_URL": dsn, "OPENBASE_BOOTSTRAP_API_KEY": f.key, "OPENBASE_SECRET_KEY": f.secret, "OPENBASE_BROWSER_IMAGE": image,
-		"OPENBASE_BLOB_DIR": t.TempDir(), "OPENBASE_DEFAULT_CONCURRENCY": envOr("OPENBASE_TEST_DEFAULT_CONCURRENCY", "2"), "OPENBASE_DISCONNECT_GRACE": "800ms",
+		"OPENBASE_BLOB_DIR": f.blobs, "OPENBASE_DEFAULT_CONCURRENCY": envOr("OPENBASE_TEST_DEFAULT_CONCURRENCY", "2"), "OPENBASE_DISCONNECT_GRACE": "800ms",
 		"OPENBASE_SESSION_MEMORY": envOr("OPENBASE_TEST_SESSION_MEMORY", "384m"), "OPENBASE_SESSION_SHM": "128m", "OPENBASE_SESSION_START_TIMEOUT": envOr("OPENBASE_TEST_SESSION_START_TIMEOUT", "30s"),
 		"OPENBASE_LIVE_ALLOWED_ORIGINS": liveEmbedOrigin,
 		// The server's sessions and warm browsers carry the CI job's test-run
@@ -169,6 +171,10 @@ func newStackOn(t *testing.T, network string) *stack {
 		}
 		for _, id := range strings.Fields(string(ids)) {
 			removeContainer(t, id)
+		}
+		// The per-session networks a stopped control plane left.
+		if nets, err := exec.CommandContext(ctx, "docker", "network", "ls", "-q", "--filter", "label=openbase.network="+f.network).Output(); err == nil && len(bytes.TrimSpace(nets)) != 0 {
+			dockertest.RemoveNetworks(t, strings.Fields(string(nets))...)
 		}
 		network, _ := exec.CommandContext(ctx, "docker", "network", "ls", "-q", "--filter", "name=^"+f.network+"$").Output()
 		if len(bytes.TrimSpace(network)) != 0 {
@@ -530,7 +536,7 @@ func verifyHardening(t *testing.T, f *stack, b browser) {
 	if err := json.Unmarshal([]byte(out), &h); err != nil {
 		t.Fatal(err)
 	}
-	if h.NetworkMode != f.network || h.Runtime != "runc" || !h.ReadonlyRootfs || len(h.CapDrop) != 1 || h.CapDrop[0] != "ALL" || len(h.PortBindings) != 0 || h.Tmpfs["/tmp"] == "" || h.Memory != 384<<20 || h.NanoCPUs != 2e9 || h.PidsLimit != 1024 || h.ShmSize != 128<<20 {
+	if (h.NetworkMode != f.network && !strings.HasPrefix(h.NetworkMode, f.network+"-")) || h.Runtime != "runc" || !h.ReadonlyRootfs || len(h.CapDrop) != 1 || h.CapDrop[0] != "ALL" || len(h.PortBindings) != 0 || h.Tmpfs["/tmp"] == "" || h.Memory != 384<<20 || h.NanoCPUs != 2e9 || h.PidsLimit != 1024 || h.ShmSize != 128<<20 {
 		t.Fatal("session hardening differs from configuration")
 	}
 	if !strings.Contains(strings.Join(h.SecurityOpt, " "), "no-new-privileges") || !strings.Contains(strings.Join(h.SecurityOpt, " "), "seccomp=") {

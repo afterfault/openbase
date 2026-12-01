@@ -24,6 +24,8 @@ func (a *API) onboardRoutes() map[string]endpoint {
 	return map[string]endpoint{
 		"GET /v1/x/contexts":                       a.listContexts,
 		"POST /v1/x/sessions/{id}/handoffs":        a.createHandoff,
+		"POST /v1/x/sessions/{id}/links/revoke":    a.revokeLinks,
+		"POST /v1/x/links/revoke":                  a.revokeProjectLinks,
 		"GET /v1/x/handoffs/{id}":                  a.getHandoff,
 		"POST /v1/x/sessions/{id}/context/confirm": a.confirmContextSave,
 	}
@@ -79,6 +81,9 @@ type handoffResponse struct {
 	URL     string `json:"url,omitempty"`
 }
 
+// maxHandoffTTL is the longest a handoff link works, in seconds.
+const maxHandoffTTL = 3600
+
 func (a *API) createHandoff(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	var v struct {
 		Message    *string
@@ -93,8 +98,8 @@ func (a *API) createHandoff(w http.ResponseWriter, r *http.Request, p store.Proj
 	}
 	ttl := 15 * time.Minute
 	if v.TTLSeconds != nil {
-		if *v.TTLSeconds < 60 || *v.TTLSeconds > 86400 {
-			return bad("ttlSeconds must be between 60 and 86400")
+		if *v.TTLSeconds < 60 || *v.TTLSeconds > maxHandoffTTL {
+			return bad("ttlSeconds must be between 60 and 3600")
 		}
 		ttl = time.Duration(*v.TTLSeconds) * time.Second
 	}

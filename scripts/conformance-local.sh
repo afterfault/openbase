@@ -9,7 +9,7 @@ umask 077
 fail() { printf 'conformance-local: %s\n' "$*" >&2; exit 1; }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-for tool in docker bun bunx node make setsid timeout; do
+for tool in docker bun bunx node make setsid timeout go; do
   command -v "$tool" >/dev/null || fail "required command '$tool' is missing"
 done
 compose_file="$PWD/deploy/compose/docker-compose.yml"
@@ -58,9 +58,10 @@ project_label="label=com.docker.compose.project=$project"
 # never removes them.
 sweep_sessions() {
   local net="$OPENBASE_SESSION_NETWORK" ids
-  docker network inspect "$net" >/dev/null 2>&1 || return 0
-  ids="$( { docker ps -aq --filter "network=$net" --filter label=openbase.managed
-            docker ps -aq --filter "network=$net" --filter label=openbase.job
+  # Sessions run on networks of their own, labelled with this one's name.
+  ids="$( { docker ps -aq --filter "label=openbase.network=$net" --filter label=openbase.managed
+            docker ps -aq --filter "network=$net" --filter label=openbase.managed
+            docker ps -aq --filter "label=openbase.network=$net" --filter label=openbase.job
             docker ps -aq --filter label=openbase.seccomp_log --filter "label=openbase.network=$net"; } | sort -u)"
   if [[ -n "$ids" ]]; then
     # shellcheck disable=SC2086 # one container ID per word
@@ -71,6 +72,12 @@ sweep_sessions() {
     # shellcheck disable=SC2086 # one volume name per word
     docker volume rm $ids >/dev/null || printf 'conformance-local: could not remove function volumes on %s\n' "$net" >&2
   fi
+  ids="$(docker network ls -q --filter "label=openbase.network=$net")"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086 # one network ID per word
+    docker network rm $ids >/dev/null || printf 'conformance-local: could not remove the session networks of %s\n' "$net" >&2
+  fi
+  docker network inspect "$net" >/dev/null 2>&1 || return 0
   docker network rm "$net" >/dev/null 2>&1 || {
     if docker network inspect "$net" >/dev/null 2>&1; then printf 'conformance-local: could not remove network %s\n' "$net" >&2; fi
   }
@@ -234,6 +241,14 @@ second_project="$("${compose[@]}" exec -T openbase openbase projects create --na
 second_key="$("${compose[@]}" exec -T openbase openbase keys create --project "$second_project" --name second 2>/dev/null)" ||
   fail "could not create the second API key"
 [[ -n "$second_key" && "$second_key" != *[[:space:]]* ]] || fail "second key command did not return a key"
+
+# The isolation checks of docs/security-model.md against this stack, where
+# the control plane runs in a container: one session against another of the
+# second project, from inside its sandbox and its browser.
+OPENBASE_HOSTILE_URL="$base_url" OPENBASE_HOSTILE_KEY="$OPENBASE_BOOTSTRAP_API_KEY" OPENBASE_HOSTILE_KEY_B="$second_key" \
+  OPENBASE_HOSTILE_PROJECT="$project" OPENBASE_TEST_BROWSER_IMAGE="$browser_image" \
+  bounded go test -tags integration -count=1 -run '^TestHostileNeighbourStack$' -v ./cmd/openbase ||
+  fail "a session reached another session, the control plane, the database or the host (TestHostileNeighbourStack)"
 
 cd conformance
 left=$((deadline - SECONDS))

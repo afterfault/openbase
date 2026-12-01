@@ -29,6 +29,7 @@ import (
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/webhook"
@@ -256,7 +257,7 @@ func (m *Manager) Deploy(ctx context.Context, project, entrypoint string, archiv
 	id := uuid.NewString()
 	err := m.db.TrackFunctionBlob(ctx, id)
 	if err == nil {
-		err = m.put(ctx, id, archive)
+		err = m.put(keys.ForProject(ctx, project), id, archive)
 	}
 	if err != nil {
 		m.lim.unreserve(project)
@@ -526,7 +527,7 @@ func (m *Manager) build(b store.FunctionBuild) {
 		failed("INTERNAL_ERROR", "the bundle could not be stored")
 		return
 	}
-	if err := m.put(ctx, bundleID, bundle); err != nil {
+	if err := m.put(keys.ForProject(ctx, project.ID), bundleID, bundle); err != nil {
 		m.dropBlob(ctx, bundleID)
 		failed("INTERNAL_ERROR", "the bundle could not be stored")
 		return

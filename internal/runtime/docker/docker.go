@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -44,6 +45,7 @@ type Driver struct {
 	seccomp string
 	// debug: OPENBASE_SANDBOX_DEBUG under runc; the profile logs denials.
 	debug bool
+	iso   isolation
 }
 
 // New validates the configured seccomp file before creating any sandbox.
@@ -88,7 +90,10 @@ func New(cfg config.Config) (*Driver, error) {
 // Close releases the Docker client transport.
 func (d *Driver) Close() error { return d.c.Close() }
 
-// EnsureNetwork finds or creates the private session bridge and returns its gateway.
+// EnsureNetwork finds or creates the session bridge and returns its gateway.
+// Sandboxes run on networks of their own (isolation.go) unless
+// OPENBASE_SESSION_NETWORKS=shared puts them all on this one; a control plane
+// on the host listens on its gateway.
 func (d *Driver) EnsureNetwork(ctx context.Context) (string, error) {
 	name := d.cfg.SessionNetwork
 	n, err := d.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
@@ -164,13 +169,22 @@ func (d *Driver) Claim(ctx context.Context, id, sessionID string) (runtime.Insta
 
 func (d *Driver) start(ctx context.Context, name, identity string, labels map[string]string, functionVolume, token, control string, sc contract.SessionConfig) (runtime.Instance, error) {
 	cfg := d.cfg
+	sc.Firewall = !cfg.SessionFirewallOff
 	b, err := json.Marshal(sc)
 	if err != nil {
 		return runtime.Instance{}, err
 	}
+	control = d.internalURL(control)
+	netName := d.sessionNetworkName(identity)
+	if err := d.prepareNetwork(ctx, netName, control); err != nil {
+		_ = d.dropNetwork(context.WithoutCancel(ctx), netName)
+		return runtime.Instance{}, err
+	}
+	labels[sessionNetLabel] = netName
 	var mounts []mount.Mount
 	if functionVolume != "" {
 		if err := d.createFunctionVolume(ctx, functionVolume); err != nil {
+			_ = d.dropNetwork(context.WithoutCancel(ctx), netName)
 			return runtime.Instance{}, err
 		}
 		labels[volumeLabel] = functionVolume
@@ -183,23 +197,39 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 			contract.EnvControlURL + "=" + control, contract.EnvSessionConfig + "=" + string(b),
 		}},
 		HostConfig: &container.HostConfig{
-			NetworkMode: container.NetworkMode(cfg.SessionNetwork), CapDrop: []string{"ALL"},
+			NetworkMode: container.NetworkMode(netName), CapDrop: []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
 			Tmpfs:   map[string]string{"/tmp": "rw,nosuid,nodev,mode=1777", "/home/openbase": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000"},
 			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts,
 			Resources: container.Resources{Memory: cfg.Memory, MemorySwap: cfg.Memory, NanoCPUs: cfg.NanoCPUs, PidsLimit: &cfg.PIDs},
 		},
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{cfg.SessionNetwork: {}}},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: {}}},
 	})
 	if err != nil {
 		if functionVolume != "" {
 			_ = d.removeFunctionVolume(context.WithoutCancel(ctx), functionVolume)
 		}
+		_ = d.dropNetwork(context.WithoutCancel(ctx), netName)
 		return runtime.Instance{}, err
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
+	onInstallation := false
+	if netName != cfg.SessionNetwork {
+		if onInstallation, err = d.joinInstallation(ctx, result.ID); err != nil {
+			return instance, err
+		}
+	}
 	if _, err = d.c.ContainerStart(ctx, result.ID, client.ContainerStartOptions{}); err != nil {
 		return instance, err
+	}
+	if !cfg.SessionFirewallOff {
+		f, err := d.firewallFor(ctx, netName, control, onInstallation)
+		if err == nil {
+			err = d.applyFirewall(ctx, result.ID, f)
+		}
+		if err != nil {
+			return instance, err
+		}
 	}
 	state, err := d.Inspect(ctx, result.ID)
 	if err != nil {
@@ -218,7 +248,11 @@ func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, erro
 		return runtime.Instance{}, err
 	}
 	c := r.Container
-	if c.Config == nil || c.HostConfig == nil || c.State == nil || c.Config.Labels[managed] != "true" || string(c.HostConfig.NetworkMode) != d.cfg.SessionNetwork {
+	if c.Config == nil || c.HostConfig == nil || c.State == nil || c.Config.Labels[managed] != "true" {
+		return runtime.Instance{}, contract.ErrNotFound
+	}
+	netName, ok := d.runsOn(c.Config.Labels, string(c.HostConfig.NetworkMode))
+	if !ok {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
 	i := runtime.Instance{ID: c.ID, SessionID: c.Config.Labels[sessionLabel], Running: c.State.Running, Paused: c.State.Paused, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
@@ -232,7 +266,7 @@ func (d *Driver) Inspect(ctx context.Context, id string) (runtime.Instance, erro
 		}
 	}
 	if c.NetworkSettings != nil {
-		if ep := c.NetworkSettings.Networks[d.cfg.SessionNetwork]; ep != nil && ep.IPAddress.IsValid() {
+		if ep := c.NetworkSettings.Networks[netName]; ep != nil && ep.IPAddress.IsValid() {
 			i.AgentURL = "http://" + net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(contract.AgentPort))
 		}
 	}
@@ -282,10 +316,13 @@ func (d *Driver) List(ctx context.Context) ([]runtime.Instance, error) {
 		return nil, err
 	}
 	list := make([]runtime.Instance, 0, len(r.Items))
+	live := map[string]bool{}
 	for _, item := range r.Items {
-		if item.HostConfig.NetworkMode != d.cfg.SessionNetwork {
+		netName, ok := d.runsOn(item.Labels, item.HostConfig.NetworkMode)
+		if !ok {
 			continue
 		}
+		live[netName] = true
 		i, err := d.Inspect(ctx, item.ID)
 		if errors.Is(err, contract.ErrNotFound) {
 			continue
@@ -295,7 +332,28 @@ func (d *Driver) List(ctx context.Context) ([]runtime.Instance, error) {
 		}
 		list = append(list, i)
 	}
+	if err := d.sweepNetworks(ctx, live); err != nil {
+		// The next inventory retries; the sessions listed are still right.
+		slog.Default().Warn("session network sweep failed", "error", err.Error())
+	}
 	return list, nil
+}
+
+// runsOn is the network a managed container runs on, if it is one of this
+// installation's: its own session network, or the shared one (also every
+// sandbox started before per-session networks).
+func (d *Driver) runsOn(labels map[string]string, mode string) (string, bool) {
+	name := labels[sessionNetLabel]
+	if name == "" {
+		name = d.cfg.SessionNetwork
+	}
+	if mode != name {
+		return "", false
+	}
+	if name != d.cfg.SessionNetwork && (labels[networkLabel] != d.cfg.SessionNetwork || !strings.HasPrefix(name, d.cfg.SessionNetwork+"-")) {
+		return "", false
+	}
+	return name, true
 }
 
 // Remove stops then removes an owned container and any anonymous volumes.
@@ -309,10 +367,11 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	}
 	i := struct {
 		runtime.Instance
-		functionVolume string
+		functionVolume, network string
 	}{Instance: found}
 	if v, err := d.c.ContainerInspect(ctx, i.ID, client.ContainerInspectOptions{}); err == nil && v.Container.Config != nil {
 		i.functionVolume = v.Container.Config.Labels[volumeLabel]
+		i.network = v.Container.Config.Labels[sessionNetLabel]
 	}
 	if i.Paused {
 		// A frozen agent cannot act on the stop signal.
@@ -338,10 +397,13 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	var errs []error
 	if i.functionVolume != "" {
-		return d.removeFunctionVolume(ctx, i.functionVolume)
+		errs = append(errs, d.removeFunctionVolume(ctx, i.functionVolume))
 	}
-	return nil
+	// Nothing else runs on a sandbox's own network once it is gone.
+	errs = append(errs, d.dropNetwork(ctx, i.network))
+	return errors.Join(errs...)
 }
 
 // waitGone waits for a removal another caller started to finish, so the
@@ -364,12 +426,33 @@ func (d *Driver) waitGone(ctx context.Context, id string) error {
 func (d *Driver) Watch(ctx context.Context, notify func(runtime.Event)) error {
 	f := make(client.Filters).Add("type", "container").Add("label", managed+"=true").Add("event", "die", "oom", "destroy")
 	stream := d.c.Events(ctx, client.EventsListOptions{Filters: f})
+	// A control plane in a container joins the session networks other
+	// replicas create as they appear, so it can reach every session.
+	var nets client.EventsResult
+	if self, err := d.locate(ctx); err != nil {
+		return err
+	} else if self != "" {
+		nets = d.c.Events(ctx, client.EventsListOptions{Filters: make(client.Filters).Add("type", "network").Add("event", "create")})
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-stream.Err:
 			return err
+		case err := <-nets.Err:
+			return err
+		case e, ok := <-nets.Messages:
+			if !ok {
+				return nil
+			}
+			if name := e.Actor.Attributes["name"]; strings.HasPrefix(name, d.cfg.SessionNetwork+"-") {
+				go func() {
+					if err := d.joinIfOurs(ctx, name); err != nil && ctx.Err() == nil {
+						slog.Default().Warn("joining a session network failed", "network", name, "error", err.Error())
+					}
+				}()
+			}
 		case e, ok := <-stream.Messages:
 			if !ok {
 				return nil

@@ -487,10 +487,21 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			mime := "image/" + format
-			if format == "jpeg" {
-				k.shot = img
-			}
 			res := result{images: []image{{img, mime}}}
+			// The caller gets the page as it is; a stored copy has its form
+			// fields painted over, and the strict setting stores none.
+			strict := k.strict(ctx)
+			if in.Save && strict {
+				return result{}, errStrictShots
+			}
+			if !strict && (in.Save || format == "jpeg") {
+				if img, err = b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Target: browser.Target{Ref: in.Ref, Selector: in.Selector}, FullPage: in.FullPage, Format: format, Quality: in.Quality, Mask: true}); err != nil {
+					return result{}, err
+				}
+				if format == "jpeg" {
+					k.shot = img
+				}
+			}
 			if in.Save {
 				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {

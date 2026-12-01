@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/redact"
 	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/afterfault/openbase/internal/store"
@@ -134,7 +135,7 @@ func (a *API) createResourceMap(w http.ResponseWriter, r *http.Request, p store.
 	// The archive streams into the blob store; it is never held whole.
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(m.WriteArchive(pw)) }()
-	err = a.blobs.Put(r.Context(), blobID, pr)
+	err = a.blobs.Put(keys.ForProject(r.Context(), p.ID), blobID, pr)
 	_ = pr.CloseWithError(errors.New("archive upload ended"))
 	if err != nil {
 		return err
@@ -252,7 +253,7 @@ func (a *API) resourceMapArchive(w http.ResponseWriter, r *http.Request, p store
 }
 
 func (a *API) sendArchive(w http.ResponseWriter, r *http.Request, m store.ResourceMap) error {
-	f, err := a.blobs.Open(r.Context(), m.BlobID)
+	f, err := a.blobs.Open(keys.ForProject(r.Context(), m.ProjectID), m.BlobID)
 	if err != nil {
 		return err
 	}

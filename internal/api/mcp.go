@@ -42,8 +42,9 @@ func (a *API) mcpRoutes(m *http.ServeMux) {
 }
 
 // CreateSession creates a session from a JSON body shaped like POST
-// /v1/sessions, as the given project.
-func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMessage) (store.Session, error) {
+// /v1/sessions, as the given project, recording the API key id and MCP
+// client label that started it.
+func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMessage, creatorKey, creatorClient string) (store.Session, error) {
 	var v createRequest
 	if len(raw) > 0 && string(raw) != "null" {
 		if raw[0] != '{' || json.Unmarshal(raw, &v) != nil {
@@ -57,16 +58,19 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	if err != nil {
 		return store.Session{}, err
 	}
+	in.CreatorKey, in.CreatorClient = creatorKey, creatorClient
 	return a.service.Create(ctx, in)
 }
 
-// Links returns a running session's CDP connect URL and live-view URL.
-func (a *API) Links(r store.Session) (connect, live string) {
+// Links returns a running session's CDP connect URL and signed live-view
+// links: watch only watches, control may also send input. Both open a view
+// for liveLinkTTL.
+func (a *API) Links(r store.Session) (connect, watch, control string) {
 	v := a.response(r, false)
 	if v.SigningKey == "" {
-		return "", ""
+		return "", "", ""
 	}
-	return v.ConnectURL, a.cfg.PublicURL + "/live/" + r.ID + "?" + url.Values{"signingKey": {v.SigningKey}}.Encode()
+	return v.ConnectURL, a.liveLink(r, false, ""), a.liveLink(r, true, "")
 }
 
 // artifactLinkTTL is how long a signed artifact link works. Afterwards the

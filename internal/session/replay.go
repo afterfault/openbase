@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/safeexec"
 
 	"github.com/afterfault/openbase/internal/safefile"
@@ -125,6 +126,11 @@ func (s *Service) renderReplay(ctx context.Context, id string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
+	rec, err := s.db.Lookup(ctx, id)
+	if err != nil {
+		return err
+	}
+	ctx = keys.ForProject(ctx, rec.ProjectID)
 	pages, err := s.collectFrames(ctx, id, work)
 	if err != nil {
 		return err
@@ -151,9 +157,7 @@ func (s *Service) renderReplay(ctx context.Context, id string) error {
 	for _, b := range frames {
 		_ = s.blobs.Remove(ctx, b)
 	}
-	if r, err := s.db.Lookup(ctx, id); err == nil {
-		s.emit(r.ProjectID, "recording.ready", map[string]any{"sessionId": id, "pages": len(out)})
-	}
+	s.emit(rec.ProjectID, "recording.ready", map[string]any{"sessionId": id, "pages": len(out)})
 	return nil
 }
 
@@ -177,8 +181,11 @@ func (s *Service) collectFrames(ctx context.Context, id, work string) ([]*frameP
 	byTarget := map[string]*framePage{}
 	for _, c := range chunks {
 		f, err := s.blobs.Open(ctx, c)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
@@ -323,8 +330,12 @@ func (s *Service) renderMP4(ctx context.Context, p store.ReplayPage) (string, er
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	rec, err := s.db.Lookup(ctx, p.SessionID)
+	if err != nil {
+		return "", err
+	}
 	id := uuid.NewString()
-	if err := s.blobs.Put(ctx, id, f); err != nil {
+	if err := s.blobs.Put(keys.ForProject(ctx, rec.ProjectID), id, f); err != nil {
 		_ = s.blobs.Remove(context.WithoutCancel(ctx), id)
 		return "", err
 	}

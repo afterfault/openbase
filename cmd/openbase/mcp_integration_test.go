@@ -544,6 +544,40 @@ func TestMCP(t *testing.T) {
 		}
 	})
 
+	// Clients sharing a key see and drive their own sessions by default.
+	t.Run("session owners", func(t *testing.T) {
+		b := connectHTTP(t, f, f.key) // same key and client name, another connection
+		if list, _ := b.call("sessions_list", nil); strings.Contains(list, sid) || !strings.Contains(list, "all=true") {
+			t.Fatalf("another client's default list:\n%s", list)
+		}
+		if list, _ := b.call("sessions_list", map[string]any{"all": true}); !strings.Contains(list, sid+" RUNNING") || !strings.Contains(list, "started by integration #") {
+			t.Fatalf("all=true list:\n%s", list)
+		}
+		if list, _ := a.call("sessions_list", nil); !strings.Contains(list, sid) || strings.Contains(list, "started by") {
+			t.Fatalf("the owner's own list:\n%s", list)
+		}
+		for name, args := range map[string]map[string]any{
+			"session_use":   {"sessionId": sid},
+			"navigate":      {"sessionId": sid, "url": home},
+			"tunnel_attach": {"sessionId": sid},
+		} {
+			msg := b.fail(name, args)
+			if !strings.Contains(msg, "started by integration #") || !strings.Contains(msg, "force=true") {
+				t.Fatalf("%s on another client's session: %s", name, msg)
+			}
+		}
+		if out, _ := b.call("session_use", map[string]any{"sessionId": sid, "force": true}); !strings.Contains(out, "now current (started by integration #") {
+			t.Fatalf("forced session_use: %s", out)
+		}
+		if out, _ := b.call("navigate", map[string]any{"url": home}); !strings.Contains(out, "Fixture home") {
+			t.Fatalf("navigate after force: %s", out)
+		}
+		// A session the same key started over REST is the key holder's.
+		rest := f.create(t, f.key, "{}")
+		b.call("session_use", map[string]any{"sessionId": rest.ID})
+		b.call("session_release", map[string]any{"sessionId": rest.ID})
+	})
+
 	t.Run("project isolation", func(t *testing.T) {
 		other := connectHTTP(t, f, f.otherKey)
 		if msg := other.fail("session_use", map[string]any{"sessionId": sid}); !strings.Contains(msg, "not found") {
@@ -572,7 +606,10 @@ func TestMCP(t *testing.T) {
 		if err != nil || len(list.Tools) != len(tools.Tools) {
 			t.Fatalf("stdio tools: %v (%d of %d)", err, len(list.Tools), len(tools.Tools))
 		}
-		s.call("session_use", map[string]any{"sessionId": sid})
+		if msg := s.fail("session_use", map[string]any{"sessionId": sid}); !strings.Contains(msg, "started by integration #") {
+			t.Fatalf("stdio session_use on another client's session: %s", msg)
+		}
+		s.call("session_use", map[string]any{"sessionId": sid, "force": true})
 		out, _ := s.call("navigate", map[string]any{"url": home})
 		if !strings.Contains(out, "Fixture home") {
 			t.Fatalf("stdio navigate: %s", out)
@@ -582,6 +619,13 @@ func TestMCP(t *testing.T) {
 			t.Fatal("stdio screenshot")
 		}
 		s.fail("tunnel_attach", map[string]any{"tunnelId": "nope"})
+		// The bridge labels its sessions with the local client's name.
+		created, _ := s.call("session_create", nil)
+		own := strings.Fields(created)[1]
+		if list, _ := a.call("sessions_list", map[string]any{"all": true}); !strings.Contains(list, own) || !regexp.MustCompile(regexp.QuoteMeta(own)+` .*started by integration-stdio #[A-Z2-7]{8} \(API key [0-9a-f]{8}\)`).MatchString(list) {
+			t.Fatalf("the bridge's session is not labelled with its client:\n%s", list)
+		}
+		s.call("session_release", nil)
 	})
 
 	t.Run("run steps", func(t *testing.T) {

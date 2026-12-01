@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"path"
@@ -26,6 +27,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -280,7 +282,7 @@ func (a *API) getDownload(w http.ResponseWriter, r *http.Request, p store.Projec
 		write(w, 200, d)
 		return nil
 	}
-	f, err := a.blobs.Open(r.Context(), d.BlobID)
+	f, err := a.blobs.Open(keys.ForProject(r.Context(), p.ID), d.BlobID)
 	if err != nil {
 		return err
 	}
@@ -316,10 +318,16 @@ func (a *API) sessionDownloads(w http.ResponseWriter, r *http.Request, p store.P
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": id + ".zip"}))
 	w.Header().Set("Cache-Control", "no-store")
 	z := zip.NewWriter(w)
-	for _, d := range list {
-		f, err := a.blobs.Open(r.Context(), d.BlobID)
-		if err != nil {
+	for i, d := range list {
+		f, err := a.blobs.Open(keys.ForProject(r.Context(), p.ID), d.BlobID)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			if i == 0 {
+				return err // nothing written yet, so the client gets the reason
+			}
+			break
 		}
 		entry, err := z.CreateHeader(&zip.FileHeader{Name: d.Filename, Method: zip.Deflate, Modified: d.CreatedAt})
 		if err == nil {
@@ -464,7 +472,7 @@ func (a *API) stateInternal(m *http.ServeMux) {
 			fail(w, bad("invalid file name"))
 			return
 		}
-		if err := a.storeDownload(r, id, name); err != nil {
+		if err := a.storeDownload(r.WithContext(keys.ForProject(r.Context(), record.ProjectID)), id, name); err != nil {
 			fail(w, err)
 			return
 		}

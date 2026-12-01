@@ -4,7 +4,6 @@
 package api
 
 import (
-	"crypto/hmac"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,9 +27,6 @@ func (a *API) replayRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/sessions/{id}/replays/{pageId}/segments/{n}", a.replaySegment)
 	m.HandleFunc("GET /v1/sessions/{id}/recording/downloads/{file}", a.recordingFile)
 }
-
-// replayToken lets HLS players and download links fetch media without an API key.
-func (a *API) replayToken(id string) string { return a.signer.ReplayToken(id) }
 
 func (a *API) replays(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	record, err := a.db.Get(r.Context(), p.ID, r.PathValue("id"))
@@ -78,12 +74,12 @@ func (a *API) replayPlaylist(w http.ResponseWriter, r *http.Request, p store.Pro
 		return err
 	}
 	base := fmt.Sprintf("%s/v1/sessions/%s/replays/%d/segments/", a.cfg.PublicURL, record.ID, rp.Index)
-	token := a.replayToken(record.ID)
+	signed := a.mediaQuery(record)
 	var b strings.Builder
 	n := 0
 	for _, line := range strings.Split(strings.TrimRight(rp.Playlist, "\n"), "\n") {
 		if strings.HasSuffix(strings.TrimSpace(line), ".ts") && !strings.HasPrefix(line, "#") {
-			line = fmt.Sprintf("%s%d?token=%s", base, n, token)
+			line = fmt.Sprintf("%s%d?%s", base, n, signed)
 			n++
 		}
 		b.WriteString(line)
@@ -102,8 +98,10 @@ func (a *API) media(r *http.Request) (store.Session, error) {
 	if err != nil {
 		return record, err
 	}
-	if !hmac.Equal([]byte(a.replayToken(record.ID)), []byte(r.URL.Query().Get("token"))) {
-		return record, contract.ErrUnauthorized
+	q := r.URL.Query()
+	exp, err := strconv.ParseInt(q.Get("expires"), 10, 64)
+	if err != nil || !a.signer.VerifyMedia(record.ID, q.Get("token"), record.LinkEpoch, exp, time.Now()) {
+		return store.Session{}, contract.ErrUnauthorized
 	}
 	return record, nil
 }
@@ -148,7 +146,7 @@ func (a *API) downloadsBody(r *http.Request, record store.Session) (map[string]a
 	for _, rp := range list {
 		d := map[string]any{"pageId": strconv.Itoa(rp.Index), "status": rp.MP4Status}
 		if rp.MP4Status == "COMPLETED" {
-			d["downloadUrl"] = fmt.Sprintf("%s/v1/sessions/%s/recording/downloads/%d.mp4?token=%s", a.cfg.PublicURL, record.ID, rp.Index, a.replayToken(record.ID))
+			d["downloadUrl"] = fmt.Sprintf("%s/v1/sessions/%s/recording/downloads/%d.mp4?%s", a.cfg.PublicURL, record.ID, rp.Index, a.mediaQuery(record))
 			d["completedAt"] = rp.MP4CompletedAt
 		}
 		downloads = append(downloads, d)

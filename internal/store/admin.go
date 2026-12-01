@@ -30,7 +30,7 @@ func (s *Store) AdminProjects(ctx context.Context) ([]AdminProject, error) {
 	list := []AdminProject{}
 	for rows.Next() {
 		var p AdminProject
-		if err := rows.Scan(&p.ID, &p.Name, &p.OwnerID, &p.DefaultTimeout, &p.Concurrency, &p.CreatedAt, &p.UpdatedAt, &p.LiveSessions); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.OwnerID, &p.DefaultTimeout, &p.Concurrency, &p.CreatedAt, &p.UpdatedAt, &p.Privacy, &p.LiveSessions); err != nil {
 			return nil, err
 		}
 		list = append(list, p)

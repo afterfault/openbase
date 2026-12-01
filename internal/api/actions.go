@@ -216,7 +216,7 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, record store.Sessio
 // liveActions serves the live view's panel: the session's records, or 404
 // when safe-action mode is off, so the page shows no panel.
 func (a *API) liveActions(w http.ResponseWriter, r *http.Request) {
-	record, hand, err := a.live(r)
+	record, access, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -226,7 +226,7 @@ func (a *API) liveActions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"actions": list, "canDecide": hand == nil || hand.AllowInput})
+	write(w, 200, map[string]any{"actions": list, "canDecide": access.input})
 }
 
 func (a *API) liveActionScreenshot(w http.ResponseWriter, r *http.Request) {
@@ -240,18 +240,18 @@ func (a *API) liveActionScreenshot(w http.ResponseWriter, r *http.Request) {
 }
 
 // liveDecide lets a person in the live view decide: with the session's
-// signing key, or a handoff link that allows input. A watch-only link
-// cannot.
+// signing key, a control link or a handoff link that allows input. A
+// watch-only link cannot.
 func (a *API) liveDecide(decision string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		record, hand, err := a.live(r)
-		if err == nil && hand != nil && !hand.AllowInput {
-			err = problem{http.StatusForbidden, "this handoff link is watch-only"}
+		record, access, err := a.live(r)
+		if err == nil && !access.input {
+			err = problem{http.StatusForbidden, "this link is watch-only"}
 		}
 		if err == nil {
 			by := "live-view"
-			if hand != nil {
-				by = "handoff:" + hand.ID
+			if access.hand != nil {
+				by = "handoff:" + access.hand.ID
 			}
 			err = a.decide(w, r, record, decision, by)
 		}

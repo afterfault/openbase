@@ -156,6 +156,12 @@ func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bo
 
 // Run owns the listener, child processes, and private session directory until exit.
 func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
+	if cfg.Browser.Firewall {
+		if err := waitFirewall(ctx, contract.FirewallMarker, 30*time.Second); err != nil {
+			logger.Error("sandbox firewall unavailable", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+	}
 	work, err := os.MkdirTemp("/tmp", "openbase-")
 	if err != nil {
 		logger.Error("cannot create session directory")
@@ -388,6 +394,9 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if err != nil {
 		logger.Error("safe-action settings are invalid", "error", err.Error())
 		return contract.AgentExitBrowserStart
+	}
+	if safe != nil {
+		safe.strict = strictPrivacy(cfg.Browser.Privacy)
 	}
 	if safe != nil {
 		st.safe.Store(safe)

@@ -98,14 +98,27 @@ type Project struct {
 	Concurrency    int       `json:"concurrency"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	// Privacy is the project's privacy setting (package privacy), shown by
+	// GET /v1/x/privacy rather than in the Browserbase representation.
+	Privacy string `json:"-"`
 }
 
-const projectCols = "p.id,p.name,p.owner_id,p.default_timeout,p.concurrency,p.created_at,p.updated_at"
+const projectCols = "p.id,p.name,p.owner_id,p.default_timeout,p.concurrency,p.created_at,p.updated_at,p.privacy"
 
 func project(row pgx.Row) (Project, error) {
 	var p Project
-	err := row.Scan(&p.ID, &p.Name, &p.OwnerID, &p.DefaultTimeout, &p.Concurrency, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.Name, &p.OwnerID, &p.DefaultTimeout, &p.Concurrency, &p.CreatedAt, &p.UpdatedAt, &p.Privacy)
 	return p, missing(err)
+}
+
+// SetPrivacy saves a project's privacy setting. Sessions created afterwards
+// use it.
+func (s *Store) SetPrivacy(ctx context.Context, id, level string) error {
+	tag, err := s.db.Exec(ctx, "UPDATE projects p SET privacy=$2,updated_at=now() WHERE p.id=$1 AND "+notDeleting, id, level)
+	if err == nil && tag.RowsAffected() == 0 {
+		return contract.ErrNotFound
+	}
+	return err
 }
 
 // CreateProject creates a project and returns its public ID.

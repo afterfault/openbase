@@ -66,6 +66,9 @@ type settings struct {
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
 	// person's. Off by default.
 	HumanInput bool
+	// Privacy is an OpenBase extension: "standard" (the default) or
+	// "strict". It can raise the project's setting, not lower it.
+	Privacy string
 }
 type createRequest struct {
 	ProjectID             *string
@@ -195,6 +198,9 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if in.Observe.SafeActions, err = safeaction.Normalize(b.SafeActions); err != nil {
 		return in, bad(err.Error())
 	}
+	if err := privacyParams(p, b.Privacy, &in); err != nil {
+		return in, err
+	}
 	return in, nil
 }
 
@@ -298,6 +304,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 		return err
 	}
 	in.IdempotencyKey = key
+	in.CreatorKey = KeyID(r)
 	record, err := a.service.Create(r.Context(), in)
 	if err != nil {
 		return err
@@ -392,19 +399,29 @@ func (a *API) debug(w http.ResponseWriter, r *http.Request, p store.Project) err
 	if r.URL.Query().Has("expiresIn") {
 		return unsupported("expiresIn")
 	}
+	// access=view (an OpenBase extension) makes every link watch-only, in
+	// the same response shape.
+	control := true
+	switch r.URL.Query().Get("access") {
+	case "", "control":
+	case "view":
+		control = false
+	default:
+		return bad("access must be control or view")
+	}
 	info, err := a.service.Info(r.Context(), record)
 	if err != nil {
 		return err
 	}
 	links := a.response(record, false)
-	query := url.Values{"signingKey": {links.SigningKey}}
-	base := a.cfg.PublicURL + "/live/" + record.ID + "?"
-	top := base + query.Encode()
+	// Signed links that open a view for liveLinkTTL: control links may
+	// control the browser, view links only watch. None carries the signing
+	// key.
+	top := a.liveLink(record, control, "")
 	pages := make([]debugPage, 0, len(info.Pages))
 	for _, target := range info.Pages {
 		target.FaviconURL = favicon(target.URL, target.FaviconURL)
-		query.Set("pageId", target.ID)
-		page := base + query.Encode()
+		page := a.liveLink(record, control, target.ID)
 		pages = append(pages, debugPage{target, page, page})
 	}
 	write(w, 200, map[string]any{"debuggerUrl": top, "debuggerFullscreenUrl": top, "wsUrl": links.ConnectURL, "pages": pages})
