@@ -80,6 +80,10 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 		_ = exec.Command("docker", "network", "rm", sessionNet).Run()
 		_ = exec.Command("docker", "network", "rm", network).Run()
 	})
+	// A short abandon schedule, so the test sees it give up and clean up.
+	saved := abandonRetries
+	abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second}
+	t.Cleanup(func() { abandonRetries = saved })
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	if _, err := d.Start(ctx, runtime.Launch{SessionID: session, ControlURL: control}); err == nil {
@@ -98,5 +102,11 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 	time.Sleep(11 * time.Second) // past abandon's 10 s probe
 	if _, err = d.Inspect(t.Context(), i.ID); err != nil {
 		t.Fatalf("retried container removed by the failed create's cleanup: %v", err)
+	}
+	// Past abandon's last probe (10 s) and its give-up: the session network
+	// the retry uses stays.
+	time.Sleep(5 * time.Second)
+	if out, err := exec.Command("docker", "network", "inspect", sessionNet).CombinedOutput(); err != nil {
+		t.Fatalf("the failed create's cleanup removed the retry's network: %v %s", err, out)
 	}
 }
