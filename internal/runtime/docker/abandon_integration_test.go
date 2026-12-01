@@ -104,15 +104,19 @@ func TestStartRemovesContainerOfTimedOutCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := uuid.NewString()
+	// Per-session networks need a control plane to name; none answers there.
+	const control = "http://127.0.0.1:8080"
+	sessionNet := d.sessionNetworkName(session)
 	name := sessionPrefix + session
 	t.Cleanup(func() {
 		_ = exec.Command("docker", "rm", "-f", name).Run()
+		_ = exec.Command("docker", "network", "rm", sessionNet).Run()
 		_ = exec.Command("docker", "network", "rm", network).Run()
 	})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	_, err = d.Start(ctx, runtime.Launch{SessionID: session})
+	_, err = d.Start(ctx, runtime.Launch{SessionID: session, ControlURL: control})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Start = %v, want the deadline", err)
 	}
@@ -126,6 +130,13 @@ func TestStartRemovesContainerOfTimedOutCreate(t *testing.T) {
 	for docker(t, "ps", "-aq", "--filter", "name=^"+name+"$") != "" {
 		if time.Now().After(deadline) {
 			t.Fatalf("container %s of the timed-out create is still there (%s)", name, docker(t, "ps", "-a", "--filter", "name=^"+name+"$", "--format", "{{.State}}"))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// Its session network goes with it.
+	for docker(t, "network", "ls", "-q", "--filter", "name=^"+sessionNet+"$") != "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("session network %s of the timed-out create is still there", sessionNet)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -67,22 +67,26 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 	network := "openbase-retry-" + uuid.NewString()[:8]
-	d := &Driver{c: c, cfg: config.Config{SessionNetwork: network, BrowserImage: config.IntegrationImage(), PIDs: 64}, seccomp: "unconfined"}
+	d := &Driver{c: c, cfg: config.Config{SessionNetwork: network, BrowserImage: config.IntegrationImage(), PIDs: 64, SessionFirewallOff: true}, seccomp: "unconfined"}
 	if _, err := d.EnsureNetwork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	session := uuid.NewString()
+	// Per-session networks need a control plane to name; none answers there.
+	const control = "http://127.0.0.1:8080"
+	sessionNet := d.sessionNetworkName(session)
 	t.Cleanup(func() {
 		_ = exec.Command("docker", "rm", "-f", sessionPrefix+session).Run()
+		_ = exec.Command("docker", "network", "rm", sessionNet).Run()
 		_ = exec.Command("docker", "network", "rm", network).Run()
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	if _, err := d.Start(ctx, runtime.Launch{SessionID: session}); err == nil {
+	if _, err := d.Start(ctx, runtime.Launch{SessionID: session, ControlURL: control}); err == nil {
 		t.Fatal("first start should fail fast")
 	}
 	// lifecycle.retryStart: failed.ID is empty, so nothing is removed; retry.
-	i, err := d.Start(ctx, runtime.Launch{SessionID: session})
+	i, err := d.Start(ctx, runtime.Launch{SessionID: session, ControlURL: control})
 	if err != nil {
 		t.Fatalf("retried start failed: %v", err)
 	}
