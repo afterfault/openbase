@@ -121,6 +121,48 @@ fails (an error, a timeout, or no results), and the failure is logged. The
 provider is the operator's choice: the request field `provider` still
 answers `400`.
 
+## Multi-part questions
+
+A question that joins several facts, such as "How old was the director of
+the 1994 film that won the Academy Award for Best Picture when the Berlin
+Wall fell?", rarely finds every page it needs as one query: a general web engine matches the whole sentence and
+returns pages about none of its parts. OpenBase splits such a question into
+short keyword queries, one per part, and searches them together with the
+question as sent:
+
+```text
+How old was the director of the 1994 film that won the Academy Award for Best Picture when the Berlin Wall fell?
+old director 1994 film
+won Academy Award for Best Picture
+Berlin Wall fell
+```
+
+The split uses text rules, with no language model: sentences, commas and
+words such as *when*, *that*, *which*, *after* and *than* separate the parts;
+names (capitalised words), quoted phrases and years anchor them. A part with
+no name, quoted phrase or year joins the part before it, and a part that is
+only a name gets the relation the question asks about ("Michael Schumacher
+races"). A plan has at most three keyword queries of at most eight words.
+
+The queries run at once, 20 results each. Their results are merged into one
+list: one result per page (the same URL with or without `www.`, a trailing
+slash or a `#fragment`), its snippets ordered by how much of the question
+they mention (up to three, the best as `snippet`), and the pages ranked by
+how much of the whole question they mention and how high the queries ranked
+them. Domain and date filters apply to every query. A keyword query that
+finds nothing is named in `X-OpenBase-Search-Degraded` and skipped; the
+search fails only when every query fails.
+
+`OPENBASE_SEARCH_PLAN` sets when this happens:
+
+| Value | Plans |
+| --- | --- |
+| `auto` (default) | Questions with at least ten content words that split into two or more parts, on the built-in engines. Shorter queries are searched as sent, exactly as before. Hosted providers get the query as sent: they read whole questions, and each query costs a call. |
+| `off` | Nothing: every query is searched as sent. |
+| `always` | Every query that splits into two or more parts, on any backend, hosted providers included. |
+
+A planned search sends up to four queries to the backend instead of one.
+
 ## Request
 
 | Field | Default | Notes |
@@ -146,6 +188,18 @@ operator, not per request.
 
 `id` and `rank` count from 1 in the order the backend returned, after
 filtering and de-duplication.
+
+When the query was split into parts ([above](#multi-part-questions)), the
+body also has `subQueries`, an *OpenBase extension*: every query that was
+searched, the query as sent first. `id` and `rank` then follow the merged
+ranking. A query searched as sent has no `subQueries`.
+
+```json
+{ "requestId": "…", "query": "How old was the director of the 1994 film that won the Academy Award for Best Picture when the Berlin Wall fell?",
+  "subQueries": ["How old was the director of the 1994 film that won the Academy Award for Best Picture when the Berlin Wall fell?",
+                 "old director 1994 film", "won Academy Award for Best Picture", "Berlin Wall fell"],
+  "results": [ … ] }
+```
 
 When the search answered but not at full strength, the *OpenBase extension*
 header `X-OpenBase-Search-Degraded` says why, so an agent can weigh the
