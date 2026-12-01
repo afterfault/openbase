@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "session.expiring",
+  "description": "The session ends at its timeout soon (sent once, about a minute before).",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "session.expiring"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "expiresInMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "expiresInMs",
+        "expiresAt"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,14 @@ func siteServer(t *testing.T, host string) (string, func(as string) bool) {
 	var mu sync.Mutex
 	served := map[string]bool{}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// ?slow=N answers after N seconds, for a page that takes a while.
+		if n, err := strconv.Atoi(r.URL.Query().Get("slow")); err == nil && n > 0 {
+			select {
+			case <-time.After(time.Duration(n) * time.Second):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		v := r.URL.Query().Get("as")
 		if v == "" {
 			v = "signed-in-by-human"

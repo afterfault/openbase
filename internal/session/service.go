@@ -62,6 +62,8 @@ type Service struct {
 	renders chan struct{}
 	// sweepJobs removes function job containers no lease keeps (OnProjectDelete).
 	sweepJobs func(context.Context) error
+	// activity adds events to sessions' activity streams (SetActivity).
+	activity func(session, typ string, data any)
 
 	// Replica state (replicas.go): this process's name and nonce, sessions
 	// whose clients connect here while another replica owns them, and the

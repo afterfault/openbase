@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "step.started",
+  "description": "An agent tool call started on the session.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "step.started"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "stepId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object",
+          "description": "the call arguments; typed text, scripts and secrets are left out or masked"
+        }
+      },
+      "required": [
+        "stepId",
+        "tool",
+        "args"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

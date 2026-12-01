@@ -14,6 +14,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 ## Using it
 
 - [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
+- [Embedding](https://github.com/afterfault/openbase/blob/main/docs/embed.md): show an agent's live browser in your own app, the session activity stream, scoped embed tokens, take control, MCP `_meta`, connected accounts
 - [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
 - [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
 
@@ -533,6 +534,11 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
 | `--list` | every client and the files it uses on this machine |
 
+**Building an ADE or another app that runs agents?** Show the agent's browser
+in your own page, with its cursor, its steps and a Take control button: see
+[embed.md](embed.md). MCP results carry `_meta.openbase` with the session
+and a view token, so your app can attach without parsing tool text.
+
 ### Claude Code plugin
 
 The [Claude Code plugin](../integrations/claude-code/README.md) bundles the
@@ -666,7 +672,8 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
-| People and mail | `handoff`, `wait_for_human`, `inbox_create`, `inbox_messages` |
+| People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
+| Connected accounts | `account_connect` (a person signs in once; saved to a context), `account_wait`, `accounts_list` (domains and last use, never cookie values), `account_delete` (see [embed.md](embed.md#connected-accounts)) |
 | Tunnels | `tunnels_list`, `tunnel_attach` (`force`) |
 | Challenges | `list_challenges` (CAPTCHAs and bot challenges on the session's pages, with a screenshot and each one's box). OpenBase does not solve them: hand the step to a person with `handoff` and `wait_for_human` (see [stealth.md](stealth.md#captchas-and-bot-challenges)) |
 | Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
@@ -714,6 +721,25 @@ The setting governs what the MCP surface lets an agent run. With it off, `evalua
 ### Human handoff
 
 `handoff message="Log in with your SSO account, then press Done"` returns a link that expires (default 15 minutes, at most 24 hours). It opens a page with the message, the live view of the session (with mouse and keyboard unless `allowInput=false`) and a Done button with an optional note. `wait_for_human handoffId=...` blocks until Done (sending MCP progress notifications every 10 seconds) or its timeout (default 10 minutes, at most an hour), and returns the note. Pressing Done ends the link, and so does its expiry: live views already open through it are closed with WebSocket code 4001 within about a second. The link carries a random secret; only its SHA-256 is stored.
+
+### Take control
+
+An app that embeds the session (see [embed.md](embed.md#control)) can let a
+person take control of the browser. While they hold it, driving tools
+(`navigate`, `click`, `type`, `fill`, `press`, `tabs open` and the rest)
+return at once with a `human_in_control` error (structured content
+`{"error":"human_in_control","sessionId","holder","by","since","next"}`);
+read-only tools still work. `wait_for_human` without `handoffId` waits until
+the person gives control back, and `control_state` or `session_info` shows
+who holds it.
+
+### `_meta`
+
+`session_create` and `session_use` results carry
+`_meta.openbase = {sessionId, viewerUrl, eventsUrl, embedToken, embedTokenExpiresAt}`
+(a 15-minute view token); every driving tool's result carries
+`_meta.openbase.sessionId`, and a page that asks to sign in adds
+`connectRequest`. See [embed.md](embed.md#the-_meta-contract).
 
 ### Test inbox
 

@@ -81,32 +81,61 @@ func (s Signer) VerifyAgent(id, token string) bool {
 	return hmac.Equal([]byte(s.AgentToken(id)), []byte(token))
 }
 
-// LiveToken signs a live-view link for one session: it opens a view until
-// expires (Unix seconds) while the session's link epoch is epoch. A control
-// link may send input; a view link may only watch.
+// LiveToken signs a live-view link for one session that cannot be renewed
+// past its expiry: LiveTokenUntil with until = expires.
 func (s Signer) LiveToken(id string, epoch, expires int64, control bool) string {
+	return s.LiveTokenUntil(id, epoch, expires, expires, control)
+}
+
+// LiveTokenUntil signs a live-view link for one session: it opens a view
+// until expires (Unix seconds) while the session's link epoch is epoch. until
+// is the latest expiry a renewal of the token may get, so renewing never
+// outlives the lifetime the token was minted with. A control link may send
+// input; a view link may only watch.
+func (s Signer) LiveTokenUntil(id string, epoch, expires, until int64, control bool) string {
 	mode := "v"
 	if control {
 		mode = "c"
 	}
-	exp := strconv.FormatInt(expires, 10)
-	return exp + "." + mode + "." + hex.EncodeToString(s.mac("live:", id+"|"+strconv.FormatInt(epoch, 10)+"|"+exp+"|"+mode))
+	until = max(until, expires)
+	exp, capped := strconv.FormatInt(expires, 10), strconv.FormatInt(until, 10)
+	return exp + "." + mode + "." + capped + "." +
+		hex.EncodeToString(s.mac("live:", id+"|"+strconv.FormatInt(epoch, 10)+"|"+exp+"|"+mode+"|"+capped))
 }
 
-// VerifyLive checks a live-view token for a session in constant time and
-// says whether it may send input. It refuses the token once now is past its
-// expiry or the session's links were revoked (a newer epoch).
+// LiveGrant is what a verified live-view token allows.
+type LiveGrant struct {
+	// Control: the token may send input and take control.
+	Control bool
+	// Expires is when the token stops working; Until is the latest expiry a
+	// renewal may give (Unix seconds).
+	Expires, Until int64
+}
+
+// VerifyLiveGrant checks a live-view token for a session in constant time.
+// It refuses the token once now is past its expiry or the session's links
+// were revoked (a newer epoch).
+func (s Signer) VerifyLiveGrant(id, token string, epoch int64, now time.Time) (LiveGrant, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 4 || id == "" || (parts[1] != "v" && parts[1] != "c") {
+		return LiveGrant{}, false
+	}
+	expires, err1 := strconv.ParseInt(parts[0], 10, 64)
+	until, err2 := strconv.ParseInt(parts[2], 10, 64)
+	if err1 != nil || err2 != nil || until < expires || now.Unix() > expires {
+		return LiveGrant{}, false
+	}
+	if !hmac.Equal([]byte(s.LiveTokenUntil(id, epoch, expires, until, parts[1] == "c")), []byte(token)) {
+		return LiveGrant{}, false
+	}
+	return LiveGrant{Control: parts[1] == "c", Expires: expires, Until: until}, true
+}
+
+// VerifyLive is VerifyLiveGrant that says only whether the token may send
+// input.
 func (s Signer) VerifyLive(id, token string, epoch int64, now time.Time) (control, ok bool) {
-	exp, rest, ok1 := strings.Cut(token, ".")
-	mode, _, ok2 := strings.Cut(rest, ".")
-	expires, err := strconv.ParseInt(exp, 10, 64)
-	if !ok1 || !ok2 || err != nil || (mode != "v" && mode != "c") || id == "" || now.Unix() > expires {
-		return false, false
-	}
-	if !hmac.Equal([]byte(s.LiveToken(id, epoch, expires, mode == "c")), []byte(token)) {
-		return false, false
-	}
-	return mode == "c", true
+	g, ok := s.VerifyLiveGrant(id, token, epoch, now)
+	return g.Control, ok
 }
 
 // MediaToken signs a session's recording segment and MP4 download URLs

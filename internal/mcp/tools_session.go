@@ -138,6 +138,7 @@ func (s *Server) sessionTools() {
 					return result{}, err
 				}
 			}
+			k.embed = true
 			connect, _, _ := s.d.API.Links(r)
 			// The live view link is long and signed; live_view gives it when a
 			// person needs it.
@@ -211,6 +212,7 @@ func (s *Server) sessionTools() {
 			if err != nil {
 				return result{}, err
 			}
+			k.embed = true
 			if !owns(r, k.c.key, k.c.label) {
 				return textf("session %s is now current (started by %s)", r.ID, ownerName(r)), nil
 			}
@@ -235,6 +237,9 @@ func (s *Server) sessionTools() {
 			k.session = r.ID
 			text := fmt.Sprintf("session %s %s, created %s, expires %s", r.ID, r.Status, r.CreatedAt.UTC().Format(time.RFC3339), r.ExpiresAt.UTC().Format(time.RFC3339))
 			if r.Status == store.Running {
+				if c, err := s.d.DB.Control(ctx, r.ID); err == nil {
+					text += "\n" + controlLine(c)
+				}
 				if b, err := s.driver.Get(ctx, r.ID); err == nil {
 					text += "\n" + tabList(ctx, b)
 				}

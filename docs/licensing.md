@@ -10,7 +10,7 @@ count.
 | Part | License |
 | --- | --- |
 | The server and everything that runs as the service: control plane, CDP gateway, session agent, browser and functions images, Docker, Kubernetes and Modal runtimes, operator, Helm chart, Compose files, dashboard, and the `openbase` command-line program | [AGPL-3.0-only](../LICENSE-AGPL-3.0) |
-| Examples (`examples/`) and the Functions SDK that your function code imports (`images/functions/shim/`) | [Apache-2.0](../LICENSE-APACHE-2.0) |
+| Examples (`examples/`), the Functions SDK that your function code imports (`images/functions/shim/`), and the embed kit apps ship in their own pages (`packages/embed/`) | [Apache-2.0](../LICENSE-APACHE-2.0) |
 | rrweb recorder bundle (`internal/agent/rrweb/`) | MIT, from its authors |
 | Browserbase API reference copy (`spec/browserbase/`) | Browserbase's material, see [NOTICE](../NOTICE) |
 

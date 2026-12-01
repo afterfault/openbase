@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -439,7 +440,32 @@ func (b *Browser) mouse(ctx context.Context, tab *Tab, kind string, x, y float64
 	for k, v := range extra {
 		p[k] = v
 	}
-	return b.call(ctx, tab, "Input.dispatchMouseEvent", p, nil)
+	if err := b.call(ctx, tab, "Input.dispatchMouseEvent", p, nil); err != nil {
+		return err
+	}
+	action := map[string]string{"mouseMoved": "move", "mousePressed": "down", "mouseReleased": "up", "mouseWheel": "scroll"}[kind]
+	b.mu.Lock()
+	switch action {
+	case "down":
+		tab.pressed = true
+	case "up":
+		tab.pressed = false
+	case "move":
+		if tab.pressed {
+			action = "drag"
+		}
+	}
+	b.mu.Unlock()
+	if action != "" {
+		b.notePointer(tab, action, x, y)
+	}
+	return nil
+}
+
+// notePointer reports the agent's pointer at x, y (CSS pixels of the tab's
+// viewport).
+func (b *Browser) notePointer(tab *Tab, action string, x, y float64) {
+	b.note("pointer", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "action": action, "x": math.Round(x*10) / 10, "y": math.Round(y*10) / 10})
 }
 
 // ClickOptions tune a click.
@@ -507,6 +533,7 @@ func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions)
 			return err
 		}
 	}
+	b.notePointer(tab, "click", x, y)
 	return nil
 }
 

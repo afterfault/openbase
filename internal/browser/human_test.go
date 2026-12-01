@@ -74,7 +74,7 @@ func humanBrowser(t *testing.T, human bool) (*Browser, *Tab, *inputCDP) {
 	f := &inputCDP{}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	b, err := connect(ctx, "s1", f.start(t), "token", nil)
+	b, err := connect(ctx, "s1", f.start(t), "token", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

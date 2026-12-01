@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "step.finished",
+  "description": "An agent tool call finished.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "step.finished"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "stepId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object",
+          "description": "the call arguments with secret values masked"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "errorCode": {
+          "type": "string",
+          "enum": [
+            "human_in_control"
+          ]
+        },
+        "page": {
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "description": "ok, http_error, rate_limited, challenge or login_wall"
+            },
+            "status": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "verdict",
+            "status",
+            "url"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "stepId",
+        "tool",
+        "args",
+        "durationMs",
+        "ok"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

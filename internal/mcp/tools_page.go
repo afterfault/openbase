@@ -256,6 +256,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 			return result{}, err
 		}
 		settle := b.Settle(ctx, tab, navs, 10*time.Second)
+		var verdict judged
 		text := pageLine(ctx, b, tab)
 		if note != "" {
 			text = note + "\n" + text
@@ -268,12 +269,13 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 				again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
 			}
 			j := load(ctx, b, tab, "", doc.Seq, again)
+			verdict = j
 			if j.tries > 1 {
 				text = pageLine(ctx, b, tab)
 			}
 			text = withNote(text, j.line())
 		}
-		return result{text: withNote(text, settle), step: true}, nil
+		return result{text: withNote(text, settle), step: true, verdict: verdict}, nil
 	}
 	if r.Observe.SafeActions == nil {
 		return run(ctx)
@@ -326,7 +328,7 @@ func (s *Server) pageTools() {
 					requested = ""
 				}
 				j := load(ctx, b, in.Tab, requested, before.Seq, again)
-				return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true}, nil
+				return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true, verdict: j}, nil
 			}
 			if !safe {
 				return run(ctx)

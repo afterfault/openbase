@@ -63,7 +63,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token SESSION_ID [--control] [--ttl 15m] | exit create|list|pair|run|install|status | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -115,6 +115,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return receiptsCommand(ctx, args[1:], out)
 	case "exit":
 		return exitCommand(ctx, args[1:], out)
+	case "embed":
+		return embedCommand(ctx, args[1:], out)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -223,7 +225,10 @@ func serve(ctx context.Context) error {
 	projectKeys := keys.New(cfg.SecretKey, db, keys.Options{Allow: cfg.KMSAllow, AllowHTTP: cfg.KMSAllowHTTP, AllowUnsealed: cfg.AllowUnsealedBlobs})
 	blobs := keys.NewBlobs(files, projectKeys)
 	svc := session.New(ctx, cfg, db, rt, blobs, logger)
-	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger})
+	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger, HumanControl: func(ctx context.Context, session string) (bool, error) {
+		c, err := db.Control(ctx, session)
+		return c.Holder == store.HolderHuman, err
+	}})
 	if err = svc.Start(start, g); err != nil {
 		svc.Close()
 		return fmt.Errorf("could not reconcile session sandboxes with Postgres: %w", err)

@@ -17,6 +17,7 @@ to swap for a real model.
 | [Puppeteer](node/puppeteer.ts) | `cd node && bun puppeteer.ts` | no model |
 | [Raw REST and CDP](node/cdp.ts), no SDK | `cd node && bun cdp.ts` | no model |
 | [MCP: Claude Code, Cursor, stdio](mcp/README.md) | `cd node && bun mcp.ts` checks the configs | your coding agent |
+| [Embed a live browser in an ADE](embed-ade/README.md) | `cd embed-ade && bun install && bun server.ts` | no model: a scripted agent over MCP |
 
 Start OpenBase and export its key and URL first:
 

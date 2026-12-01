@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Dialer resolves a running session to its agent's browser CDP endpoint
@@ -27,7 +28,22 @@ type Driver struct {
 	logger *slog.Logger
 	mu     sync.Mutex
 	open   map[string]*Browser
+	// activity receives what happens in sessions' browsers (OnActivity).
+	activity func(session string, a Activity)
 }
+
+// Activity is something that happened in a session's browser, for its
+// activity stream: an agent's pointer input, a navigation, a tab or a
+// dialog. Type is the event type; Data its fields.
+type Activity struct {
+	Type string
+	Data map[string]any
+}
+
+// OnActivity sets where the driver sends browser activity. fn must not
+// block: it runs on the browser connection's reader. Set it before the
+// first Get.
+func (d *Driver) OnActivity(fn func(session string, a Activity)) { d.activity = fn }
 
 // NewDriver returns a driver that connects through dial.
 func NewDriver(dial Dialer, logger *slog.Logger) *Driver {
@@ -47,7 +63,11 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err = connect(ctx, sessionID, endpoint, token, d.logger)
+	var emit func(Activity)
+	if fn := d.activity; fn != nil {
+		emit = func(a Activity) { fn(sessionID, a) }
+	}
+	b, err = connect(ctx, sessionID, endpoint, token, d.logger, emit)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +165,9 @@ type Tab struct {
 	// unenabled is a tab whose CDP domains could not be enabled; Recover
 	// enables it after the reload.
 	unenabled bool
+	// pressed is whether the agent holds a mouse button down, so its moves
+	// are reported as drags.
+	pressed bool
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -222,13 +245,32 @@ type Browser struct {
 	rand       *rand.Rand
 	pointer    point
 	pointerSet bool
+	emit       func(Activity)
 }
 
-func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger) (*Browser, error) {
+// note reports activity; it never blocks.
+func (b *Browser) note(typ string, data map[string]any) {
+	if b.emit != nil {
+		b.emit(Activity{Type: typ, Data: data})
+	}
+}
+
+// activate makes t the active tab, reporting a change. b.mu is held.
+func (b *Browser) activate(t *Tab) {
+	if b.active == t {
+		return
+	}
+	b.active = t
+	if t != nil {
+		b.note("tab.activated", map[string]any{"tab": t.ID, "pageId": t.TargetID, "url": t.URL, "title": t.Title})
+	}
+}
+
+func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}, emit: emit}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -308,8 +350,9 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 	b.tabSeq++
 	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{})}
 	b.tabs = append(b.tabs, tab)
+	b.note("tab.opened", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "url": tab.URL, "title": tab.Title})
 	if b.active == nil || t.Opener != "" {
-		b.active = tab
+		b.activate(tab)
 	}
 	b.mu.Unlock()
 	if err := b.enable(ctx, tab); err != nil {
@@ -373,10 +416,11 @@ func (b *Browser) removeTab(target string) {
 		if t.TargetID == target {
 			b.tabs = append(b.tabs[:i], b.tabs[i+1:]...)
 			delete(b.attached, target)
+			b.note("tab.closed", map[string]any{"tab": t.ID, "pageId": t.TargetID})
 			if b.active == t {
 				b.active = nil
 				if len(b.tabs) > 0 {
-					b.active = b.tabs[len(b.tabs)-1]
+					b.activate(b.tabs[len(b.tabs)-1])
 				}
 			}
 			return
@@ -455,6 +499,13 @@ func (b *Browser) handle(e event) {
 			b.mu.Lock()
 			for _, t := range b.tabs {
 				if t.TargetID == p.TargetInfo.TargetID {
+					if t.URL != p.TargetInfo.URL || t.Title != p.TargetInfo.Title {
+						nav := map[string]any{"tab": t.ID, "pageId": t.TargetID, "url": p.TargetInfo.URL, "title": p.TargetInfo.Title}
+						if t.doc != nil && t.doc.Status > 0 && t.doc.URL == p.TargetInfo.URL {
+							nav["status"] = t.doc.Status
+						}
+						b.note("navigation", nav)
+					}
 					t.URL, t.Title = p.TargetInfo.URL, p.TargetInfo.Title
 				}
 			}
@@ -519,6 +570,7 @@ func (b *Browser) handle(e event) {
 				close(tab.opened)
 				tab.opened = nil
 			}
+			b.note("dialog.opened", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "kind": p.Type, "message": clipText(p.Message, 500)})
 			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
 		}
 	case e.method == "Inspector.targetCrashed":
@@ -528,6 +580,13 @@ func (b *Browser) handle(e event) {
 			tab.markCrashed("crashed")
 		}
 	case e.method == "Page.javascriptDialogClosed":
+		var p struct {
+			Result bool `json:"result"`
+		}
+		_ = json.Unmarshal(e.params, &p)
+		if tab.dialog != nil {
+			b.note("dialog.closed", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "accepted": p.Result})
+		}
 		tab.dialog = nil
 	case e.method == "Runtime.consoleAPICalled":
 		var p struct {
@@ -710,7 +769,7 @@ func (b *Browser) NewTab(ctx context.Context, url string) (string, error) {
 		b.mu.Lock()
 		for _, t := range b.tabs {
 			if t.TargetID == r.TargetID {
-				b.active = t
+				b.activate(t)
 				b.mu.Unlock()
 				return t.ID, nil
 			}
@@ -733,7 +792,7 @@ func (b *Browser) SwitchTab(ctx context.Context, id string) error {
 		return err
 	}
 	b.mu.Lock()
-	b.active = t
+	b.activate(t)
 	b.mu.Unlock()
 	return nil
 }
@@ -845,3 +904,14 @@ func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out a
 
 // ErrCrashed is a call that ended because the tab's renderer died.
 var ErrCrashed = errors.New("page crashed")
+
+// clipText shortens s to at most n bytes on a rune boundary.
+func clipText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}

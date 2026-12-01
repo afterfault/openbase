@@ -64,6 +64,37 @@ func TestArtifactTokenExpires(t *testing.T) {
 	}
 }
 
+func TestLiveTokenCarriesItsLifetime(t *testing.T) {
+	s := NewSigner(strings.Repeat("s", 32))
+	now := time.Unix(1_700_000_000, 0)
+	exp, until := now.Add(time.Minute).Unix(), now.Add(time.Hour).Unix()
+	tok := s.LiveTokenUntil("a", 0, exp, until, true)
+	g, ok := s.VerifyLiveGrant("a", tok, 0, now)
+	if !ok || !g.Control || g.Expires != exp || g.Until != until {
+		t.Fatalf("grant %+v ok %v", g, ok)
+	}
+	// The lifetime is signed: moving it out invalidates the token.
+	parts := strings.Split(tok, ".")
+	parts[2] = strconv.FormatInt(until+86400, 10)
+	if _, ok := s.VerifyLiveGrant("a", strings.Join(parts, "."), 0, now); ok {
+		t.Fatal("a token with a longer lifetime verified")
+	}
+	// A plain LiveToken cannot be renewed past its expiry.
+	if g, ok := s.VerifyLiveGrant("a", s.LiveToken("a", 0, exp, false), 0, now); !ok || g.Until != exp {
+		t.Fatalf("plain token grant %+v ok %v", g, ok)
+	}
+	// An expiry past the lifetime is never signed.
+	if g, _ := s.VerifyLiveGrant("a", s.LiveTokenUntil("a", 0, until, exp, false), 0, now); g.Until != until {
+		t.Fatalf("lifetime before expiry: %+v", g)
+	}
+	// The three-part tokens of earlier versions no longer open a view.
+	old := exp
+	legacy := strconv.FormatInt(old, 10) + ".c." + strings.Repeat("0", 64)
+	if _, ok := s.VerifyLiveGrant("a", legacy, 0, now); ok {
+		t.Fatal("a three-part token verified")
+	}
+}
+
 func TestLiveAndMediaTokens(t *testing.T) {
 	s := NewSigner(strings.Repeat("s", 32))
 	now := time.Unix(1_700_000_000, 0)

@@ -54,6 +54,8 @@
 | `OPENBASE_ADMIN_KEY` | Unset | Enables the operator API under `/v1/x/admin` (projects, concurrency, API keys), see [admin-api.md](admin-api.md). At least 32 bytes, e.g. `openssl rand -hex 32`. |
 | `OPENBASE_OTEL_ENDPOINT` | Unset (off) | OTLP/HTTP collector base URL for traces, metrics and logs, e.g. `http://otel-collector:4318`. The other `OPENBASE_OTEL_*` settings (headers, service name, sampling, resource attributes, signals, interval) are in [telemetry.md](telemetry.md). |
 | `OPENBASE_OBSERVE_MAX_BYTES` | `256m` | Recording, console and network data one session may store, e.g. `1g`. Must be at least 4/3 of `OPENBASE_RESOURCE_MAP_MAX_BYTES` plus `16m`. See [observability.md](observability.md). |
+| `OPENBASE_EVENT_STREAMS_PER_SESSION` | `50` | Activity streams (SSE and WebSocket) that can be open at once for one session on each server; past it a new stream gets `429`. `0` is no limit. See [embed.md](embed.md). |
+| `OPENBASE_EVENT_STREAMS_PER_TOKEN` | `10` | The same for one embed or live token. |
 | `OPENBASE_RETENTION_DAYS` | `30` | Days after a session ends before its recording, logs and downloads are removed; `0` keeps them, e.g. `7`. |
 | `OPENBASE_RESOURCE_MAP_MAX_BYTES` | `64m` | Largest total of response bodies in one resource map, `1m` to `1g`, e.g. `256m`. Also caps what a record-mode session stores. See [deterministic-runs.md](deterministic-runs.md). |
 | `OPENBASE_RESOURCE_MAP_PROJECT_MAX_COUNT` | `100` | Resource maps one project may keep, `1` to `100000`, e.g. `500`. |

@@ -32,6 +32,10 @@ type Options struct {
 	Logger    *slog.Logger
 	// IdleTimeout limits inactivity in either direction. Zero selects ten minutes.
 	IdleTimeout time.Duration
+	// HumanControl reports whether a person holds control of a session;
+	// while one does, commands that act on the page are refused with a
+	// human_in_control error. Nil: never.
+	HumanControl func(ctx context.Context, session string) (bool, error)
 }
 
 // Gateway implements contract.Gateway.
@@ -310,7 +314,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 502, "Invalid session navigation policy")
 		return
 	}
+	gate := &controlGate{session: target.SessionID, human: g.opts.HumanControl}
+	ctx := r.Context()
 	filter := func(msg []byte) ([]byte, []byte) {
+		if reply := gate.refuse(ctx, msg); reply != nil {
+			return nil, reply
+		}
 		forward, reply, _ := nav.Message(msg)
 		return forward, reply
 	}

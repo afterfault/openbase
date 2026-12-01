@@ -138,11 +138,29 @@ func (s *Service) sealOnEnd(ctx context.Context, id string) {
 // when it first appears pending, decided when it first leaves pending.
 func (s *Service) ActionStored(project, before, after string, a contract.Action) {
 	data := map[string]any{"sessionId": a.SessionID, "action": a}
+	hold := map[string]any{"actionId": a.ID, "status": a.Status, "method": a.Method, "host": a.Host, "summary": a.Summary, "rule": a.Rule}
 	switch {
 	case before == "" && after == contract.ActionPending:
 		s.emit(project, EventActionHeld, data)
+		if a.ExpiresAt != nil {
+			hold["expiresAt"] = *a.ExpiresAt
+		}
+		s.publish(a.SessionID, "hold.pending", hold)
 	case after != contract.ActionPending && after != before && (before == "" || before == contract.ActionPending):
 		s.emit(project, EventActionDecided, data)
+		if a.DecidedBy != "" {
+			hold["decidedBy"] = a.DecidedBy
+		}
+		s.publish(a.SessionID, "hold.resolved", hold)
+	}
+}
+
+// SetActivity sets where the service adds sessions' activity events.
+func (s *Service) SetActivity(fn func(session, typ string, data any)) { s.activity = fn }
+
+func (s *Service) publish(session, typ string, data any) {
+	if s.activity != nil {
+		s.activity(session, typ, data)
 	}
 }
 
