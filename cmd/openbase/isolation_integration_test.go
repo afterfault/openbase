@@ -152,9 +152,14 @@ func TestHostileNeighbourStack(t *testing.T) {
 // hostileNeighbour checks A against B; project is the Compose project when
 // the control plane runs in a container.
 func hostileNeighbour(t *testing.T, f *stack, project string) {
-	a := f.create(t, f.key, `{"keepAlive":true}`)
+	// A pooled sandbox keeps its warm identity's token in its environment,
+	// and the agent switches to the session's token when it is claimed.
+	// The control plane probe reads the token from the environment, so
+	// these sessions start cold: a pool cannot serve blockResources.
+	const cold = `{"keepAlive":true,"browserSettings":{"blockResources":["media"]}}`
+	a := f.create(t, f.key, cold)
 	defer f.release(t, f.key, a.ID)
-	b := f.create(t, f.otherKey, `{"keepAlive":true}`)
+	b := f.create(t, f.otherKey, cold)
 	defer f.release(t, f.otherKey, b.ID)
 	sa, sb := inspectSandbox(t, a.ID), inspectSandbox(t, b.ID)
 	defer func() {
