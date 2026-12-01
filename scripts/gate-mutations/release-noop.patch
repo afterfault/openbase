@@ -1,0 +1,18 @@
+# Release answers without ending the session: the SLO job sees each one still live after its release.
+# job: slo
+# expect: GATE FAIL create_success
+
+diff --git a/internal/session/service.go b/internal/session/service.go
+index 4abf679..7dd391d 100644
+--- a/internal/session/service.go
++++ b/internal/session/service.go
+@@ -443,6 +443,9 @@ func (s *Service) Release(ctx context.Context, project, id string) (store.Sessio
+ 	if err != nil {
+ 		return r, err
+ 	}
++	if r.Live() {
++		return r, nil
++	}
+ 	asked := false
+ 	for {
+ 		l := s.releaseLocal(id)

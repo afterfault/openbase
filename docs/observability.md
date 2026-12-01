@@ -1,6 +1,6 @@
 # Observability
 
-OpenBase records what happens in each session's browser and keeps it for `OPENBASE_RETENTION_DAYS` after the session ends. Operator-side traces, metrics and logs of the control plane itself (OpenTelemetry) are in [telemetry.md](telemetry.md).
+OpenBase records what happens in each session's browser and keeps it for `OPENBASE_RETENTION_DAYS` after the session ends. Operator-side traces, metrics and logs of the control plane itself (OpenTelemetry) are in [telemetry.md](telemetry.md); the targets a deployment is held to, and how each is measured, are in [slo.md](slo.md).
 
 ![A session in the dashboard: live view and agent runs](media/demos/session-live-view.png)
 

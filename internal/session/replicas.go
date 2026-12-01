@@ -97,12 +97,9 @@ func (s *Service) heartbeat() {
 			continue
 		}
 		s.elect()
-		s.mu.Lock()
-		reclaim := s.reclaim
-		s.reclaim = false
-		s.mu.Unlock()
-		if err := s.adopt(ctx, reclaim); err != nil && ctx.Err() == nil {
-			s.logger.Warn("session adoption will retry", "error", err.Error())
+		select {
+		case s.adoptNow <- struct{}{}:
+		default: // an adoption is running; it is woken again after it
 		}
 		if ids, err := s.db.ReleaseRequests(ctx, s.replica); err == nil {
 			for _, id := range ids {
@@ -111,6 +108,60 @@ func (s *Service) heartbeat() {
 		}
 		s.recount(ctx, nil, true)
 		cancel()
+	}
+}
+
+// adoptTimeout bounds one adoption. Adoption lists the runtime's sandboxes,
+// which a busy Docker host can take seconds to answer, so it runs beside the
+// heartbeat, not inside its deadline: the replica row keeps being renewed
+// while it waits.
+const adoptTimeout = 30 * time.Second
+
+// adopter runs an adoption after each successful heartbeat, one at a time.
+func (s *Service) adopter() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.adoptNow:
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, adoptTimeout)
+		s.adoptTick(ctx)
+		cancel()
+	}
+}
+
+// adoptTick runs one adoption, reclaiming this replica's own unattached
+// sessions when a fence asked for it. A failed adoption asks again, for the
+// sessions created before the fence or before this adoption began: sessions
+// this replica fenced, or took over in an adoption that failed partway, are
+// owned here, so while it stays alive no other replica adopts them, and a
+// create waiting on one would wait for good. Sessions created since are
+// creates in flight and are not reclaimed.
+func (s *Service) adoptTick(ctx context.Context) {
+	began := time.Now()
+	s.mu.Lock()
+	before := s.reclaimBefore
+	s.reclaimBefore = time.Time{}
+	s.mu.Unlock()
+	if err := s.adopt(ctx, before); err != nil {
+		if before.IsZero() {
+			before = began
+		}
+		s.mu.Lock()
+		s.armReclaim(before)
+		s.mu.Unlock()
+		if s.ctx.Err() == nil {
+			s.logger.Warn("session adoption will retry", "error", err.Error())
+		}
+	}
+}
+
+// armReclaim makes the next adoption reclaim this replica's unattached
+// sessions created before t (or a later time already asked for); mu is held.
+func (s *Service) armReclaim(t time.Time) {
+	if t.After(s.reclaimBefore) {
+		s.reclaimBefore = t
 	}
 }
 
@@ -125,7 +176,8 @@ func (s *Service) fence(why string) {
 		}
 		l.stop()
 	}
-	s.reclaim = true
+	s.armReclaim(time.Now())
+	s.fences++
 	s.mu.Unlock()
 	if n > 0 {
 		s.logger.Warn("replica fenced; local sessions detached until re-adopted", "reason", why, "sessions", n)
@@ -258,6 +310,13 @@ func (s *Service) leaderSweep(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		// Sandbox removal gets its own budget: on a busy Docker host it can
+		// take most of a sweep, and the rest must still run.
+		rm, cancelRm := context.WithTimeout(ctx, 3*sweepInterval)
+		if err := s.removeEnded(rm); err != nil && rm.Err() == nil {
+			s.logger.Warn("sandbox cleanup will retry", "error", err.Error())
+		}
+		cancelRm()
 		work, cancel := context.WithTimeout(ctx, 15*time.Second)
 		if err := s.clean(work); err != nil && work.Err() == nil {
 			s.logger.Warn("sandbox or extension cleanup will retry")

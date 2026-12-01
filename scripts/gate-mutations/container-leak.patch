@@ -1,0 +1,46 @@
+# Ended sessions' containers are never removed: neither teardown nor the leader's sweep removes them.
+# job: soak
+# expect: GATE FAIL leaked_containers
+
+diff --git a/internal/session/gate_mutation.go b/internal/session/gate_mutation.go
+new file mode 100644
+index 0000000..85c6810
+--- /dev/null
++++ b/internal/session/gate_mutation.go
+@@ -0,0 +1,10 @@
++// SPDX-FileCopyrightText: 2026 Afterfault
++// SPDX-License-Identifier: AGPL-3.0-only
++
++// A production-gate mutation (scripts/gate-mutations.sh); never built.
++
++package session
++
++import "context"
++
++func gateKeep(context.Context, string) error { return nil }
+diff --git a/internal/session/lifecycle.go b/internal/session/lifecycle.go
+index 92aafb7..fb84484 100644
+--- a/internal/session/lifecycle.go
++++ b/internal/session/lifecycle.go
+@@ -410,7 +410,7 @@ func (s *Service) finish(l *live, container string, end ending) {
+ 		defer cancel()
+ 		stop := context.AfterFunc(s.ctx, func() { time.AfterFunc(8*time.Second, cancel) })
+ 		defer stop()
+-		if err := s.rt.Remove(ctx, container); err != nil && s.ctx.Err() == nil {
++		if err := gateKeep(ctx, container); err != nil && s.ctx.Err() == nil {
+ 			s.logger.Warn("sandbox cleanup left for the sweep", "session_id", id, "error", err.Error())
+ 		}
+ 	}
+diff --git a/internal/session/service.go b/internal/session/service.go
+index 1896089..5aed789 100644
+--- a/internal/session/service.go
++++ b/internal/session/service.go
+@@ -621,7 +621,7 @@ func (s *Service) removeAll(ctx context.Context, ids []string, timeout time.Dura
+ 			defer func() { <-slots }()
+ 			rm, cancel := context.WithTimeout(ctx, timeout)
+ 			defer cancel()
+-			if err := s.rt.Remove(rm, id); err != nil {
++			if err := gateKeep(rm, id); err != nil {
+ 				mu.Lock()
+ 				n, failed = n+1, cmp.Or(failed, err)
+ 				mu.Unlock()

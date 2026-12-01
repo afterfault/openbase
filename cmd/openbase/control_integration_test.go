@@ -101,6 +101,10 @@ func cli(t *testing.T, args ...string) string {
 	return value
 }
 
+// stackPostgres gives a new stack its database; the chaos gate swaps in one
+// it can restart.
+var stackPostgres = storetest.Postgres
+
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	return newStackOn(t, "openbase-a-"+uuid.NewString())
@@ -115,7 +119,7 @@ func newStackOn(t *testing.T, network string) *stack {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
-	db, dsn := storetest.Postgres(t)
+	db, dsn := stackPostgres(t)
 	// The control plane runs as a role that does not own the schema, as
 	// compose sets it up, so every test also checks it needs nothing more
 	// than store.GrantApp gives it.
@@ -155,6 +159,9 @@ func newStackOn(t *testing.T, network string) *stack {
 		// The server's sessions and warm browsers carry the CI job's test-run
 		// label too; "" (no extra labels) outside CI.
 		"OPENBASE_SESSION_LABELS": dockertest.RunLabel(),
+		// Tests share one host and size their own load: admission caps only
+		// where a test sets them (auto derives them from the host).
+		"OPENBASE_MAX_SESSIONS": envOr("OPENBASE_MAX_SESSIONS", "0"), "OPENBASE_MAX_STARTING": envOr("OPENBASE_MAX_STARTING", "0"),
 	} {
 		t.Setenv(k, v)
 	}
@@ -470,10 +477,16 @@ func TestControlPlane(t *testing.T) {
 		}
 		dockertest.RemoveContainers(t, "openbase-session-"+lost.ID)
 		orphan := command(t, "run", "-d", "--network", f.network, "--label", "openbase.managed=true", "--label", "openbase.session_id="+uuid.NewString(), "--label", "openbase.network="+f.network, "--entrypoint", "sleep", "postgres:17", "90")
+		// Created and never started, as a create whose answer came too late
+		// leaves it.
+		created := command(t, "create", "--network", f.network, "--label", "openbase.managed=true", "--label", "openbase.session_id="+uuid.NewString(), "--label", "openbase.network="+f.network, "--entrypoint", "sleep", "postgres:17", "90")
 		f.start(t)
 		f.waitStatus(t, lost, store.Failed, contract.FailureLost, 5*time.Second)
 		if command(t, "ps", "-aq", "--filter", "id="+orphan) != "" {
 			t.Fatal("orphan retained")
+		}
+		if command(t, "ps", "-aq", "--filter", "id="+created) != "" {
+			t.Fatal("created, never started orphan retained")
 		}
 		conn := dial(t, b.ConnectURL)
 		_ = conn.CloseNow()

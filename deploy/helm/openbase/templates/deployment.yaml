@@ -92,6 +92,8 @@ spec:
             - {name: OPENBASE_SESSION_CPUS, value: {{ $s.cpus | quote }}}
             - {name: OPENBASE_SESSION_SHM, value: {{ $s.shm | quote }}}
             - {name: OPENBASE_SESSION_START_TIMEOUT, value: {{ $s.startTimeout | quote }}}
+            - {name: OPENBASE_MAX_SESSIONS, value: {{ $s.maxSessions | quote }}}
+            - {name: OPENBASE_MAX_STARTING, value: {{ $s.maxStarting | quote }}}
             - {name: OPENBASE_DISCONNECT_GRACE, value: {{ $s.disconnectGrace | quote }}}
             - {name: OPENBASE_EGRESS_PROXY, value: {{ $s.egressProxy | quote }}}
             - {name: OPENBASE_EGRESS_ALLOW, value: {{ join "," $s.egressAllow | quote }}}

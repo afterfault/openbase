@@ -79,6 +79,11 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v4.3.2
+      # The runner host has no kind or kubectl of its own (and a recreated
+      # host has nothing installed by hand), so the job brings pinned,
+      # checksum-checked binaries; the image builds need buildx.
+      - name: Prepare host tools
+        run: scripts/ci-host-prep.sh kind kubectl buildx
       - name: Wait for the kind cluster lock
         # One kind cluster per runner host at a time: a holder process keeps
         # the lock until the last step stops it (or its own 90 minutes end).

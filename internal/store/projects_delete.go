@@ -161,6 +161,7 @@ var projectPurge = []purgeStep{
 	{"visual_baselines", ofProject, ""},
 	{"mcp_artifacts", ofProject, "ARRAY[id]"},
 	{"handoffs", ofProject, ""},
+	{"mcp_sessions", ofProject, ""},
 	{"run_steps", under("runs", "run_id"), ""},
 	{"run_verdicts", under("runs", "run_id"), ""},
 	{"runs", ofProject, ""},

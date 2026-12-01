@@ -1,0 +1,48 @@
+# The same flaky session list, seen by the chaos job's survivor probe.
+# job: chaos
+# expect: GATE FAIL kill_survivor_5xx
+
+diff --git a/internal/api/api.go b/internal/api/api.go
+index eaaeed9..89ee525 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -228,7 +228,7 @@ func body(w http.ResponseWriter, r *http.Request, dst any, optional bool) error
+ func (a *API) Public() http.Handler {
+ 	m := http.NewServeMux()
+ 	for pattern, fn := range map[string]endpoint{
+-		"POST /v1/sessions": a.create, "GET /v1/sessions": a.list,
++		"POST /v1/sessions": a.create, "GET /v1/sessions": gateFlaky(a.list),
+ 		"GET /v1/sessions/{id}": a.get, "POST /v1/sessions/{id}": a.release,
+ 		"GET /v1/sessions/{id}/debug": a.debug, "GET /v1/sessions/{id}/logs": a.getLogs,
+ 		"GET /v1/x/sessions/{id}": a.extra,
+diff --git a/internal/api/gate_mutation.go b/internal/api/gate_mutation.go
+new file mode 100644
+index 0000000..67da211
+--- /dev/null
++++ b/internal/api/gate_mutation.go
+@@ -0,0 +1,25 @@
++// SPDX-FileCopyrightText: 2026 Afterfault
++// SPDX-License-Identifier: AGPL-3.0-only
++
++// A production-gate mutation (scripts/gate-mutations.sh); never built.
++
++package api
++
++import (
++	"net/http"
++	"sync/atomic"
++
++	"github.com/afterfault/openbase/internal/store"
++)
++
++var gateCalls atomic.Int64
++
++func gateFlaky(fn endpoint) endpoint {
++	return func(w http.ResponseWriter, r *http.Request, p store.Project) error {
++		if gateCalls.Add(1)%20 == 0 {
++			w.WriteHeader(http.StatusServiceUnavailable)
++			return nil
++		}
++		return fn(w, r, p)
++	}
++}

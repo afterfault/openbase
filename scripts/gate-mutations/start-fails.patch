@@ -1,0 +1,29 @@
+# Cold starts fail for about one session in five, the retry included:
+# create success drops below 99.5%.
+# job: slo
+# expect: GATE FAIL create_success
+
+diff --git a/internal/session/pool.go b/internal/session/pool.go
+index f4e9dd6..a43b5fe 100644
+--- a/internal/session/pool.go
++++ b/internal/session/pool.go
+@@ -182,6 +182,9 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
+ 	if pool == nil {
+ 		defer s.pools.coldStart()()
+ 		i, err := s.rt.Start(ctx, l)
++		if err == nil && r.ID[0] < '3' {
++			err = errors.New("gate mutation: start failed")
++		}
+ 		if why == "" {
+ 			return i, "cold", err
+ 		}
+@@ -203,6 +206,9 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
+ 	l.RuntimeClass = pool.RuntimeClass
+ 	defer s.pools.coldStart()()
+ 	i, err = s.rt.Start(ctx, l)
++	if err == nil && r.ID[0] < '3' {
++		err = errors.New("gate mutation: start failed")
++	}
+ 	return i, "cold:" + why, err
+ }
+ 

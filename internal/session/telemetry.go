@@ -18,6 +18,8 @@ func createOutcome(err error) string {
 		return "created"
 	case errors.Is(err, store.ErrCapacity):
 		return "capacity"
+	case errors.Is(err, store.ErrDeploymentCapacity):
+		return "deployment_capacity"
 	case errors.Is(err, ErrStart):
 		return "start_failed"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

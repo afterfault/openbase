@@ -80,7 +80,7 @@ func TestTrackUntrack(t *testing.T) {
 // client sees them.
 func listTools(t *testing.T) []*sdk.Tool {
 	t.Helper()
-	s := &Server{conns: map[*sdk.ServerSession]*conn{}}
+	s := &Server{conns: map[string]*conn{}}
 	s.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Version: "test"}, &sdk.ServerOptions{Instructions: instructions})
 	s.sessionTools()
 	s.actionTools()

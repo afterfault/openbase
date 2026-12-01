@@ -1,0 +1,96 @@
+name: Production gate
+
+# The nightly production gate (docs/slo.md): SLO, churn soak, chaos and race
+# stress against a fresh Postgres and the browser image built from the
+# commit. Sundays run the week-long soak setting: a 24 h churn soak.
+
+on:
+  schedule:
+    - cron: "23 1 * * 1-6"
+    - cron: "23 1 * * 0"
+  workflow_dispatch:
+    inputs:
+      soak_duration:
+        description: Churn soak length (Go duration)
+        default: 1h
+      replicas_count:
+        description: TestReplicas runs per -cpu setting in the race stress job
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prod-gate
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+  OPENBASE_CI_GO_CACHE: /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
+  OPENBASE_GATE_OUT: ${{ github.workspace }}/gate-results
+  OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:gate-${{ github.run_id }}
+
+jobs:
+  gate:
+    name: ${{ matrix.job }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    # The weekly soak runs 24 h; every other job is far shorter.
+    timeout-minutes: ${{ matrix.job == 'soak' && 1620 || 720 }}
+    strategy:
+      fail-fast: false
+      # One self-hosted runner: the jobs run one after another, and none
+      # shares the host with another gate job's load.
+      max-parallel: 1
+      matrix:
+        job: [slo, chaos, soak, race-stress]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Keep Go's caches on the runner host
+        if: github.event.repository.private
+        run: |
+          if [ -d "$OPENBASE_CI_GO_CACHE" ] && [ -w "$OPENBASE_CI_GO_CACHE" ]; then
+            echo "GOMODCACHE=$OPENBASE_CI_GO_CACHE/go-mod" >> "$GITHUB_ENV"
+            echo "GOCACHE=$OPENBASE_CI_GO_CACHE/go-build" >> "$GITHUB_ENV"
+          else
+            echo "no Go cache directory on this runner host; Go uses its defaults"
+          fi
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ !github.event.repository.private }}
+      - name: Prepare host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-host-prep.sh sweep buildx
+      - name: Build browser image
+        run: make image BROWSER_IMAGE="$OPENBASE_TEST_BROWSER_IMAGE"
+      - name: SLO
+        if: matrix.job == 'slo'
+        run: |
+          go test -tags 'integration gate' -count=1 -timeout 60m -v -run '^TestGateSLO$' ./cmd/openbase
+          go test -tags integration -count=1 -timeout 20m -v -run '^TestAdmissionOverCapacity$' ./cmd/openbase
+      - name: Chaos
+        if: matrix.job == 'chaos'
+        run: go test -tags 'integration gate' -count=1 -timeout 30m -v -run '^TestGateChaos$' ./cmd/openbase
+      - name: Churn soak
+        if: matrix.job == 'soak'
+        env:
+          OPENBASE_GATE_SOAK_DURATION: ${{ github.event.schedule == '23 1 * * 0' && '24h' || inputs.soak_duration || '1h' }}
+        run: go test -tags 'integration gate' -count=1 -timeout 26h -v -run '^TestGateSoak$' ./cmd/openbase
+      - name: Race stress under CPU load
+        if: matrix.job == 'race-stress'
+        env:
+          REPLICAS_COUNT: ${{ inputs.replicas_count || '20' }}
+        run: scripts/gate-race-stress.sh
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-${{ matrix.job }}
+          path: gate-results/
+          if-no-files-found: ignore
+      - name: Remove the gate image
+        if: always()
+        run: docker image rm -f "$OPENBASE_TEST_BROWSER_IMAGE" || true

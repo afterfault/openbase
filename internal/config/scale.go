@@ -107,10 +107,18 @@ func scaleSettings(c *Config) error {
 			return errors.New("set OPENBASE_WARM_POOLS or OPENBASE_WARM_POOL_SIZE, not both")
 		}
 		spec = "default:size=" + n
+		if n != "0" {
+			// The shorthand pool grows with demand, up to 4x its size.
+			spec += ",ratio=" + shorthandRatio
+		}
 	}
 	c.Warm.Pools, err = ParsePools(spec, c.Region)
 	return err
 }
+
+// shorthandRatio is the share of live sessions OPENBASE_WARM_POOL_SIZE keeps
+// ready beyond its size (and at least the claims of the last minute).
+const shorthandRatio = "0.25"
 
 // ParsePools reads "name:key=value,...;name2:..." pool specs. Keys: size,
 // min, max, headless, viewport (WxH), runtimeClass, maxAge, ratio, region.

@@ -75,7 +75,7 @@ export class Api {
     path: string,
     body?: unknown,
     timeoutMs = 60_000,
-  ): Promise<{ status: number; body: T; ms: number }> {
+  ): Promise<{ status: number; body: T; ms: number; retryAfter: string | null }> {
     const t0 = performance.now();
     const res = await fetch(this.base + path, {
       method,
@@ -94,7 +94,38 @@ export class Api {
     } catch {
       // non-JSON body (zip downloads use raw())
     }
-    return { status: res.status, body: parsed as T, ms: performance.now() - t0 };
+    return {
+      status: res.status,
+      body: parsed as T,
+      ms: performance.now() - t0,
+      retryAfter: res.headers.get("retry-after"),
+    };
+  }
+  /**
+   * POSTs a create the provider may refuse for capacity: OpenBase's admission
+   * caps and Browserbase's concurrency limit answer 429 with Retry-After. It
+   * waits as asked and tries again, for up to budgetMs, as any client must.
+   * ms is the accepted attempt's own time.
+   */
+  async create<T = Record<string, unknown>>(
+    path: string,
+    body: unknown,
+    budgetMs = 120_000,
+  ): Promise<{ body: T; ms: number; refused: number }> {
+    const deadline = performance.now() + budgetMs;
+    for (let refused = 0; ; refused++) {
+      const r = await this.call<T>("POST", path, body);
+      const wait = retryAfterMs(r.retryAfter);
+      if (r.status === 429 && performance.now() + wait < deadline) {
+        await delay(wait);
+        continue;
+      }
+      if (r.status >= 300)
+        throw new Error(
+          "POST " + path + " returned " + r.status + ": " + JSON.stringify(r.body).slice(0, 300),
+        );
+      return { body: r.body, ms: r.ms, refused };
+    }
   }
   async ok<T = Record<string, unknown>>(
     method: string,
@@ -119,6 +150,19 @@ export class Api {
   project(): Record<string, string> {
     return this.projectId ? { projectId: this.projectId } : {};
   }
+}
+
+/**
+ * The wait a Retry-After header asks for, in seconds or as an HTTP date;
+ * 5 s when it is missing or unreadable, at most 30 s.
+ */
+export function retryAfterMs(header: string | null, now = Date.now()): number {
+  const fallback = 5_000;
+  if (!header) return fallback;
+  const secs = Number(header.trim());
+  const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(header) - now;
+  if (!Number.isFinite(ms)) return fallback;
+  return Math.min(Math.max(ms, 0), 30_000);
 }
 
 function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
@@ -192,17 +236,13 @@ export function remoteProvider(name: "openbase" | "browserbase", fx: Fixture): P
       if (opts.proxy) body.proxies = [{ type: "external", ...opts.proxy }];
       const cert = opts.trustFixture ? fixtureCert() : undefined;
       if (cert) body.proxySettings = { caCertificates: [await cert] };
-      const t0 = performance.now();
-      const created = await api.ok<{ id: string; connectUrl: string }>(
-        "POST",
-        "/v1/sessions",
-        body,
-      );
+      const accepted = await api.create<{ id: string; connectUrl: string }>("/v1/sessions", body);
+      const created = accepted.body;
       const id = created.id;
       return {
         id,
         connectUrl: created.connectUrl,
-        createdMs: performance.now() - t0,
+        createdMs: accepted.ms,
         api,
         raw: created,
         async release() {

@@ -110,6 +110,7 @@ var exemptExt = map[string]bool{
 	".ico": true, ".webp": true, ".mp4": true, ".webm": true, ".woff": true, ".woff2": true,
 	".gitignore": true, ".gitattributes": true, ".gitkeep": true, ".dockerignore": true,
 	".helmignore": true,
+	".patch":      true, // diffs; the files they add carry their own headers
 }
 
 // exemptName are extensionless files that take no header.

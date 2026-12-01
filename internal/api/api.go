@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,7 +80,45 @@ func bad(text string) error         { return problem{http.StatusBadRequest, text
 func unsupported(name string) error { return bad(name + " is not supported yet") }
 func fail(w http.ResponseWriter, err error) {
 	code, message := Problem(err)
+	if after := RetryAfter(err); after > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(after))
+	}
 	write(w, code, map[string]any{"statusCode": code, "error": http.StatusText(code), "message": message})
+}
+
+// RetryAfter is the Retry-After value, in whole seconds, for a capacity
+// refusal; 0 for any other error.
+func RetryAfter(err error) int {
+	var busy *store.Busy
+	if !errors.As(err, &busy) || busy.RetryAfter <= 0 {
+		return 0
+	}
+	return int((busy.RetryAfter + time.Second - 1) / time.Second)
+}
+
+// capacityMessage tells a refused create what is full and how long to
+// wait: an MCP agent gets this text and no Retry-After header.
+func capacityMessage(err error) string {
+	var busy *store.Busy
+	errors.As(err, &busy)
+	var msg string
+	switch {
+	case errors.Is(err, store.ErrCapacity):
+		msg = "project concurrency limit reached"
+		if busy != nil && busy.Limit > 0 {
+			msg = fmt.Sprintf("project concurrency limit reached (%d sessions)", busy.Limit)
+		}
+	case errors.Is(err, store.ErrStartCapacity) && busy != nil:
+		msg = fmt.Sprintf("capacity: %d starting", busy.Starting)
+	case busy != nil && busy.Limit > 0:
+		msg = fmt.Sprintf("capacity: all %d sessions in use", busy.Limit)
+	default:
+		msg = "the server is at its session capacity"
+	}
+	if after := RetryAfter(err); after > 0 {
+		return fmt.Sprintf("%s, retry in %d s", msg, after)
+	}
+	return msg + ", retry later"
 }
 
 // Problem maps an error to the HTTP status and message the API reports for it.
@@ -117,8 +157,8 @@ func Problem(err error) (int, string) {
 	case keys.Refused(err):
 		// The message names the key and the reason, never a token.
 		p = problem{424, err.Error()}
-	case errors.Is(err, store.ErrCapacity):
-		p = problem{429, "project concurrency limit reached"}
+	case errors.Is(err, store.ErrCapacity), errors.Is(err, store.ErrDeploymentCapacity):
+		p = problem{429, capacityMessage(err)}
 	case errors.Is(err, runtime.ErrUnsupported), errors.Is(err, session.ErrForkCount):
 		p = problem{400, err.Error()}
 	case errors.Is(err, session.ErrCheckpointsOff):
@@ -129,9 +169,8 @@ func Problem(err error) (int, string) {
 		p = problem{409, err.Error()}
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}
-		var se session.StartError
-		if errors.As(err, &se) && se.Detail != "" {
-			p.message += ": " + se.Detail
+		if f, ok := errors.AsType[session.StartError](err); ok {
+			p.message += ": " + f.Detail
 		}
 	}
 	return p.code, p.message

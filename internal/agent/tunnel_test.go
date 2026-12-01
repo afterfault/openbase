@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,6 +61,77 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// portPair returns the developer server's listener on 127.0.0.2 and a
+// listener holding the same port on 127.0.0.1, where the agent listens once
+// the tunnel attaches. A port picked free on 127.0.0.2 alone may be in use on
+// 127.0.0.1 (another listener, or the source port of a loopback connection),
+// and the attach then fails with "the session cannot listen on this port".
+// The caller closes the 127.0.0.1 listener just before attaching.
+func portPair(t *testing.T) (dev, reserved net.Listener) {
+	t.Helper()
+	for range 20 {
+		hold, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := hold.Addr().(*net.TCPAddr).Port
+		ln, err := net.Listen("tcp", "127.0.0.2:"+strconv.Itoa(port))
+		if err == nil {
+			return ln, hold
+		}
+		_ = hold.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Skipf("127.0.0.2 unavailable: %v", err)
+		}
+	}
+	t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
+	return nil, nil
+}
+
+// statusLines collects the tunnel CLI's status lines.
+type statusLines struct {
+	mu    sync.Mutex
+	lines []string
+	added chan struct{}
+}
+
+func newStatusLines() *statusLines { return &statusLines{added: make(chan struct{}, 1)} }
+
+func (s *statusLines) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	s.lines = append(s.lines, strings.Split(strings.TrimRight(string(p), "\n"), "\n")...)
+	s.mu.Unlock()
+	select {
+	case s.added <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+// waitFor returns the first line that starts with one of prefixes.
+func (s *statusLines) waitFor(t *testing.T, wait time.Duration, prefixes ...string) string {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		s.mu.Lock()
+		for _, l := range s.lines {
+			for _, p := range prefixes {
+				if strings.HasPrefix(l, p) {
+					s.mu.Unlock()
+					return l
+				}
+			}
+		}
+		seen := append([]string(nil), s.lines...)
+		s.mu.Unlock()
+		select {
+		case <-s.added:
+		case <-deadline:
+			t.Fatalf("no %q line from the tunnel CLI after %s; it printed %q", prefixes, wait, seen)
+		}
+	}
+}
+
 // directClient is Chromium without the egress proxy.
 var directClient = &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 10 * time.Second}
 
@@ -80,10 +152,7 @@ func get(c *http.Client, target string) (string, error) {
 // listener in one process: a request to the session's 127.0.0.1:<port> reaches
 // the developer's server, which listens on 127.0.0.2 so both can use the port.
 func TestTunnelEndToEnd(t *testing.T) {
-	devLn, err := net.Listen("tcp", "127.0.0.2:0")
-	if err != nil {
-		t.Skipf("127.0.0.2 unavailable: %v", err)
-	}
+	devLn, reserved := portPair(t)
 	port := devLn.Addr().(*net.TCPAddr).Port
 	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<16) // 1 MiB
 	mux := http.NewServeMux()
@@ -132,13 +201,21 @@ func TestTunnelEndToEnd(t *testing.T) {
 	runCtx, stopRun := context.WithCancel(context.Background())
 	defer stopRun()
 	runDone := make(chan error, 1)
+	out := newStatusLines()
+	// The agent listens on 127.0.0.1:port once the tunnel attaches.
+	_ = reserved.Close()
 	go func() {
-		runDone <- tunnel.Run(runCtx, tunnel.ClientOptions{BaseURL: pub.URL, APIKey: "dev-key", Port: port, Host: "127.0.0.2", SessionID: "sess-1"})
+		runDone <- tunnel.Run(runCtx, tunnel.ClientOptions{BaseURL: pub.URL, APIKey: "dev-key", Port: port, Host: "127.0.0.2", SessionID: "sess-1", Out: out})
 	}()
-	waitUntil(t, "attach", func() bool {
-		l := reg.List("proj", "dev")
-		return len(l) == 1 && len(l[0].Attached) == 1 && tun.active(port)
-	})
+	// The control plane tells the CLI how the attach ended; wait for that
+	// line rather than polling against a fixed deadline, so a slow attach
+	// (-race on a busy host) still passes and a failed one says why.
+	if line := out.waitFor(t, 60*time.Second, "Attached to session", "Could not attach"); !strings.HasPrefix(line, "Attached") {
+		t.Fatalf("attach: %s", line)
+	}
+	if l := reg.List("proj", "dev"); len(l) != 1 || len(l[0].Attached) != 1 || !tun.active(port) {
+		t.Fatalf("attached, but the registry lists %+v and the agent listens: %v", l, tun.active(port))
+	}
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
 
 	if body, err := get(directClient, base+"/"); err != nil || body != "hello from 127.0.0.1:"+strconv.Itoa(port) {
@@ -203,10 +280,22 @@ func TestTunnelEndToEnd(t *testing.T) {
 		t.Fatal("request succeeded after the CLI left")
 	}
 	// A listener whose tunnel is gone resets connections instead of hanging.
-	if err := tun.listen(port, "gone"); err != nil {
-		t.Fatal(err)
+	// The port was free for a moment after the detach, so another process may
+	// hold it now: any free port shows the same.
+	stale := port
+	for tries := 0; ; tries++ {
+		err := tun.listen(stale, "gone")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errTunnelInUse) || tries == 20 {
+			t.Fatal(err)
+		}
+		_, held := portPair(t)
+		stale = held.Addr().(*net.TCPAddr).Port
+		_ = held.Close()
 	}
-	if _, err := get(directClient, base+"/"); err == nil {
+	if _, err := get(directClient, "http://127.0.0.1:"+strconv.Itoa(stale)+"/"); err == nil {
 		t.Fatal("request through a stale listener succeeded")
 	}
 	if d := time.Since(start); d > 3*time.Second {

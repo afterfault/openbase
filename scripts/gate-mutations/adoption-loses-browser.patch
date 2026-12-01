@@ -1,0 +1,16 @@
+# The adopting replica does not find the sandboxes it adopts, so their sessions end.
+# job: chaos
+# expect: GATE FAIL kill_sessions_lost
+
+diff --git a/internal/session/service.go b/internal/session/service.go
+index 1896089..db3bb0b 100644
+--- a/internal/session/service.go
++++ b/internal/session/service.go
+@@ -203,6 +203,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
+ 		return err
+ 	}
+ 	instances, err := s.rt.List(ctx)
++	instances = nil
+ 	if err != nil {
+ 		// Owned now but not attached: the next adoption reclaims them.
+ 		s.mu.Lock()

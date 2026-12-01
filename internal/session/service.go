@@ -30,22 +30,17 @@ const sweepInterval = 20 * time.Second
 // ErrStart means the original create did not reach RUNNING.
 var ErrStart = errors.New("browser did not start")
 
-// StartError is ErrStart with the reason the session row keeps, so callers
-// can say why the browser did not start.
+// StartError is ErrStart with the reason the session row keeps: why the
+// sandbox could not start, or why the browser in it did not.
 type StartError struct {
-	Detail string
+	Reason, Detail string
 	// Retryable is true when a new create may succeed: the browser timed
 	// out or exited while starting, which a busy host explains.
 	Retryable bool
 }
 
-func (e StartError) Error() string {
-	if e.Detail == "" {
-		return ErrStart.Error()
-	}
-	return ErrStart.Error() + ": " + e.Detail
-}
-func (e StartError) Unwrap() error { return ErrStart }
+func (f StartError) Error() string { return "browser did not start: " + f.Detail }
+func (f StartError) Unwrap() error { return ErrStart }
 
 // Service has one lifecycle owner per live session. Gateway callbacks only
 // update local state and wake that owner. No callback waits for Postgres or Docker.
@@ -74,14 +69,25 @@ type Service struct {
 	// whose clients connect here while another replica owns them, and the
 	// leader-only workers.
 	replica, nonce string
-	reclaim        bool
-	remoteConns    map[string]string
-	clientQ        chan clientOp
-	recounts       chan string
-	saved          map[string]map[string]struct{}
-	leaderMu       sync.Mutex
-	leaderStop     context.CancelFunc
-	leaderDone     chan struct{}
+	// reclaimBefore, when set, makes the next adoption take back this
+	// replica's own unattached sessions created before it: the time of a
+	// fence or of an adoption that failed. admits holds when each create in
+	// flight began admitting; until it is attached, its row is this
+	// replica's and unattached too, and adoption leaves it alone.
+	reclaimBefore time.Time
+	admits        map[uint64]time.Time
+	// adoptNow wakes the adopter after a heartbeat; fences counts fences,
+	// so an adoption that overlapped one does not attach what it took.
+	adoptNow    chan struct{}
+	fences      uint64
+	admitSeq    uint64
+	remoteConns map[string]string
+	clientQ     chan clientOp
+	recounts    chan string
+	saved       map[string]map[string]struct{}
+	leaderMu    sync.Mutex
+	leaderStop  context.CancelFunc
+	leaderDone  chan struct{}
 	// leaseUntil is how long the leader lease is known to be held; lastDone
 	// is the latest leader term's, which the next term waits for.
 	leaseUntil time.Time
@@ -123,6 +129,10 @@ type live struct {
 	disconnectAt          time.Time
 	release, inspect, oom bool
 	wake, ready, done     chan struct{}
+	// ended closes once the session's row is final, before its sandbox is
+	// torn down: a release returns then, not after the teardown.
+	ended     chan struct{}
+	endedOnce sync.Once
 	// sandbox is the runtime's ID once started; checkpointing pauses
 	// inspection while a snapshot ends the sandbox on purpose; endDetail is
 	// the detail of a release's ending.
@@ -138,7 +148,7 @@ type live struct {
 func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.Runtime, blobs blob.Store, logger *slog.Logger) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{cfg: cfg, db: db, rt: rt, blobs: blobs, signer: auth.NewSigner(cfg.SecretKey), logger: logger, ctx: ctx, cancel: cancel, live: make(map[string]*live), logs: newLogBuffer(), renders: make(chan struct{}, 1),
-		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{},
+		replica: cfg.Replica.ID, nonce: uuid.NewString(), remoteConns: map[string]string{}, clientQ: make(chan clientOp, 4096), recounts: make(chan string, 256), saved: map[string]map[string]struct{}{}, pauseSeq: map[string]int64{}, admits: map[uint64]time.Time{}, adoptNow: make(chan struct{}, 1),
 		http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s.pools = newPools(s)
 	if s.cfg.Replica.Lease == 0 {
@@ -155,6 +165,7 @@ func New(parent context.Context, cfg config.Config, db *store.Store, rt runtime.
 // requests can be accepted.
 func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.gateway = g
+	s.resolveCapacity(ctx)
 	if err := s.register(ctx); err != nil {
 		return err
 	}
@@ -179,7 +190,9 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 			}
 		}
 	}
-	if err := s.adopt(ctx, true); err != nil {
+	// Sessions this replica's name owns from before it started have no
+	// lifecycle loop here yet.
+	if err := s.adopt(ctx, time.Now()); err != nil {
 		return err
 	}
 	s.elect()
@@ -187,6 +200,7 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.wg.Go(s.maintenance)
 	s.wg.Go(s.writeLogs)
 	s.wg.Go(s.heartbeat)
+	s.wg.Go(s.adopter)
 	s.wg.Go(s.listen)
 	s.wg.Go(s.sendClients)
 	s.wg.Go(s.recountLoop)
@@ -196,17 +210,35 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	return nil
 }
 
+// admitSkew allows for the control plane's and Postgres's clocks differing
+// when adoption compares a create's start with its row's created_at.
+const admitSkew = time.Second
+
 // adopt takes over live sessions that no live replica runs and reconciles
 // each with its sandbox: a missing or exited sandbox ends the session, a
-// running one gets a lifecycle loop here.
-func (s *Service) adopt(ctx context.Context, reclaim bool) error {
+// running one gets a lifecycle loop here. With reclaimBefore set it also
+// takes back this replica's own unattached sessions created before then,
+// except creates still in flight.
+func (s *Service) adopt(ctx context.Context, reclaimBefore time.Time) error {
 	s.mu.Lock()
+	fences := s.fences
 	local := make([]string, 0, len(s.live))
 	for id := range s.live {
 		local = append(local, id)
 	}
+	cutoff := reclaimBefore
+	for _, began := range s.admits {
+		if !cutoff.IsZero() && began.Add(-admitSkew).Before(cutoff) {
+			cutoff = began.Add(-admitSkew)
+		}
+	}
+	if cutoff != reclaimBefore {
+		// Rows from before the cutoff are reclaimed now, the rest at the
+		// next adoption, when those creates have attached their sessions.
+		s.armReclaim(reclaimBefore)
+	}
 	s.mu.Unlock()
-	records, err := s.db.Adopt(ctx, s.replica, s.cfg.Replica.Lease, local, reclaim)
+	records, err := s.db.Adopt(ctx, s.replica, s.cfg.Replica.Lease, local, cutoff)
 	if err != nil || len(records) == 0 {
 		return err
 	}
@@ -214,7 +246,7 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 	if err != nil {
 		// Owned now but not attached: the next adoption reclaims them.
 		s.mu.Lock()
-		s.reclaim = true
+		s.armReclaim(time.Now())
 		s.mu.Unlock()
 		return err
 	}
@@ -259,8 +291,19 @@ func (s *Service) adopt(ctx context.Context, reclaim bool) error {
 		if !s.adoptPaused(r, i) {
 			// Still frozen: the next adoption tries again.
 			s.mu.Lock()
-			s.reclaim = true
+			s.armReclaim(time.Now())
 			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		fenced := s.fences != fences
+		if fenced {
+			s.armReclaim(time.Now())
+		}
+		s.mu.Unlock()
+		if fenced {
+			// Owned here but not attached: the adoption after the fence
+			// reclaims it.
 			continue
 		}
 		s.logger.Info("session adopted", "session_id", r.ID, "replica", s.replica)
@@ -292,7 +335,7 @@ func (s *Service) Close() {
 const ReattachWindow = time.Minute
 
 func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
-	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), sandbox: i.ID,
+	l := &live{id: r.ID, keepAlive: r.KeepAlive, clients: make(map[string]struct{}), release: r.ReleaseRequested, wake: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), ended: make(chan struct{}), sandbox: i.ID,
 		paused: r.PausedAt != nil}
 	l.ctx, l.stop = context.WithCancel(s.ctx)
 	s.mu.Lock()
@@ -313,14 +356,32 @@ func (s *Service) attach(r store.Session, i runtime.Instance, fresh bool) {
 	s.wg.Go(func() { s.run(l, r, i, fresh) })
 }
 
+// admitting marks a create in flight until the returned func is called,
+// after its session is attached (or its admission failed).
+func (s *Service) admitting() func() {
+	s.mu.Lock()
+	s.admitSeq++
+	id := s.admitSeq
+	s.admits[id] = time.Now()
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.admits, id)
+		s.mu.Unlock()
+	}
+}
+
 // Create commits admission before launching the sandbox. The worker continues if the caller disconnects.
 func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Session, err error) {
 	ctx, op := telemetry.StartCreate(ctx)
 	defer func() { op.End(err, createOutcome(err)) }()
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
+	p.MaxSessions, p.MaxStarting, p.RetryAfter = s.cfg.MaxSessions, s.cfg.MaxStarting, s.cfg.CapacityRetryAfter
+	admitted := s.admitting()
 	r, fresh, err := s.db.Admit(ctx, p)
 	if err != nil {
+		admitted()
 		return r, err
 	}
 	if fresh {
@@ -328,6 +389,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 		s.emit(r.ProjectID, "session.created", map[string]any{"sessionId": r.ID, "status": r.Status, "createdAt": r.CreatedAt})
 		s.attach(r, runtime.Instance{}, true)
 	}
+	admitted()
 	res, err := s.createResult(ctx, r)
 	if fresh {
 		op.SetPath(metricPath(res.StartPath))
@@ -371,9 +433,25 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
 		}
-		return r, StartError{Detail: r.FailureDetail, Retryable: retryable(ending{reason: r.FailureReason})}
+		detail := r.FailureDetail
+		if detail == "" {
+			detail = endedBeforeStart(r)
+		}
+		return r, StartError{Reason: string(r.FailureReason), Detail: detail, Retryable: retryable(ending{reason: r.FailureReason})}
 	}
 	return r.Original(), nil
+}
+
+// endedBeforeStart says why a session that ended without a failure detail
+// never got its browser.
+func endedBeforeStart(r store.Session) string {
+	switch r.Status {
+	case store.Completed:
+		return "the session was released before its browser started"
+	case store.TimedOut:
+		return "the session's timeout passed before its browser started"
+	}
+	return fmt.Sprintf("the session ended (%s) before its browser started", r.Status)
 }
 
 func signal(l *live) {
@@ -392,7 +470,9 @@ func (s *Service) Release(ctx context.Context, project, id string) (store.Sessio
 	asked := false
 	for {
 		l := s.releaseLocal(id)
-		if l == nil && !r.Live() {
+		// A final row answers the release; a sandbox still being torn down
+		// here finishes without the caller.
+		if !r.Live() {
 			return r, nil
 		}
 		if l == nil && !asked {
@@ -421,7 +501,7 @@ func (s *Service) await(ctx context.Context, id string, ending bool) error {
 	if l != nil {
 		done = l.ready
 		if ending {
-			done = l.done
+			done = l.ended
 		}
 	} else {
 		fallback = time.After(50 * time.Millisecond)
@@ -553,12 +633,25 @@ func (s *Service) removable(r store.Session, lookup error) bool {
 	return r.FailureDetail != detailCheckpointed || r.EndedAt == nil || time.Since(*r.EndedAt) > RestoreWindow
 }
 
-func (s *Service) clean(ctx context.Context) error {
+// Sandbox removal on a busy Docker host can take many seconds (inspect,
+// stop, remove). removeTimeout bounds each removal, and removeParallel
+// removals run at once, so one slow removal does not use up the time the
+// others need and ended sandboxes are removed faster than sessions end.
+const (
+	removeTimeout  = 30 * time.Second
+	removeParallel = 4
+)
+
+// removeEnded removes the sandboxes of sessions that have ended.
+func (s *Service) removeEnded(ctx context.Context) error {
 	list, err := s.rt.List(ctx)
 	if err != nil {
 		return err
 	}
-	var failed error
+	var (
+		failed error
+		ids    []string
+	)
 	for _, i := range list {
 		if i.Pool != "" {
 			continue // the pool manager owns unclaimed pooled sandboxes
@@ -577,11 +670,54 @@ func (s *Service) clean(ctx context.Context) error {
 			continue
 		}
 		if !r.Live() && s.removable(r, err) {
-			if err := s.rt.Remove(ctx, i.ID); err != nil {
-				failed = cmp.Or(failed, err)
-			}
+			ids = append(ids, i.ID)
 		}
 	}
+	if n, err := s.removeAll(ctx, ids, removeTimeout); err != nil {
+		s.logger.Warn("sandboxes of ended sessions not removed; the next sweep retries", "count", n, "error", err.Error())
+		failed = cmp.Or(failed, err)
+	}
+	return failed
+}
+
+// removeAll removes the sandboxes ids, removeParallel at a time, each within
+// its own timeout, and reports how many it could not remove.
+func (s *Service) removeAll(ctx context.Context, ids []string, timeout time.Duration) (int, error) {
+	var (
+		mu     sync.Mutex
+		n      int
+		failed error
+		wg     sync.WaitGroup
+	)
+	slots := make(chan struct{}, removeParallel)
+	for _, id := range ids {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			mu.Lock()
+			n, failed = n+1, cmp.Or(failed, ctx.Err())
+			mu.Unlock()
+			continue
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			rm, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			if err := s.rt.Remove(rm, id); err != nil {
+				mu.Lock()
+				n, failed = n+1, cmp.Or(failed, err)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return n, failed
+}
+
+// clean is the rest of the leader's sweep: stale locks, expired
+// checkpoints, retention and unused extensions.
+func (s *Service) clean(ctx context.Context) error {
+	var failed error
 	if err := s.db.UnlockStale(ctx); err != nil {
 		return err
 	}

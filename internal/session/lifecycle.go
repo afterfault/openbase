@@ -54,19 +54,6 @@ func exitEnding(i runtime.Instance) ending {
 	}
 }
 
-// startDetail says why a sandbox did not start, for the session row and so
-// for the create's error.
-func startDetail(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "the session container was not ready within OPENBASE_SESSION_START_TIMEOUT"
-	}
-	msg := strings.TrimSpace(err.Error())
-	if len(msg) > 300 {
-		msg = msg[:300] + "…"
-	}
-	return "could not start session container: " + msg
-}
-
 // launch is the sandbox launch of a session whose start may take timeout.
 func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Duration) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
@@ -87,6 +74,53 @@ func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Dura
 	return l, nil
 }
 
+// startDetail is the failure detail a session keeps, and its create
+// returns, when its sandbox could not be started.
+func startDetail(err error) string {
+	msg := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		msg = "the start timeout (OPENBASE_SESSION_START_TIMEOUT) passed before the container started"
+		for _, step := range []string{"docker create", "docker start"} {
+			if strings.HasPrefix(err.Error(), step+": ") {
+				msg = step + " timed out: " + msg
+			}
+		}
+	case startCause(msg) != "":
+		msg = startCause(msg) + ": " + msg
+	}
+	const most = 300
+	if len(msg) > most {
+		msg = msg[:most] + "…"
+	}
+	return "could not start session container: " + msg
+}
+
+// startCauses name the host conditions a runtime error reports, by the
+// lower-case phrases Docker, containerd and Kubernetes use for them.
+var startCauses = []struct {
+	cause   string
+	phrases []string
+}{
+	{"out of memory on the session host", []string{"cannot allocate memory", "out of memory", "oomkilled", "insufficient memory"}},
+	{"address pool exhausted", []string{"address pools have been fully subnetted", "non-overlapping ipv4 address pool", "no available ip", "no address available"}},
+	{"ports exhausted", []string{"port is already allocated", "address already in use", "no available ports", "ports are not available"}},
+	{"browser image missing (OPENBASE_BROWSER_IMAGE)", []string{"no such image", "pull access denied", "manifest unknown", "errimagepull", "imagepullbackoff", "image not known"}},
+}
+
+// startCause is the host condition a start error reports, or "".
+func startCause(msg string) string {
+	msg = strings.ToLower(msg)
+	for _, c := range startCauses {
+		for _, p := range c.phrases {
+			if strings.Contains(msg, p) {
+				return c.cause
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) {
 	ready := false
 	track := telemetry.TrackSession(l.id, r.Status == store.Running)
@@ -101,6 +135,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		close(l.done)
 		s.mu.Unlock()
+		l.markEnded()
 	}()
 	try := s.firstStart(r)
 	if fresh {
@@ -253,6 +288,15 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		case <-timer.C:
 		}
 	}
+}
+
+// markEnded says the session's row is final (or no longer this replica's).
+func (l *live) markEnded() {
+	l.endedOnce.Do(func() {
+		if l.ended != nil {
+			close(l.ended)
+		}
+	})
 }
 
 // starts counts a create's sandbox attempts and holds the current one's
@@ -461,6 +505,7 @@ func (s *Service) finish(l *live, container string, end ending) {
 		cancel()
 		if errors.Is(err, store.ErrNotOwner) {
 			s.logger.Warn("session is owned by another replica; leaving it", "session_id", id)
+			l.markEnded()
 			return
 		}
 		if err == nil {
@@ -483,6 +528,9 @@ func (s *Service) finish(l *live, container string, end ending) {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+	// The row is final: a release waiting on it returns now, and the
+	// sandbox is torn down after.
+	l.markEnded()
 	if l.ctx.Err() != nil {
 		return
 	}
@@ -494,11 +542,15 @@ func (s *Service) finish(l *live, container string, end ending) {
 	}
 	if container != "" {
 		// Not cancelled by Close: shutdown waits for the removal (Close waits
-		// on wg) rather than abandoning it to dockerd half done.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 8*time.Second)
+		// on wg) rather than abandoning it to dockerd half done, for a few
+		// seconds; otherwise a removal gets the time a busy Docker host
+		// needs. One that does not finish is left to the leader's sweep.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), removeTimeout)
 		defer cancel()
-		if err := s.rt.Remove(ctx, container); err != nil && ctx.Err() == nil {
-			s.logger.Warn("sandbox cleanup will retry", "session_id", id)
+		stop := context.AfterFunc(s.ctx, func() { time.AfterFunc(8*time.Second, cancel) })
+		defer stop()
+		if err := s.rt.Remove(ctx, container); err != nil && s.ctx.Err() == nil {
+			s.logger.Warn("sandbox cleanup left for the sweep", "session_id", id, "error", err.Error())
 		}
 	}
 }

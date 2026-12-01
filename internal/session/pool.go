@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afterfault/openbase/internal/config"
@@ -43,6 +44,10 @@ type pools struct {
 	mu     sync.Mutex
 	state  map[string]*poolState
 	pooler runtime.Pooler
+	// cold counts this replica's cold starts in flight: while there are
+	// any, a pool refills only up to its size, and grows past it after they
+	// end, so a create the pool could not serve is not slowed by growth.
+	cold atomic.Int32
 }
 
 type poolState struct {
@@ -87,6 +92,20 @@ func (s *Service) warmSpec(c config.WarmPool) string {
 }
 
 func (p *pools) enabled() bool { return len(p.cfg) > 0 && p.pooler != nil }
+
+// coldStart marks a cold start in flight; the returned func ends it and,
+// with the last one, resumes refills.
+func (p *pools) coldStart() func() {
+	if !p.enabled() {
+		return func() {}
+	}
+	p.cold.Add(1)
+	return func() {
+		if p.cold.Add(-1) == 0 {
+			p.kick()
+		}
+	}
+}
 
 func (p *pools) kick() {
 	select {
@@ -162,6 +181,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	}
 	pool, why := s.pools.match(l)
 	if pool == nil {
+		defer s.pools.coldStart()()
 		i, err := s.rt.Start(ctx, l)
 		if why == "" {
 			return i, "cold", err
@@ -182,6 +202,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	}
 	// Same isolation as the pool: its runtime class.
 	l.RuntimeClass = pool.RuntimeClass
+	defer s.pools.coldStart()()
 	i, err = s.rt.Start(ctx, l)
 	return i, "cold:" + why, err
 }
@@ -189,6 +210,10 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.Session, l runtime.Launch) (runtime.Instance, error) {
 	w, err := s.db.ClaimWarm(ctx, pool.Name, s.pools.spec[pool.Name], r.ID)
 	if errors.Is(err, contract.ErrNotFound) {
+		// A miss is demand too: a burst larger than the pool grows it.
+		if s.db.WarmMiss(ctx, pool.Name) == nil {
+			_ = s.db.Notify(ctx, "pool")
+		}
 		return runtime.Instance{}, errPoolEmpty
 	}
 	if err != nil {
@@ -368,6 +393,11 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		st.desired, st.ready, st.starting = desired, got.ready, got.starting
 		have := got.ready + got.starting + st.inflight
 		n := min(desired-have, s.cfg.Warm.Parallel-st.inflight)
+		if p.cold.Load() > 0 {
+			// Refills run alongside cold starts up to the pool's size, so
+			// steady churn cannot keep the pool empty.
+			n = min(n, c.Size-have)
+		}
 		if now.Before(st.backoff) {
 			n = 0
 		}
