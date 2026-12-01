@@ -607,9 +607,7 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		// The step's screenshot is best effort: a browser that needs
 		// reconnecting must not hold the call's answer back.
 		shotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if b, err := s.driver.Get(shotCtx, k.session); err == nil {
-			shot, _ = b.Screenshot(shotCtx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
-		}
+		shot = s.stepShot(shotCtx, k)
 		cancel()
 	}
 	if shot != nil {
@@ -628,6 +626,39 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		}
 		s.log.Warn("could not record MCP step", "run", run, "error", err.Error())
 	}
+}
+
+// stepShot is the screenshot kept with a step, its form fields painted
+// over. Measuring the fields needs the page to answer, which a held page
+// load stops until it is decided: in a safe-action session the shot is
+// given up as soon as one shows up, and not taken while one is pending.
+func (s *Server) stepShot(ctx context.Context, k *call) []byte {
+	b, err := s.driver.Get(ctx, k.session)
+	if err != nil {
+		return nil
+	}
+	shoot := func(ctx context.Context) ([]byte, error) {
+		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
+	}
+	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	if err != nil || r.Observe.SafeActions == nil {
+		img, _ := shoot(ctx)
+		return img
+	}
+	pending, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
+	if err != nil || slices.ContainsFunc(pending, blocksPage) {
+		return nil
+	}
+	var img []byte // written by run; read only once run has returned
+	_, blocked, err := s.watchHolds(ctx, r, actionIDs(pending), func(ctx context.Context) error {
+		var err error
+		img, err = shoot(ctx)
+		return err
+	})
+	if blocked || err != nil {
+		return nil
+	}
+	return img
 }
 
 func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {

@@ -609,6 +609,7 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	known := actionIDs(pending)
 	var held []contract.Action
 	stoppedAt := -1
+	var stepErr error // what the step that got its page load held reported
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "openbase-flow-")
@@ -629,7 +630,12 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	}
 	stopped := false
 	defer func() {
-		if !stopped {
+		if stopped {
+			return
+		}
+		if slices.ContainsFunc(held, blocksPage) {
+			_, _ = rec.StopUnresponsive(context.WithoutCancel(ctx))
+		} else {
 			_, _ = rec.Stop(context.WithoutCancel(ctx))
 		}
 	}()
@@ -662,6 +668,11 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 			}
 			held = append(held, got...)
 			k.c.track(r.ID, got...)
+			if err != nil && slices.ContainsFunc(got, blocksPage) {
+				// The step got its page load held, which stops the page
+				// whatever the step then said: the flow stops there.
+				stepErr, blocked, err = err, true, nil
+			}
 		} else {
 			err = step(ctx)
 		}
@@ -715,11 +726,14 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		// The held page answers nothing until the decision: keep what was
 		// recorded up to it, if the recorder still stops.
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		frames, err = rec.Stop(sctx)
+		frames, err = rec.StopUnresponsive(sctx)
 		cancel()
 		stopped = true
 		st := in.Steps[stoppedAt]
 		text := fmt.Sprintf("%s\nrecorded %d of %d steps: step %d (%s) got a page load held, so the flow stopped there", heldText(held, time.Now()), stoppedAt, len(in.Steps), stoppedAt+1, st.Action)
+		if stepErr != nil {
+			text += " (the step reported: " + describe(stepErr) + ")"
+		}
 		if err != nil || len(frames) == 0 {
 			return result{text: text + "; no video was saved"}, nil
 		}
