@@ -19,11 +19,10 @@ poster() { # in out time
 dur() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1"; }
 at() { awk -v d="$(dur "$1")" -v f="$2" 'BEGIN { printf "%.2f", d * f }'; }
 
-# The hero skips the first seconds (an empty session list while the dev server
-# and tunnel start). mpdecimate then keeps one frame in three where nothing
-# changes (a cold session start on a busy host, say), so still stretches play
-# 3x and the loop stays near 12 s; the last frame is held for 3 s.
-heroCut="trim=start=${DEMOS_HERO_SKIP:-2.5},fps=10,mpdecimate=max=2,setpts=N/(10*TB),tpad=stop_mode=clone:stop_duration=3"
+# The hero (hero.mjs, recorded at 1600x1000) starts with four agents already on
+# their pages. It plays at 1.25x so the loop stays under 20 s; mpdecimate
+# drops frames where nothing changes, and the last frame is held for 2 s.
+heroCut="trim=start=${DEMOS_HERO_SKIP:-0.3},setpts=PTS/1.25,fps=12,mpdecimate=max=3,setpts=N/(12*TB),tpad=stop_mode=clone:stop_duration=2"
 
 declare -A clips=(
   [hero]=hero
@@ -37,7 +36,7 @@ declare -A posterAt=([hero]=0.93 [terminal-wikipedia]=0.3 [terminal-mdn]=0.3 [mc
 for name in "${!clips[@]}"; do
   src="$raw/${clips[$name]}-raw.mp4"
   [ -f "$src" ] || { echo "skip $name: no $src" >&2; continue; }
-  if [ "$name" = hero ]; then # recorded at 1600x900; see heroCut below
+  if [ "$name" = hero ]; then # recorded at 1600x1000; see heroCut above
     mp4 "$src" "$media/$name.mp4" 1600 "$heroCut"
   else
     mp4 "$src" "$media/$name.mp4" 1280
@@ -45,14 +44,17 @@ for name in "${!clips[@]}"; do
   poster "$media/$name.mp4" "$media/$name.png" "$(at "$media/$name.mp4" "${posterAt[$name]}")"
 done
 
-# The hero GIF, shown at full width in the README: 10 fps, cut like the MP4,
-# palette per clip. Smaller widths only if the GIF would pass 6 MB.
+# The hero GIF, shown at full width in the README: 12 fps, cut like the MP4,
+# one 256-colour palette for the clip. The palette also counts 4 s of the last
+# frame (hero-final.png), so its few green and blue marks keep their colour.
+# Smaller widths only if the GIF would pass 8 MB.
 if [ -f "$raw/hero-raw.mp4" ]; then
   for w in 1600 1400 1200; do
-    ffmpeg -loglevel error -y -i "$raw/hero-raw.mp4" -filter_complex \
-      "$heroCut,scale=$w:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+    h=$((w * 10 / 16))
+    ffmpeg -loglevel error -y -i "$raw/hero-raw.mp4" -loop 1 -t 4 -i "$raw/hero-final.png" -filter_complex \
+      "[0]$heroCut,scale=$w:$h:flags=lanczos,format=rgb24,setsar=1,split[v1][v2];[1]fps=12,scale=$w:$h:flags=lanczos,format=rgb24,setsar=1[f];[v1][f]concat=n=2:v=1[c];[c]palettegen=max_colors=256:stats_mode=full[p];[v2][p]paletteuse=dither=none:diff_mode=rectangle" \
       "$media/hero.gif"
-    [ "$(stat -c %s "$media/hero.gif")" -lt 6000000 ] && break
+    [ "$(stat -c %s "$media/hero.gif")" -lt 8000000 ] && break
   done
 fi
 
