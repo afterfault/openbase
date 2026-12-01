@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -318,6 +319,20 @@ func domains(name string, list []string) error {
 	return nil
 }
 
+// maxSearchQuery is the longest /v1/search query. Multi-hop questions
+// written out in full run past a keyword query's length.
+const maxSearchQuery = 1000
+
+// searchQuery checks a /v1/search query and returns it without surrounding
+// space.
+func searchQuery(raw string) (string, error) {
+	q := strings.TrimSpace(raw)
+	if q == "" || len(raw) > maxSearchQuery {
+		return "", bad(fmt.Sprintf("query must be 1 to %d characters", maxSearchQuery))
+	}
+	return q, nil
+}
+
 func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) error {
 	var v searchRequest
 	known := []string{"query", "numResults", "includeDomains", "excludeDomains", "startPublishedDate", "endPublishedDate", "maxAgeHours", "excerpts"}
@@ -335,9 +350,9 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	if a.platform.Search == nil {
 		return problem{501, "search needs a backend: set OPENBASE_SEARCH_URL to a SearXNG instance or OPENBASE_SEARCH_PROVIDER to a search provider (see docs/search.md)"}
 	}
-	q := strings.TrimSpace(v.Query)
-	if q == "" || len(v.Query) > 200 {
-		return bad("query must be 1 to 200 characters")
+	q, err := searchQuery(v.Query)
+	if err != nil {
+		return err
 	}
 	n := 10
 	if v.NumResults != nil {

@@ -415,6 +415,9 @@ func Up(ctx context.Context, o Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	if err = writeSearXNGSettings(d); err != nil {
+		return Result{}, err
+	}
 	// The control plane pulls the browser image before it listens; pulling
 	// here shows progress and fails early with a clear message.
 	for _, img := range []string{s.Image, s.BrowserImage} {
@@ -444,6 +447,21 @@ func Up(ctx context.Context, o Options) (Result, error) {
 	}
 	res.Elapsed = time.Since(start)
 	return res, nil
+}
+
+// writeSearXNGSettings writes the settings the compose file's searxng
+// service mounts from ./searxng. SearXNG reads them as its own user inside
+// the container, so the folder and file are readable by all; they hold no
+// secret (SearXNG's secret comes from its environment).
+func writeSearXNGSettings(d string) error {
+	sd := filepath.Join(d, "searxng")
+	if err := os.MkdirAll(sd, 0o755); err != nil { //nolint:gosec // read by the container's searxng user; no secret
+		return err
+	}
+	if err := os.Chmod(sd, 0o755); err != nil { //nolint:gosec // MkdirAll applies the umask; as above
+		return err
+	}
+	return safefile.WriteAtomic(filepath.Join(sd, "settings.yml"), compose.SearXNGSettings, 0o644)
 }
 
 // check waits until the API accepts the key.

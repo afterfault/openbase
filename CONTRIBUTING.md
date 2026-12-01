@@ -68,7 +68,11 @@ the bun runtime. Python uses uv.
    write files with `internal/safefile`, start programs with
    `internal/safeexec`, match hosts with `internal/hostmatch` and keep keys in
    `internal/secret` values.
-5. Update the docs the change affects, including `spec/COVERAGE.md`.
+5. Update the docs the change affects, including `spec/COVERAGE.md`, and add a
+   change note: one new file, `changes/<topic>.md`, with a `### Heading` and
+   bullets in the style of `CHANGELOG.md`. Don't edit `CHANGELOG.md` itself;
+   the notes are moved into it at release time
+   ([`changes/README.md`](changes/README.md)).
 6. Open a pull request using the template. Paste the test commands you ran and
    their output.
 

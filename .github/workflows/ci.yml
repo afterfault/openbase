@@ -87,6 +87,8 @@ jobs:
           version: v2.15.0
       - name: Guardrails (host suffix matching; docs/guardrails.md)
         run: go run ./scripts/guardrails
+      - name: Change notes collect into CHANGELOG.md (changes/README.md)
+        run: scripts/changes-collect-test.sh
       - run: go test -race -count=1 ./...
       # The real-Chromium tests fail on CI without a Chromium; this lists each
       # one so the log shows they ran (OPENBASE_TEST_CHROME on self-hosted runners).

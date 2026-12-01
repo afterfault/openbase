@@ -210,7 +210,7 @@ jobs:
         run: |
           mkdir -p dist/openbase
           cp deploy/compose/docker-compose.yml dist/openbase/
-          # The optional search profile mounts ./searxng.
+          # The searxng service mounts ./searxng.
           cp -r deploy/compose/searxng dist/openbase/
           cp deploy/compose/.env.example dist/openbase/.env.example
           sed -i "s|:latest}|:$RELEASE_TAG}|g" dist/openbase/docker-compose.yml

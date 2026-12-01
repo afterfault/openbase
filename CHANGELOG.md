@@ -1,7 +1,8 @@
 # Changelog
 
 All notable changes to OpenBase. Each release's notes are also in
-[docs/releases/](docs/releases/).
+[docs/releases/](docs/releases/). Pull requests add their notes as files in
+[changes/](changes/README.md), which are moved here at release time.
 
 ## Unreleased
 
