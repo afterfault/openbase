@@ -106,7 +106,9 @@ want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS"
 got=$(sha256 "$tmp/$asset")
 [ "$got" = "$want" ] || fail "checksum mismatch for $asset (expected $want, got $got); nothing was installed"
 
-tar -xzf "$tmp/$asset" -C "$tmp" openbase || fail "the archive has no openbase binary"
+# -o: the binary belongs to whoever installs it, not to the uid that built
+# the archive (tar run as root otherwise keeps the archive's owner).
+tar -xozf "$tmp/$asset" -C "$tmp" openbase || fail "the archive has no openbase binary"
 if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
 	fail "cannot write to $dir. Run as a user who can, or set OPENBASE_INSTALL_DIR (this script never uses sudo)"
 fi

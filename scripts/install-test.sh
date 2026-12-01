@@ -28,7 +28,8 @@ mkdir -p "$work/good" "$work/bad" "$work/build"
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
 	-ldflags "-s -w -X github.com/afterfault/openbase/internal/version.Version=v0.0.0-installtest" \
 	-o "$work/build/openbase" "$root/cmd/openbase"
-tar -C "$work/build" -czf "$work/good/openbase_linux_$arch.tar.gz" openbase
+# A foreign owner, as a release built elsewhere has: root must not keep it.
+tar -C "$work/build" --owner=1234 --group=1234 -czf "$work/good/openbase_linux_$arch.tar.gz" openbase
 (cd "$work/good" && sha256sum "openbase_linux_$arch.tar.gz" >SHA256SUMS)
 # The tampered release keeps the published checksums but serves another archive.
 cp "$work/good/SHA256SUMS" "$work/bad/"
@@ -68,8 +69,8 @@ in_box() {
 }
 
 for d in ubuntu debian alpine; do
-	if out=$(in_box "$d" root good 'sh /install.sh && openbase version'); then
-		case "$out" in *"Installed v0.0.0-installtest to /usr/local/bin/openbase"*) pass "$d: root installs to /usr/local/bin" ;; *) fail "$d root: $out" ;; esac
+	if out=$(in_box "$d" root good 'sh /install.sh && openbase version && echo "owner=$(stat -c %u:%g /usr/local/bin/openbase)"'); then
+		case "$out" in *"Installed v0.0.0-installtest to /usr/local/bin/openbase"*"owner=0:0"*) pass "$d: root installs to /usr/local/bin, owned by root" ;; *) fail "$d root: $out" ;; esac
 	else
 		fail "$d root: $out"
 	fi
