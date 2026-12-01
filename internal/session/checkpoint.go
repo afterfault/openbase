@@ -295,10 +295,16 @@ func (s *Service) restore(ctx context.Context, r store.Session, l runtime.Launch
 	// The restored agent answers to its source's token. Its tunnel can take
 	// a few seconds to pass requests, so the rebind retries until the start
 	// deadline; a lost reply is recognised by the new token working.
+	// last keeps the agent's newest answer: an attempt that the deadline
+	// cut off says less than the refusal before it.
 	var last error
 	for {
-		if last = s.rebind(ctx, i.AgentURL, s.signer.AgentToken(f.source), body); last == nil {
+		err := s.rebind(ctx, i.AgentURL, s.signer.AgentToken(f.source), body)
+		if err == nil {
 			return i, nil
+		}
+		if last == nil || ctx.Err() == nil {
+			last = err
 		}
 		if s.agent(ctx, r.ID, i.AgentURL, contract.AgentPathHealth, nil) == nil {
 			return i, nil
