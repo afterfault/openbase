@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package browser
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// longPage is 400 products in main and the filters in a sidebar after it.
+func longPage() string {
+	var sb strings.Builder
+	sb.WriteString(`<header><nav aria-label=Main><a href="/">Home</a></nav></header><main><h1>Laptops</h1><p id=count>400 results</p><ul>`)
+	for i := range 400 {
+		fmt.Fprintf(&sb, `<li><a href="/p/%d">Laptop model %d</a> <span>Price: $%d</span> <button>Add to cart</button></li>`, i, i, 300+i*5)
+	}
+	sb.WriteString(`</ul></main><aside aria-label=Filters><h2>Price Range</h2><label><input type=checkbox id=cheap>Under $500</label></aside><footer>Shop</footer>
+<script>cheap.onchange = async () => { const r = await fetch("/api/count"); count.textContent = await r.text(); };</script>`)
+	return sb.String()
+}
+
+// TestRealChangesWaitForTheFetch: a filter whose count arrives by a slow
+// fetch is reported with the new count; find and the change report give
+// refs that work, and the cost of a report is logged.
+func TestRealChangesWaitForTheFetch(t *testing.T) {
+	// The count comes from another server, 600 ms after it is asked.
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		_, _ = fmt.Fprint(w, "12 results")
+	}))
+	t.Cleanup(api.Close)
+	b, base := realBrowser(t, map[string]string{"/shop": strings.Replace(longPage(), "/api/count", api.URL+"/count", 1)})
+	open(t, b, base+"/shop")
+	found, _, err := b.Snapshot(t.Context(), "", SnapshotOptions{Find: "under \\$500", MaxChars: 12000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(found, `in complementary "Filters" [ref=e`) {
+		t.Fatalf("find:\n%s", found)
+	}
+	ref := snapshotRefs(t, b, "checkbox", "Under $500")[0]
+	seq := b.Seq()
+	if err := b.Click(t.Context(), "", Target{Ref: ref}, ClickOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	out, err := b.Changes(t.Context(), "", seq, 1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("change report in %v:\n%s", time.Since(start), out)
+	if !strings.Contains(out, `text: "12 results"`) || !strings.Contains(out, `(was "400 results")`) {
+		t.Fatalf("the fetched count is not in the report:\n%s", out)
+	}
+	for range 3 {
+		start = time.Now()
+		tree, err := b.axTree(t.Context(), b.tabs[0], "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetched := time.Since(start)
+		see(tree)
+		treeRefs(tree)
+		t.Logf("%d nodes: tree read in %v, compared in %v", len(tree.order), fetched, time.Since(start)-fetched)
+	}
+}

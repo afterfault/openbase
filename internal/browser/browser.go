@@ -168,6 +168,10 @@ type Tab struct {
 	// pressed is whether the agent holds a mouse button down, so its moves
 	// are reported as drags.
 	pressed bool
+	// docs counts the main frame's documents; seen is the page the next
+	// change report is measured against (observe.go).
+	docs int
+	seen *pageState
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -549,6 +553,7 @@ func (b *Browser) handle(e event) {
 		}
 		if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
 			tab.URL = p.Frame.URL
+			tab.docs++
 			// A new document: the refs of the old one no longer apply.
 			if len(tab.refs) > 0 {
 				if tab.old == nil || len(tab.old) > maxRefs {

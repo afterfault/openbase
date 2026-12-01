@@ -20,6 +20,7 @@ import (
 
 type navigateIn struct {
 	URL       string `json:"url" jsonschema:"URL to open, or back, forward or reload"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string `json:"sessionId,omitempty" jsonschema:"default the current session"`
 	Tab       string `json:"tab,omitempty" jsonschema:"tab id like t2; default the active tab"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"load timeout (default 30000)"`
@@ -34,7 +35,8 @@ type snapshotIn struct {
 	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
 	Compact     bool   `json:"compact,omitempty" jsonschema:"experimental: a flatter view about a third the size, same refs; long link lists are cut to a count"`
 	Hrefs       *bool  `json:"hrefs,omitempty" jsonschema:"show where links go (-> /path); default true, except in interactive mode"`
-	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"cut the snapshot at this length (default 12000)"`
+	Find        string `json:"find,omitempty" jsonschema:"text or regular expression (case-insensitive) to search the whole page for: returns only the matching elements, with refs, each under its landmark path and with a few lines of context. Use it on long pages instead of reading them whole"`
+	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"the most this answer may hold (default 12000), not a size setting: a longer page starts with an outline of every landmark with its ref and size, then as much as fits. Read the rest with ref or find rather than raising it; lowering it only hides more of the page"`
 }
 
 type clickIn struct {
@@ -44,6 +46,7 @@ type clickIn struct {
 	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
 	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -56,6 +59,7 @@ type dragIn struct {
 	DX             float64 `json:"dx,omitempty" jsonschema:"with no drop target: horizontal pixels to move (sliders, canvases)"`
 	DY             float64 `json:"dy,omitempty" jsonschema:"with no drop target: vertical pixels to move"`
 	Steps          int     `json:"steps,omitempty" jsonschema:"mouse moves between press and release (default 12)"`
+	Observe        string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID      string  `json:"sessionId,omitempty"`
 	Tab            string  `json:"tab,omitempty"`
 }
@@ -64,6 +68,7 @@ type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -74,6 +79,7 @@ type typeIn struct {
 	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
 	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -90,6 +96,7 @@ type fillIn struct {
 	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
 	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
 	TimeoutMs int     `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -99,6 +106,7 @@ type selectIn struct {
 	Selector  string   `json:"selector,omitempty"`
 	Values    []string `json:"values" jsonschema:"option values or labels to select"`
 	TimeoutMs int      `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
+	Observe   string   `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string   `json:"sessionId,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
 }
@@ -107,6 +115,7 @@ type pressIn struct {
 	Key       string `json:"key" jsonschema:"key or chord: Enter, Escape, Tab, ArrowDown, Control+a, Meta+Shift+K"`
 	Ref       string `json:"ref,omitempty" jsonschema:"focus this element first"`
 	Selector  string `json:"selector,omitempty"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -116,6 +125,7 @@ type scrollIn struct {
 	Selector  string  `json:"selector,omitempty"`
 	DX        float64 `json:"dx,omitempty" jsonschema:"horizontal pixels"`
 	DY        float64 `json:"dy,omitempty" jsonschema:"vertical pixels (default one screen down when no target)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -243,12 +253,19 @@ func withNote(line, note string) string {
 // reports where the tab ended up. In a safe-action session it also reports
 // the requests the action got held (holds.go), and returns as soon as one
 // holds a page load, which cannot finish before the decision.
-func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn func(ctx context.Context, b *browser.Browser) (string, error)) (result, error) {
+func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe string, fn func(ctx context.Context, b *browser.Browser) (string, error)) (result, error) {
+	if err := checkObserve(observe); err != nil {
+		return result{}, err
+	}
 	r, b, pending, err := k.browserSession(ctx, sessionID)
 	if err != nil {
 		return result{}, err
 	}
 	run := func(ctx context.Context) (result, error) {
+		if observe == "" || observe == "diff" {
+			b.Baseline(ctx, tab)
+		}
+		seq := b.Seq()
 		navs := b.Navs(tab)
 		doc, _ := b.Document(tab)
 		note, err := fn(ctx, b)
@@ -275,12 +292,46 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn fun
 			}
 			text = withNote(text, j.line())
 		}
-		return result{text: withNote(text, settle), step: true, verdict: verdict}, nil
+		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq))
+		return result{text: text, step: true, verdict: verdict}, nil
 	}
 	if r.Observe.SafeActions == nil {
 		return run(ctx)
 	}
 	return s.actHeld(ctx, k, r, pending, run)
+}
+
+// changesBudget bounds the change report an action returns.
+const changesBudget = 1500
+
+func checkObserve(observe string) error {
+	switch observe {
+	case "", "diff", "none", "snapshot":
+		return nil
+	}
+	return errors.New("observe must be diff, none or snapshot")
+}
+
+// observePage is what an action's result says about the page afterwards:
+// the changes since the last snapshot (diff, the default; an outline on a
+// new page), nothing, or a full snapshot. seq is the request counter from
+// before the action, so the report waits for the fetches it started.
+func observePage(ctx context.Context, b *browser.Browser, tab, observe string, seq int64) string {
+	switch observe {
+	case "none":
+		return ""
+	case "snapshot":
+		snap, _, err := b.Snapshot(ctx, tab, browser.SnapshotOptions{MaxChars: 12000})
+		if err != nil {
+			return "snapshot failed: " + err.Error()
+		}
+		return strings.TrimRight(snap, "\n")
+	}
+	out, err := b.Changes(ctx, tab, seq, changesBudget)
+	if err != nil {
+		return "changes not read (" + err.Error() + "); call snapshot"
+	}
+	return out
 }
 
 func (s *Server) pageTools() {
@@ -297,8 +348,12 @@ func (s *Server) pageTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
+			if err := checkObserve(in.Observe); err != nil {
+				return result{}, err
+			}
 			safe := r.Observe.SafeActions != nil
 			run := func(ctx context.Context) (result, error) {
+				seq := b.Seq()
 				navs := b.Navs(in.Tab)
 				before, _ := b.Document(in.Tab)
 				note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
@@ -328,7 +383,8 @@ func (s *Server) pageTools() {
 					requested = ""
 				}
 				j := load(ctx, b, in.Tab, requested, before.Seq, again)
-				return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true, verdict: j}, nil
+				text := withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note)
+				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
 			}
 			if !safe {
 				return run(ctx)
@@ -336,7 +392,7 @@ func (s *Server) pageTools() {
 			return s.actHeld(ctx, k, r, pending, run)
 		})
 
-	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists. Take one when you reach a page; after that, actions report what changed. On long pages use find (search) or ref (one part) instead of reading it all.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in snapshotIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -346,7 +402,7 @@ func (s *Server) pageTools() {
 			if maxChars <= 0 {
 				maxChars = 12000
 			}
-			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, Hrefs: in.Hrefs, MaxChars: maxChars})
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, Hrefs: in.Hrefs, MaxChars: maxChars, Find: in.Find})
 			if err != nil {
 				return result{}, err
 			}
@@ -372,7 +428,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
 			})
 		})
@@ -384,7 +440,7 @@ func (s *Server) pageTools() {
 				return result{}, errors.New("pass sourceRef (from snapshot) or sourceSelector")
 			}
 			o := browser.DragOptions{Target: browser.Target{Ref: in.TargetRef, Selector: in.TargetSelector}, DX: in.DX, DY: in.DY, Steps: in.Steps}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return b.Drag(ctx, in.Tab, src, o)
 			})
 		})
@@ -396,7 +452,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Hover(ctx, in.Tab, t)
 			})
 		})
@@ -408,7 +464,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				k.typed(ctx, b, in.Tab, t, in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
 			})
@@ -420,7 +476,7 @@ func (s *Server) pageTools() {
 			if len(fields) == 0 {
 				fields = []field{{Ref: in.Ref, Selector: in.Selector, Value: in.Value}}
 			}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				for i, f := range fields {
 					t, err := target(f.Ref, f.Selector)
 					if err != nil {
@@ -443,7 +499,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				got, err := b.Select(ctx, in.Tab, t, in.Values)
 				if err != nil {
 					return "", err
@@ -458,7 +514,7 @@ func (s *Server) pageTools() {
 			if in.Ref != "" || in.Selector != "" {
 				t = browser.Target{Ref: in.Ref, Selector: in.Selector}
 			}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Press(ctx, in.Tab, t, in.Key)
 			})
 		})
@@ -466,7 +522,7 @@ func (s *Server) pageTools() {
 	add(s, &sdk.Tool{Name: "scroll", Description: "Scroll the page or an element: bring a target into view, or scroll by dx/dy pixels."},
 		func(ctx context.Context, k *call, in scrollIn) (result, error) {
 			t := browser.Target{Ref: in.Ref, Selector: in.Selector}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return b.Scroll(ctx, in.Tab, t, in.DX, in.DY)
 			})
 		})
@@ -617,7 +673,7 @@ func (s *Server) pageTools() {
 
 	add(s, &sdk.Tool{Name: "handle_dialog", Description: "Accept or dismiss the open alert, confirm or prompt dialog."},
 		func(ctx context.Context, k *call, in dialogIn) (result, error) {
-			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, "", func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.HandleDialog(ctx, in.Tab, in.Accept, in.PromptText)
 			})
 		})
