@@ -327,7 +327,7 @@ const maxSearchQuery = 1000
 // space.
 func searchQuery(raw string) (string, error) {
 	q := strings.TrimSpace(raw)
-	if q == "" || len(raw) > maxSearchQuery {
+	if q == "" || utf8.RuneCountInString(raw) > maxSearchQuery {
 		return "", bad(fmt.Sprintf("query must be 1 to %d characters", maxSearchQuery))
 	}
 	return q, nil

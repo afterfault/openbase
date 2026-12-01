@@ -17,6 +17,8 @@ func TestSearchQueryLength(t *testing.T) {
 	}{
 		{"1000 characters", strings.Repeat("a", 1000), true},
 		{"1001 characters", strings.Repeat("a", 1001), false},
+		{"1000 Devanagari characters", strings.Repeat("अ", 1000), true},
+		{"1001 Devanagari characters", strings.Repeat("अ", 1001), false},
 		{"one character", "a", true},
 		{"empty", "", false},
 		{"only space", "   ", false},
