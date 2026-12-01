@@ -4,8 +4,11 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"runtime"
 	"sync"
 	"time"
 
@@ -93,8 +96,10 @@ type fieldPoller struct {
 	mu      sync.Mutex
 	scan    privacy.Scanner
 	reports []privacy.Fields // oldest first
-	stop    chan struct{}
-	done    chan struct{}
+	// cancel stops polling and ends a measurement in flight: a page whose
+	// load is held answers none until the hold is decided.
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // maxReports caps the reports a recording keeps; frames older than the
@@ -102,15 +107,16 @@ type fieldPoller struct {
 const maxReports = 20000
 
 func (b *Browser) pollFields(tab *Tab) *fieldPoller {
-	p := &fieldPoller{stop: make(chan struct{}), done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &fieldPoller{cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
 		t := time.NewTicker(100 * time.Millisecond)
 		defer t.Stop()
 		for {
-			p.measure(b, tab)
+			p.measure(ctx, b, tab)
 			select {
-			case <-p.stop:
+			case <-ctx.Done():
 				return
 			case <-t.C:
 			}
@@ -119,8 +125,8 @@ func (b *Browser) pollFields(tab *Tab) *fieldPoller {
 	return p
 }
 
-func (p *fieldPoller) measure(b *Browser, tab *Tab) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func (p *fieldPoller) measure(parent context.Context, b *Browser, tab *Tab) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	f, err := b.fields(ctx, tab, false, false)
 	if err != nil {
@@ -129,7 +135,8 @@ func (p *fieldPoller) measure(b *Browser, tab *Tab) {
 	if p.scan.Start(time.Now(), f) {
 		go func() {
 			start := time.Now()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Not ended with polling: a scan reports done when it stops.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 			defer cancel()
 			if world, err := b.privacyWorld(ctx, tab); err == nil {
 				_ = b.scanClosed(ctx, tab, world)
@@ -148,11 +155,14 @@ func (p *fieldPoller) measure(b *Browser, tab *Tab) {
 	}
 }
 
-// finish stops polling after one last report.
-func (p *fieldPoller) finish(b *Browser, tab *Tab) {
-	close(p.stop)
+// finish stops polling, ending a measurement in flight; with last, it then
+// takes one last report within ctx.
+func (p *fieldPoller) finish(ctx context.Context, b *Browser, tab *Tab, last bool) {
+	p.cancel()
 	<-p.done
-	p.measure(b, tab)
+	if last {
+		p.measure(ctx, b, tab)
+	}
 }
 
 // boxes are the fields to paint over a frame taken at ts (ms since the
@@ -181,30 +191,87 @@ func (p *fieldPoller) boxes(ts, offsetTop, scale float64) ([]privacy.Box, bool) 
 }
 
 // maskFrames paints the form fields over a recording's screencast frames,
-// and over the whole of each frame it cannot measure.
+// and over the whole of each frame it cannot measure. Frames are decoded
+// and encoded again, so they are masked in parallel.
 func (p *fieldPoller) maskFrames(frames []Frame, read func(string) ([]byte, error)) error {
-	for _, f := range frames {
-		if f.masked {
-			continue
-		}
-		img, err := read(f.Path)
-		if err != nil {
-			return err
-		}
-		boxes, ok := p.boxes(f.ts, f.offsetTop, f.scale)
-		width := f.width
-		if !ok || !(width > 0) {
-			boxes, width = whole, 1
-		}
-		out, err := privacy.Mask(img, width, boxes)
-		if err != nil {
-			if out, err = privacy.Mask(img, 1, whole); err != nil {
-				return err
+	c := &covers{done: map[coverKey][]byte{}}
+	next := make(chan Frame)
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		first error
+	)
+	for range min(runtime.GOMAXPROCS(0), len(frames)) {
+		wg.Go(func() {
+			for f := range next {
+				if err := p.maskFrame(f, read, c); err != nil {
+					mu.Lock()
+					if first == nil {
+						first = err
+					}
+					mu.Unlock()
+				}
 			}
+		})
+	}
+	for _, f := range frames {
+		if !f.masked {
+			next <- f
 		}
-		if err := safefile.WriteAtomic(f.Path, out, 0o600); err != nil {
+	}
+	close(next)
+	wg.Wait()
+	return first
+}
+
+func (p *fieldPoller) maskFrame(f Frame, read func(string) ([]byte, error), c *covers) error {
+	img, err := read(f.Path)
+	if err != nil {
+		return err
+	}
+	var out []byte
+	if boxes, ok := p.boxes(f.ts, f.offsetTop, f.scale); ok && f.width > 0 {
+		out, err = privacy.Mask(img, f.width, boxes)
+	}
+	if out == nil || err != nil {
+		if out, err = c.cover(img); err != nil {
 			return err
 		}
 	}
-	return nil
+	return safefile.WriteAtomic(f.Path, out, 0o600)
+}
+
+// coverKey is the size and format of a frame painted over whole.
+type coverKey struct {
+	w, h   int
+	format string
+}
+
+// covers are a recording's frames painted over whole. Every such frame of
+// one size and format is the same image, so it is encoded once.
+type covers struct {
+	mu   sync.Mutex
+	done map[coverKey][]byte
+}
+
+// cover paints over the whole of a frame.
+func (c *covers) cover(img []byte) ([]byte, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(img))
+	if err != nil {
+		return privacy.Mask(img, 1, whole)
+	}
+	k := coverKey{cfg.Width, cfg.Height, format}
+	c.mu.Lock()
+	out, ok := c.done[k]
+	c.mu.Unlock()
+	if ok {
+		return out, nil
+	}
+	if out, err = privacy.Mask(img, 1, whole); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.done[k] = out
+	c.mu.Unlock()
+	return out, nil
 }
