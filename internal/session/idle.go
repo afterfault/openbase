@@ -291,6 +291,29 @@ func (s *Service) WakeSession(id string) {
 	}
 }
 
+// Awake resumes r if idle sleep paused it and waits up to 15 s for the
+// resume, so a caller about to read the browser does not meet a frozen
+// sandbox. A running session returns at once.
+func (s *Service) Awake(ctx context.Context, r store.Session) (store.Session, error) {
+	if r.PausedAt == nil {
+		return r, nil
+	}
+	s.WakeSession(r.ID)
+	for i := 0; i < 60 && r.PausedAt != nil; i++ {
+		select {
+		case <-ctx.Done():
+			return r, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+		cur, err := s.db.Get(ctx, r.ProjectID, r.ID)
+		if err != nil {
+			return r, err
+		}
+		r.PausedAt = cur.PausedAt
+	}
+	return r, nil
+}
+
 func (s *Service) wakeLocal(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

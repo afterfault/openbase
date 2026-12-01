@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,13 @@ func testIdleSleep(t *testing.T, f *stack) {
 		t.Fatal("answered while paused")
 	}
 	_ = conn.CloseNow()
+	// A live view reading the pages wakes it, rather than failing on the
+	// frozen sandbox.
+	waitPaused(true, 20*time.Second)
+	f.json(t.Context(), "GET", "/live/"+b.ID+"/pages?signingKey="+url.QueryEscape(b.SigningKey), "", "").expect(t, 200, nil)
+	if paused() {
+		t.Fatal("live pages answered while paused")
+	}
 	// No connection at all: a new one thaws it.
 	waitPaused(true, 20*time.Second)
 	conn = dial(t, b.ConnectURL)
@@ -145,7 +153,7 @@ func testIdleSleep(t *testing.T, f *stack) {
 			pausedAt = time.Time{}
 		}
 	}
-	if count[store.UsageClaimed] != 1 || count[store.UsageStopped] != 1 || count[store.UsagePaused] != 3 || count[store.UsageResumed] != 3 || active < 20 {
+	if count[store.UsageClaimed] != 1 || count[store.UsageStopped] != 1 || count[store.UsagePaused] != 4 || count[store.UsageResumed] != 4 || active < 20 {
 		t.Fatalf("ledger %v, %d active seconds", count, active)
 	}
 }
