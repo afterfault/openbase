@@ -605,19 +605,21 @@ func TestAgentDogfood(t *testing.T) {
 		}
 	})
 
-	t.Run("a dead sandbox is explained with its tabs", func(t *testing.T) {
+	t.Run("a dead sandbox is replaced and its tabs reopened", func(t *testing.T) {
 		a.call("navigate", map[string]any{"url": site + "/news"})
 		if out, err := exec.Command("docker", "kill", "openbase-session-"+sid).CombinedOutput(); err != nil {
 			t.Fatalf("docker kill: %v %s", err, out)
 		}
+		// A call in flight when the sandbox dies says why; the next call
+		// that needs a page starts a session in its place.
 		var msg string
 		deadline := time.Now().Add(60 * time.Second)
-		for !strings.Contains(msg, "not RUNNING") && time.Now().Before(deadline) {
+		for !strings.Contains(msg, "in its place") && time.Now().Before(deadline) {
 			res := a.result("snapshot", nil)
 			msg, _ = text(res)
 			time.Sleep(500 * time.Millisecond)
 		}
-		if !strings.Contains(msg, "not RUNNING") || !strings.Contains(msg, "its open tabs were: "+site+"/news") || !strings.Contains(msg, "session_create") {
+		if !strings.Contains(msg, "session "+sid+" ended") || !strings.Contains(msg, "in its place") || !strings.Contains(msg, "reopened "+site+"/news") {
 			t.Fatalf("after the sandbox died: %s", msg)
 		}
 		t.Logf("dead sandbox message: %s", msg)

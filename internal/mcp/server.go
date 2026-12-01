@@ -805,22 +805,30 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 // client started is refused, naming its owner, unless force is set or this
 // connection has used it before.
 func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (store.Session, error) {
+	// A call that names no session and needs a page gets one: started when
+	// the connection has none, or in place of a current one that failed.
+	starts := id == "" && startsSession(k.tool, k.driving)
 	k.c.mu.Lock()
 	if id == "" {
 		id = k.c.session
 	}
+	last := k.c.last
 	k.c.mu.Unlock()
 	if id == "" {
-		k.c.mu.Lock()
-		last := k.c.last
-		k.c.mu.Unlock()
 		if last != "" {
 			if r, err := k.s.d.DB.Get(ctx, k.c.project.ID, last); err == nil && r.Status != store.Running {
 				k.session = r.ID
-				return r, k.ended(ctx, r)
+				return k.replace(ctx, r, tool, force, starts)
 			}
 		}
-		return store.Session{}, errors.New("no current session: call session_create first, or pass sessionId")
+		if !starts {
+			return store.Session{}, errors.New("no current session: call session_create first, or pass sessionId")
+		}
+		started, err := k.autoStart(ctx, nil)
+		if err != nil {
+			return store.Session{}, err
+		}
+		return k.sessionFor(ctx, started, tool, force)
 	}
 	if uuid.Validate(id) != nil {
 		return store.Session{}, fmt.Errorf("%q is not a session id", id)
@@ -831,7 +839,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 	}
 	k.session = r.ID
 	if r.Status != store.Running {
-		return r, k.ended(ctx, r)
+		return k.replace(ctx, r, tool, force, starts)
 	}
 	k.c.mu.Lock()
 	used := k.c.owned[r.ID]
