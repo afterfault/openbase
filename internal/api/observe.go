@@ -360,6 +360,11 @@ func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
 	if access.link {
 		w.Header().Set(liveRenewHeader, a.renewedLive(record.ID, access))
 	}
+	// A person watching is activity: wake a session idle sleep paused.
+	if record, err = a.service.Awake(r.Context(), record); err != nil {
+		fail(w, err)
+		return
+	}
 	info, err := a.service.Info(r.Context(), record)
 	if err != nil {
 		fail(w, err)
