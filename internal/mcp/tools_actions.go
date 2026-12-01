@@ -21,6 +21,13 @@ type actionsIn struct {
 	All       bool   `json:"all,omitempty" jsonschema:"list decided actions too, not only pending ones"`
 }
 
+type decideActionIn struct {
+	SessionID string `json:"sessionId,omitempty" jsonschema:"session id; default the current session"`
+	ActionID  string `json:"actionId" jsonschema:"the held action's id (act_...), from list_pending_actions or the action that got it held"`
+	Decision  string `json:"decision" jsonschema:"approve or reject"`
+	Reason    string `json:"reason,omitempty" jsonschema:"why, kept in the action's record (at most 500 bytes)"`
+}
+
 type decideIn struct {
 	SessionID string `json:"sessionId,omitempty" jsonschema:"session id; default the current session"`
 	ActionID  string `json:"actionId" jsonschema:"the held action's id (act_...), from list_pending_actions"`
@@ -65,9 +72,9 @@ func (s *Server) actionTools() {
 				}
 			}
 			if r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove {
-				b.WriteString("decide with approve_action or reject_action actionId=...")
+				b.WriteString("decide with decide_action actionId=... decision=approve or reject")
 			} else {
-				b.WriteString("refuse with reject_action actionId=...; approving is for a person (live view, API or CLI) in this session")
+				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for a person (live view, API or CLI) in this session")
 			}
 			out.text = b.String()
 			return out, nil
@@ -86,6 +93,9 @@ func (s *Server) actionTools() {
 				return result{}, errMCPApproveOff
 			}
 			a, err := s.d.Sessions.DecideAction(ctx, r, in.ActionID, contract.ActionDecision{Decision: decision, Reason: in.Reason, By: "mcp"})
+			if err == nil || errors.Is(err, session.ErrActionDecided) {
+				k.c.untrack(r.ID, in.ActionID)
+			}
 			switch {
 			case errors.Is(err, session.ErrActionDecided):
 				return textf("action %s was already %s by %s; nothing changed", a.ID, a.Status, a.DecidedBy), nil
@@ -103,10 +113,22 @@ func (s *Server) actionTools() {
 			if decision == "approve" {
 				return textf("approved %s: the %s to %s was sent unchanged", a.ID, a.Method, a.URL), nil
 			}
+			if a.ResourceType == "Document" {
+				return textf("rejected %s: nothing was sent, and the page shows that the request was blocked", a.ID), nil
+			}
 			return textf("rejected %s: the page got a blocked-request error and nothing was sent", a.ID), nil
 		}
 	}
 	add(s, &sdk.Tool{Name: "approve_action", Description: "Release one held request exactly as the page made it. Off unless the session was created with safeActions.mcpApprove; ask the user first even then.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}}, decide("approve"))
+	add(s, &sdk.Tool{Name: "decide_action", Description: "Approve or reject one held request (decision approve or reject). Approving is off unless the session was created with safeActions.mcpApprove; ask the user first even then. Rejecting means it is never sent.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
+		func(ctx context.Context, k *call, in decideActionIn) (result, error) {
+			switch in.Decision {
+			case "approve", "reject":
+			default:
+				return result{}, errors.New("decision must be approve or reject")
+			}
+			return decide(in.Decision)(ctx, k, decideIn{SessionID: in.SessionID, ActionID: in.ActionID, Reason: in.Reason})
+		})
 	add(s, &sdk.Tool{Name: "reject_action", Description: "Refuse one held request: it is never sent and the page sees a blocked-request error.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(false)}}, decide("reject"))
 }
 

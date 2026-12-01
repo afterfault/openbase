@@ -91,7 +91,7 @@ type createRequest struct {
 // policy, nil when it has none.
 func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.NavigationRules) (store.CreateParams, error) {
 	b := v.BrowserSettings
-	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, SoftwareWebGL: cfg.SoftwareWebGL, Viewport: contract.Viewport{Width: 1024, Height: 768}}
+	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, SoftwareWebGL: cfg.SoftwareWebGL, Viewport: contract.DefaultViewport}
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
 		return in, contract.ErrUnauthorized
 	}

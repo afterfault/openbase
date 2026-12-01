@@ -41,14 +41,14 @@ func TestSafeSealRejectsAndRefuses(t *testing.T) {
 	if c := r.seal(`{"sealed":true,"by":"session_end"}`); c != http.StatusOK {
 		t.Fatalf("seal: HTTP %d", c)
 	}
-	if got := describe(r.answer(t, "S1", "r1")); got != "Fetch.failRequest BlockedByClient" {
+	if got := describe(r.answer(t, "S1", "r1")); got != refusedPage {
 		t.Fatalf("held request answered %q", got)
 	}
 	if l := r.h.list(contract.ActionRejected); len(l) != 1 || l[0].DecidedBy != "session_end" || l[0].Outcome != "refused" {
 		t.Fatalf("after the seal %+v", r.h.list(""))
 	}
 	r.pause("S1", "r2", "POST", "https://shop.test/b", "a=2")
-	if got := describe(r.answer(t, "S1", "r2")); got != "Fetch.failRequest BlockedByClient" || len(r.h.list(contract.ActionPending)) != 0 {
+	if got := describe(r.answer(t, "S1", "r2")); got != refusedPage || len(r.h.list(contract.ActionPending)) != 0 {
 		t.Fatalf("a hold while sealed: %q %+v", got, r.h.list(""))
 	}
 	// Only a fork's rebind lifts a session end's seal.
@@ -240,7 +240,7 @@ func TestSafeSealedForkReportsNothingAsItsParent(t *testing.T) {
 		t.Fatalf("seal: HTTP %d", c)
 	}
 	r.pause("S1", "r1", "POST", "https://shop.test/a", "a=1")
-	if a := describe(r.answer(t, "S1", "r1")); a != "Fetch.failRequest BlockedByClient" {
+	if a := describe(r.answer(t, "S1", "r1")); a != refusedPage {
 		t.Fatalf("a hold in the sealed copy answered %q", a)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -288,7 +288,7 @@ func TestSafeUnsealReportsHeldBackAndKeepsSessionEnd(t *testing.T) {
 		t.Fatalf("unseal of a session end's seal: HTTP %d", c)
 	}
 	r.pause("S1", "r2", "POST", "https://shop.test/b", "a=2")
-	if a := describe(r.answer(t, "S1", "r2")); a != "Fetch.failRequest BlockedByClient" {
+	if a := describe(r.answer(t, "S1", "r2")); a != refusedPage {
 		t.Fatalf("a hold after the session ended answered %q", a)
 	}
 }

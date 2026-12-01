@@ -174,7 +174,7 @@ export function remoteProvider(name: "openbase" | "browserbase", fx: Fixture): P
       ...(name === "openbase" ? (["liveView"] as const) : []),
     ]),
     async open(opts = {}) {
-      const browserSettings: Record<string, unknown> = { viewport: { width: 1024, height: 768 } };
+      const browserSettings: Record<string, unknown> = { viewport: { width: 1280, height: 800 } };
       // A bench run is automation: never stealth by default.
       if (name === "openbase") browserSettings.mode = "automation";
       if (opts.context) browserSettings.context = opts.context;
@@ -297,7 +297,7 @@ export function localProvider(fx: Fixture): Provider {
         "--no-default-browser-check",
         "--disable-sync",
         "--disable-background-networking",
-        "--window-size=1024,768",
+        "--window-size=1280,800",
         "--host-resolver-rules=" + resolver,
         // Chromium refuses to start its sandbox as root (CI runners, the VPS).
         ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),

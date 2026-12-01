@@ -93,7 +93,7 @@ func ParsePools(spec, region string) ([]WarmPool, error) {
 			return nil, fmt.Errorf("OPENBASE_WARM_POOLS: invalid or repeated pool name %q", name)
 		}
 		seen[name] = true
-		p := WarmPool{Name: name, Size: 1, Min: -1, Max: -1, Viewport: contract.Viewport{Width: 1024, Height: 768}, MaxAge: 30 * time.Minute}
+		p := WarmPool{Name: name, Size: 1, Min: -1, Max: -1, Viewport: contract.DefaultViewport, MaxAge: 30 * time.Minute}
 		keep := true
 		for _, kv := range strings.Split(opts, ",") {
 			kv = strings.TrimSpace(kv)

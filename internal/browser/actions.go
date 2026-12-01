@@ -508,6 +508,257 @@ func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions)
 	return nil
 }
 
+// DragOptions say where a drag ends: on Target's center, or DX and DY
+// pixels from where it starts.
+type DragOptions struct {
+	Target Target
+	DX, DY float64
+	Steps  int // mouse moves between press and release (default 12)
+}
+
+// dragArmJS starts watching for HTML5 drag events on the page: whether the
+// drag started (dragstart) and whether anything handled a drop.
+const dragArmJS = `function() {
+  const k = Symbol.for("openbase.drag");
+  const old = window[k];
+  if (old) old.stop();
+  const s = {started: false, dropped: false};
+  const start = () => { s.started = true; };
+  const drop = () => { s.dropped = true; };
+  addEventListener("dragstart", start, true);
+  addEventListener("drop", drop, true);
+  s.stop = () => { removeEventListener("dragstart", start, true); removeEventListener("drop", drop, true); };
+  Object.defineProperty(window, k, {value: s, configurable: true});
+}`
+
+// dragStateJS reads and stops the watch: [started, dropped].
+// It runs on the source element, so it reads the watch of the frame that
+// armed it.
+const dragStateJS = `function() { const s = window[Symbol.for("openbase.drag")]; if (!s) throw new Error("no drag watch in this frame"); s.stop(); return [s.started, s.dropped]; }`
+
+// dragDropJS is the HTML5 drag-and-drop a page gets when the mouse
+// sequence started a native drag that no drop ended (Chromium runs no OS
+// drag loop under automation): dragstart on the source, dragenter and
+// dragover on the drop target, then drop and dragend, sharing one
+// DataTransfer. this is the source; target is the drop element or null for
+// the element at (x1, y1).
+const dragDropJS = `function(target, x0, y0, x1, y1) {
+  const dt = new DataTransfer();
+  const to = target || document.elementFromPoint(x1, y1);
+  if (!to) return "no element at the drop point";
+  const fire = (el, type, x, y) => el.dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX: x, clientY: y}));
+  if (!fire(this, "dragstart", x0, y0)) return "the page cancelled the drag";
+  fire(this, "drag", x0, y0);
+  fire(to, "dragenter", x1, y1);
+  const over = fire(to, "dragover", x1, y1);
+  if (!over) fire(to, "drop", x1, y1); else fire(this, "dragleave", x1, y1);
+  fire(this, "dragend", x1, y1);
+  return over ? "the drop target did not accept the drop (no dragover handler called preventDefault)" : "";
+}`
+
+// Drag presses the mouse on source, moves it in steps to the target's
+// center (or by DX, DY) and releases it there: what mouse-event drag
+// libraries, sliders and canvases see. When that starts an HTML5 drag that
+// no drop ends, it also dispatches the HTML5 drag-and-drop events. It
+// returns how the drop was made.
+func (b *Browser) Drag(ctx context.Context, tabID string, source Target, o DragOptions) (string, error) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return "", err
+	}
+	toElement := o.Target.Ref != "" || o.Target.Selector != ""
+	if !toElement && o.DX == 0 && o.DY == 0 {
+		return "", errors.New("give a drop target (ref or selector) or dx and dy")
+	}
+	var targetID int64
+	if toElement {
+		// Into view first, so the source scrolled into view after it stays
+		// close: both are usually on screen together.
+		if targetID, _, _, err = b.point(ctx, tab, o.Target); err != nil {
+			return "", err
+		}
+	}
+	sourceID, x0, y0, err := b.point(ctx, tab, source)
+	if err != nil {
+		return "", err
+	}
+	targetAt := func() (float64, float64, error) {
+		x, y, ok, err := b.center(ctx, tab, targetID)
+		if err != nil {
+			return 0, 0, staleError(o.Target, err)
+		}
+		if !ok {
+			return 0, 0, fmt.Errorf("element %s is not visible (hidden, collapsed or zero-size)", o.Target)
+		}
+		return x, y, nil
+	}
+	x1, y1 := x0+o.DX, y0+o.DY
+	if toElement {
+		if x1, y1, err = targetAt(); err != nil {
+			return "", err
+		}
+	}
+	steps := o.Steps
+	if steps <= 0 {
+		steps = 12
+	}
+	steps = min(steps, 100)
+	var vw, vh float64
+	if toElement {
+		var m layoutMetrics
+		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+			return "", err
+		}
+		vw, vh = m.CSSLayoutViewport.ClientWidth, m.CSSLayoutViewport.ClientHeight
+	}
+	offScreen := func(x, y float64) bool { return x < 0 || y < 0 || x >= vw || y >= vh }
+	armed := b.callOn(ctx, tab, sourceID, dragArmJS, nil, nil) == nil
+	// No OS drag loop: a native drag the press starts ends at once, and the
+	// HTML5 events below stand in for it.
+	if b.call(ctx, tab, "Input.setInterceptDrags", map[string]any{"enabled": true}, nil) == nil {
+		defer b.c.send(tab.session, "Input.setInterceptDrags", map[string]any{"enabled": false})
+	}
+	held := map[string]any{"button": "left", "buttons": 1}
+	move := func(fromX, fromY, toX, toY float64, n int) error {
+		for i := 1; i <= n; i++ {
+			f := float64(i) / float64(n)
+			if err := b.mouse(ctx, tab, "mouseMoved", fromX+(toX-fromX)*f, fromY+(toY-fromY)*f, held); err != nil {
+				return err
+			}
+			time.Sleep(16 * time.Millisecond)
+		}
+		return nil
+	}
+	if err := b.mouse(ctx, tab, "mouseMoved", x0, y0, nil); err != nil {
+		return "", err
+	}
+	if err := b.mouse(ctx, tab, "mousePressed", x0, y0, map[string]any{"button": "left", "buttons": 1, "clickCount": 1}); err != nil {
+		return "", err
+	}
+	mx, my := x0, y0
+	if toElement && offScreen(x1, y1) {
+		// The target is out of view once the source is in it: carry the
+		// source toward it with the wheel held down, as a person does, until
+		// the target scrolls into view.
+		ex, ey := min(max(x1, 2), vw-2), min(max(y1, 2), vh-2)
+		if err := move(mx, my, ex, ey, max(steps/2, 1)); err != nil {
+			return "", err
+		}
+		mx, my = ex, ey
+		for range 40 {
+			if !offScreen(x1, y1) {
+				break
+			}
+			dx, dy := 0.0, 0.0
+			if x1 < 0 || x1 >= vw {
+				dx = min(max(x1-vw/2, -vh), vh)
+			}
+			if y1 < 0 || y1 >= vh {
+				dy = min(max(y1-vh/2, -vh), vh)
+			}
+			if err := b.mouse(ctx, tab, "mouseWheel", mx, my, map[string]any{"button": "left", "buttons": 1, "deltaX": dx, "deltaY": dy}); err != nil {
+				return "", err
+			}
+			time.Sleep(120 * time.Millisecond)
+			if err := b.mouse(ctx, tab, "mouseMoved", mx, my, held); err != nil {
+				return "", err
+			}
+			nx, ny, err := targetAt()
+			if err != nil {
+				return "", err
+			}
+			if nx == x1 && ny == y1 {
+				break // nothing scrolls any further
+			}
+			x1, y1 = nx, ny
+		}
+		if offScreen(x1, y1) {
+			_ = b.mouse(ctx, tab, "mouseReleased", mx, my, map[string]any{"button": "left", "buttons": 0, "clickCount": 1})
+			return "", fmt.Errorf("drag of %s: target %s stayed out of view while dragging (scrolling with the mouse held did not bring it in), so nothing was dropped on it; scroll so both are on screen, or drag in steps with dx/dy", source, o.Target)
+		}
+	}
+	if err := move(mx, my, x1, y1, steps); err != nil {
+		return "", err
+	}
+	if err := b.mouse(ctx, tab, "mouseReleased", x1, y1, map[string]any{"button": "left", "buttons": 0, "clickCount": 1}); err != nil {
+		return "", err
+	}
+	done := fmt.Sprintf("dragged %s to (%.0f, %.0f)", source, x1, y1)
+	if toElement {
+		done = fmt.Sprintf("dragged %s onto %s", source, o.Target)
+	}
+	if !armed {
+		return done + "; the page's drag events could not be watched, so the drop is unconfirmed: check the page", nil
+	}
+	time.Sleep(50 * time.Millisecond)
+	// The watch lives in the source's frame (it may be an iframe).
+	var state [2]bool
+	if err := b.callOn(ctx, tab, sourceID, dragStateJS, nil, &state); err != nil {
+		return done + "; the drop is unconfirmed (the source's drag events could not be read: " + err.Error() + "): check the page", nil
+	}
+	if !state[0] || state[1] {
+		return done, nil
+	}
+	// A native drag started and nothing dropped: the HTML5 events.
+	var target any
+	if toElement {
+		var res struct {
+			Object remoteObject `json:"object"`
+		}
+		if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": targetID}, &res); err != nil {
+			return "", staleError(o.Target, err)
+		}
+		defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+		target = res.Object.ObjectID
+	}
+	var problem string
+	if err := b.callOnObjects(ctx, tab, sourceID, dragDropJS, target, []any{x0, y0, x1, y1}, &problem); err != nil {
+		return "", err
+	}
+	if problem != "" {
+		return "", fmt.Errorf("drag of %s: %s", source, problem)
+	}
+	return done + " (HTML5 drag and drop)", nil
+}
+
+// callOnObjects is callOn whose first argument is a remote object (an
+// object ID, or nil for null), followed by plain values.
+func (b *Browser) callOnObjects(ctx context.Context, tab *Tab, backend int64, fn string, object any, args []any, out any) error {
+	var res struct {
+		Object remoteObject `json:"object"`
+	}
+	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
+		return err
+	}
+	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	first := map[string]any{"value": nil}
+	if id, ok := object.(string); ok && id != "" {
+		first = map[string]any{"objectId": id}
+	}
+	callArgs := []map[string]any{first}
+	for _, a := range args {
+		callArgs = append(callArgs, map[string]any{"value": a})
+	}
+	var r struct {
+		Result           remoteObject `json:"result"`
+		ExceptionDetails *struct {
+			Text      string       `json:"text"`
+			Exception remoteObject `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	if err := b.call(ctx, tab, "Runtime.callFunctionOn", map[string]any{"objectId": res.Object.ObjectID, "functionDeclaration": fn,
+		"arguments": callArgs, "returnByValue": true, "awaitPromise": true}, &r); err != nil {
+		return err
+	}
+	if r.ExceptionDetails != nil {
+		return errors.New(r.ExceptionDetails.Exception.Description + r.ExceptionDetails.Text)
+	}
+	if out != nil && len(r.Result.Value) > 0 {
+		return json.Unmarshal(r.Result.Value, out)
+	}
+	return nil
+}
+
 // Hover moves the mouse over an element.
 func (b *Browser) Hover(ctx context.Context, tabID string, t Target) error {
 	tab, err := b.acquire(ctx, tabID)

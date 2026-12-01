@@ -68,7 +68,7 @@ A recorded run, and the hardware it ran on, is in [`demo/`](demo/README.md).
 | ![](media/demos/dashboard-sessions.png) | Sessions list |
 | ![](media/demos/session-live-view.png) | A session with its live view and the agent's run |
 | ![](media/demos/runs-verdict.png) | Run steps, outcome and grader verdict |
-| ![](media/demos/replay.png) | After the session: see what the agent saw |
+| ![](media/demos/replay.png) | After the session: watch the recording of what the agent saw |
 | ![](media/demos/functions.png) | Functions and recent invocations |
 | ![](media/demos/check-page.png) | `check_page` tool output at mobile, tablet and desktop (a real result, laid out for this page; the dashboard has no such view) |
 | ![](media/demos/visual-diff.png) | `visual_compare` tool output: the diff images (a real result, laid out for this page; the dashboard has no such view) |

@@ -27,7 +27,8 @@ the server is not running or not connected: `openbase up`, then
    page's words, not its controls. Take a `screenshot` when layout or images
    matter; it costs more context than a snapshot.
 4. **Act by ref**: `click ref=e42`, `type`, `fill` (several fields in one
-   call), `select_option`, `press`, `scroll`, `hover`. Refs stay valid while
+   call), `select_option`, `press`, `scroll`, `hover`, `drag` (onto a
+   `targetRef`, or by `dx`/`dy` for sliders). Refs stay valid while
    the element exists, across snapshots. Use a CSS `selector` only when there is
    no ref.
 5. **Wait on purpose**: after an action that loads something, `wait_for` a
@@ -127,12 +128,15 @@ with safe actions on:
 
 Every state-changing request (form posts, purchases, sends, deletes) is then
 stopped in the browser before it leaves. The page waits; nothing has happened
-yet.
+yet. The click (or other action) that caused it returns at once with
+`request held: <action id> ...`; the next call to the session says if it timed
+out or someone else decided it.
 
 - `list_pending_actions` shows what each held request would do, with a
   screenshot of the page when it was held.
-- `reject_action` refuses one: it is never sent.
-- `approve_action` releases one exactly as the page made it. It works only
+- `decide_action decision=reject` (or `reject_action`) refuses one: it is
+  never sent, and a held page load shows a "Request blocked" page.
+- `decide_action decision=approve` (or `approve_action`) releases one exactly as the page made it. It works only
   when the session was created with `mcpApprove: true`, and even then ask the
   user first and quote what the action does. Never approve something the user
   did not ask for.

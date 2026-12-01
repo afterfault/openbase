@@ -93,6 +93,27 @@ All notable changes to OpenBase. Each release's notes are also in
 - `bench/stealth` compares sessions with stealth off and on
   ([results](docs/benchmarks.md#stealth)).
 
+### Agents
+
+- Safe actions over MCP: a click (or other page tool) whose request is held
+  now returns within about a second with `request held: <action id> (<method>
+  <url>), awaiting a decision`, instead of waiting for the whole hold. The
+  action stays in `list_pending_actions` until it is decided or times out,
+  and the next call to the session reports a timeout or a decision made
+  elsewhere. `navigate` does the same, and `record_flow` stops at the
+  first held page load and reports `recorded N of M steps`. New
+  `decide_action` tool (`decision=approve|reject`).
+- A rejected or timed-out page load (a form post, a link) shows a "Request
+  blocked" page that says nothing was sent, instead of Chromium's error page.
+- New MCP `drag` tool: onto an element or by `dx`/`dy` pixels, with real
+  mouse events and HTML5 drag-and-drop events for pages that use them,
+  inside iframes too. A target out of view is scrolled to with the mouse
+  wheel during the drag; when it cannot be reached, or the drop cannot be
+  confirmed, `drag` says so. `record_flow` takes `drag` steps.
+- Sessions created without a viewport, and warm pools that name none, now
+  open at 1280x800 (was 1024x768), where most sites show their desktop layout.
+- The MCP `replay` tool is now `recording`.
+
 ## v0.1.0 (first release)
 
 OpenBase is an open-source browser for AI agents: each session runs in its

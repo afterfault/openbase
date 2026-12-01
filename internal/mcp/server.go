@@ -80,6 +80,9 @@ type conn struct {
 	// tabs are the URLs each session had open after its last browser call,
 	// to name them when the session dies.
 	tabs map[string][]string
+	// held lists, per session, the requests this connection was told are
+	// held for a decision, until it reports their outcome (holds.go).
+	held map[string][]contract.Action
 }
 
 // protocolVersions are the MCP versions served. 2026-07-28 drops sessions,
@@ -88,7 +91,7 @@ type conn struct {
 var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const instructions = `OpenBase runs real Chromium sessions for you to see, test and prove web UIs.
-Start with session_create (it becomes the current session; tools also take sessionId). Read pages with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, press, scroll and screenshot accept. To reach a dev server on your machine, run "openbase tunnel <port>" there, then tunnel_attach, then open http://localhost:<port>.
+Start with session_create (it becomes the current session; tools also take sessionId). Read pages with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press, scroll and screenshot accept. To reach a dev server on your machine, run "openbase tunnel <port>" there, then tunnel_attach, then open http://localhost:<port>.
 check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs).%s verify_run runs a check file (docs/verify.md) at several viewports and saves the proof: video, HAR, trace, screenshots and SHA-256 digests. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
 
 // serverInstructions are the instructions with the inbox sentence that fits
@@ -410,15 +413,13 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if k.warn != "" && err == nil {
 			res.text = strings.TrimSpace(res.text + "\n" + k.warn)
 		}
-		notes := strings.Join(k.notes, "\n")
+		notes := withHoldNotes(s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
 		out := &sdk.CallToolResult{}
 		if err != nil {
 			out.IsError = true
-			out.Content = []sdk.Content{&sdk.TextContent{Text: strings.TrimPrefix(withNote(notes, describe(err)), "\n")}}
+			out.Content = []sdk.Content{&sdk.TextContent{Text: withHoldNotes(notes, describe(err))}}
 		} else {
-			if notes != "" {
-				res.text = withNote(notes, res.text)
-			}
+			res.text = withHoldNotes(notes, res.text)
 			if res.text != "" {
 				out.Content = append(out.Content, &sdk.TextContent{Text: res.text})
 			}
@@ -548,20 +549,8 @@ func (k *call) use(id string) {
 
 // browser returns the session's browser connection.
 func (k *call) browser(ctx context.Context, id string) (*browser.Browser, error) {
-	r, err := k.sessionID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	b, err := k.s.driver.Get(ctx, r.ID)
-	if err != nil {
-		return nil, err
-	}
-	b.SetHuman(r.Observe.HumanInput)
-	// A crashed page is reloaded before the call uses it, and the response
-	// says so.
-	k.notes = append(k.notes, b.Recover(ctx)...)
-	k.b = b
-	return b, nil
+	_, b, _, err := k.browserSession(ctx, id)
+	return b, err
 }
 
 // record stores the call as a step of the connection's run, creating the

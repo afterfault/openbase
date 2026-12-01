@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+// A safe-action session holds state-changing requests for a decision
+// (docs/safe-actions.md). A held page load cannot finish, and Chromium
+// suspends the commands it routes to that page until it does, so an action
+// that waited for it would wait for the whole hold and then report the
+// error page of a request it never saw. Instead the action returns once the
+// hold shows up, saying what is held and how to decide it; the connection
+// remembers it and reports its outcome (a timeout, or a decision made
+// elsewhere) on the next call to the session.
+
+// holdPoll is how often an action looks for requests it got held.
+const holdPoll = 200 * time.Millisecond
+
+// blocksPage reports whether a held request is a page or frame load, which
+// stops the page until it is decided.
+func blocksPage(a contract.Action) bool { return a.ResourceType == "Document" }
+
+// heldLine is what an action reports about a request it got held.
+func heldLine(a contract.Action, now time.Time) string {
+	line := fmt.Sprintf("request held: %s (%s %s), awaiting a decision; approve or reject it with decide_action, or list_pending_actions", a.ID, a.Method, a.URL)
+	if a.ExpiresAt != nil {
+		what := "rejected"
+		if a.OnTimeout == "approve" {
+			what = "approved and sent"
+		}
+		line += fmt.Sprintf("\nwith no decision it is %s automatically in %s", what, a.ExpiresAt.Sub(now).Round(time.Second))
+	}
+	return line
+}
+
+func heldText(list []contract.Action, now time.Time) string {
+	lines := make([]string, len(list))
+	for i, a := range list {
+		lines[i] = heldLine(a, now)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// outcomeLine reports what became of a request an action got held.
+func outcomeLine(a contract.Action) string {
+	what := fmt.Sprintf("held request %s (%s %s)", a.ID, a.Method, a.URL)
+	switch {
+	case a.DecidedBy == "timeout" && a.Status == contract.ActionApproved:
+		return what + " timed out with no decision and was approved automatically: it was sent"
+	case a.DecidedBy == "timeout":
+		return what + " timed out with no decision and was rejected: nothing was sent"
+	case a.Status == contract.ActionApproved:
+		return fmt.Sprintf("%s was approved by %s: it was sent", what, a.DecidedBy)
+	case a.Status == contract.ActionGone:
+		return what + " was dropped: the page closed before a decision, so nothing was sent"
+	}
+	return fmt.Sprintf("%s was %s by %s%s: nothing was sent", what, a.Status, a.DecidedBy, reasonText(a.Reason))
+}
+
+// errPageHeld refuses a browser tool while a held page load stops the page.
+type errPageHeld struct{ a contract.Action }
+
+func (e errPageHeld) Error() string {
+	return fmt.Sprintf("the page is waiting for a decision on held request %s (%s %s) and cannot act until then; approve or reject it with decide_action (list_pending_actions shows it)", e.a.ID, e.a.Method, e.a.URL)
+}
+
+// browserSession resolves the session a browser tool acts on and its
+// browser connection. In a safe-action session it also returns the pending
+// actions, and refuses while one of them holds a page load.
+func (k *call) browserSession(ctx context.Context, id string) (store.Session, *browser.Browser, []contract.Action, error) {
+	r, err := k.sessionID(ctx, id)
+	if err != nil {
+		return r, nil, nil, err
+	}
+	var pending []contract.Action
+	if r.Observe.SafeActions != nil {
+		if pending, err = k.s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0); err != nil {
+			return r, nil, nil, err
+		}
+		for _, a := range pending {
+			if blocksPage(a) {
+				k.c.track(r.ID, a)
+				return r, nil, nil, errPageHeld{a}
+			}
+		}
+	}
+	b, err := k.s.driver.Get(ctx, r.ID)
+	if err != nil {
+		return r, nil, nil, err
+	}
+	b.SetHuman(r.Observe.HumanInput)
+	// A crashed page is reloaded before the call uses it, and the response
+	// says so.
+	k.notes = append(k.notes, b.Recover(ctx)...)
+	k.b = b
+	return r, b, pending, nil
+}
+
+// actHeld is act in a safe-action session. before is what was pending
+// before the action: only requests held since are the action's.
+func (s *Server) actHeld(ctx context.Context, k *call, r store.Session, before []contract.Action, run func(context.Context) (result, error)) (result, error) {
+	var res result
+	held, blocked, err := s.watchHolds(ctx, r, actionIDs(before), func(ctx context.Context) error {
+		var err error
+		res, err = run(ctx)
+		return err
+	})
+	if len(held) == 0 {
+		return res, err
+	}
+	k.c.track(r.ID, held...)
+	text := heldText(held, time.Now())
+	switch {
+	case blocked:
+		return result{text: text}, nil
+	case err != nil:
+		return result{text: text + "\n" + describe(err)}, nil
+	}
+	res.text = text + "\n" + res.text
+	return res, nil
+}
+
+func actionIDs(list []contract.Action) map[string]bool {
+	ids := make(map[string]bool, len(list))
+	for _, a := range list {
+		ids[a.ID] = true
+	}
+	return ids
+}
+
+// watchHolds runs run while watching the session for requests it gets
+// held (those not in known). It returns once run does, or as soon as one
+// of them is a page load (blocked): the page waits for the decision, and
+// so would the rest of run, which is cancelled. run's error is only
+// returned when it finished.
+func (s *Server) watchHolds(ctx context.Context, r store.Session, known map[string]bool, run func(context.Context) error) (held []contract.Action, blocked bool, err error) {
+	since := func() []contract.Action {
+		list, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
+		if err != nil {
+			return nil
+		}
+		var out []contract.Action
+		for _, a := range list {
+			if !known[a.ID] {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	actx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(actx) }()
+	tick := time.NewTicker(holdPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return since(), false, err
+		case <-tick.C:
+			list := since()
+			for _, a := range list {
+				if blocksPage(a) {
+					return list, true, nil
+				}
+			}
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+}
+
+// track remembers actions a call reported held, for holdNotes.
+func (c *conn) track(session string, list ...contract.Action) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held == nil {
+		c.held = map[string][]contract.Action{}
+	}
+next:
+	for _, a := range list {
+		for _, x := range c.held[session] {
+			if x.ID == a.ID {
+				continue next
+			}
+		}
+		if len(c.held[session]) >= 100 {
+			c.held[session] = c.held[session][1:]
+		}
+		c.held[session] = append(c.held[session], a)
+	}
+}
+
+// untrack forgets an action the connection decided itself.
+func (c *conn) untrack(session, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.held[session]
+	for i, x := range list {
+		if x.ID == id {
+			c.held[session] = append(list[:i:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(c.held[session]) == 0 {
+		delete(c.held, session)
+	}
+}
+
+// holdNotes reports what became of the requests this connection was told
+// were held in the call's session, once each: timed out, or decided by
+// someone else. Pending ones stay tracked.
+func (s *Server) holdNotes(ctx context.Context, k *call) string {
+	if k.session == "" {
+		return ""
+	}
+	k.c.mu.Lock()
+	tracked := append([]contract.Action(nil), k.c.held[k.session]...)
+	k.c.mu.Unlock()
+	if len(tracked) == 0 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	if err != nil {
+		return ""
+	}
+	var list []contract.Action
+	if r.Status == store.Running {
+		if list, err = s.d.Sessions.Actions(ctx, r, "", 0); err != nil {
+			return ""
+		}
+	} else {
+		// The session ended: its records are stored.
+		for _, a := range tracked {
+			if x, err := s.d.DB.SafeAction(ctx, r.ID, a.ID); err == nil {
+				list = append(list, x)
+			}
+		}
+	}
+	byID := make(map[string]contract.Action, len(list))
+	for _, a := range list {
+		byID[a.ID] = a
+	}
+	var notes []string
+	for _, a := range tracked {
+		x, ok := byID[a.ID]
+		if ok && x.Status == contract.ActionPending {
+			continue
+		}
+		if ok {
+			notes = append(notes, outcomeLine(x))
+		}
+		k.c.untrack(k.session, a.ID)
+	}
+	return strings.Join(notes, "\n")
+}
+
+// withHoldNotes puts the notes before a tool's text.
+func withHoldNotes(notes, text string) string {
+	switch {
+	case notes == "":
+		return text
+	case text == "":
+		return notes
+	}
+	return notes + "\n" + text
+}

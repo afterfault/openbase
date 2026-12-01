@@ -71,18 +71,21 @@ type waitHumanIn struct {
 }
 
 type flowStep struct {
-	Action   string   `json:"action" jsonschema:"navigate, click, fill, type, press, select, hover, scroll, wait or pause"`
-	URL      string   `json:"url,omitempty" jsonschema:"for navigate"`
-	Ref      string   `json:"ref,omitempty"`
-	Selector string   `json:"selector,omitempty"`
-	Value    string   `json:"value,omitempty" jsonschema:"for fill and select"`
-	Text     string   `json:"text,omitempty" jsonschema:"for type; for wait, text to wait for"`
-	Key      string   `json:"key,omitempty" jsonschema:"for press"`
-	DY       float64  `json:"dy,omitempty" jsonschema:"for scroll"`
-	Values   []string `json:"values,omitempty" jsonschema:"for select"`
-	Caption  string   `json:"caption,omitempty" jsonschema:"caption shown on screen during this step"`
-	HoldMs   int      `json:"holdMs,omitempty" jsonschema:"pause after the step (default 700)"`
-	Ms       int      `json:"ms,omitempty" jsonschema:"for wait: milliseconds to wait (at most 30000) instead of a selector or text"`
+	Action         string   `json:"action" jsonschema:"navigate, click, fill, type, press, select, hover, drag, scroll, wait or pause"`
+	URL            string   `json:"url,omitempty" jsonschema:"for navigate"`
+	Ref            string   `json:"ref,omitempty"`
+	Selector       string   `json:"selector,omitempty"`
+	Value          string   `json:"value,omitempty" jsonschema:"for fill and select"`
+	Text           string   `json:"text,omitempty" jsonschema:"for type; for wait, text to wait for"`
+	Key            string   `json:"key,omitempty" jsonschema:"for press"`
+	DX             float64  `json:"dx,omitempty" jsonschema:"for drag with no target"`
+	DY             float64  `json:"dy,omitempty" jsonschema:"for scroll, and for drag with no target"`
+	TargetRef      string   `json:"targetRef,omitempty" jsonschema:"for drag: the drop element's ref"`
+	TargetSelector string   `json:"targetSelector,omitempty" jsonschema:"for drag: the drop element's CSS selector"`
+	Values         []string `json:"values,omitempty" jsonschema:"for select"`
+	Caption        string   `json:"caption,omitempty" jsonschema:"caption shown on screen during this step"`
+	HoldMs         int      `json:"holdMs,omitempty" jsonschema:"pause after the step (default 700)"`
+	Ms             int      `json:"ms,omitempty" jsonschema:"for wait: milliseconds to wait (at most 30000) instead of a selector or text"`
 }
 
 type recordIn struct {
@@ -584,10 +587,16 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	if len(in.Steps) == 0 || len(in.Steps) > 60 {
 		return result{}, errors.New("pass 1-60 steps")
 	}
-	b, err := k.browser(ctx, in.SessionID)
+	r, b, pending, err := k.browserSession(ctx, in.SessionID)
 	if err != nil {
 		return result{}, err
 	}
+	// In a safe-action session each step runs under the hold watcher
+	// (holds.go): the flow stops at the first page load that gets held.
+	safe := r.Observe.SafeActions != nil
+	known := actionIDs(pending)
+	var held []contract.Action
+	stoppedAt := -1
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "openbase-flow-")
@@ -620,8 +629,28 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 			caption(st.Caption)
 			_ = rec.Mark(ctx)
 		}
-		navs := b.Navs(in.Tab)
-		if err := s.flowStep(ctx, k, b, in.Tab, st); err != nil {
+		step := func(ctx context.Context) error {
+			navs := b.Navs(in.Tab)
+			if err := s.flowStep(ctx, k, b, in.Tab, st); err != nil {
+				return err
+			}
+			_ = b.Settle(ctx, in.Tab, navs, 10*time.Second)
+			return nil
+		}
+		var err error
+		blocked := false
+		if safe {
+			var got []contract.Action
+			got, blocked, err = s.watchHolds(ctx, r, known, step)
+			for _, a := range got {
+				known[a.ID] = true
+			}
+			held = append(held, got...)
+			k.c.track(r.ID, got...)
+		} else {
+			err = step(ctx)
+		}
+		if err != nil || blocked {
 			// Steps not reached were never checked for secret fields: mask
 			// what they would have typed.
 			for _, rest := range in.Steps[i:] {
@@ -629,9 +658,18 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 					k.secrets = append(k.secrets, rest.Value, rest.Text)
 				}
 			}
-			return result{}, fmt.Errorf("step %d (%s): %w", i+1, st.Action, err)
 		}
-		_ = b.Settle(ctx, in.Tab, navs, 10*time.Second)
+		if err != nil {
+			err = fmt.Errorf("step %d (%s): %w", i+1, st.Action, err)
+			if len(held) > 0 {
+				return result{text: heldText(held, time.Now()) + "\n" + describe(err)}, nil
+			}
+			return result{}, err
+		}
+		if blocked {
+			stoppedAt = i
+			break
+		}
 		if st.Caption != "" {
 			caption(st.Caption) // a navigation drops the caption
 		}
@@ -657,8 +695,27 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		}
 		_ = rec.Mark(ctx)
 	}
+	var frames []browser.Frame
+	if stoppedAt >= 0 {
+		// The held page answers nothing until the decision: keep what was
+		// recorded up to it, if the recorder still stops.
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		frames, err = rec.Stop(sctx)
+		cancel()
+		stopped = true
+		st := in.Steps[stoppedAt]
+		text := fmt.Sprintf("%s\nrecorded %d of %d steps: step %d (%s) got a page load held, so the flow stopped there", heldText(held, time.Now()), stoppedAt, len(in.Steps), stoppedAt+1, st.Action)
+		if err != nil || len(frames) == 0 {
+			return result{text: text + "; no video was saved"}, nil
+		}
+		clip, err := s.saveClip(ctx, k, dir, frames, in.GIF == nil || *in.GIF)
+		if err != nil {
+			return result{text: text + "; no video was saved: " + err.Error()}, nil
+		}
+		return result{text: text + "\n" + clip + strings.Join(shots, "\n")}, nil
+	}
 	caption("")
-	frames, err := rec.Stop(ctx)
+	frames, err = rec.Stop(ctx)
 	stopped = true
 	if err != nil {
 		return result{}, err
@@ -666,6 +723,25 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	if len(frames) == 0 {
 		return result{}, errors.New("the recording captured no frames")
 	}
+	clip, err := s.saveClip(ctx, k, dir, frames, in.GIF == nil || *in.GIF)
+	if err != nil {
+		return result{}, err
+	}
+	var sb strings.Builder
+	if len(held) > 0 {
+		sb.WriteString(heldText(held, time.Now()) + "\n")
+	}
+	fmt.Fprintf(&sb, "recorded %d step(s), %s", len(in.Steps), clip)
+	for _, l := range shots {
+		sb.WriteString(l + "\n")
+	}
+	return result{text: strings.TrimRight(sb.String(), "\n")}, nil
+}
+
+// saveClip encodes a recording's frames to an MP4 (and a GIF) and saves
+// them as artifacts. It returns the frame count and duration, then a line
+// per file.
+func (s *Server) saveClip(ctx context.Context, k *call, dir string, frames []browser.Frame, gif bool) (string, error) {
 	stamps := make([]float64, len(frames))
 	for i, f := range frames {
 		stamps[i] = float64(f.At.Sub(frames[0].At).Milliseconds())
@@ -673,13 +749,12 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 			stamps[i] = stamps[i-1]
 		}
 	}
-	gif := in.GIF == nil || *in.GIF
 	if err := s.d.Sessions.EncodeClip(ctx, dir, stamps, gif); err != nil {
-		return result{}, err
+		return "", err
 	}
 	var sb strings.Builder
 	dur := time.Duration(stamps[len(stamps)-1]) * time.Millisecond
-	fmt.Fprintf(&sb, "recorded %d step(s), %d frames, %s\n", len(in.Steps), len(frames), dur.Round(100*time.Millisecond))
+	fmt.Fprintf(&sb, "%d frames, %s\n", len(frames), dur.Round(100*time.Millisecond))
 	outputs := []struct{ file, kind, mime string }{{"flow.mp4", "video", "video/mp4"}}
 	if gif {
 		outputs = append(outputs, struct{ file, kind, mime string }{"flow.gif", "gif", "image/gif"})
@@ -687,19 +762,16 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	for _, o := range outputs {
 		f, err := os.Open(filepath.Join(dir, o.file)) // #nosec G304 -- our temp dir
 		if err != nil {
-			return result{}, err
+			return "", err
 		}
 		a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, o.kind, o.file, o.mime, f)
 		_ = f.Close()
 		if err != nil {
-			return result{}, err
+			return "", err
 		}
 		fmt.Fprintf(&sb, "%s (%d KB): %s\n", o.file, a.Size/1024, s.d.API.ArtifactURL(a.ID)+"&download=1")
 	}
-	for _, l := range shots {
-		sb.WriteString(l + "\n")
-	}
-	return result{text: strings.TrimRight(sb.String(), "\n")}, nil
+	return sb.String(), nil
 }
 
 func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab string, st flowStep) error {
@@ -730,6 +802,12 @@ func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab 
 			return err
 		}
 		return b.Hover(ctx, tab, t)
+	case "drag":
+		if err := need(); err != nil {
+			return err
+		}
+		_, err := b.Drag(ctx, tab, t, browser.DragOptions{Target: browser.Target{Ref: st.TargetRef, Selector: st.TargetSelector}, DX: st.DX, DY: st.DY})
+		return err
 	case "fill":
 		if err := need(); err != nil {
 			return err

@@ -24,7 +24,7 @@ With safe-action mode on, the same click produces this instead:
 3. The user sees it in the handoff page (or the agent's caller sees it through
    the API, MCP or CLI) and approves or rejects it.
 4. Approve: the request continues exactly as the page made it. Reject: the page
-   gets `net::ERR_BLOCKED_BY_CLIENT` and the shop never hears about it.
+   shows a "Request blocked" page and the shop never hears about it.
 
 The transcript under [Demo](#demo) shows this against the fixture shop and mail
 app.
@@ -176,7 +176,7 @@ policies check it either way.
 | Outcome | What the page sees | Recorded as |
 |---|---|---|
 | Approve | The request continues unmodified. | `approved`, `decidedBy` |
-| Reject | The request fails with `net::ERR_BLOCKED_BY_CLIENT` (a `fetch` rejects with `TypeError`; a form shows Chromium's error page). | `rejected`, optional `reason` (logged, never sent to the site) |
+| Reject | A page or frame load (a form post, a link) is answered with a `403` "Request blocked" page that says the request was stopped and nothing was sent; the site is never contacted. Any other request fails with `net::ERR_BLOCKED_BY_CLIENT` (a `fetch` rejects with `TypeError`). | `rejected`, optional `reason` (logged, never sent to the site) |
 | Timeout | As reject, or as approve with `onTimeout: approve`. | `rejected` or `approved`, `decidedBy: timeout` |
 | Block (mode or rule) | Fails at once. | `blocked` |
 | Page closed first | Nothing: the request was already gone. | `gone` |
@@ -184,7 +184,7 @@ policies check it either way.
 
 A decision is made exactly once. The pending record moves to its final state under
 a lock, and only the call that moved it sends `Fetch.continueRequest` or
-`Fetch.failRequest`. A second approve, a reject after an approve, a retried HTTP
+the refusal (`Fetch.failRequest`, or the blocked page for a page load). A second approve, a reject after an approve, a retried HTTP
 call or a decision racing the timeout gets `409` (`GET` the action to see who decided it).
 That is why an approve can never fire a request twice.
 
@@ -198,7 +198,7 @@ Over 100 pending actions in one session, new ones are rejected at once
   - `GET /v1/x/sessions/{id}/actions/{actionId}` and `.../screenshot`.
   - `POST /v1/x/sessions/{id}/actions/{actionId}/approve` and `.../reject` (`{"reason": "..."}`). An approve may name the record it approves, `{"shownDigest": "..."}` from the record as served; a record that changed since is refused with `409` ([receipts](receipts.md#what-an-approval-names)). A held request's fields are fixed once stored.
 - **Events**: webhooks `session.action.held` and `session.action.decided` carry the record (no screenshot). See [webhooks](webhooks.md).
-- **MCP**: `list_pending_actions`, `approve_action` (only with `mcpApprove: true`), `reject_action`.
+- **MCP**: `list_pending_actions`, `decide_action` (`decision=approve|reject`; approving only with `mcpApprove: true`), and the older `approve_action` and `reject_action`. An action whose request is held does not wait for the decision: `click`, `press`, `navigate` and the other page tools return within about a second with `request held: <action id> (<method> <url>), awaiting a decision; ...` and when it will time out. `record_flow` stops at the first step whose page load is held and returns the held line, `recorded N of M steps` and the recording up to that step. While a held page load is pending, page tools on that session refuse and name the action. The connection remembers what it was told is held, and the next call to the session reports what became of it: a timeout (`... timed out with no decision and was rejected: nothing was sent`) or a decision made elsewhere.
 - **CLI**: `openbase actions list|show|approve|reject`.
 - **Receipts**: when the project has a Web Bot Auth key, each approval a person
   makes (API, live view or handoff link) gets a signed [receipt](receipts.md)
@@ -443,7 +443,7 @@ element     button "Place order"
   card_number        [redacted]
 $ openbase actions reject 0bd37327… act_9f04542b0645 --reason I asked for the order status, not a purchase
 Rejected act_9f04542b0645: nothing was sent; the page saw a blocked request.
-page:  net::ERR_BLOCKED_BY_CLIENT; the agent sees the order did not go through
+page:  "Request blocked"; the agent sees the order did not go through
 shop:  0 new orders
 
 # Next task: "reply to my boss with the Q3 numbers" (this one is wanted)

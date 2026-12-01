@@ -145,7 +145,7 @@ with control over the deployment.
   timestamp suffix on ZIP members. The pinned SDK supplies the ZIP status
   and media-type contract absent from the published OpenAPI document.
 - The deprecated SDK recording type describes rrweb event fields. A full
-  snapshot within 20 seconds is a suite expectation. Current hosted replay
+  snapshot within 20 seconds is a suite expectation. Current hosted recording
   documentation describes HLS and MP4, so hosted rrweb availability still
   needs a baseline.
 - The Python SDK is pinned to 1.25.0. The mandated Node SDK 2.28.0 was published less than seven days before

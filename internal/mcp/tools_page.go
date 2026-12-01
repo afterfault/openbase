@@ -48,6 +48,18 @@ type clickIn struct {
 	Tab       string `json:"tab,omitempty"`
 }
 
+type dragIn struct {
+	SourceRef      string  `json:"sourceRef,omitempty" jsonschema:"element to drag, by ref from snapshot"`
+	SourceSelector string  `json:"sourceSelector,omitempty" jsonschema:"element to drag, by CSS selector, used when no sourceRef is given"`
+	TargetRef      string  `json:"targetRef,omitempty" jsonschema:"element to drop on, by ref"`
+	TargetSelector string  `json:"targetSelector,omitempty" jsonschema:"element to drop on, by CSS selector"`
+	DX             float64 `json:"dx,omitempty" jsonschema:"with no drop target: horizontal pixels to move (sliders, canvases)"`
+	DY             float64 `json:"dy,omitempty" jsonschema:"with no drop target: vertical pixels to move"`
+	Steps          int     `json:"steps,omitempty" jsonschema:"mouse moves between press and release (default 12)"`
+	SessionID      string  `json:"sessionId,omitempty"`
+	Tab            string  `json:"tab,omitempty"`
+}
+
 type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
@@ -228,43 +240,51 @@ func withNote(line, note string) string {
 }
 
 // act runs an action that may navigate, waits for the page to settle and
-// reports where the tab ended up.
-func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn func(b *browser.Browser) (string, error)) (result, error) {
-	b, err := k.browser(ctx, sessionID)
+// reports where the tab ended up. In a safe-action session it also reports
+// the requests the action got held (holds.go), and returns as soon as one
+// holds a page load, which cannot finish before the decision.
+func (s *Server) act(ctx context.Context, k *call, sessionID, tab string, fn func(ctx context.Context, b *browser.Browser) (string, error)) (result, error) {
+	r, b, pending, err := k.browserSession(ctx, sessionID)
 	if err != nil {
 		return result{}, err
 	}
-	navs := b.Navs(tab)
-	doc, _ := b.Document(tab)
-	note, err := fn(b)
-	if err != nil {
-		return result{}, err
-	}
-	settle := b.Settle(ctx, tab, navs, 10*time.Second)
-	text := pageLine(ctx, b, tab)
-	if note != "" {
-		text = note + "\n" + text
-	}
-	// An action that loaded a new document reports its verdict, and a GET
-	// that hit a rate limit is loaded again like navigate does.
-	if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
-		var again func() error
-		if strings.EqualFold(after.Method, "GET") {
-			again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
+	run := func(ctx context.Context) (result, error) {
+		navs := b.Navs(tab)
+		doc, _ := b.Document(tab)
+		note, err := fn(ctx, b)
+		if err != nil {
+			return result{}, err
 		}
-		j := load(ctx, b, tab, "", doc.Seq, again)
-		if j.tries > 1 {
-			text = pageLine(ctx, b, tab)
+		settle := b.Settle(ctx, tab, navs, 10*time.Second)
+		text := pageLine(ctx, b, tab)
+		if note != "" {
+			text = note + "\n" + text
 		}
-		text = withNote(text, j.line())
+		// An action that loaded a new document reports its verdict, and a GET
+		// that hit a rate limit is loaded again like navigate does.
+		if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
+			var again func() error
+			if strings.EqualFold(after.Method, "GET") {
+				again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
+			}
+			j := load(ctx, b, tab, "", doc.Seq, again)
+			if j.tries > 1 {
+				text = pageLine(ctx, b, tab)
+			}
+			text = withNote(text, j.line())
+		}
+		return result{text: withNote(text, settle), step: true}, nil
 	}
-	return result{text: withNote(text, settle), step: true}, nil
+	if r.Observe.SafeActions == nil {
+		return run(ctx)
+	}
+	return s.actHeld(ctx, k, r, pending, run)
 }
 
 func (s *Server) pageTools() {
 	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, run 'openbase tunnel <port>' on your machine and tunnel_attach first."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
-			b, err := k.browser(ctx, in.SessionID)
+			r, b, pending, err := k.browserSession(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
@@ -275,30 +295,43 @@ func (s *Server) pageTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
-			before, _ := b.Document(in.Tab)
-			note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
-			if err != nil {
-				return result{}, err
-			}
-			var again func() error
-			if !in.NoRetry {
-				again = func() error {
-					// back and forward moved already: load the page they reached again.
-					u := in.URL
-					if u == "back" || u == "forward" {
-						u = "reload"
-					}
-					n, err := b.Navigate(ctx, in.Tab, u, timeout)
-					note = n
-					return err
+			safe := r.Observe.SafeActions != nil
+			run := func(ctx context.Context) (result, error) {
+				navs := b.Navs(in.Tab)
+				before, _ := b.Document(in.Tab)
+				note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
+				if err != nil {
+					return result{}, err
 				}
+				if safe {
+					// A page that submits a form as it loads gets that page
+					// load held: wait for it, so the watcher reports it.
+					b.Settle(ctx, in.Tab, navs, 10*time.Second)
+				}
+				var again func() error
+				if !in.NoRetry {
+					again = func() error {
+						// back and forward moved already: load the page they reached again.
+						u := in.URL
+						if u == "back" || u == "forward" {
+							u = "reload"
+						}
+						n, err := b.Navigate(ctx, in.Tab, u, timeout)
+						note = n
+						return err
+					}
+				}
+				requested := in.URL
+				if requested == "back" || requested == "forward" || requested == "reload" {
+					requested = ""
+				}
+				j := load(ctx, b, in.Tab, requested, before.Seq, again)
+				return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true}, nil
 			}
-			requested := in.URL
-			if requested == "back" || requested == "forward" || requested == "reload" {
-				requested = ""
+			if !safe {
+				return run(ctx)
 			}
-			j := load(ctx, b, in.Tab, requested, before.Seq, again)
-			return result{text: withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note), step: true}, nil
+			return s.actHeld(ctx, k, r, pending, run)
 		})
 
 	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
@@ -337,8 +370,20 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
+			})
+		})
+
+	add(s, &sdk.Tool{Name: "drag", Description: "Drag an element onto another (targetRef or targetSelector) or by dx/dy pixels: presses the mouse on it, moves in steps and releases, with HTML5 drag-and-drop events for pages that use them. For sortable lists, drop zones, sliders and canvases."},
+		func(ctx context.Context, k *call, in dragIn) (result, error) {
+			src, err := target(in.SourceRef, in.SourceSelector)
+			if err != nil {
+				return result{}, errors.New("pass sourceRef (from snapshot) or sourceSelector")
+			}
+			o := browser.DragOptions{Target: browser.Target{Ref: in.TargetRef, Selector: in.TargetSelector}, DX: in.DX, DY: in.DY, Steps: in.Steps}
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
+				return b.Drag(ctx, in.Tab, src, o)
 			})
 		})
 
@@ -349,7 +394,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Hover(ctx, in.Tab, t)
 			})
 		})
@@ -361,7 +406,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				k.typed(ctx, b, in.Tab, t, in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
 			})
@@ -373,7 +418,7 @@ func (s *Server) pageTools() {
 			if len(fields) == 0 {
 				fields = []field{{Ref: in.Ref, Selector: in.Selector, Value: in.Value}}
 			}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				for i, f := range fields {
 					t, err := target(f.Ref, f.Selector)
 					if err != nil {
@@ -396,7 +441,7 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			t.Wait = waitFor(in.TimeoutMs)
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				got, err := b.Select(ctx, in.Tab, t, in.Values)
 				if err != nil {
 					return "", err
@@ -411,7 +456,7 @@ func (s *Server) pageTools() {
 			if in.Ref != "" || in.Selector != "" {
 				t = browser.Target{Ref: in.Ref, Selector: in.Selector}
 			}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.Press(ctx, in.Tab, t, in.Key)
 			})
 		})
@@ -419,7 +464,7 @@ func (s *Server) pageTools() {
 	add(s, &sdk.Tool{Name: "scroll", Description: "Scroll the page or an element: bring a target into view, or scroll by dx/dy pixels."},
 		func(ctx context.Context, k *call, in scrollIn) (result, error) {
 			t := browser.Target{Ref: in.Ref, Selector: in.Selector}
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return b.Scroll(ctx, in.Tab, t, in.DX, in.DY)
 			})
 		})
@@ -577,7 +622,7 @@ func (s *Server) pageTools() {
 
 	add(s, &sdk.Tool{Name: "handle_dialog", Description: "Accept or dismiss the open alert, confirm or prompt dialog."},
 		func(ctx context.Context, k *call, in dialogIn) (result, error) {
-			return s.act(ctx, k, in.SessionID, in.Tab, func(b *browser.Browser) (string, error) {
+			return s.act(ctx, k, in.SessionID, in.Tab, func(ctx context.Context, b *browser.Browser) (string, error) {
 				return "", b.HandleDialog(ctx, in.Tab, in.Accept, in.PromptText)
 			})
 		})
