@@ -584,6 +584,9 @@ func TestRunServesStreamsAndRefusedPort(t *testing.T) {
 	out := &syncBuffer{}
 	stop := startRun(t, ClientOptions{BaseURL: e.pub.URL + "/", APIKey: "key-a", Port: port, SessionID: "sess-a", Out: out})
 	eventually(t, "attach", func() bool { l := e.reg.List("proj-a", "id-key-a"); return len(l) == 1 && len(l[0].Attached) == 1 })
+	// The registry records the attachment before the client reads the reply
+	// and prints its line, so wait for the line too.
+	eventually(t, "attached line", func() bool { return strings.Contains(out.String(), "Attached to session sess-a") })
 	id := e.reg.List("proj-a", "id-key-a")[0].ID
 	got, err := e.browse(t, id)
 	if err != nil || !strings.Contains(got, "200 OK") || !strings.HasSuffix(got, "dev server says hi") {
