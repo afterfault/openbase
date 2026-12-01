@@ -53,7 +53,13 @@ type API struct {
 	streams streamCounts
 	watch   func(ctx context.Context, session string)
 	log     *slog.Logger
+	// mcpChanged hears that a project's MCP settings changed (OnMCPSettings).
+	mcpChanged func(project string)
 }
+
+// OnMCPSettings sets what hears that a project's MCP settings changed. Call
+// it before serving.
+func (a *API) OnMCPSettings(f func(project string)) { a.mcpChanged = f }
 
 // New builds the handlers after reconciliation.
 func New(cfg config.Config, db *store.Store, svc *session.Service, rt runtime.Runtime, b blob.Store, g contract.Gateway) *API {
@@ -163,7 +169,7 @@ func Problem(err error) (int, string) {
 		p = problem{409, err.Error()}
 	case errors.Is(err, session.ErrStart):
 		p = problem{503, "browser failed to start"}
-		if f, ok := errors.AsType[session.StartFailure](err); ok {
+		if f, ok := errors.AsType[session.StartError](err); ok {
 			p.message += ": " + f.Detail
 		}
 	}

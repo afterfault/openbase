@@ -174,6 +174,31 @@ func TestMCPSafeHold(t *testing.T) {
 			t.Fatal("a held order reached the shop")
 		}
 	})
+	t.Run("navigate to a page that posts while the step is recorded", func(t *testing.T) {
+		// The post comes once navigate has its answer, while the step's
+		// screenshot is taken: a held page load must not stall it.
+		before := orders()
+		safe(60000)
+		page := dataPage("Later", "<form id=f method=post action="+shop.base+"/checkout><input name=item value=x></form><script>setTimeout(()=>f.submit(),300)</script>")
+		out, _, took := timedResult(a, "navigate", map[string]any{"url": page})
+		time.Sleep(time.Second)
+		next, _, _ := timedResult(a, "snapshot", nil)
+		t.Logf("navigate (%s): %s\nnext call: %s", took.Round(time.Millisecond), out, next)
+		if took > 5*time.Second {
+			t.Errorf("navigate waited %s", took.Round(time.Millisecond))
+		}
+		m := heldRequestPattern.FindStringSubmatch(next)
+		if m == nil {
+			m = heldPattern.FindStringSubmatch(out)
+		}
+		if m == nil {
+			t.Fatalf("neither navigate nor the next call reported the held order")
+		}
+		reject(t, m[1])
+		if orders() != before {
+			t.Fatal("a held order reached the shop")
+		}
+	})
 	t.Run("record_flow stops at a held page load", func(t *testing.T) {
 		before := orders()
 		// The timeout is longer than record_flow may take to return, so the

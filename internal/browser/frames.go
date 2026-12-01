@@ -99,7 +99,17 @@ func (b *Browser) StartRecording(ctx context.Context, tabID, dir string, maxWidt
 }
 
 // Stop ends the screencast and returns the frames in order.
-func (r *Recording) Stop(ctx context.Context) ([]Frame, error) {
+func (r *Recording) Stop(ctx context.Context) ([]Frame, error) { return r.stop(ctx, true) }
+
+// StopUnresponsive is Stop for a page that answers no commands Chromium
+// routes to its renderer, such as one whose page load is held: it takes no
+// last measurement of the form fields, which would only wait out its
+// timeout, so frames after the last measurement are painted over whole.
+func (r *Recording) StopUnresponsive(ctx context.Context) ([]Frame, error) {
+	return r.stop(ctx, false)
+}
+
+func (r *Recording) stop(ctx context.Context, measure bool) ([]Frame, error) {
 	_ = r.b.call(ctx, r.tab, "Page.stopScreencast", nil, nil)
 	r.b.mu.Lock()
 	r.tab.frames = nil
@@ -108,7 +118,7 @@ func (r *Recording) Stop(ctx context.Context) ([]Frame, error) {
 	frames, err := append([]Frame(nil), r.sink.frames...), r.sink.err
 	r.sink.mu.Unlock()
 	if r.fields != nil {
-		r.fields.finish(r.b, r.tab)
+		r.fields.finish(ctx, r.b, r.tab, measure)
 		if merr := r.fields.maskFrames(frames, readFrame); merr != nil {
 			return nil, merr
 		}

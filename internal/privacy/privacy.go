@@ -106,7 +106,11 @@ func ScanClosed(ctx context.Context, call Caller, world int) error {
 		return err
 	}
 	defer func() {
-		_ = call(context.WithoutCancel(ctx), "Runtime.releaseObjectGroup", map[string]any{"objectGroup": closedGroup}, nil)
+		// Bounded: a page whose load is held answers nothing until the
+		// hold is decided, and the caller has given up on it already.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = call(rctx, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": closedGroup}, nil)
 	}()
 	args := []map[string]any{{"value": over}}
 	for _, id := range ids {

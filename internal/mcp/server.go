@@ -68,6 +68,9 @@ type Server struct {
 
 	stop context.CancelFunc
 	done chan struct{}
+
+	// evaluateOn reads whether a project has evaluate on; tests replace it.
+	evaluateOn func(ctx context.Context, project string) (bool, error)
 }
 
 // conn is the state of one MCP connection: its current browser session and
@@ -173,6 +176,7 @@ func New(d Deps) *Server {
 		d.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Server{d: d, log: d.Logger, conns: map[string]*conn{}}
+	s.evaluateOn = d.DB.MCPEvaluate
 	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
 	if d.API != nil {
 		s.driver.OnActivity(func(id string, a browser.Activity) { d.API.Publish(id, a.Type, a.Data) })
@@ -184,11 +188,25 @@ func New(d Deps) *Server {
 			_, _ = s.driver.Get(ctx, id)
 		})
 	}
+	s.register()
+	if d.API != nil {
+		d.API.OnMCPSettings(func(string) { s.toolsChanged() })
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	s.stop, s.done = stop, make(chan struct{})
+	go s.sweepRuns(ctx)
+	return s
+}
+
+// register builds the MCP server and its tools.
+func (s *Server) register() {
+	d := s.d
 	s.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{
 		Instructions:              serverInstructions(d),
 		Logger:                    d.Logger,
 		SupportedProtocolVersions: protocolVersions,
 	})
+	s.srv.AddReceivingMiddleware(s.listTools)
 	s.sessionTools()
 	s.lifetimeTools()
 	s.actionTools()
@@ -199,11 +217,52 @@ func New(d Deps) *Server {
 	s.observeTools()
 	s.verifyTools()
 	s.embedTools()
-	ctx, stop := context.WithCancel(context.Background())
-	s.stop, s.done = stop, make(chan struct{})
-	go s.sweepRuns(ctx)
-	return s
 }
+
+// hiddenTools are the tools a project's settings turn off. They are left out
+// of its tools/list, so agents do not spend calls on them; a call by name
+// still gets the reason. When the setting cannot be read, nothing is hidden.
+func (s *Server) hiddenTools(ctx context.Context, project string) map[string]bool {
+	if project == "" {
+		return nil
+	}
+	if on, err := s.evaluateOn(ctx, project); err == nil && !on {
+		return map[string]bool{"evaluate": true}
+	}
+	return nil
+}
+
+// listTools answers tools/list with the tools the caller's project can use.
+func (s *Server) listTools(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		res, err := next(ctx, method, req)
+		list, ok := res.(*sdk.ListToolsResult)
+		if err != nil || !ok || list == nil {
+			return res, err
+		}
+		var project string
+		if x := req.GetExtra(); x != nil && x.TokenInfo != nil {
+			p, _ := x.TokenInfo.Extra["project"].(store.Project)
+			project = p.ID
+		}
+		hidden := s.hiddenTools(ctx, project)
+		if len(hidden) == 0 {
+			return res, nil
+		}
+		out := *list
+		out.Tools = make([]*sdk.Tool, 0, len(list.Tools))
+		for _, t := range list.Tools {
+			if !hidden[t.Name] {
+				out.Tools = append(out.Tools, t)
+			}
+		}
+		return &out, nil
+	}
+}
+
+// toolsChanged tells connected clients to list their tools again, after a
+// project setting that hides or shows a tool changed.
+func (s *Server) toolsChanged() { s.addEvaluate() }
 
 // Close stops the run sweeper and drops every browser connection.
 func (s *Server) Close() {
@@ -682,9 +741,12 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 // describe turns an error into an actionable message for the agent.
 func describe(err error) string {
 	var ended *endedError
+	var start startFailed
 	switch {
 	case errors.As(err, &ended):
 		return ended.msg
+	case errors.As(err, &start):
+		return start.Error()
 	case errors.Is(err, contract.ErrNotRunning):
 		return "the session is not running (it may have timed out or been released); create a new one with session_create"
 	case errors.Is(err, contract.ErrNotFound):
@@ -845,9 +907,7 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		// The step's screenshot is best effort: a browser that needs
 		// reconnecting must not hold the call's answer back.
 		shotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if b, err := s.driver.Get(shotCtx, k.session); err == nil {
-			shot, _ = b.Screenshot(shotCtx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
-		}
+		shot = s.stepShot(shotCtx, k)
 		cancel()
 	}
 	if shot != nil {
@@ -867,6 +927,39 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		}
 		s.log.Warn("could not record MCP step", "run", run, "error", err.Error())
 	}
+}
+
+// stepShot is the screenshot kept with a step, its form fields painted
+// over. Measuring the fields needs the page to answer, which a held page
+// load stops until it is decided: in a safe-action session the shot is
+// given up as soon as one shows up, and not taken while one is pending.
+func (s *Server) stepShot(ctx context.Context, k *call) []byte {
+	b, err := s.driver.Get(ctx, k.session)
+	if err != nil {
+		return nil
+	}
+	shoot := func(ctx context.Context) ([]byte, error) {
+		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
+	}
+	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	if err != nil || r.Observe.SafeActions == nil {
+		img, _ := shoot(ctx)
+		return img
+	}
+	pending, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
+	if err != nil || slices.ContainsFunc(pending, blocksPage) {
+		return nil
+	}
+	var img []byte // written by run; read only once run has returned
+	_, blocked, err := s.watchHolds(ctx, r, actionIDs(pending), func(ctx context.Context) error {
+		var err error
+		img, err = shoot(ctx)
+		return err
+	})
+	if blocked || err != nil {
+		return nil
+	}
+	return img
 }
 
 func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {

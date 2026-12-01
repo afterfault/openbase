@@ -553,25 +553,7 @@ func (s *Server) pageTools() {
 			return result{text: text}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "evaluate", Description: "Run JavaScript in the page and return the result as JSON. Off unless the operator enabled it for this project."},
-		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
-			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
-			if err != nil {
-				return result{}, err
-			}
-			if !on {
-				return result{}, evaluateOff(k.c.project.ID)
-			}
-			b, err := k.browser(ctx, in.SessionID)
-			if err != nil {
-				return result{}, err
-			}
-			v, err := b.Evaluate(ctx, in.Tab, in.Expression)
-			if err != nil {
-				return result{}, err
-			}
-			return result{text: clip(string(v), 20000), step: true}, nil
-		})
+	s.addEvaluate()
 
 	add(s, &sdk.Tool{Name: "tabs", Description: "List, open, switch to or close tabs. The active tab is the default for every page tool."},
 		func(ctx context.Context, k *call, in tabsIn) (result, error) {
@@ -792,4 +774,29 @@ func (s *Server) pageTools() {
 // names the tool that reads what agents usually evaluate for.
 func evaluateOff(project string) error {
 	return fmt.Errorf("evaluate is off for this project. For link URLs use snapshot, which shows each link's target; for text use extract; for form values use snapshot (inputs show their value). An operator can turn it on with PUT /v1/x/admin/projects/%s/mcp {\"evaluate\":true}", project)
+}
+
+// addEvaluate registers evaluate. Registering it again tells every connected
+// client that the tool list changed, so each lists its tools anew (evaluate
+// is listed only where it is on; see hiddenTools).
+func (s *Server) addEvaluate() {
+	add(s, &sdk.Tool{Name: "evaluate", Description: "Run JavaScript in the page and return the result as JSON. Off unless the operator enabled it for this project."},
+		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
+			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+			if err != nil {
+				return result{}, err
+			}
+			if !on {
+				return result{}, evaluateOff(k.c.project.ID)
+			}
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			v, err := b.Evaluate(ctx, in.Tab, in.Expression)
+			if err != nil {
+				return result{}, err
+			}
+			return result{text: clip(string(v), 20000), step: true}, nil
+		})
 }

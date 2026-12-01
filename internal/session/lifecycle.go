@@ -54,9 +54,10 @@ func exitEnding(i runtime.Instance) ending {
 	}
 }
 
-func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, error) {
+// launch is the sandbox launch of a session whose start may take timeout.
+func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Duration) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: s.cfg.StartTimeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources,
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: timeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
@@ -71,42 +72,6 @@ func (s *Service) launch(ctx context.Context, r store.Session) (runtime.Launch, 
 		l.FunctionVolume = "openbase-fn-" + r.ID
 	}
 	return l, nil
-}
-
-// retryMargin is the least time before the start deadline worth a second
-// start: a container start that fails fast (a runtime or daemon error) is
-// retried, one that used up the start timeout is not.
-const retryMargin = 5 * time.Second
-
-// retryStart reports whether a failed first start should be tried once more
-// with a fresh sandbox, after removing the failed one. A refused setting,
-// a release, a fork and a start with too little time left are not retried.
-func (s *Service) retryStart(ctx context.Context, l *live, r store.Session, failed runtime.Instance, err error) bool {
-	if err == nil || errors.Is(err, runtime.ErrUnsupported) || ctx.Err() != nil {
-		return false
-	}
-	if d, ok := ctx.Deadline(); ok && time.Until(d) < retryMargin {
-		return false
-	}
-	if _, fork := s.fork.starts.Load(r.ID); fork {
-		return false
-	}
-	s.mu.Lock()
-	released := l.release
-	s.mu.Unlock()
-	if released {
-		return false
-	}
-	if failed.ID != "" {
-		rm, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		if rmErr := s.rt.Remove(rm, failed.ID); rmErr != nil {
-			s.logger.Warn("failed sandbox not removed; not retrying the start", "session_id", r.ID, "error", rmErr.Error())
-			return false
-		}
-	}
-	s.logger.Warn("session sandbox did not start; retrying once with a fresh one", "session_id", r.ID, "error", err.Error())
-	return true
 }
 
 // startDetail is the failure detail a session keeps, and its create
@@ -172,62 +137,12 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		s.mu.Unlock()
 		l.markEnded()
 	}()
-	deadline := r.CreatedAt.Add(s.cfg.StartTimeout)
+	try := s.firstStart(r)
 	if fresh {
-		start, cancel := context.WithDeadline(l.ctx, deadline)
-		start = track.StartSandbox(start)
-		s.mu.Lock()
-		l.cancelStart = cancel
-		if l.release {
-			cancel()
-		}
-		s.mu.Unlock()
-		spec, err := s.launch(start, r)
-		result := runtime.Instance{}
-		if err == nil {
-			var path string
-			result, path, err = s.startSandbox(start, r, spec)
-			if s.retryStart(start, l, r, result, err) {
-				result, path, err = s.startSandbox(start, r, spec)
-			}
-			s.recordStartPath(r.ID, path)
-		}
-		track.SandboxStarted(err)
-		s.mu.Lock()
-		l.cancelStart = nil
-		released := l.release
-		s.mu.Unlock()
-		cancel()
-		i = result
-		if l.ctx.Err() != nil {
+		var ok bool
+		if i, ok = s.begin(l, r, track, &try); !ok {
 			return
 		}
-		if released {
-			s.finish(l, i.ID, ending{status: store.Completed})
-			return
-		}
-		if err != nil && errors.Is(err, runtime.ErrUnsupported) {
-			// The runtime cannot enforce a setting: the create is refused
-			// with the reason, and nothing was started. The row keeps the
-			// reason, so a replayed create gets the same refusal.
-			s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, err.Error(), nil})
-			return
-		}
-		if err != nil {
-			s.logger.Warn("session sandbox did not start", "session_id", r.ID, "error", err.Error())
-			end := ending{store.Failed, contract.FailureBrowserStart, startDetail(err), nil}
-			if i.ID != "" {
-				state, e := s.inspect(i.ID)
-				if e == nil && !state.Running && (state.OOMKilled || state.ExitCode != 0) {
-					end = exit(state)
-				}
-			}
-			s.finish(l, i.ID, end)
-			return
-		}
-		s.mu.Lock()
-		l.sandbox = i.ID
-		s.mu.Unlock()
 	}
 	// Settings an older agent would ignore rather than refuse: such a
 	// session needs its agent to say it carries them before it starts.
@@ -280,8 +195,19 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			}
 			if err == nil {
 				if !state.Running || state.OOMKilled {
-					s.finish(l, i.ID, exit(state))
-					return
+					end := exit(state)
+					if r.Status != store.Pending || !retryable(end) {
+						s.finish(l, i.ID, end)
+						return
+					}
+					// The sandbox exited while starting: a busy host can
+					// fail Chromium's start, so a fresh sandbox may succeed.
+					var ok bool
+					if i, ok = s.restart(l, r, track, &try, i.ID, end); !ok {
+						return
+					}
+					nextInspect = time.Now()
+					continue
 				}
 				i = state
 				nextInspect = now.Add(sweepInterval)
@@ -294,15 +220,19 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			next = minTime(next, disconnect)
 		}
 		if r.Status == store.Pending {
-			if !deadline.After(now) {
-				s.finish(l, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out", nil})
-				return
+			if !try.deadline.After(now) {
+				var ok bool
+				if i, ok = s.restart(l, r, track, &try, i.ID, ending{store.Failed, contract.FailureBrowserStart, "agent health check timed out", nil}); !ok {
+					return
+				}
+				nextInspect = time.Now()
+				continue
 			}
 			// The agent holds ?wait=1 open until Chromium is ready (up to 1 s), so
 			// readiness is pushed instead of found by the next poll. Release
 			// cancels the wait through cancelStart; other wakes (OOM, inspect,
 			// disconnect) are handled when the wait returns, within the hold.
-			poll, cancel := context.WithDeadline(l.ctx, deadline)
+			poll, cancel := context.WithDeadline(l.ctx, try.deadline)
 			s.mu.Lock()
 			l.cancelStart = cancel
 			if l.release {
@@ -333,7 +263,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 					return
 				}
 			}
-			next = minTime(next, minTime(nextHealthAsk(asked, time.Now()), deadline))
+			next = minTime(next, minTime(nextHealthAsk(asked, time.Now()), try.deadline))
 		}
 		if r.Status == store.Running && !ready {
 			close(l.ready)
@@ -367,6 +297,183 @@ func (l *live) markEnded() {
 			close(l.ended)
 		}
 	})
+}
+
+// starts counts a create's sandbox attempts and holds the current one's
+// timeout and deadline.
+type starts struct {
+	n        int
+	timeout  time.Duration
+	deadline time.Time
+	// retry is false for sessions whose start cannot be repeated: a fork
+	// (its seed is handed over once) or a function's session (its volume is
+	// shared with a job).
+	retry bool
+}
+
+// firstStart is a session's first start attempt. Its deadline counts from
+// admission, so a session adopted from another replica keeps the time it
+// already had.
+func (s *Service) firstStart(r store.Session) starts {
+	t := s.startTimeout()
+	_, fork := s.fork.starts.Load(r.ID)
+	_, seeded := s.fork.seeds.Load(r.ID)
+	return starts{n: 1, timeout: t, deadline: r.CreatedAt.Add(t), retry: !fork && !seeded && !r.FunctionBridge}
+}
+
+// retryable reports whether a start that ended so may succeed in a fresh
+// sandbox: it timed out or its sandbox exited, which a busy host explains.
+// Memory limits, lost sandboxes and refused settings fail the same way again.
+func retryable(e ending) bool {
+	return e.reason == contract.FailureBrowserStart || e.reason == contract.FailureRuntime
+}
+
+// startBackoff is the pause before start attempt n+1.
+var startBackoff = func(n int) time.Duration { return min(time.Duration(n)*2*time.Second, 10*time.Second) }
+
+// begin starts the session's sandbox. A start that misses its deadline, or
+// whose sandbox exits while starting, is tried again in a fresh sandbox, up
+// to OPENBASE_SESSION_START_ATTEMPTS in all. ok is false once the session
+// has ended or this replica stopped running it.
+func (s *Service) begin(l *live, r store.Session, track *telemetry.Lifecycle, try *starts) (runtime.Instance, bool) {
+	for {
+		start, cancel := context.WithDeadline(l.ctx, try.deadline)
+		start = track.StartSandbox(start)
+		s.mu.Lock()
+		l.cancelStart = cancel
+		if l.release {
+			cancel()
+		}
+		s.mu.Unlock()
+		spec, err := s.launch(start, r, try.timeout)
+		i := runtime.Instance{}
+		if err == nil {
+			var path string
+			i, path, err = s.startSandbox(start, r, spec)
+			s.recordStartPath(r.ID, path)
+		}
+		track.SandboxStarted(err)
+		s.mu.Lock()
+		l.cancelStart = nil
+		released := l.release
+		s.mu.Unlock()
+		cancel()
+		if l.ctx.Err() != nil {
+			return i, false
+		}
+		if released {
+			s.finish(l, i.ID, ending{status: store.Completed})
+			return i, false
+		}
+		if err != nil && errors.Is(err, runtime.ErrUnsupported) {
+			// The runtime cannot enforce a setting: the create is refused
+			// with the reason, and nothing was started. The row keeps the
+			// reason, so a replayed create gets the same refusal.
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureUnsupported, err.Error(), nil})
+			return i, false
+		}
+		if err == nil {
+			s.mu.Lock()
+			l.sandbox = i.ID
+			s.mu.Unlock()
+			return i, true
+		}
+		s.logger.Warn("session sandbox did not start", "session_id", r.ID, "attempt", try.n, "error", err.Error())
+		end := ending{store.Failed, contract.FailureBrowserStart, startDetail(err), nil}
+		again := errors.Is(err, context.DeadlineExceeded)
+		if i.ID != "" {
+			state, e := s.inspect(i.ID)
+			if e == nil && !state.Running && (state.OOMKilled || state.ExitCode != 0) {
+				end = exit(state)
+				again = retryable(end)
+			}
+		}
+		if !again {
+			s.finish(l, i.ID, end)
+			return i, false
+		}
+		if !s.retryStart(l, r, i.ID, try, end) {
+			return i, false
+		}
+	}
+}
+
+// restart replaces a sandbox that failed to become ready with end by a fresh
+// one, while attempts remain; otherwise it ends the session with end.
+func (s *Service) restart(l *live, r store.Session, track *telemetry.Lifecycle, try *starts, sandbox string, end ending) (runtime.Instance, bool) {
+	if !s.retryStart(l, r, sandbox, try, end) {
+		return runtime.Instance{}, false
+	}
+	return s.begin(l, r, track, try)
+}
+
+// retryStart closes a start attempt that failed with end. While attempts
+// remain it removes the sandbox, pauses and readies the next attempt with a
+// new deadline; otherwise it ends the session. It reports whether to try
+// again.
+func (s *Service) retryStart(l *live, r store.Session, sandbox string, try *starts, end ending) bool {
+	if !try.retry || try.n >= s.cfg.Starts.Attempts {
+		if try.n > 1 {
+			end.detail += fmt.Sprintf(" (after %d attempts)", try.n)
+		}
+		if sandbox == "" {
+			// A start that timed out may have created a sandbox it never
+			// reported.
+			s.discard(r.ID, "")
+		}
+		s.finish(l, sandbox, end)
+		return false
+	}
+	s.logger.Warn("session sandbox did not become ready; starting a fresh one", "session_id", r.ID, "attempt", try.n, "reason", end.detail)
+	s.discard(r.ID, sandbox)
+	s.mu.Lock()
+	l.sandbox, l.oom, l.inspect = "", false, false
+	s.mu.Unlock()
+	wait := time.NewTimer(startBackoff(try.n))
+	defer wait.Stop()
+	for {
+		select {
+		case <-l.ctx.Done():
+			return false
+		case <-wait.C:
+			try.n++
+			try.timeout = s.startTimeout()
+			try.deadline = time.Now().Add(try.timeout)
+			return true
+		case <-l.wake:
+		}
+		s.mu.Lock()
+		released := l.release
+		s.mu.Unlock()
+		if released {
+			s.finish(l, "", ending{status: store.Completed})
+			return false
+		}
+	}
+}
+
+// discard removes a failed attempt's sandbox and any other the runtime still
+// has for the session (a start that timed out may have created one it never
+// reported), so the next attempt starts clean.
+func (s *Service) discard(id, sandbox string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
+	defer cancel()
+	var ids []string
+	if sandbox != "" {
+		ids = append(ids, sandbox)
+	}
+	if list, err := s.rt.List(ctx); err == nil {
+		for _, i := range list {
+			if i.SessionID == id && i.ID != sandbox {
+				ids = append(ids, i.ID)
+			}
+		}
+	}
+	for _, c := range ids {
+		if err := s.rt.Remove(ctx, c); err != nil && !errors.Is(err, contract.ErrNotFound) {
+			s.logger.Warn("could not remove a failed start's sandbox", "session_id", id, "error", err.Error())
+		}
+	}
 }
 
 func minTime(a, b time.Time) time.Time {

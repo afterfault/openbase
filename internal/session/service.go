@@ -30,12 +30,17 @@ const sweepInterval = 20 * time.Second
 // ErrStart means the original create did not reach RUNNING.
 var ErrStart = errors.New("browser did not start")
 
-// StartFailure is ErrStart with the reason the session row keeps: why the
+// StartError is ErrStart with the reason the session row keeps: why the
 // sandbox could not start, or why the browser in it did not.
-type StartFailure struct{ Reason, Detail string }
+type StartError struct {
+	Reason, Detail string
+	// Retryable is true when a new create may succeed: the browser timed
+	// out or exited while starting, which a busy host explains.
+	Retryable bool
+}
 
-func (f StartFailure) Error() string { return "browser did not start: " + f.Detail }
-func (f StartFailure) Unwrap() error { return ErrStart }
+func (f StartError) Error() string { return "browser did not start: " + f.Detail }
+func (f StartError) Unwrap() error { return ErrStart }
 
 // Service has one lifecycle owner per live session. Gateway callbacks only
 // update local state and wake that owner. No callback waits for Postgres or Docker.
@@ -432,7 +437,7 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 		if detail == "" {
 			detail = endedBeforeStart(r)
 		}
-		return r, StartFailure{Reason: string(r.FailureReason), Detail: detail}
+		return r, StartError{Reason: string(r.FailureReason), Detail: detail, Retryable: retryable(ending{reason: r.FailureReason})}
 	}
 	return r.Original(), nil
 }

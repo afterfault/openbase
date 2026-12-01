@@ -4,7 +4,11 @@
       "command": "openbase",
       "args": [
         "mcp"
-      ]
+      ],
+      "env": {
+        "OPENBASE_URL": "${OPENBASE_URL:-${user_config.server_url}}",
+        "OPENBASE_API_KEY": "${OPENBASE_API_KEY:-${user_config.api_key}}"
+      }
     }
   }
 }

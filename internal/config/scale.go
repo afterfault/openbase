@@ -39,6 +39,33 @@ type WarmPool struct {
 	Ratio float64
 }
 
+// Starts is how session starts cope with a busy host.
+type Starts struct {
+	// TimeoutMax caps the start timeout when it grows with host load
+	// (OPENBASE_SESSION_START_TIMEOUT_MAX). Equal to StartTimeout, the
+	// timeout does not grow.
+	TimeoutMax time.Duration
+	// Attempts is how many sandboxes one create may try before it fails
+	// (OPENBASE_SESSION_START_ATTEMPTS). A sandbox that misses its start
+	// deadline, or exits while starting, is replaced by a fresh one.
+	Attempts int
+}
+
+// StartTimeoutUnder is the start timeout on a host whose run queue per CPU
+// is load: OPENBASE_SESSION_START_TIMEOUT on a host with a CPU to spare,
+// stretched in proportion to the load above one per CPU, up to
+// OPENBASE_SESSION_START_TIMEOUT_MAX.
+func (c Config) StartTimeoutUnder(load float64) time.Duration {
+	t := c.StartTimeout
+	if load > 1 && c.Starts.TimeoutMax > t {
+		t = min(time.Duration(float64(t)*load), c.Starts.TimeoutMax)
+	}
+	return t
+}
+
+// StartTimeoutLimit is the longest start timeout this installation uses.
+func (c Config) StartTimeoutLimit() time.Duration { return max(c.StartTimeout, c.Starts.TimeoutMax) }
+
 // Pools holds the warm pool settings.
 type Pools struct {
 	Pools []WarmPool
@@ -64,6 +91,15 @@ func scaleSettings(c *Config) error {
 	}
 	if c.Warm.Parallel, err = strconv.Atoi(setting("WARM_POOL_PARALLEL", "2")); err != nil || c.Warm.Parallel < 1 || c.Warm.Parallel > 64 {
 		return errors.New("OPENBASE_WARM_POOL_PARALLEL must be 1 to 64")
+	}
+	if c.Starts.Attempts, err = strconv.Atoi(setting("SESSION_START_ATTEMPTS", "2")); err != nil || c.Starts.Attempts < 1 || c.Starts.Attempts > 10 {
+		return errors.New("OPENBASE_SESSION_START_ATTEMPTS must be 1 to 10")
+	}
+	c.Starts.TimeoutMax = 4 * c.StartTimeout
+	if v := setting("SESSION_START_TIMEOUT_MAX", ""); v != "" {
+		if c.Starts.TimeoutMax, err = time.ParseDuration(v); err != nil || c.Starts.TimeoutMax < c.StartTimeout {
+			return errors.New("OPENBASE_SESSION_START_TIMEOUT_MAX must be a duration no shorter than OPENBASE_SESSION_START_TIMEOUT")
+		}
 	}
 	spec := setting("WARM_POOLS", "")
 	if n := setting("WARM_POOL_SIZE", ""); n != "" {

@@ -1,6 +1,6 @@
 ---
-name: openbase
-description: Use OpenBase browser sessions well from Claude Code. Use when a task needs a real browser - opening or testing a web page, checking a UI you changed, filling a form, reading console errors or network requests, working inside a saved login, getting a person to log in or approve something, or recording proof that a flow works. Covers opening and closing sessions, saved logins (contexts), forks, verification, safe-action holds and handoff.
+name: browser-sessions
+description: General rules for OpenBase browser sessions in Claude Code - opening and closing sessions, saved logins (contexts), forks, safe-action holds, handoff, and reading console and network. Use for browser work that none of the more specific openbase skills covers (verify-ui-change, test-user-flow, login-with-handoff, prove-it-for-a-pr, check-page-responsive, debug-in-browser, signup-with-inbox), such as reading or extracting data from a web page, filling a one-off form, or working inside a saved login.
 ---
 
 # Using OpenBase

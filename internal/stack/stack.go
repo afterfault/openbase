@@ -259,18 +259,24 @@ func writePrivate(path string, data []byte) error { return safefile.WriteSecret(
 
 // env is the compose .env: everything a re-run needs to recreate the stack
 // unchanged. The signing secret and admin key are generated in the data
-// volume by the image's entrypoint and survive down and up.
+// volume by the image's entrypoint and survive down and up. Two browsers wait
+// ready in a warm pool, so a create seldom waits for a cold start; a shell
+// variable of the same name overrides it (0 turns the pool off).
 func env(s Settings, network string) []byte {
 	var b strings.Builder
 	for _, kv := range [][2]string{
 		{"OPENBASE_IMAGE", s.Image}, {"OPENBASE_BROWSER_IMAGE", s.BrowserImage},
 		{"OPENBASE_PORT", strconv.Itoa(s.Port)}, {"OPENBASE_SMTP_PORT", strconv.Itoa(s.SMTPPort)},
 		{"OPENBASE_SESSION_NETWORK", network}, {"OPENBASE_BOOTSTRAP_API_KEY", s.APIKey},
+		{"OPENBASE_WARM_POOL_SIZE", strconv.Itoa(warmPoolSize)},
 	} {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 	}
 	return []byte(b.String())
 }
+
+// warmPoolSize is how many ready browsers a stack keeps.
+const warmPoolSize = 2
 
 func validImage(s string) error {
 	if s == "" || strings.ContainsAny(s, " \t\n\r$\"'\\") {

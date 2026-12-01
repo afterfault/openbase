@@ -16,13 +16,22 @@ import (
 )
 
 const embedUsage = `usage: openbase embed token SESSION_ID [--control] [--ttl 15m] [--json]
+       openbase embed watch SESSION_ID [--cells COLSxROWS] [--png WIDTH] [--jpeg WIDTH] [--fps 4]
+       openbase embed frame [--cells COLSxROWS] [--png WIDTH] [--jpeg WIDTH] < picture
+       openbase embed status [--json]
 
 Mints a scoped embed token for one session: the viewer URL and the activity
 events URL an app embeds to show the live browser. A view token (the
 default) watches and reads events; --control also lets the person take
 control and give it back. Tokens carry no API key and no CDP URL. Revoke
-every token of a session with POST /v1/x/sessions/ID/links/revoke. See
-docs/embed.md`
+every token of a session with POST /v1/x/sessions/ID/links/revoke.
+
+watch follows a session for a client that draws the live view itself: it
+mints its own view token, then prints one JSON object a line, the session's
+activity events and the active tab drawn as frames (half-block cells, PNG or
+JPEG, as asked). frame draws one PNG or JPEG screenshot, raw or base64, read
+on stdin. status says whether the server answers and lists running sessions.
+See docs/embed.md`
 
 type embedTokenOut struct {
 	SessionID   string    `json:"sessionId"`
@@ -35,6 +44,16 @@ type embedTokenOut struct {
 }
 
 func embedCommand(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "watch":
+			return embedWatch(ctx, args[1:], out)
+		case "frame":
+			return embedFrame(args[1:], out)
+		case "status":
+			return embedStatus(ctx, args[1:], out)
+		}
+	}
 	if len(args) < 2 || args[0] != "token" || strings.HasPrefix(args[1], "-") {
 		return errors.New(embedUsage)
 	}
