@@ -20,7 +20,7 @@ export async function pythonSmoke(fixture: Fixture) {
     "uv",
     ["run", "--locked", "--project", python, "python", `${python}smoke.py`],
     {
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         PATH: process.env.PATH,
         UV_CACHE_DIR: process.env.UV_CACHE_DIR,
@@ -43,6 +43,11 @@ export async function pythonSmoke(fixture: Fixture) {
       malformed = true;
     }
   });
+  // The runner's stderr says why it failed; keep its end for the failure.
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-2000);
+  });
   let spawnError: NodeJS.ErrnoException | undefined;
   child.on("error", (error) => {
     spawnError = error;
@@ -55,7 +60,12 @@ export async function pythonSmoke(fixture: Fixture) {
     "uv is required for the official Python SDK test",
   );
   check(!malformed, "Python SDK runner returned a malformed response frame");
-  check(code === 0, "Python SDK create, retrieve or release failed");
+  const key = fixture.config.key;
+  const why = (key ? stderr.split(key).join("***") : stderr).trim();
+  check(
+    code === 0,
+    `Python SDK create, retrieve or release failed (exit ${code}): ${why}`,
+  );
   check(
     fixture.exchanges.length === 3 &&
       fixture.exchanges.map(({ status }) => status).join(",") === "201,200,200",
