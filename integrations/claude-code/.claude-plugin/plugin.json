@@ -5,7 +5,7 @@
   "author": {
     "name": "Afterfault"
   },
-  "homepage": "https://github.com/afterfault/openbase/blob/main/integrations/claude-code/README.md",
+  "homepage": "https://github.com/afterfault/openbase/blob/main/docs/claude-code.md",
   "repository": "https://github.com/afterfault/openbase",
   "license": "AGPL-3.0-only",
   "keywords": [
@@ -14,5 +14,27 @@
     "mcp",
     "testing",
     "openbase"
-  ]
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "OpenBase server URL",
+      "description": "Leave empty to use the server `openbase up` started on this machine. Otherwise the server's URL, such as https://openbase.example.com.",
+      "default": ""
+    },
+    "api_key": {
+      "type": "string",
+      "title": "OpenBase API key",
+      "description": "Leave empty to use the key `openbase up` or `openbase login` saved on this machine. Needed only with a server URL.",
+      "sensitive": true,
+      "default": ""
+    },
+    "requireBrowserCheck": {
+      "type": "boolean",
+      "title": "Require a browser check",
+      "description": "When on, Claude is asked to check changed frontend files in a browser before it ends a turn.",
+      "default": false
+    }
+  }
 }

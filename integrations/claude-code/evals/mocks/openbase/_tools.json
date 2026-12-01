@@ -1,0 +1,1739 @@
+{
+ "ttlMs": 0,
+ "cacheScope": "public",
+ "tools": [
+  {
+   "description": "Let a person sign in to a site once and save it as a connected account (a context). Returns a link for them; after they press Done, sessions created with the context are signed in. Wait with account_wait.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "contextId": {
+      "description": "save into this context instead",
+      "type": "string"
+     },
+     "name": {
+      "description": "context name (default the site's host)",
+      "type": "string"
+     },
+     "url": {
+      "description": "the sign-in page, such as https://github.com/login",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "type": "object"
+   },
+   "name": "account_connect"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "readOnlyHint": false
+   },
+   "description": "Delete a connected account: its context and saved sign-in.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "contextId": {
+      "description": "the account's context id, from accounts_list",
+      "type": "string"
+     }
+    },
+    "required": [
+     "contextId"
+    ],
+    "type": "object"
+   },
+   "name": "account_delete"
+  },
+  {
+   "description": "Wait until a sign-in from account_connect is saved, fails or is cancelled.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "connectId": {
+      "description": "id from account_connect",
+      "type": "string"
+     },
+     "timeoutSeconds": {
+      "description": "default 600, at most 1800",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "connectId"
+    ],
+    "type": "object"
+   },
+   "name": "account_wait"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List connected accounts: each context with the domains it is signed in to and when it was last used. Never shows cookie values.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "name": "accounts_list"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "readOnlyHint": false
+   },
+   "description": "Release one held request exactly as the page made it. Off unless the session was created with safeActions.mcpApprove; ask the user first even then.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "actionId": {
+      "description": "the held action's id (act_...), from list_pending_actions",
+      "type": "string"
+     },
+     "reason": {
+      "description": "why, kept in the action's record (at most 500 bytes)",
+      "type": "string"
+     },
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "required": [
+     "actionId"
+    ],
+    "type": "object"
+   },
+   "name": "approve_action"
+  },
+  {
+   "description": "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size. Each size reports the URL the load ended on and its verdict (ok, http_error, rate_limited, challenge, login_wall), so a redirect to a sign-in page is not mistaken for the page. It runs in a throwaway browser context with a copy of the tab's cookies (and, for the same site, its local storage), so it checks the page as the tab is signed in, and the tab, its cookies and its history stay as they were.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "inTab": {
+      "description": "check in the tab itself instead of a throwaway context (it then ends on the checked page)",
+      "type": "boolean"
+     },
+     "screenshots": {
+      "description": "return a screenshot per viewport (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "timeoutMs": {
+      "description": "load timeout per viewport (default 30000)",
+      "type": "integer"
+     },
+     "url": {
+      "description": "page to check; default reloads the current page",
+      "type": "string"
+     },
+     "viewports": {
+      "description": "mobile, tablet, desktop or WIDTHxHEIGHT (default all three presets)",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "check_page"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Click an element by ref (from snapshot) or CSS selector, then wait for any navigation it starts.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "button": {
+      "description": "left (default), right or middle",
+      "type": "string"
+     },
+     "double": {
+      "description": "double-click",
+      "type": "boolean"
+     },
+     "force": {
+      "description": "click even if another element covers the target",
+      "type": "boolean"
+     },
+     "ref": {
+      "description": "element ref from snapshot, like e42",
+      "type": "string"
+     },
+     "selector": {
+      "description": "CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "click"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Read console messages and uncaught exceptions from the session's pages.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "only entries after this seq (from a previous call's next)",
+      "type": "integer"
+     },
+     "levels": {
+      "description": "only these: debug, log, info, warning, error, exception (default all)",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "limit": {
+      "description": "default 50, newest kept",
+      "type": "integer"
+     },
+     "sessionId": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "console_logs"
+  },
+  {
+   "description": "Create a named browser context: cookies, storage and logins that sessions load with session_create contextId (persistContext saves them back).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "a name for the context, unique in the project; session_create contextId takes the name or the id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "contexts_create"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List this project's browser contexts, newest first (at most 50).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "only the context with this name",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "contexts_list"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Show who controls the session's browser: the agent, or a person who took control in an embedded viewer. While a person holds it, driving tools return human_in_control.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "control_state"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List crash reports: renderer or browser crashes, out-of-memory kills and lost sandboxes, with exit code or signal, memory, uptime, the last CDP method names and the Chromium version. Reports hold no page content, URLs or cookies.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "only this session's reports (default all of the project's, newest first)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "crash_reports"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List files the session downloaded (it collects finished downloads first).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "downloads"
+  },
+  {
+   "description": "Run JavaScript in the page and return the result as JSON. Off unless the operator enabled it for this project.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "expression": {
+      "description": "JavaScript expression; promises are awaited; the result is returned as JSON",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "expression"
+    ],
+    "type": "object"
+   },
+   "name": "evaluate"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Explain where a session's (or one step's) time went: network by phase (blocked, DNS, connect, TLS, send, wait, receive) and by host, main-thread work, the browser answering CDP and OpenBase's own overhead, with flags for stalls, request bursts, long time to first byte and slow DNS. Phase detail needs a session created with browserSettings.wireTiming.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "from": {
+      "description": "window start, RFC 3339 or Unix milliseconds (default the session's start)",
+      "type": "string"
+     },
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     },
+     "step": {
+      "description": "one CDP command from the session's journal: its 1-based number or slowest (needs browserSettings.logSession)",
+      "type": "string"
+     },
+     "to": {
+      "description": "window end, RFC 3339 or Unix milliseconds (default now or the session's end)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "explain_slow"
+  },
+  {
+   "_meta": {
+    "anthropic/maxResultSizeChars": 100000
+   },
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Get the page's (or an element's) visible content as Markdown or plain text. For the whole page, by default only the main content: pass mode full for navigation, header and footer too. An element named by ref or selector is read whole.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "markdown (default) or text",
+      "type": "string"
+     },
+     "maxChars": {
+      "description": "default 20000",
+      "type": "integer"
+     },
+     "mode": {
+      "description": "for the whole page: main (default: the main content, without navigation, header, footer and sidebars) or full; an element named by ref or selector is always read whole",
+      "type": "string"
+     },
+     "ref": {
+      "description": "only this element",
+      "type": "string"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "extract"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Replace the value of a text field, or of several fields at once (fields).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "fields": {
+      "description": "several fields to fill in order, instead of ref/selector/value",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "ref": {
+         "type": "string"
+        },
+        "selector": {
+         "type": "string"
+        },
+        "value": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "value"
+       ],
+       "type": "object"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "ref": {
+      "description": "element ref from snapshot",
+      "type": "string"
+     },
+     "selector": {
+      "description": "CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "value": {
+      "description": "value that replaces the field's content",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "fill"
+  },
+  {
+   "description": "Accept or dismiss the open alert, confirm or prompt dialog.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "accept": {
+      "description": "true accepts (OK), false dismisses (Cancel)",
+      "type": "boolean"
+     },
+     "promptText": {
+      "description": "answer for a prompt() dialog",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "accept"
+    ],
+    "type": "object"
+   },
+   "name": "handle_dialog"
+  },
+  {
+   "description": "Create a time-limited link a person can open to watch the session and take over (log in, solve a CAPTCHA, approve something). Then call wait_for_human.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "allowInput": {
+      "description": "let the person control the browser (default true); false only lets them watch",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "message": {
+      "description": "what the person should do, like: log in with your SSO account, then press Done",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "ttlSeconds": {
+      "description": "link lifetime (default 900, at most 3600)",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "message"
+    ],
+    "type": "object"
+   },
+   "name": "handoff"
+  },
+  {
+   "description": "Move the mouse over an element.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ref": {
+      "description": "element ref from snapshot, like e42",
+      "type": "string"
+     },
+     "selector": {
+      "description": "CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "hover"
+  },
+  {
+   "description": "Create a fresh test email address under inbox.openbase.test (for signup and password-reset flows of an app you run). It receives mail sent to this server's SMTP port, not mail from public sites, which cannot deliver to inbox.openbase.test. Read it with inbox_messages.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ttlMinutes": {
+      "description": "lifetime (default 1440, at most 10080)",
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "inbox_create"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Read mail sent to a test inbox, newest first, with the links in each message. waitSeconds waits for mail to arrive.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "inbox": {
+      "description": "inbox id or address",
+      "type": "string"
+     },
+     "limit": {
+      "description": "default 5",
+      "type": "integer"
+     },
+     "since": {
+      "description": "only messages after this RFC 3339 time",
+      "type": "string"
+     },
+     "subjectContains": {
+      "type": "string"
+     },
+     "waitSeconds": {
+      "description": "wait up to this long for a first message (at most 120)",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "inbox"
+    ],
+    "type": "object"
+   },
+   "name": "inbox_messages"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List the state-changing requests (form posts, purchases, sends, deletes) a safe-action session is holding for a decision, with what each would do and a screenshot of the page when it was held.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "list decided actions too, not only pending ones",
+      "type": "boolean"
+     },
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_pending_actions"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Get live-view links for a person: one that only watches and one that can also control the session. Each opens a view for 15 minutes. For a link that waits for the person to finish, use handoff.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "live_view"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, run 'openbase tunnel <port>' on your machine and tunnel_attach first.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "noRetry": {
+      "description": "do not load again when the site answers 429 or 503 (by default up to 3 loads within 20 s, honouring Retry-After)",
+      "type": "boolean"
+     },
+     "sessionId": {
+      "description": "default the current session",
+      "type": "string"
+     },
+     "tab": {
+      "description": "tab id like t2; default the active tab",
+      "type": "string"
+     },
+     "timeoutMs": {
+      "description": "load timeout (default 30000)",
+      "type": "integer"
+     },
+     "url": {
+      "description": "URL to open, or back, forward or reload",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "type": "object"
+   },
+   "name": "navigate"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Read the network requests since the tab's last navigation (since: all for the whole session): method, status, type, size and timing. Filter by type, status and URL.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "only requests after this seq",
+      "type": "integer"
+     },
+     "failedOnly": {
+      "description": "only failed requests and HTTP errors (status 400+)",
+      "type": "boolean"
+     },
+     "limit": {
+      "description": "default 50, newest kept",
+      "type": "integer"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "since": {
+      "description": "navigation (default: requests since the tab's last navigation) or all",
+      "type": "string"
+     },
+     "status": {
+      "description": "only these statuses: 404, 4xx, >=400 or failed",
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "type": {
+      "description": "only this resource type: Document, Script, Stylesheet, Image, Font, XHR, Fetch, ...",
+      "type": "string"
+     },
+     "urlContains": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "network_requests"
+  },
+  {
+   "description": "Load a page and measure TTFB, FCP, LCP, CLS, long tasks and transfer size; saves a HAR file of every request (no request bodies; timings only under the strict privacy setting).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "har": {
+      "description": "save a HAR file of the load (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "settleMs": {
+      "description": "how long to keep measuring after load (default 3000)",
+      "type": "integer"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "url": {
+      "description": "page to load; default reloads the current page",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "perf_trace"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Press a key or chord, optionally on an element.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "description": "key or chord: Enter, Escape, Tab, ArrowDown, Control+a, Meta+Shift+K",
+      "type": "string"
+     },
+     "ref": {
+      "description": "focus this element first",
+      "type": "string"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "key"
+    ],
+    "type": "object"
+   },
+   "name": "press"
+  },
+  {
+   "description": "Run a flow of steps while recording it, with optional on-screen captions. Returns links to an MP4, a GIF and a screenshot per step.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "gif": {
+      "description": "also make a GIF (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "screenshots": {
+      "description": "save a screenshot after each step (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "steps": {
+      "description": "the flow, at most 60 steps",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "action": {
+         "description": "navigate, click, fill, type, press, select, hover, scroll, wait or pause",
+         "type": "string"
+        },
+        "caption": {
+         "description": "caption shown on screen during this step",
+         "type": "string"
+        },
+        "dy": {
+         "description": "for scroll",
+         "type": "number"
+        },
+        "holdMs": {
+         "description": "pause after the step (default 700)",
+         "type": "integer"
+        },
+        "key": {
+         "description": "for press",
+         "type": "string"
+        },
+        "ms": {
+         "description": "for wait: milliseconds to wait (at most 30000) instead of a selector or text",
+         "type": "integer"
+        },
+        "ref": {
+         "type": "string"
+        },
+        "selector": {
+         "type": "string"
+        },
+        "text": {
+         "description": "for type; for wait, text to wait for",
+         "type": "string"
+        },
+        "url": {
+         "description": "for navigate",
+         "type": "string"
+        },
+        "value": {
+         "description": "for fill and select",
+         "type": "string"
+        },
+        "values": {
+         "description": "for select",
+         "items": {
+          "type": "string"
+         },
+         "type": [
+          "null",
+          "array"
+         ]
+        }
+       },
+       "required": [
+        "action"
+       ],
+       "type": "object"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "tab": {
+      "type": "string"
+     },
+     "width": {
+      "description": "video width at most (default 1280)",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "type": "object"
+   },
+   "name": "record_flow"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Get a session's recording: pages, timing and the dashboard link. Recordings render after the session ends.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "recording"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "readOnlyHint": false
+   },
+   "description": "Refuse one held request: it is never sent and the page sees a blocked-request error.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "actionId": {
+      "description": "the held action's id (act_...), from list_pending_actions",
+      "type": "string"
+     },
+     "reason": {
+      "description": "why, kept in the action's record (at most 500 bytes)",
+      "type": "string"
+     },
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "required": [
+     "actionId"
+    ],
+    "type": "object"
+   },
+   "name": "reject_action"
+  },
+  {
+   "description": "End the current eval run with a status, outcome and score. Returns the link an external grader posts verdicts to.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "costUsd": {
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "inputTokens": {
+      "type": [
+       "null",
+       "integer"
+      ]
+     },
+     "metadata": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "outcome": {
+      "description": "what happened, in a sentence",
+      "type": "string"
+     },
+     "outputTokens": {
+      "type": [
+       "null",
+       "integer"
+      ]
+     },
+     "score": {
+      "description": "0 to 1",
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "status": {
+      "description": "passed, failed, error, aborted or completed (default completed)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "run_end"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Show the current eval run and its step count.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "name": "run_info"
+  },
+  {
+   "description": "Start an eval run for a task. Every later tool call on this connection is recorded as a step of it (with a screenshot after page steps), shown next to the session recording in the dashboard. Without run_start, calls go into an automatic run.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "metadata": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "model": {
+      "description": "model doing the task, like claude-opus-5-5",
+      "type": "string"
+     },
+     "screenshots": {
+      "description": "screenshot the page after each browser step (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "task": {
+      "description": "what the agent is trying to do",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ],
+    "type": "object"
+   },
+   "name": "run_start"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Capture the viewport, the full page or one element as an image.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "jpeg (default) or png",
+      "type": "string"
+     },
+     "fullPage": {
+      "type": "boolean"
+     },
+     "quality": {
+      "description": "JPEG quality 1-100 (default 70)",
+      "type": "integer"
+     },
+     "ref": {
+      "description": "capture only this element",
+      "type": "string"
+     },
+     "save": {
+      "description": "also store it and return a download link",
+      "type": "boolean"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "screenshot"
+  },
+  {
+   "description": "Scroll the page or an element: bring a target into view, or scroll by dx/dy pixels.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "dx": {
+      "description": "horizontal pixels",
+      "type": "number"
+     },
+     "dy": {
+      "description": "vertical pixels (default one screen down when no target)",
+      "type": "number"
+     },
+     "ref": {
+      "description": "scroll this element into view, or scroll inside it with dx/dy",
+      "type": "string"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "scroll"
+  },
+  {
+   "description": "Select options in a <select> by value or label.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "values": {
+      "description": "option values or labels to select",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     }
+    },
+    "required": [
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "select_option"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Start a cloud browser session and make it current for this MCP connection. Returns its id, plus the CDP connect URL when the project enables evaluate; live_view gives a link to watch it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "contextId": {
+      "description": "browser context (cookies, storage, logins) to load: its id or name; with persistContext a new name creates it",
+      "type": "string"
+     },
+     "keepAlive": {
+      "description": "keep running with no CDP client attached (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "options": {
+      "additionalProperties": true,
+      "description": "any other POST /v1/sessions fields",
+      "type": "object"
+     },
+     "persistContext": {
+      "description": "save the context back when the session ends",
+      "type": "boolean"
+     },
+     "proxies": {
+      "description": "proxies, as in POST /v1/sessions: true or a list of proxy objects"
+     },
+     "recordSession": {
+      "description": "record the session (default true)",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "resourceMapId": {
+      "description": "answer the browser's requests from this stored resource map (see resourceMapMode)",
+      "type": "string"
+     },
+     "resourceMapMode": {
+      "description": "strict (unmapped requests fail), passthrough (unmapped requests go to the network) or record (capture responses for a new map; no resourceMapId)",
+      "type": "string"
+     },
+     "safeActions": {
+      "additionalProperties": true,
+      "description": "hold state-changing requests (form posts, purchases, sends) for a decision: {mode: hold or block, rules, timeoutMs, onTimeout, mcpApprove (lets approve_action approve; off by default)}; see list_pending_actions",
+      "type": "object"
+     },
+     "statsTimeline": {
+      "description": "sample browser memory, JS heap, CPU and open tabs every second",
+      "type": "boolean"
+     },
+     "timeoutSeconds": {
+      "description": "idle timeout in seconds, 60 to 21600: the session ends this long after its last tool call (default 1800; session_extend changes it)",
+      "type": "integer"
+     },
+     "viewport": {
+      "description": "mobile, tablet, desktop or WIDTHxHEIGHT (default 1024x768)",
+      "type": "string"
+     },
+     "wireTiming": {
+      "description": "record per-phase network timing for explain_slow",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "session_create"
+  },
+  {
+   "description": "Keep a session running longer (default the current one). Sessions from session_create end after a stretch with no tool call, and every call already extends them; use this before a long pause, or when a call warns the session ends soon.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "seconds": {
+      "description": "keep the session at least this many more seconds, 60 to 21600 (default: its idle window, else 1800); on a session that ends when idle this also becomes the idle window",
+      "type": "integer"
+     },
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "session_extend"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Show a session's status, expiry and open tabs.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "session_info"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "readOnlyHint": false
+   },
+   "description": "End a session now (default the current one). Its recording renders afterwards.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "sessionId": {
+      "description": "session id; default the current session",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "session_release"
+  },
+  {
+   "description": "Make an existing running session the current one. A session another client started needs force=true.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "use a session another client started",
+      "type": "boolean"
+     },
+     "sessionId": {
+      "description": "session to make current",
+      "type": "string"
+     }
+    },
+    "required": [
+     "sessionId"
+    ],
+    "type": "object"
+   },
+   "name": "session_use"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List the sessions this client started, newest first (at most 20); all=true lists every session of the project, with who started it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "also list sessions other clients and keys of the project started",
+      "type": "boolean"
+     },
+     "status": {
+      "description": "RUNNING, PENDING, COMPLETED, ERROR or TIMED_OUT (default all)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "sessions_list"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true,
+    "anthropic/maxResultSizeChars": 100000
+   },
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "compact": {
+      "description": "experimental: a flatter view about a third the size, same refs; long link lists are cut to a count",
+      "type": "boolean"
+     },
+     "hrefs": {
+      "description": "show where links go (-> /path); default true, except in interactive mode",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "interactive": {
+      "description": "only interactive elements and headings (smaller)",
+      "type": "boolean"
+     },
+     "maxChars": {
+      "description": "cut the snapshot at this length (default 12000)",
+      "type": "integer"
+     },
+     "ref": {
+      "description": "only this element's subtree",
+      "type": "string"
+     },
+     "selector": {
+      "description": "only the subtree of the first element matching this CSS selector, like main or #content",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "snapshot"
+  },
+  {
+   "description": "List, open, switch to or close tabs. The active tab is the default for every page tool.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "description": "list (default), open, switch or close",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "description": "tab id for switch and close",
+      "type": "string"
+     },
+     "url": {
+      "description": "URL for open",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "tabs"
+  },
+  {
+   "description": "Make a developer tunnel reachable in a session as http://localhost:<port>.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "attach to a session another client started",
+      "type": "boolean"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tunnelId": {
+      "description": "tunnel to attach; may be omitted when there is exactly one",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "tunnel_attach"
+  },
+  {
+   "annotations": {
+    "idempotentHint": true,
+    "readOnlyHint": true
+   },
+   "description": "List developer tunnels (from 'openbase tunnel <port>') open for this project.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "name": "tunnels_list"
+  },
+  {
+   "_meta": {
+    "anthropic/alwaysLoad": true
+   },
+   "description": "Type text into an element key by key, as a person would (fires key events). Use fill to replace a field's value.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ref": {
+      "description": "element ref from snapshot",
+      "type": "string"
+     },
+     "selector": {
+      "description": "CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "submit": {
+      "description": "press Enter afterwards",
+      "type": "boolean"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "text": {
+      "description": "text to type key by key at the end of the field",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "type"
+  },
+  {
+   "description": "Set files on a file input. Pass the file bytes as base64 (or text).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "files": {
+      "description": "files to set on the input (at most 16 MB in total)",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "contentBase64": {
+         "description": "file bytes, base64",
+         "type": "string"
+        },
+        "name": {
+         "description": "file name, like avatar.png",
+         "type": "string"
+        },
+        "text": {
+         "description": "file content as text, instead of contentBase64",
+         "type": "string"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "ref": {
+      "description": "the file input (or a button that opens one)",
+      "type": "string"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "files"
+    ],
+    "type": "object"
+   },
+   "name": "upload_file"
+  },
+  {
+   "description": "Run a verify check file (docs/verify.md) in fresh sessions and save the proof: screenshots, video.mp4, network.har, trace.json, steps, timings and a manifest holding every file's SHA-256. A check with viewports or a matrix runs each combination in its own session, in parallel. Returns each claim's result and a link to the proof as a .tar.gz. At most 30 sessions per call, 8 at once, one call per project at a time.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "allowOrigins": {
+      "description": "other origins goto may open",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "check": {
+      "description": "the check file, YAML or JSON (steps: goto, click, fill, expect, screenshot, wait; viewports, matrix, context, resourceMap). Script steps, env fills and storageState are not available here",
+      "type": "string"
+     },
+     "parallel": {
+      "description": "the most sessions to run at once (default 4, at most 8)",
+      "type": "integer"
+     },
+     "sha": {
+      "description": "the commit the proof is for (git rev-parse HEAD)",
+      "type": "string"
+     },
+     "url": {
+      "description": "the URL to check (default the check's url)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "check",
+     "sha"
+    ],
+    "type": "object"
+   },
+   "name": "verify_run"
+  },
+  {
+   "description": "Capture a page and store it in a named visual baseline set (per viewport), replacing that page's earlier shots. Refuses an error page, rate limit, bot check or sign-in wall unless force is set.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "save even when the page is an error page, a rate limit, a bot check or a sign-in wall",
+      "type": "boolean"
+     },
+     "fullPage": {
+      "type": "boolean"
+     },
+     "label": {
+      "description": "what the page is within the set, like home or pricing (default page)",
+      "type": "string"
+     },
+     "name": {
+      "description": "baseline set name, like main or checkout-v2",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "url": {
+      "description": "page to capture; default the current page",
+      "type": "string"
+     },
+     "viewports": {
+      "description": "default desktop",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "visual_baseline_save"
+  },
+  {
+   "description": "Capture a page and compare it pixel by pixel with a baseline set. Fails with a diff image (changed pixels in red) when more than maxDiffRatio of pixels differ.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "fullPage": {
+      "type": "boolean"
+     },
+     "label": {
+      "description": "default page",
+      "type": "string"
+     },
+     "maxDiffRatio": {
+      "description": "share of differing pixels that still passes (default 0.001)",
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "name": {
+      "description": "baseline set to compare against",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "tolerance": {
+      "description": "per-channel difference ignored, 0-255 (default 8)",
+      "type": [
+       "null",
+       "integer"
+      ]
+     },
+     "url": {
+      "description": "page to capture; default the current page",
+      "type": "string"
+     },
+     "viewports": {
+      "description": "default every viewport the baseline has for this label",
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "visual_compare"
+  },
+  {
+   "description": "Wait until an element appears or disappears, text appears or disappears, the URL changes, the network is idle, or a fixed time passes.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "networkIdle": {
+      "description": "until no requests for 500 ms; a page that stays busy (long polls, analytics) is reported, not an error, unless strict is set",
+      "type": "boolean"
+     },
+     "selector": {
+      "description": "until an element matching it is visible",
+      "type": "string"
+     },
+     "selectorGone": {
+      "description": "until no visible element matches",
+      "type": "string"
+     },
+     "sessionId": {
+      "type": "string"
+     },
+     "strict": {
+      "description": "fail when the network is still busy at the timeout",
+      "type": "boolean"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "text": {
+      "description": "until the page text contains it",
+      "type": "string"
+     },
+     "textGone": {
+      "description": "until the page text no longer contains it",
+      "type": "string"
+     },
+     "timeMs": {
+      "description": "just wait this long",
+      "type": "integer"
+     },
+     "timeoutMs": {
+      "description": "default 10000, at most 120000",
+      "type": "integer"
+     },
+     "url": {
+      "description": "until the URL contains it (after a navigation)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "wait_for"
+  },
+  {
+   "description": "Wait until the person presses Done on a handoff link, or the timeout passes. Returns their note. Without handoffId, waits until a person who took control of the browser gives it back.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "handoffId": {
+      "description": "id from handoff; leave it out to wait until a person who took control gives it back",
+      "type": "string"
+     },
+     "sessionId": {
+      "description": "without handoffId: the session (default the current one)",
+      "type": "string"
+     },
+     "timeoutSeconds": {
+      "description": "default 600, at most 3600",
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "wait_for_human"
+  }
+ ]
+}

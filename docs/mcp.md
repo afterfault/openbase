@@ -54,21 +54,23 @@ and a view token, so your app can attach without parsing tool text.
 
 ### Claude Code plugin
 
-The [Claude Code plugin](../integrations/claude-code/README.md) bundles the
-`openbase mcp` server with an `openbase` skill: how to open and close
-sessions, start from a saved login (`contextId`), fork a session, verify a
-change with `check_page`, `visual_compare` and `record_flow`, hold
-state-changing requests with safe actions, hand off to a person, and read
-`console_logs` and `network_requests`.
+The [Claude Code plugin](claude-code.md) bundles the `openbase mcp` server
+with skills (verify a UI change, test a flow, sign in with a person's help,
+record proof for a PR, check a page at every width, debug in the browser,
+sign up with a test inbox), a `browser-tester` agent, a live pane of the
+browser (`/openbase view`, with Take control), a status line and screenshots
+drawn under the tool call.
 
 ```sh
 claude plugin marketplace add afterfault/openbase   # or a git URL, or the path of a clone
 claude plugin install openbase@openbase
 ```
 
-The bridge reads the key `openbase up` saved, or `OPENBASE_URL` and
-`OPENBASE_API_KEY` from the environment Claude Code runs in. Use the plugin or
-`openbase connect claude-code`, not both.
+The bridge reads the key `openbase up` saved, or the server URL and API key
+set in the plugin's options; `OPENBASE_URL` and `OPENBASE_API_KEY` in the
+shell that starts Claude Code take precedence. Use the plugin or
+`openbase connect claude-code`, not both; the plugin says so once per session
+when it finds both.
 
 ### Where each tool keeps its config
 

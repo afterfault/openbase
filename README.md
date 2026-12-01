@@ -113,6 +113,16 @@ openbase connect claude-code
 openbase connect --check claude-code
 ```
 
+In Claude Code, the [OpenBase plugin](docs/claude-code.md) adds the same tools
+plus skills that check UI changes in a browser, test flows and record proof for
+pull requests, a live pane of the browser beside the chat (`/openbase view`),
+and a status line. Install it instead of `openbase connect claude-code`:
+
+```text
+/plugin marketplace add afterfault/openbase
+/plugin install openbase@openbase
+```
+
 `openbase demo` prints each step with the time it took:
 
 ```text
@@ -171,7 +181,7 @@ serves `/llms.txt` and `/llms-full.txt` (also in [docs/llms/](docs/llms/)).
 | Topic | Read |
 |---|---|
 | **Start** | [Quickstart](docs/quickstart.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
-| **Coding agents** | [MCP server and tools](docs/mcp.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
+| **Coding agents** | [MCP server and tools](docs/mcp.md) · [Claude Code plugin](docs/claude-code.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
 | **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) |
 | **Network** | [Home exit](docs/home-exit.md) · [Navigation policies](docs/navigation-policies.md) · [Deterministic runs](docs/deterministic-runs.md) |
 | **APIs** | [Compatibility](docs/compatibility.md) · [Fetch](docs/fetch.md) · [Search](docs/search.md) · [Functions](docs/functions.md) · [Webhooks](docs/webhooks.md) · [Admin API](docs/admin-api.md) |
