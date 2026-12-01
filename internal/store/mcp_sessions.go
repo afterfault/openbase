@@ -19,6 +19,8 @@ type MCPSession struct {
 	Labelled   bool
 	// Owned are the sessions the connection created or chose to use.
 	Owned []string
+	// Started are the sessions it created, released when it ends.
+	Started []string
 	// Session is the current OpenBase session; Run the active eval run.
 	Session, Run string
 	Screenshots  bool
@@ -26,11 +28,11 @@ type MCPSession struct {
 	Version int64
 }
 
-const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,version"
+const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,version,started"
 
 func scanMCPSession(row interface{ Scan(...any) error }) (MCPSession, error) {
 	var m MCPSession
-	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Version)
+	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Version, &m.Started)
 	return m, missing(err)
 }
 
@@ -58,6 +60,14 @@ func (s *Store) TouchMCPSession(ctx context.Context, project, id string) (MCPSes
 // adds it to the sessions the connection owns.
 func (s *Store) SetMCPCurrent(ctx context.Context, id, session string) (int64, error) {
 	return s.mcpUpdate(ctx, "current_session=$2::text,owned=CASE WHEN $2::text=ANY(owned) THEN owned ELSE array_append(owned,$2::text) END", id, session)
+}
+
+// AddMCPStarted records a session the connection created, so that ending
+// the connection releases it. The cached copy has no use for it, so the
+// version stays.
+func (s *Store) AddMCPStarted(ctx context.Context, id, session string) error {
+	_, err := s.db.Exec(ctx, "UPDATE mcp_sessions SET started=array_append(started,$2::text) WHERE id=$1 AND NOT $2::text=ANY(started)", id, session)
+	return err
 }
 
 // SetMCPRun replaces the connection's run and screenshot setting (run_start).

@@ -134,6 +134,9 @@ func (s *Server) sessionTools() {
 			prev := k.c.session
 			k.c.mu.Unlock()
 			k.use(ctx, r.ID)
+			if err := s.d.DB.AddMCPStarted(ctx, k.c.id, r.ID); err != nil {
+				s.log.Warn("could not record the session an MCP connection created; it will not be released when the connection ends", "session", r.ID, "error", err.Error())
+			}
 			if _, set := in.Options["timeout"]; !set {
 				// Ends on inactivity: each tool call moves the end forward.
 				if r.ExpiresAt, err = s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, window, true); err != nil {
