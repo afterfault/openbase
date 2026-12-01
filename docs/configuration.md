@@ -74,6 +74,7 @@
 | `OPENBASE_WEBHOOK_PROJECT_CONCURRENCY` | `8` | Deliveries in flight per project, 1 to 256. |
 | `OPENBASE_WEBHOOK_LOG_RETENTION` | `720h` | How long delivered and failed deliveries stay in the log. |
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
+| `OPENBASE_SEARCH_URL` | Unset (compose and `openbase up`: `http://searxng:8080`) | Base URL of the SearXNG instance behind `POST /v1/search`, e.g. `http://searxng:8080`. Compose runs one by default; an empty value turns search off. Hosted providers and engine health are in [search.md](search.md). |
 | `OPENBASE_INBOX_SMTP_ADDR` | Unset (compose: `0.0.0.0:2525`) | Enables the test inbox: a catch-all SMTP sink on this `host:port` that accepts mail for inboxes created through `POST /v1/x/inboxes`, so agents can finish signup and email-verification flows, e.g. `127.0.0.1:2525`. Plain SMTP without TLS or AUTH, and it never relays: mail to any other address is refused. Expose it only to the apps under test. |
 | `OPENBASE_INBOX_DOMAIN` | `inbox.openbase.test` | Domain of every inbox address; the app under test must deliver this domain's mail to the SMTP listener (configure its SMTP host directly, no DNS is needed), e.g. `mail.test.example.org`. |
 | `OPENBASE_INBOX_MAX_BYTES` | `2m` | Largest message the inbox accepts; larger ones are refused with SMTP `552`, e.g. `10m`. Text and HTML bodies are each stored up to 1 MiB. |

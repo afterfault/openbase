@@ -6,6 +6,7 @@
 package stack
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/afterfault/openbase/deploy/compose"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/version"
 )
@@ -85,7 +87,9 @@ func TestComposeFile(t *testing.T) {
 	if strings.Contains(f, "build:") || strings.Contains(f, "dockerfile:") {
 		t.Fatal("the build block needs a source checkout and must be stripped")
 	}
-	for _, want := range []string{"image: ${OPENBASE_IMAGE", "postgres:", "OPENBASE_BOOTSTRAP_API_KEY", "name: ${OPENBASE_SESSION_NETWORK"} {
+	for _, want := range []string{"image: ${OPENBASE_IMAGE", "postgres:", "OPENBASE_BOOTSTRAP_API_KEY", "name: ${OPENBASE_SESSION_NETWORK",
+		// Search is on by default; an empty OPENBASE_SEARCH_URL turns it off.
+		"OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL-http://searxng:8080}", "./searxng:/etc/searxng:ro"} {
 		if !strings.Contains(f, want) {
 			t.Errorf("compose file lost %q", want)
 		}
@@ -132,6 +136,16 @@ func TestUpIsIdempotentAndDownKeepsData(t *testing.T) {
 	envFile, err := os.ReadFile(filepath.Join(d, ".env"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The searxng service mounts ./searxng; SearXNG reads it as another user.
+	settings := filepath.Join(d, "searxng", "settings.yml")
+	if got, err := os.ReadFile(settings); err != nil || !bytes.Equal(got, compose.SearXNGSettings) { //nolint:gosec // test file
+		t.Fatalf("searxng settings not written: %v", err)
+	}
+	for p, want := range map[string]os.FileMode{filepath.Dir(settings): 0o755, settings: 0o644} {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
+			t.Fatalf("%s: %v; want mode %v", p, err, want)
+		}
 	}
 	for _, want := range []string{"OPENBASE_PORT=" + portText, "OPENBASE_SESSION_NETWORK=openbase-sessions-onboard-unit", "OPENBASE_IMAGE=openbase/server:onboard",
 		"OPENBASE_BOOTSTRAP_API_KEY=" + first.APIKey} {

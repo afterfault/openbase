@@ -2,7 +2,8 @@
 
 `POST /v1/search` runs a web search and returns normalised results. The free
 default needs no paid keys: OpenBase queries a [SearXNG](https://docs.searxng.org)
-instance the operator runs, set with `OPENBASE_SEARCH_URL`. A hosted search
+instance, set with `OPENBASE_SEARCH_URL`, which the compose file and
+`openbase up` run and point at by default. A hosted search
 provider (Exa, Parallel, Brave Search or Tavily) can answer instead, with the
 operator's own key, and SearXNG behind it as the fallback. With neither set the
 endpoint answers `501`.
@@ -11,11 +12,19 @@ endpoint answers `501`.
 
 ## Running SearXNG
 
-The compose file has an opt-in `search` profile, pinned by image digest, with
-settings in `deploy/compose/searxng/settings.yml` (JSON output on, rate limiter off):
+Search is on by default. The compose file runs a `searxng` service, pinned by
+image digest, with settings in `deploy/compose/searxng/settings.yml` (JSON
+output on, rate limiter off), and `OPENBASE_SEARCH_URL` defaults to
+`http://searxng:8080`. `openbase up` starts the same service and writes those
+settings to `searxng/settings.yml` in its stack folder
+(`~/.openbase/stacks/NAME/`).
+
+To turn search off, set the variable to an empty value; `/v1/search` then
+answers `501` unless a provider is set, and the `searxng` service can be left
+out:
 
 ```bash
-OPENBASE_SEARCH_URL=http://searxng:8080 docker compose --profile search up -d
+OPENBASE_SEARCH_URL= docker compose up -d --scale searxng=0
 ```
 
 Any SearXNG with `json` in `search.formats` works; point `OPENBASE_SEARCH_URL` at it.
@@ -107,7 +116,7 @@ runs outside compose. A provider without a key stops OpenBase at start-up.
 Every filter is applied again to what the provider returns. Each search is
 one provider call, billed to your account by the provider.
 
-With `OPENBASE_SEARCH_URL` set as well, SearXNG answers whenever the provider
+With `OPENBASE_SEARCH_URL` set as well (compose sets it by default), SearXNG answers whenever the provider
 fails (an error, a timeout, or no results), and the failure is logged. The
 provider is the operator's choice: the request field `provider` still
 answers `400`.
@@ -116,7 +125,7 @@ answers `400`.
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `query` | required | 1 to 200 characters. |
+| `query` | required | 1 to 1000 characters, room for a multi-hop question written out in full. |
 | `numResults` | `10` | 1 to 25. |
 | `includeDomains`, `excludeDomains` | none | 1 to 1200 host names each; a name matches itself and its subdomains. Results are filtered after the backend answers, reading up to three SearXNG pages to fill `numResults`. |
 | `startPublishedDate`, `endPublishedDate` | none | RFC 3339. A date filter drops results whose published date the backend does not know. |

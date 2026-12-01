@@ -15,4 +15,5 @@
 - [ ] Responses match `spec/browserbase/openapi.yaml`
 - [ ] `spec/COVERAGE.md` updated
 - [ ] Docs updated where behavior or design changed
+- [ ] Change note added as `changes/<topic>.md`, not in `CHANGELOG.md` (`changes/README.md`)
 - [ ] New source files carry the SPDX header for their directory (`make license-check`)

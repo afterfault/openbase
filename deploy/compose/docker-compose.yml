@@ -82,7 +82,9 @@ services:
       OPENBASE_FUNCTION_MEMORY: ${OPENBASE_FUNCTION_MEMORY:-512m}
       OPENBASE_FUNCTION_MAX_DURATION: ${OPENBASE_FUNCTION_MAX_DURATION:-15m}
       OPENBASE_FETCH_MAX_BYTES: ${OPENBASE_FETCH_MAX_BYTES:-5m}
-      OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL:-}
+      # Free web search through the searxng service below. Set it empty to
+      # turn search off, or to another SearXNG's URL (docs/search.md).
+      OPENBASE_SEARCH_URL: ${OPENBASE_SEARCH_URL-http://searxng:8080}
       # Optional hosted search provider with your own key (docs/search.md).
       OPENBASE_SEARCH_PROVIDER: ${OPENBASE_SEARCH_PROVIDER:-}
       OPENBASE_SEARCH_API_KEY: ${OPENBASE_SEARCH_API_KEY:-}
@@ -108,10 +110,9 @@ services:
       timeout: 3s
       retries: 30
 
-  # Opt-in search backend: docker compose --profile search up, then set
-  # OPENBASE_SEARCH_URL=http://searxng:8080.
+  # The search backend for POST /v1/search, reachable only from the control
+  # plane. Its settings are in ./searxng/settings.yml.
   searxng:
-    profiles: [search]
     image: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:-}
