@@ -230,7 +230,6 @@ type recorder struct {
 	worlds  sync.Map // CDP session ID -> recorder world execution context ID
 	urls    sync.Map // CDP session ID -> main frame URL
 	mains   sync.Map // "session/context ID" of pages' own (default) worlds
-	shots   sync.Map // CDP session ID -> time of the last kept frame (ms)
 	fields  sync.Map // CDP session ID -> *pageFields
 	reqs    sync.Map // session+request ID -> *netEntry
 	send    sync.Mutex
@@ -408,7 +407,6 @@ func (r *recorder) event(session, method string, params json.RawMessage) {
 			r.pages.Delete(v.SessionID)
 			r.worlds.Delete(v.SessionID)
 			r.urls.Delete(v.SessionID)
-			r.shots.Delete(v.SessionID)
 			r.fields.Delete(v.SessionID)
 		}
 	case "Runtime.executionContextCreated":
@@ -780,8 +778,8 @@ func (r *recorder) flush(ctx context.Context) error {
 // frameInterval caps replay capture at 5 frames per second.
 const frameInterval = 200.0
 
-// frame acknowledges every screencast frame and keeps at most one per
-// frameInterval for the replay.
+// frame acknowledges every screencast frame and holds it for masking;
+// pageFields.ready stores at most one per frameInterval for the replay.
 func (r *recorder) frame(session string, params json.RawMessage) {
 	var v struct {
 		Data      string
@@ -802,10 +800,6 @@ func (r *recorder) frame(session string, params json.RawMessage) {
 	if s == nil || ts <= 0 || v.Data == "" {
 		return
 	}
-	if last, ok := r.shots.Load(session); ok && ts-last.(float64) < frameInterval {
-		return
-	}
-	r.shots.Store(session, ts)
 	url, _ := r.urls.Load(session)
 	u, _ := url.(string)
 	// The frame waits for the page's next field report, so the form fields

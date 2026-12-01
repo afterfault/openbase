@@ -5,12 +5,17 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/png"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/privacy"
 )
 
@@ -111,5 +116,63 @@ func TestFramesWaitForFieldReports(t *testing.T) {
 	})
 	if !strictPrivacy("strict") || !strictPrivacy("unknown") || strictPrivacy("") || strictPrivacy("standard") {
 		t.Fatal("strictPrivacy")
+	}
+}
+
+// A page that stops painting once it has loaded sends only a couple of
+// frames. The first comes before the page's first field report and is
+// dropped; the next one, less than frameInterval later, must still be
+// stored (the closed shadow root test once saw none). The rate cap still
+// holds for the frames after it.
+func TestFrameRateCapCountsStoredFrames(t *testing.T) {
+	f := newStreamCDP(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	conn, resp, err := websocket.Dial(ctx, f.url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	r := newRecorder(nil, contract.Observe{})
+	r.streams["frames"] = &stream{kind: "frames", limit: 48 << 20}
+	r.mux = &cdpMux{conn: conn, pending: map[int]chan cdpReply{}, events: r.event}
+	go func() { _ = r.mux.read(ctx) }()
+	r.pages.Store("S1", "PAGE")
+	data := whiteFrame(t, 100, 100)
+	frame := func(ms float64) {
+		p, _ := json.Marshal(map[string]any{"data": data, "sessionId": 1, "metadata": map[string]any{"timestamp": ms / 1000, "pageScaleFactor": 1, "deviceWidth": 100}})
+		r.event("S1", "Page.screencastFrame", p)
+	}
+	report := func(ms float64) {
+		fields, _ := json.Marshal(privacy.Fields{W: 100, H: 100, T: ms, C: true, R: [][4]float64{{10, 10, 20, 10}}})
+		p, _ := json.Marshal(map[string]any{"name": fieldsBinding, "payload": string(fields)})
+		r.event("S1", "Runtime.bindingCalled", p)
+	}
+	stored := func() []float64 {
+		var out []float64
+		for _, l := range bytes.Split(r.streams["frames"].take(), []byte("\n")) {
+			var v struct{ TS float64 }
+			if len(l) > 0 && json.Unmarshal(l, &v) == nil {
+				out = append(out, v.TS)
+			}
+		}
+		return out
+	}
+	const t0 = 1_796_083_188_166
+	frame(t0)        // painted before the first report: dropped
+	report(t0 + 111) // the page's first report
+	frame(t0 + 178)  // the last frame the loaded page sends
+	report(t0 + 315)
+	if got := stored(); len(got) != 1 || got[0] != t0+178 {
+		t.Fatalf("stored frames %v, want the one at %v", got, float64(t0+178))
+	}
+	frame(t0 + 250) // within frameInterval of the stored frame
+	frame(t0 + 330)
+	frame(t0 + 400)
+	report(t0 + 500)
+	if got := stored(); len(got) != 1 || got[0] != t0+400 {
+		t.Fatalf("after a stored frame, stored %v, want only the one at %v", got, float64(t0+400))
 	}
 }

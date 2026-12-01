@@ -140,6 +140,12 @@ type pageFields struct {
 	mu      sync.Mutex
 	reports []privacy.Fields // oldest first
 	held    []heldFrame
+	// stored is the time of the last frame ready returned (ms since the
+	// epoch). The replay's frame rate is capped there, not when frames
+	// arrive, so a frame dropped for want of a report does not take the
+	// place of the next one: a page that stops painting after it loads
+	// sends only a couple.
+	stored float64
 }
 
 // heldFrame is a screencast frame waiting to be masked: its time (ms since
@@ -190,8 +196,9 @@ func (p *pageFields) hold(h heldFrame) {
 // ready masks and returns the held frames that now have a report on each
 // side, dropping those that cannot be masked: no report from before them,
 // none after within frameHold, a pinch-zoomed page, or an image that fails
-// to decode. A frame waits up to frameHold for a report after it that had
-// a scan of the closed shadow roots.
+// to decode, and those less than frameInterval after the last one returned.
+// A frame waits up to frameHold for a report after it that had a scan of the
+// closed shadow roots.
 func (p *pageFields) ready(now time.Time) []heldFrame {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -209,7 +216,7 @@ func (p *pageFields) ready(now time.Time) []heldFrame {
 			}
 		}
 		p.held = p.held[1:]
-		if before == nil {
+		if before == nil || (p.stored != 0 && h.ts-p.stored < frameInterval) {
 			continue
 		}
 		boxes := privacy.Between(*before, *after)
@@ -228,6 +235,7 @@ func (p *pageFields) ready(now time.Time) []heldFrame {
 			continue
 		}
 		h.data = base64.StdEncoding.EncodeToString(masked)
+		p.stored = h.ts
 		out = append(out, h)
 	}
 	return out
