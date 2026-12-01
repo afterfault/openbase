@@ -170,12 +170,17 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		s.mu.Lock()
 		release, disconnect, inspect, oom := l.release, l.disconnectAt, l.inspect, l.oom
 		checkpointing, detail := l.checkpointing, l.endDetail
-		l.inspect = false
+		l.inspect, l.oom = false, false
 		s.mu.Unlock()
+		if oom {
+			// The kernel killed a process in the sandbox for memory: most
+			// often one tab's renderer, which Chromium survives (the tab
+			// reloads on its next call). The session ends only if the
+			// sandbox stopped, so look now.
+			s.logger.Info("a process in the session's sandbox ran out of memory", "session_id", r.ID)
+			inspect = true
+		}
 		switch {
-		case oom:
-			s.finish(l, i.ID, exit(runtime.Instance{OOMKilled: true}))
-			return
 		case release || (!disconnect.IsZero() && !disconnect.After(now)):
 			s.finish(l, i.ID, ending{status: store.Completed, detail: detail})
 			return
@@ -194,7 +199,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 				return
 			}
 			if err == nil {
-				if !state.Running || state.OOMKilled {
+				if !state.Running {
 					end := exit(state)
 					if r.Status != store.Pending || !retryable(end) {
 						s.finish(l, i.ID, end)

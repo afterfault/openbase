@@ -124,7 +124,25 @@ func testFailures(t *testing.T, f *stack) {
 			if (globalThis.chunks.length === 64) clearInterval(timer);
 		}, 60); "started"`
 		cdp(t, c, "Runtime.evaluate", map[string]any{"expression": expression}, attach.SessionID, nil)
-		f.waitStatus(t, b, store.Failed, contract.FailureOOM, 20*time.Second)
+		// The kernel kills the renderer; Chromium and the session live on.
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			out := command(t, "exec", "openbase-session-"+b.ID, "cat", "/sys/fs/cgroup/memory.events")
+			if m := oomKills.FindStringSubmatch(out); m != nil && m[1] != "0" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the renderer never ran the sandbox out of memory")
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		time.Sleep(3 * time.Second)
+		var now browser
+		f.json(t.Context(), "GET", "/v1/sessions/"+b.ID, f.key, "").expect(t, 200, &now)
+		if now.Status != store.Running {
+			t.Fatalf("after its renderer ran out of memory the session is %s, want RUNNING", now.Status)
+		}
+		f.release(t, f.key, b.ID)
 	})
 }
 
