@@ -229,12 +229,17 @@ func TestMCP(t *testing.T) {
 		have[tool.Name] = true
 	}
 	for _, name := range []string{"session_create", "sessions_list", "session_release", "navigate", "snapshot", "click", "type", "fill", "select_option", "press", "scroll", "hover", "drag", "decide_action",
-		"screenshot", "extract", "evaluate", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "recording",
+		"screenshot", "extract", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "recording",
 		"check_page", "visual_baseline_save", "visual_compare", "handoff", "wait_for_human", "record_flow", "perf_trace", "inbox_create", "inbox_messages",
 		"tunnels_list", "tunnel_attach", "run_start", "run_end", "session_extend", "contexts_create", "contexts_list"} {
 		if !have[name] {
 			t.Errorf("tool %s is missing", name)
 		}
+	}
+	// evaluate is off for a new project, so it is not offered (a call by name
+	// still gets the reason, checked below).
+	if have["evaluate"] {
+		t.Error("evaluate is listed while it is off for the project")
 	}
 	if t.Failed() {
 		t.FailNow()
@@ -602,9 +607,15 @@ func TestMCP(t *testing.T) {
 		}
 		defer func() { _ = cs.Close() }()
 		s := agent{t, cs}
+		// Compare with the HTTP list now, not the one from the start: the
+		// project turned evaluate on in between, which adds it to both.
+		want, err := a.cs.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		list, err := cs.ListTools(t.Context(), nil)
-		if err != nil || len(list.Tools) != len(tools.Tools) {
-			t.Fatalf("stdio tools: %v (%d of %d)", err, len(list.Tools), len(tools.Tools))
+		if err != nil || len(list.Tools) != len(want.Tools) {
+			t.Fatalf("stdio tools: %v (%d of %d)", err, len(list.Tools), len(want.Tools))
 		}
 		if msg := s.fail("session_use", map[string]any{"sessionId": sid}); !strings.Contains(msg, "started by integration #") {
 			t.Fatalf("stdio session_use on another client's session: %s", msg)

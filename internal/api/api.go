@@ -51,7 +51,13 @@ type API struct {
 	streams streamCounts
 	watch   func(ctx context.Context, session string)
 	log     *slog.Logger
+	// mcpChanged hears that a project's MCP settings changed (OnMCPSettings).
+	mcpChanged func(project string)
 }
+
+// OnMCPSettings sets what hears that a project's MCP settings changed. Call
+// it before serving.
+func (a *API) OnMCPSettings(f func(project string)) { a.mcpChanged = f }
 
 // New builds the handlers after reconciliation.
 func New(cfg config.Config, db *store.Store, svc *session.Service, rt runtime.Runtime, b blob.Store, g contract.Gateway) *API {

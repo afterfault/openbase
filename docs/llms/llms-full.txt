@@ -712,7 +712,7 @@ curl -X PUT https://openbase.example.com/v1/x/admin/projects/$PROJECT/mcp \
   -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" -H "Content-Type: application/json" -d '{"evaluate":true}'
 ```
 
-The setting governs what the MCP surface lets an agent run. With it off, `evaluate` is refused, `javascript:` URLs are refused by every tool that opens a URL (`navigate`, `tabs open`, `record_flow`, `check_page`, `visual_*`, `perf_trace`), and `session_create` does not return the CDP connect URL (it still returns the live view). Direct CDP through the REST API is a separate capability: anyone holding the project's API key can get a session's connect URL from `POST /v1/sessions` and run any script over it, whatever this setting says.
+The setting governs what the MCP surface lets an agent run. With it off, `evaluate` is left out of the project's `tools/list` (a call by name is refused with the reason), `javascript:` URLs are refused by every tool that opens a URL (`navigate`, `tabs open`, `record_flow`, `check_page`, `visual_*`, `perf_trace`), and `session_create` does not return the CDP connect URL (it still returns the live view). Direct CDP through the REST API is a separate capability: anyone holding the project's API key can get a session's connect URL from `POST /v1/sessions` and run any script over it, whatever this setting says.
 
 ### Visual regression
 

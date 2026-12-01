@@ -63,6 +63,9 @@ type bridge struct {
 	mu     sync.Mutex
 	remote *sdk.ClientSession
 	local  *sdk.ServerSession
+	// srv serves the remote tools locally; tools names the ones it has.
+	srv   *sdk.Server
+	tools map[string]bool
 }
 
 // label is the owner label for the server: the local client's name and the
@@ -97,8 +100,18 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 	if o.Local == nil {
 		o.Local = &sdk.StdioTransport{}
 	}
-	br := &bridge{o: o, id: rand.Text()[:8]}
+	br := &bridge{o: o, id: rand.Text()[:8], tools: map[string]bool{}}
 	br.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-bridge", Version: version.Version}, &sdk.ClientOptions{
+		// The server's tool list changes with the project's settings
+		// (evaluate on or off): follow it. Not in the handler itself, which
+		// runs while the session reads its messages.
+		ToolListChangedHandler: func(context.Context, *sdk.ToolListChangedRequest) {
+			go func() {
+				if _, err := br.sync(ctx); err != nil && ctx.Err() == nil {
+					o.Logger.Warn("could not update the OpenBase tool list", "error", err.Error())
+				}
+			}()
+		},
 		ProgressNotificationHandler: func(ctx context.Context, req *sdk.ProgressNotificationClientRequest) {
 			br.mu.Lock()
 			local := br.local
@@ -125,13 +138,12 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		instructions = init.Instructions
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
-	n := 0
-	for t, err := range remote.Tools(ctx, nil) {
-		if err != nil {
-			return fmt.Errorf("list OpenBase tools: %w", err)
-		}
-		srv.AddTool(t, br.forward(t.Name))
-		n++
+	br.mu.Lock()
+	br.srv = srv
+	br.mu.Unlock()
+	n, err := br.sync(ctx)
+	if err != nil {
+		return err
 	}
 	o.Logger.Info("bridging OpenBase MCP", "server", o.BaseURL, "tools", n)
 	ss, err := srv.Connect(ctx, o.Local, nil)
@@ -139,6 +151,42 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		return err
 	}
 	return ss.Wait()
+}
+
+// sync makes the local tools the remote server's: it adds the ones the
+// server lists and removes the ones it no longer does.
+func (br *bridge) sync(ctx context.Context) (int, error) {
+	br.mu.Lock()
+	remote, srv := br.remote, br.srv
+	br.mu.Unlock()
+	if srv == nil {
+		return 0, nil
+	}
+	listed := map[string]bool{}
+	var tools []*sdk.Tool
+	for t, err := range remote.Tools(ctx, nil) {
+		if err != nil {
+			return 0, fmt.Errorf("list OpenBase tools: %w", err)
+		}
+		listed[t.Name] = true
+		tools = append(tools, t)
+	}
+	br.mu.Lock()
+	var gone []string
+	for name := range br.tools {
+		if !listed[name] {
+			gone = append(gone, name)
+		}
+	}
+	br.tools = listed
+	br.mu.Unlock()
+	if len(gone) > 0 {
+		srv.RemoveTools(gone...)
+	}
+	for _, t := range tools {
+		srv.AddTool(t, br.forward(t.Name))
+	}
+	return len(tools), nil
 }
 
 func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {

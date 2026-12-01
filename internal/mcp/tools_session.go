@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -124,7 +126,7 @@ func (s *Server) sessionTools() {
 				body["proxies"] = in.Proxies
 			}
 			raw, _ := json.Marshal(body)
-			r, err := s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label)
+			r, err := createRetrying(ctx, func() (store.Session, error) { return s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label) })
 			if err != nil {
 				return result{}, err
 			}
@@ -323,6 +325,47 @@ func (s *Server) sessionTools() {
 			b.WriteString("HLS and MP4: GET /v1/sessions/" + r.ID + "/replays and /recording/downloads with your API key")
 			return result{text: b.String()}, nil
 		})
+}
+
+// createTries is how many creates session_create makes when the browser
+// does not start for a reason a busy host explains. The server has already
+// tried fresh sandboxes for each (OPENBASE_SESSION_START_ATTEMPTS).
+const createTries = 2
+
+// createBackoff is the pause before session_create's next create.
+var createBackoff = 3 * time.Second
+
+// startFailed is session_create's error once its creates are used up.
+type startFailed struct {
+	tries int
+	err   session.StartError
+}
+
+func (e startFailed) Error() string {
+	return fmt.Sprintf("the browser did not start (%d creates tried): %s. The host that runs the browsers is probably busy: "+
+		"wait a minute, then call session_create again. If this keeps happening, the operator can raise "+
+		"OPENBASE_SESSION_START_TIMEOUT or keep browsers ready with OPENBASE_WARM_POOL_SIZE", e.tries, e.err.Detail)
+}
+func (e startFailed) Unwrap() error { return e.err }
+
+// createRetrying runs create, and again after a pause when the browser did
+// not start for a reason that may pass.
+func createRetrying(ctx context.Context, create func() (store.Session, error)) (store.Session, error) {
+	for try := 1; ; try++ {
+		r, err := create()
+		var se session.StartError
+		if err == nil || !errors.As(err, &se) || !se.Retryable {
+			return r, err
+		}
+		if try == createTries {
+			return r, startFailed{tries: try, err: se}
+		}
+		select {
+		case <-ctx.Done():
+			return r, err
+		case <-time.After(createBackoff):
+		}
+	}
 }
 
 func tabList(ctx context.Context, b *browser.Browser) string {
