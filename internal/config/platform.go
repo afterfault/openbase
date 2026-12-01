@@ -5,7 +5,9 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -36,8 +38,14 @@ type Platform struct {
 	FunctionArchiveMaxBytes int64
 	// FetchMaxBytes caps a Fetch API response body.
 	FetchMaxBytes int64
-	// SearchURL is the SearXNG instance behind POST /v1/search; empty disables search.
+	// SearchURL is the SearXNG instance behind POST /v1/search.
 	SearchURL string
+	// SearchProvider is a hosted search API (exa, parallel, brave, tavily)
+	// used with SearchAPIKey; with SearchURL set too, SearXNG answers when
+	// the provider fails. Search is off when neither is set.
+	SearchProvider, SearchAPIKey string
+	// SearchProbeInterval is how often the SearXNG engines are checked.
+	SearchProbeInterval time.Duration
 	// WebhookAllowHTTP lets endpoints use plain http (development only).
 	WebhookAllowHTTP bool
 	// WebhookRetryBase is the first retry delay; it doubles per attempt up to
@@ -54,6 +62,10 @@ type Platform struct {
 	// the delivery log.
 	WebhookLogRetention time.Duration
 }
+
+// searchProviderKeys names each search provider's own key variable, read
+// when OPENBASE_SEARCH_API_KEY is not set.
+var searchProviderKeys = map[string]string{"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY", "brave": "BRAVE_API_KEY", "tavily": "TAVILY_API_KEY"}
 
 func duration(name, fallback string) (time.Duration, error) {
 	d, err := time.ParseDuration(setting(name, fallback))
@@ -127,6 +139,18 @@ func platformSettings(c *Config) error {
 		if p.SearchURL, err = baseURL("SEARCH_URL", s, "http", "https"); err != nil {
 			return err
 		}
+	}
+	if p.SearchProvider = strings.ToLower(setting("SEARCH_PROVIDER", "")); p.SearchProvider != "" {
+		keyVar, ok := searchProviderKeys[p.SearchProvider]
+		if !ok {
+			return errors.New("OPENBASE_SEARCH_PROVIDER must be exa, parallel, brave or tavily")
+		}
+		if p.SearchAPIKey = setting("SEARCH_API_KEY", os.Getenv(keyVar)); p.SearchAPIKey == "" {
+			return fmt.Errorf("OPENBASE_SEARCH_PROVIDER=%s needs a key: set OPENBASE_SEARCH_API_KEY or %s", p.SearchProvider, keyVar)
+		}
+	}
+	if p.SearchProbeInterval, err = duration("SEARCH_PROBE_INTERVAL", "30m"); err != nil {
+		return err
 	}
 	switch strings.ToLower(setting("WEBHOOK_ALLOW_HTTP", "false")) {
 	case "true", "1":

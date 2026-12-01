@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -262,13 +263,22 @@ func (a *API) fetch(w http.ResponseWriter, r *http.Request, p store.Project) err
 	}
 	req := fetch.Request{URL: u, AllowRedirects: v.AllowRedirects, AllowInsecureSSL: v.AllowInsecureSSL, Format: format, Screenshot: v.Screenshot, Timeout: timeout, ContextID: v.ContextID}
 	var res *fetch.Result
+	browserOptions := fetch.BrowserOptions{ProjectID: p.ID, AllowInsecureSSL: v.AllowInsecureSSL, Proxies: proxies, ContextID: v.ContextID}
 	if engine == "http" {
 		if req.Routes, err = proxyRoutes(a.cfg, proxies); err != nil {
 			return err
 		}
 		res, err = f.HTTP(r.Context(), req)
+		// A site that refuses plain clients, or a page that needs its
+		// scripts, gets one more try in a real browser; X-OpenBase-Engine
+		// says which engine answered.
+		if f.Browsers != nil && fetch.RetryInBrowser(res, err) {
+			if b, berr := f.Browser(r.Context(), req, browserOptions); berr == nil {
+				res, err = b, nil
+			}
+		}
 	} else {
-		res, err = f.Browser(r.Context(), req, fetch.BrowserOptions{ProjectID: p.ID, AllowInsecureSSL: v.AllowInsecureSSL, Proxies: proxies, ContextID: v.ContextID})
+		res, err = f.Browser(r.Context(), req, browserOptions)
 	}
 	if err != nil {
 		return fetchFailure(err)
@@ -323,7 +333,7 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 		}
 	}
 	if a.platform.Search == nil {
-		return problem{501, "search needs a backend: set OPENBASE_SEARCH_URL to a SearXNG instance (see docs/search.md)"}
+		return problem{501, "search needs a backend: set OPENBASE_SEARCH_URL to a SearXNG instance or OPENBASE_SEARCH_PROVIDER to a search provider (see docs/search.md)"}
 	}
 	q := strings.TrimSpace(v.Query)
 	if q == "" || len(v.Query) > 200 {
@@ -354,13 +364,39 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	ctx, notes := search.WithNotes(ctx)
 	results, err := search.Run(ctx, a.platform.Search, search.Request{Query: q, NumResults: n, IncludeDomains: v.IncludeDomains, ExcludeDomains: v.ExcludeDomains,
 		StartPublished: start, EndPublished: v.EndPublishedDate})
+	var nu *search.NoUsableError
+	if errors.As(err, &nu) {
+		return problem{503, nu.Error() + ". Search engines often block datacenter addresses: set a search provider, or run SearXNG where its engines answer (see docs/search.md)"}
+	}
 	if err != nil {
-		return problem{502, "the search backend failed"}
+		return problem{502, "the search backend failed: " + err.Error()}
+	}
+	if l := notes.List(); len(l) > 0 {
+		w.Header().Set("X-OpenBase-Search-Degraded", headerValue(strings.Join(l, "; "), 1024))
 	}
 	write(w, 200, map[string]any{"requestId": uuid.NewString(), "query": v.Query, "results": results})
 	return nil
+}
+
+// headerValue makes s safe as one header value: control characters become
+// spaces and it is cut to at most n bytes on a rune boundary.
+func headerValue(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // functionRoute dispatches /v1/functions/... by method and path segments.

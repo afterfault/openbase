@@ -24,7 +24,7 @@ const res = await bb.fetchAPI.create({ url: "https://example.com", format: "mark
 | `allowRedirects` | `false` | Follow up to 10 redirects. Without it a redirect is returned as is. |
 | `allowInsecureSsl` | `false` | Accept invalid certificates. |
 | `proxies` | none | Same shape as session `proxies`. |
-| `engine` | `browser` | *OpenBase extension.* `browser` loads the page in a short-lived session, so scripts run; `http` is a plain HTTP client, much faster, for pages that need no JavaScript. |
+| `engine` | `browser` | *OpenBase extension.* `browser` loads the page in a short-lived session, so scripts run; `http` is a plain HTTP client, much faster, for pages that need no JavaScript (see [Engines](#engines)). |
 | `timeout` | `60` | *OpenBase extension.* Seconds, 1 to 120. |
 | `screenshot` | `false` | *OpenBase extension, browser engine only.* Adds a full-viewport PNG as base64. |
 | `contextId` | none | *OpenBase extension, browser engine only.* Load the page with a saved context (read-only). |
@@ -43,11 +43,28 @@ the Browserbase shape exactly. *OpenBase extensions* travel as response headers:
 `X-OpenBase-Final-Url` is the final URL after redirects and `X-OpenBase-Engine` is
 `browser` or `http`. `screenshot` (base64 PNG) appears only when the request asks for it. Binary bodies in `raw` come back base64 with `encoding: "base64"`.
 
+## Engines
+
+The **browser** engine waits for the page's load event. When the page is
+still empty then, it gives the page's scripts up to 4 seconds to render it.
+When the page is a bot check that runs in the browser ("Just a moment...",
+"Performing security verification"), it waits up to 20 seconds, within
+`timeout`, for the check to finish and the site's page to load, as it would
+for a person. It never solves or works around a check: a page still checking
+when the wait ends is returned as it is, with its status.
+
+The **http** engine sends an honest User-Agent (`OpenBase-Fetch/1`) with the
+browser engine's `Accept-Language` (`en-US`). When a site refuses it (`401`,
+`403`, `429`, `503` or a dropped connection), or the page is HTML with almost
+no text and scripts that would render it, the fetch is tried once more with the browser
+engine, when the server has one; `X-OpenBase-Engine` says which engine
+answered. If the browser fails too, the http engine's answer stands.
+
 ## Limits and errors
 
 | Case | Answer |
 | --- | --- |
-| Body larger than `OPENBASE_FETCH_MAX_BYTES` (default 5 MiB) | `502` |
+| Content larger than `OPENBASE_FETCH_MAX_BYTES` (default 5 MiB): the body for `raw` and non-HTML pages, the converted output for `markdown` and `text` (whose page may be up to four times the limit) | `502` |
 | Redirect loop or more than 10 redirects | `502` |
 | Target unreachable, TLS failure | `502` |
 | Past `timeout` | `504` |

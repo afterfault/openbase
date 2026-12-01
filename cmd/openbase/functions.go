@@ -91,11 +91,9 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 		p.functions = m
 		svc.OnProjectDelete(m.SweepJobs)
 	}
-	var backend search.Backend
-	if cfg.SearchURL != "" {
-		if backend, err = search.NewSearXNG(cfg.SearchURL); err != nil {
-			return nil, err
-		}
+	backend, err := searchBackend(ctx, cfg, p, logger)
+	if err != nil {
+		return nil, err
 	}
 	a.SetPlatform(api.Platform{Guard: guard, Search: backend, Webhooks: d, Functions: m})
 	return p, nil
@@ -272,4 +270,33 @@ func packDir(dir string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// searchBackend builds the Search API's backend: a hosted provider, the
+// SearXNG engines (probed now and every OPENBASE_SEARCH_PROBE_INTERVAL), or
+// the provider with SearXNG behind it. Nil leaves search off.
+func searchBackend(ctx context.Context, cfg config.Config, p *platform, logger *slog.Logger) (search.Backend, error) {
+	var sx *search.SearXNG
+	if cfg.SearchURL != "" {
+		var err error
+		if sx, err = search.NewSearXNG(cfg.SearchURL); err != nil {
+			return nil, err
+		}
+		sx.Logger = logger
+		p.wg.Go(func() { sx.Watch(ctx, cfg.SearchProbeInterval) })
+	}
+	if cfg.SearchProvider == "" {
+		if sx == nil {
+			return nil, nil
+		}
+		return sx, nil
+	}
+	prov, err := search.NewProvider(cfg.SearchProvider, cfg.SearchAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	if sx == nil {
+		return prov, nil
+	}
+	return &search.Fallback{Primary: prov, Secondary: sx, Logger: logger}, nil
 }

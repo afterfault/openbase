@@ -21,6 +21,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/search"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/web"
@@ -251,7 +252,15 @@ func (a *API) Public() http.Handler {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
 	m.HandleFunc("PUT /v1/x/contexts/{id}/upload", a.contextUploadGone)
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { write(w, 200, map[string]string{"status": "ok"}) })
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		body := map[string]any{"status": "ok"}
+		// Search health is informational: a blocked engine does not make
+		// the server unhealthy.
+		if rep, ok := a.platform.Search.(search.Reporter); ok {
+			body["search"] = rep.Health()
+		}
+		write(w, 200, body)
+	})
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()

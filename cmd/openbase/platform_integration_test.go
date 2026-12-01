@@ -766,5 +766,12 @@ func TestPlatform(t *testing.T) {
 		}
 		post(t, "/v1/search", f.key, map[string]any{"query": "x", "provider": "exa"}, 400, nil)
 		post(t, "/v1/search", f.key, map[string]any{"query": "x", "numResults": 26}, 400, nil)
+		var health struct {
+			Search struct{ Backend string }
+		}
+		f.json(t.Context(), "GET", "/healthz", f.key, "").expect(t, 200, &health)
+		if health.Search.Backend != "searxng" {
+			t.Fatalf("healthz search = %+v", health.Search)
+		}
 	})
 }
