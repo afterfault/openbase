@@ -144,19 +144,7 @@ func actionIDs(list []contract.Action) map[string]bool {
 // so would the rest of run, which is cancelled. run's error is only
 // returned when it finished.
 func (s *Server) watchHolds(ctx context.Context, r store.Session, known map[string]bool, run func(context.Context) error) (held []contract.Action, blocked bool, err error) {
-	since := func() []contract.Action {
-		list, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
-		if err != nil {
-			return nil
-		}
-		var out []contract.Action
-		for _, a := range list {
-			if !known[a.ID] {
-				out = append(out, a)
-			}
-		}
-		return out
-	}
+	since := func() []contract.Action { return s.heldSince(ctx, r, known) }
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
@@ -178,6 +166,44 @@ func (s *Server) watchHolds(ctx context.Context, r store.Session, known map[stri
 			return nil, false, ctx.Err()
 		}
 	}
+}
+
+// heldSince lists the session's pending actions not in known.
+func (s *Server) heldSince(ctx context.Context, r store.Session, known map[string]bool) []contract.Action {
+	list, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
+	if err != nil {
+		return nil
+	}
+	var out []contract.Action
+	for _, a := range list {
+		if !known[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// later leaves a note for the connection's next call to a session: the
+// result of work that finished after its call returned.
+func (c *conn) later(session, note string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.notes == nil {
+		c.notes = map[string][]string{}
+	}
+	if len(c.notes[session]) >= 20 {
+		c.notes[session] = c.notes[session][1:]
+	}
+	c.notes[session] = append(c.notes[session], note)
+}
+
+// takeNotes returns the notes left for a session, once.
+func (c *conn) takeNotes(session string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.notes[session]
+	delete(c.notes, session)
+	return strings.Join(list, "\n")
 }
 
 // track remembers actions a call reported held, for holdNotes.

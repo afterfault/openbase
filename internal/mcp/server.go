@@ -98,6 +98,9 @@ type conn struct {
 	// held lists, per session, the requests this connection was told are
 	// held for a decision, until it reports their outcome (holds.go).
 	held map[string][]contract.Action
+	// notes are, per session, results of work that finished after its call
+	// returned (a held record_flow's video), for the next call (later).
+	notes map[string][]string
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -709,6 +712,9 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 			res.text = strings.TrimSpace(res.text + "\n" + k.warn)
 		}
 		notes := withHoldNotes(s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
+		if k.session != "" {
+			notes = withHoldNotes(k.c.takeNotes(k.session), notes)
+		}
 		out := &sdk.CallToolResult{}
 		if err != nil {
 			out.IsError = true
@@ -738,13 +744,21 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 	})
 }
 
-// describe turns an error into an actionable message for the agent.
+// describe turns an error into an actionable message for the agent. It is
+// never empty: an error with no text still says that the call failed.
 func describe(err error) string {
+	if msg := strings.TrimSpace(describeErr(err)); msg != "" {
+		return msg
+	}
+	return "the call failed without saying why; check the session with session_info and try again"
+}
+
+func describeErr(err error) string {
 	var ended *endedError
 	var start startFailed
 	switch {
 	case errors.As(err, &ended):
-		return ended.msg
+		return ended.Error()
 	case errors.As(err, &start):
 		return start.Error()
 	case errors.Is(err, contract.ErrNotRunning):

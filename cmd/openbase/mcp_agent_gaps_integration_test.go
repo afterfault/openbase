@@ -220,9 +220,11 @@ func TestMCPSafeHold(t *testing.T) {
 		// The hold times out to approve while the agent does nothing: the
 		// next call says the order was sent.
 		var next string
+		video := false // the video is saved after record_flow returns
 		for deadline := time.Now().Add(holdFor + 20*time.Second); ; {
 			time.Sleep(time.Second)
 			next, _, _ = timedResult(a, "snapshot", nil)
+			video = video || strings.Contains(next, "flow.mp4")
 			if strings.Contains(next, "approved automatically") || time.Now().After(deadline) {
 				break
 			}
@@ -232,6 +234,14 @@ func TestMCPSafeHold(t *testing.T) {
 		}
 		if orders() != before+1 {
 			t.Fatalf("orders %d, want %d", orders(), before+1)
+		}
+		for deadline := time.Now().Add(60 * time.Second); !video && time.Now().Before(deadline); {
+			time.Sleep(time.Second)
+			next, _, _ = timedResult(a, "snapshot", nil)
+			video = strings.Contains(next, "flow.mp4")
+		}
+		if !video {
+			t.Fatalf("no later call gave the held flow's video: %s", next)
 		}
 	})
 }

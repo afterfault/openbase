@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -88,5 +89,37 @@ func TestHoldExtendsUntilStopped(t *testing.T) {
 		if got := holdInterval(window); got != want {
 			t.Errorf("interval for a %d s window: %v, want %v", window, got, want)
 		}
+	}
+}
+
+// An error with no text still reaches the agent as a message.
+func TestDescribeNeverEmpty(t *testing.T) {
+	for _, err := range []error{errors.New(""), errors.New(" "), &endedError{}, fmt.Errorf("step 2 (click): %w", &endedError{})} {
+		if msg := describe(err); strings.TrimSpace(msg) == "" {
+			t.Errorf("describe(%#v) is empty", err)
+		}
+	}
+	if got := describe(&endedError{msg: "session s1 ended"}); got != "session s1 ended" {
+		t.Errorf("ended message %q", got)
+	}
+}
+
+// Notes left for a session come with the next call to it, once.
+func TestLaterNotes(t *testing.T) {
+	c := &conn{}
+	c.later("s1", "video one")
+	c.later("s1", "video two")
+	c.later("s2", "other")
+	if got := c.takeNotes("s1"); got != "video one\nvideo two" {
+		t.Errorf("notes %q", got)
+	}
+	if got := c.takeNotes("s1"); got != "" {
+		t.Errorf("notes again %q", got)
+	}
+	for i := range 30 {
+		c.later("s2", fmt.Sprint(i))
+	}
+	if got := strings.Split(c.takeNotes("s2"), "\n"); len(got) != 20 || got[19] != "29" {
+		t.Errorf("capped notes %q", got)
 	}
 }
