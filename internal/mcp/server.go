@@ -402,6 +402,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			s.forget(id)
 			s.endRun(m)
+			go s.releaseStarted(context.WithoutCancel(ctx), m)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case id != "":
@@ -563,6 +564,20 @@ func (s *Server) endRun(m store.MCPSession) {
 	}
 }
 
+// releaseStarted releases the sessions an ended MCP connection created that
+// are still running: the agent that drove them has gone, and they would
+// otherwise hold a slot until their idle timeout. Sessions it only chose
+// with session_use belong to someone else and keep running.
+func (s *Server) releaseStarted(ctx context.Context, m store.MCPSession) {
+	for _, id := range m.Started {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		if _, err := s.d.Sessions.Release(ctx, m.ProjectID, id); err != nil && !errors.Is(err, contract.ErrNotFound) {
+			s.log.Warn("could not release a session of an ended MCP connection", "session", id, "error", err.Error())
+		}
+		cancel()
+	}
+}
+
 // expireConns ends MCP connections idle for mcpIdle, on every replica's
 // behalf: each expired row is returned to one replica, which ends its run.
 func (s *Server) expireConns(ctx context.Context) {
@@ -577,6 +592,7 @@ func (s *Server) expireConns(ctx context.Context) {
 	}
 	for _, m := range ended {
 		s.endRun(m)
+		go s.releaseStarted(context.WithoutCancel(ctx), m)
 	}
 	if len(ended) > 0 {
 		s.log.Info("ended idle MCP sessions", "count", len(ended))
