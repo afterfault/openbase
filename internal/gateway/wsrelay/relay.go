@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -91,12 +92,38 @@ type Tap interface {
 // replies) is forwarded as one frame. Larger ones are streamed in fragments, so
 // memory stays bounded whatever the peer sends.
 func Copy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap) (bool, error) {
+	return CopyTracked(ctx, dst, src, activity, observe, nil)
+}
+
+// Progress records whether a message from the source is part way through:
+// begun but not yet forwarded whole. A peer that answers pings only while
+// it reads (coder/websocket does) cannot answer one while it is still
+// sending, nor while the relay has stopped reading it because the
+// destination is slow to take the message. The zero value is ready; a nil
+// *Progress records nothing.
+type Progress struct{ open atomic.Bool }
+
+// Open reports whether a message is part way through.
+func (p *Progress) Open() bool { return p != nil && p.open.Load() }
+
+func (p *Progress) set(open bool) {
+	if p != nil {
+		p.open.Store(open)
+	}
+}
+
+// CopyTracked is Copy that also records in progress whether a message from
+// src is part way through.
+func CopyTracked(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, progress *Progress) (bool, error) {
+	defer progress.set(false)
 	buf := make([]byte, 32<<10)
 	for {
+		progress.set(false)
 		kind, r, err := src.Reader(ctx)
 		if err != nil {
 			return true, err
 		}
+		progress.set(true)
 		var tap Tap
 		if observe != nil && kind == websocket.MessageText {
 			tap = observe()
@@ -198,17 +225,26 @@ type Oversize func() func(piece []byte) bool
 // limit (unless oversize approves it) or a binary one ends it with
 // ErrFiltered after closing src with an explanation.
 func FilterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize) (bool, error) {
-	return filterCopy(ctx, dst, src, activity, observe, filter, oversize, FilterLimit)
+	return filterCopy(ctx, dst, src, activity, observe, filter, oversize, FilterLimit, nil)
+}
+
+// FilterCopyTracked is FilterCopy that also records in progress whether a
+// message from src is part way through.
+func FilterCopyTracked(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize, progress *Progress) (bool, error) {
+	return filterCopy(ctx, dst, src, activity, observe, filter, oversize, FilterLimit, progress)
 }
 
 // filterCopy is FilterCopy with the limit as a parameter, so tests can send
 // messages over it without moving tens of MiB through the race detector.
-func filterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize, limit int) (bool, error) {
+func filterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), observe func() Tap, filter Filter, oversize Oversize, limit int, progress *Progress) (bool, error) {
+	defer progress.set(false)
 	for {
+		progress.set(false)
 		kind, r, err := src.Reader(ctx)
 		if err != nil {
 			return true, err
 		}
+		progress.set(true)
 		if kind != websocket.MessageText {
 			_ = src.Close(websocket.StatusUnsupportedData, "binary CDP messages are not accepted")
 			return true, ErrFiltered

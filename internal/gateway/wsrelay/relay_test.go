@@ -101,7 +101,7 @@ func TestFilterCopyLimit(t *testing.T) {
 	dst, _ := pair(t)
 	done := make(chan error, 1)
 	go func() {
-		_, err := filterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit)
+		_, err := filterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit, nil)
 		done <- err
 	}()
 	go func() { _ = user.Write(ctx, websocket.MessageText, make([]byte, testLimit+1)) }()
@@ -119,7 +119,7 @@ func TestFilterCopyOversize(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := filterCopy(ctx, dst, src, nil, nil, func(msg []byte) ([]byte, []byte) { return msg, nil },
-			func() func([]byte) bool { return func(p []byte) bool { return !bytes.Contains(p, []byte("X")) } }, testLimit)
+			func() func([]byte) bool { return func(p []byte) bool { return !bytes.Contains(p, []byte("X")) } }, testLimit, nil)
 		done <- err
 	}()
 	// Approved: streamed whole.
@@ -166,7 +166,7 @@ func TestFilterCopyReportsActivityWhileReading(t *testing.T) {
 	dst, browser := pair(t)
 	var seen atomic.Int64
 	go func() {
-		_, _ = filterCopy(ctx, dst, src, func() { seen.Add(1) }, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit)
+		_, _ = filterCopy(ctx, dst, src, func() { seen.Add(1) }, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit, nil)
 	}()
 	w, err := user.Writer(ctx, websocket.MessageText)
 	if err != nil {
