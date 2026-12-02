@@ -242,7 +242,10 @@ func TestBrowserGateway(t *testing.T) {
 			t.Fatalf("large command was not acknowledged: %v", err)
 		}
 		t.Logf("client to browser: %d payload bytes", 2049*len(chunk))
-		root.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
+		// The root connection sat idle through both transfers and may have
+		// missed a ping by now, so close the target on a fresh one too.
+		closer := devtools{c: dial(t, base+"/"+suffix)}
+		closer.call(t, "Target.closeTarget", map[string]string{"targetId": id}, "", nil)
 	})
 	t.Run("authentication", func(t *testing.T) { s.checkAuth(t, b) })
 	t.Run("lifecycle", func(t *testing.T) { s.checkLifecycle(t, b) })

@@ -6,6 +6,7 @@ package gateway
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"time"
 
@@ -27,7 +28,11 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 	}
 	// A client message to a paused session is written to the frozen
 	// agent's socket, where it waits, and wakes the session.
+	// sent counts reads from the client, so a ping it cannot answer while it
+	// is still sending a large message is not taken for a dead connection.
+	var sent atomic.Int64
 	fromClientActivity := func() {
+		sent.Add(1)
 		c.touch()
 		g.clientMessage(session, pause)
 	}
@@ -52,7 +57,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 			c.stop(contract.DisconnectClientClosed)
 		}
 	})
-	ping := func(conn *websocket.Conn, failure contract.DisconnectReason, frozen bool) {
+	ping := func(conn *websocket.Conn, failure contract.DisconnectReason, frozen bool, sending *atomic.Int64) {
 		tick := time.NewTicker(30 * time.Second)
 		defer tick.Stop()
 		for {
@@ -66,9 +71,18 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 					continue
 				}
 				gen := pause.gen.Load()
+				var before int64
+				if sending != nil {
+					before = sending.Load()
+				}
 				probe, stop := context.WithTimeout(ctx, 10*time.Second)
 				err := conn.Ping(probe)
 				stop()
+				// A client reads its pong only between messages: one still
+				// sending us data during the probe is alive.
+				if err != nil && sending != nil && sending.Load() != before && ctx.Err() == nil {
+					continue
+				}
 				if err != nil && frozen && (pause.paused.Load() || pause.gen.Load() != gen) && ctx.Err() == nil {
 					continue
 				}
@@ -79,8 +93,8 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 			}
 		}
 	}
-	workers.Go(func() { ping(client, contract.DisconnectClientClosed, false) })
-	workers.Go(func() { ping(up, contract.DisconnectUpstreamError, true) })
+	workers.Go(func() { ping(client, contract.DisconnectClientClosed, false, &sent) })
+	workers.Go(func() { ping(up, contract.DisconnectUpstreamError, true, nil) })
 	idle := time.NewTimer(g.opts.IdleTimeout)
 	defer idle.Stop()
 	for {
