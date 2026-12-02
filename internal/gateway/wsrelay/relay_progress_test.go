@@ -12,11 +12,11 @@ import (
 	"github.com/coder/websocket"
 )
 
-// TestProgressOpenWhileDestinationIsSlow: while the destination is not
-// taking a message the source has begun, Progress says the message is part
-// way through, so the gateway does not take the source's missed pongs for a
-// dead connection. It closes once the message is forwarded.
-func TestProgressOpenWhileDestinationIsSlow(t *testing.T) {
+// TestProgressOpenWhileMessageIsPartWay: while the source has begun a
+// message and not finished it, Progress says so, so the gateway does not
+// take the source's missed pongs for a dead connection. It closes once the
+// message is forwarded.
+func TestProgressOpenWhileMessageIsPartWay(t *testing.T) {
 	for name, run := range map[string]func(ctx context.Context, dst, src *websocket.Conn, p *Progress) (bool, error){
 		"copy": func(ctx context.Context, dst, src *websocket.Conn, p *Progress) (bool, error) {
 			return CopyTracked(ctx, dst, src, nil, nil, p)
@@ -32,23 +32,38 @@ func TestProgressOpenWhileDestinationIsSlow(t *testing.T) {
 			dst, dstPeer := pair(t)
 			var p Progress
 			go func() { _, _ = run(ctx, dst, src, &p) }()
-			// 4 MiB, more than the socket buffers hold: the relay blocks
-			// writing it while dstPeer does not read.
-			big := strings.Repeat("x", 4<<20)
-			go func() { _ = srcClient.Write(ctx, websocket.MessageText, []byte(big)) }()
+			if p.Open() {
+				t.Fatal("progress open before any message")
+			}
+			w, err := srcClient.Writer(ctx, websocket.MessageText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// More than the relay's 32 KiB buffer, so the copy path starts
+			// streaming fragments before the message ends.
+			piece := strings.Repeat("x", 100<<10)
+			if _, err = w.Write([]byte(piece)); err != nil {
+				t.Fatal(err)
+			}
 			deadline := time.Now().Add(10 * time.Second)
 			for !p.Open() {
 				if time.Now().After(deadline) {
-					t.Fatal("progress never opened for a message in flight")
+					t.Fatal("progress never opened for a message part way through")
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
 			time.Sleep(300 * time.Millisecond)
 			if !p.Open() {
-				t.Fatal("progress closed while the destination had not taken the message")
+				t.Fatal("progress closed while the message was part way through")
+			}
+			if _, err = w.Write([]byte(piece)); err != nil {
+				t.Fatal(err)
+			}
+			if err = w.Close(); err != nil {
+				t.Fatal(err)
 			}
 			_, got, err := dstPeer.Read(ctx)
-			if err != nil || len(got) != len(big) {
+			if err != nil || len(got) != 2*len(piece) {
 				t.Fatalf("forwarded %d bytes, %v", len(got), err)
 			}
 			for p.Open() {
