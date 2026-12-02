@@ -353,9 +353,33 @@ func (e startFailed) Unwrap() error { return e.err }
 
 // createRetrying runs create, and again after a pause when the browser did
 // not start for a reason that may pass.
+// capacityWait is how long a create waits for a free slot before it
+// reports the server or project full; capacityPoll the shortest wait
+// between tries.
+var (
+	capacityWait = 60 * time.Second
+	capacityPoll = time.Second
+)
+
 func createRetrying(ctx context.Context, create func() (store.Session, error)) (store.Session, error) {
+	// A server or project at capacity frees a slot when another session
+	// ends; waiting for it here beats an agent retrying by hand.
+	until := time.Now().Add(capacityWait)
 	for try := 1; ; try++ {
 		r, err := create()
+		if busy := (*store.Busy)(nil); errors.As(err, &busy) {
+			wait := min(max(busy.RetryAfter, capacityPoll), 5*time.Second)
+			if time.Now().Add(wait).After(until) {
+				return r, err
+			}
+			select {
+			case <-ctx.Done():
+				return r, err
+			case <-time.After(wait):
+			}
+			try--
+			continue
+		}
 		var se session.StartError
 		if err == nil || !errors.As(err, &se) || !se.Retryable {
 			return r, err

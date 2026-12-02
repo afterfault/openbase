@@ -27,7 +27,7 @@ const embedMetaTTL = 15 * time.Minute
 // (snapshot, screenshot, extract, logs...) keep working.
 var drivingTools = map[string]bool{
 	"navigate": true, "click": true, "hover": true, "type": true, "fill": true, "select_option": true, "press": true,
-	"scroll": true, "evaluate": true, "handle_dialog": true, "upload_file": true, "record_flow": true, "check_page": true,
+	"scroll": true, "drag": true, "evaluate": true, "handle_dialog": true, "upload_file": true, "record_flow": true, "check_page": true,
 	"visual_baseline_save": true, "visual_compare": true, "perf_trace": true, "verify_run": true,
 }
 

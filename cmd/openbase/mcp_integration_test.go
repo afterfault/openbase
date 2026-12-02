@@ -245,7 +245,10 @@ func TestMCP(t *testing.T) {
 		t.FailNow()
 	}
 
-	a.fail("snapshot", nil) // no session yet
+	// Session tools never start a session; page tools do (TestMCPSessionsStartThemselves).
+	if msg := a.fail("session_extend", map[string]any{"seconds": 600}); !strings.Contains(msg, "no current session") {
+		t.Fatalf("session_extend with no session: %s", msg)
+	}
 	if msg := a.fail("navigate", map[string]any{"url": "https://example.com", "sessionId": "not-a-uuid"}); !strings.Contains(msg, "not a session id") {
 		t.Fatalf("bad session id message: %s", msg)
 	}
