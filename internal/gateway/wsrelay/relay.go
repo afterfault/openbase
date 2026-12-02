@@ -213,7 +213,10 @@ func filterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), 
 			_ = src.Close(websocket.StatusUnsupportedData, "binary CDP messages are not accepted")
 			return true, ErrFiltered
 		}
-		msg, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+		// Each piece reports activity as it arrives: a client may spend tens
+		// of seconds sending one large message, and cannot answer a ping
+		// until it is done.
+		msg, err := io.ReadAll(io.LimitReader(activityReader{r, activity}, int64(limit)+1))
 		if activity != nil {
 			activity()
 		}
@@ -251,6 +254,20 @@ func filterCopy(ctx context.Context, dst, src *websocket.Conn, activity func(), 
 			return false, err
 		}
 	}
+}
+
+// activityReader calls activity after each read that brings data.
+type activityReader struct {
+	r        io.Reader
+	activity func()
+}
+
+func (a activityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 && a.activity != nil {
+		a.activity()
+	}
+	return n, err
 }
 
 // streamChecked forwards a message too large to hold, head first, while

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,5 +153,40 @@ func TestHandshakeTimeoutByScheme(t *testing.T) {
 		if got := HandshakeTimeout(endpoint); got != want {
 			t.Errorf("%s: %v, want %v", endpoint, got, want)
 		}
+	}
+}
+
+// TestFilterCopyReportsActivityWhileReading: a client sending one large
+// message slowly is reported active while it sends, not only when the
+// message is complete, so the gateway's ping does not take it for dead.
+func TestFilterCopyReportsActivityWhileReading(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	user, src := pair(t)
+	dst, browser := pair(t)
+	var seen atomic.Int64
+	go func() {
+		_, _ = filterCopy(ctx, dst, src, func() { seen.Add(1) }, nil, func(msg []byte) ([]byte, []byte) { return msg, nil }, nil, testLimit)
+	}()
+	w, err := user.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	piece := bytes.Repeat([]byte("x"), 32<<10)
+	for range 3 {
+		if _, err := w.Write(piece); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if seen.Load() == 0 {
+		t.Fatal("no activity was reported while 96 KiB of a message arrived")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := browser.Read(ctx); err != nil || len(got) != 3*len(piece) {
+		t.Fatalf("forwarded %d bytes: %v", len(got), err)
 	}
 }
