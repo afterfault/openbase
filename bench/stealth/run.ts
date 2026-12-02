@@ -78,7 +78,11 @@ async function open(mode: Mode): Promise<Session> {
     try {
       s = await api("/v1/sessions", {
         method: "POST",
-        body: JSON.stringify({ browserSettings, proxies: proxies(), egress: env.BENCH_EXIT ? { exit: env.BENCH_EXIT } : undefined }),
+        body: JSON.stringify({
+          browserSettings,
+          proxies: proxies(),
+          egress: env.BENCH_EXIT ? { exit: env.BENCH_EXIT } : undefined,
+        }),
       });
       break;
     } catch (e) {
