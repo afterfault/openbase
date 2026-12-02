@@ -409,12 +409,14 @@ func TestRefusedAndPairingTimeout(t *testing.T) {
 	}
 
 	// The CLI never answers: the pairing times out and the secret expires.
+	// The timeout runs from the dial, so the clock starts before it: started
+	// after reading the open message, a slow read made the wait look short.
+	start = time.Now()
 	aw, _, err = e.agentDial("sess-a", "agent-a", ready.TunnelID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	open = readMsg(t, ctrl, "open")
-	start = time.Now()
 	if _, _, err := aw.Read(ctx); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
 		t.Fatalf("unpaired stream: %v", err)
 	}
