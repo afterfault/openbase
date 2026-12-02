@@ -6,6 +6,8 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.2.0
+
 ### Element targeting
 
 - Selectors wait for their element: `click`, `hover`, `type`, `fill` and
@@ -19,6 +21,7 @@ All notable changes to OpenBase. Each release's notes are also in
   likely to close it, with refs, without clicking any of them. Elements inside
   shadow roots are no longer reported as covered by their own host.
 - Text matching ignores the source of inline scripts and styles.
+
 ### Search and fetch
 
 - The default SearXNG engines are now Yahoo, Yandex and Wikipedia's full-text
@@ -168,7 +171,148 @@ All notable changes to OpenBase. Each release's notes are also in
   confirmed, `drag` says so. `record_flow` takes `drag` steps.
 - Sessions created without a viewport, and warm pools that name none, now
   open at 1280x800 (was 1024x768), where most sites show their desktop layout.
-- The MCP `replay` tool is now `recording`.
+- The MCP tool that returns a session's recording is now named `recording`.
+
+### Install
+
+- `install.sh` run as root installs the binary owned by root. Before, the
+  binary kept the owner recorded in the release archive.
+
+### Live view
+
+- Reading a session's pages from the live view (`/live/{id}/pages`) wakes a
+  session that idle sleep paused, instead of answering `503`.
+
+### Production gate
+
+- Fast admission: `OPENBASE_MAX_SESSIONS` and the new `OPENBASE_MAX_STARTING`
+  default to `auto`, caps derived from the Docker host's CPUs and memory
+  (`50` and `10` in the Helm chart and the operator). A create over either is
+  answered `429` at once, with `Retry-After` and a message that says what is
+  full and how long to wait, e.g. `capacity: 4 starting, retry in 5 s`.
+- The compose file and `openbase up` keep two browsers ready
+  (`OPENBASE_WARM_POOL_SIZE=2`; `0` turns the pool off), and the shorthand
+  pool grows with demand up to four times its size. Refills run alongside
+  cold starts up to the pool's size.
+- A sandbox that fails to start is retried once with a fresh one, and a start
+  failure names its cause: a docker create or start timeout, out of memory,
+  an exhausted address pool or ports, a missing image, or a session that ended
+  before its browser started.
+- A container whose create timed out is removed, with its function volume
+  and its session network, instead of staying behind in the Created state.
+- MCP session state (client, API key and owner label, the sessions it
+  started or chose to use, current session, eval run) is kept in Postgres, so
+  any replica serves an MCP client's next request and a client carries on when
+  its replica dies. `DELETE /mcp` ends the MCP session and its run; `GET /mcp`
+  answers `405`.
+- [docs/slo.md](docs/slo.md) states the service level objectives, how each
+  is measured, and the nightly gate that checks them before a release.
+- Chromium 156.0.8078.114 in the browser image.
+
+### MCP record_flow in safe-action sessions
+
+- When a step gets its page load held, `record_flow` reports the hold at once,
+  so the agent can still decide it before the hold times out. The video of the
+  flow up to the hold is saved after the call returns, and the next call to the
+  session gives its links.
+- A page load held just after a step finished, or after the last step, also
+  stops the flow with "recorded N of M steps: step K (...) got a page load
+  held" instead of the recording waiting on the frozen page.
+- A failed MCP tool call always says something: an error with no text reads
+  "the call failed without saying why" rather than an empty message.
+
+### Search defaults and change notes
+
+- Web search is on by default. The compose file runs its `searxng` service
+  without a profile and `OPENBASE_SEARCH_URL` defaults to
+  `http://searxng:8080`; `openbase up` also writes the SearXNG settings the
+  service mounts, so search works in its stacks. An empty
+  `OPENBASE_SEARCH_URL` still turns search off.
+- `POST /v1/search` takes queries of up to 1000 characters, up from 200, so
+  multi-hop questions written out in full are no longer refused.
+- Changelog entries are now one file per change in `changes/` (see
+  `changes/README.md`); `scripts/changes-collect.sh` moves them into
+  CHANGELOG.md at release time.
+
+### Session start
+
+- A session whose browser misses its start time, never answers its health
+  check, or exits while starting gets a fresh sandbox instead of failing
+  (`OPENBASE_SESSION_START_ATTEMPTS`, default 2). With the Docker runtime the
+  start timeout grows with the host's load, up to
+  `OPENBASE_SESSION_START_TIMEOUT_MAX` (default 4 × the start timeout).
+- MCP `session_create` tries once more when the browser did not start, and
+  then says how many creates it made and what to do next.
+- MCP `tools/list` leaves out `evaluate` while the project has it off, and
+  connected clients (the `openbase mcp` bridge included) are told to list
+  their tools again when the setting changes.
+
+### MCP and browser
+
+- When a selector matches nothing, the error now names the elements on the page closest to what it asked for, by role and name with a ref the next call can use, for example `closest on this page: button "Sign in" [ref=e42]`. Words in the selector's quoted text, id, classes and attribute values are matched against each element's accessible name; a weak match is left out rather than offered. When nothing is close, the error lists the page's landmarks as before.
+
+### Fewer snapshots in MCP
+
+- Actions (`click`, `type`, `fill`, `select_option`, `press`, `hover`,
+  `scroll`, `drag`, `navigate`) now say what they changed on the page:
+  URL, title, dialogs, status and result-count text, and elements added,
+  removed or changed, grouped by landmark, with refs you can use next.
+  A navigation returns an outline of the new page. `observe: "none"`
+  turns this off; `observe: "snapshot"` returns a full snapshot.
+- `snapshot` takes `find` to search the whole page and return only the
+  matching elements, with their refs and the landmark they are in.
+- A snapshot longer than `maxChars` starts with an outline of every
+  landmark, instead of showing only the top of the page.
+
+### MCP browse profile and query
+
+- `?profile=browse` on the MCP URL (`openbase mcp --profile browse`,
+  `OPENBASE_MCP_PROFILE`) lists 21 browsing tools instead of every tool,
+  about half the size of the tool list on every turn, with instructions for
+  browsing. Tools left out still answer a call by name.
+- New `query` tool: the elements a selector matches as JSON (count, text,
+  chosen attributes, and a selector for each match), read-only and without
+  running page script; a password field's value is never returned.
+
+### MCP sessions
+
+- When an MCP client ends its session (HTTP `DELETE /mcp`, which `openbase mcp`
+  sends when the agent exits) or the session idles out, the browser sessions it
+  created with `session_create` are released instead of holding a slot until
+  their idle timeout. Sessions it only chose with `session_use` keep running.
+
+### MCP sessions that start and heal themselves
+
+- A page tool called with no session open starts one with the
+  `session_create` defaults, instead of failing with "no current session".
+- When the current session's browser crashes, runs out of memory or times out,
+  the next page call starts a session in its place with the same context and
+  viewport, reopens its tabs, and says what happened. Released sessions and
+  sessions named by `sessionId` are never replaced.
+- `session_create` waits up to 60 seconds for a free slot when the server or
+  project is at capacity, instead of answering `429` at once.
+- `drag` is refused while a person holds control of the browser, like the
+  other tools that act on the page.
+
+### Out of memory costs a tab, not the session
+
+- When a page runs its sandbox out of memory, the kernel kills that tab's
+  renderer, and the session now stays running: the tab reloads on its next
+  call. Before, any out-of-memory kill in the sandbox ended the session as
+  `out_of_memory`. A sandbox that stops after running out of memory still
+  ends the session with that reason.
+
+### Search
+
+- `POST /v1/search` splits a long question that joins several facts into short keyword queries, one per part, searches them together with the question, and merges the results: one result per page, ranked by how much of the whole question it mentions. Short queries are searched as before.
+- A split search lists every query it ran in the new `subQueries` field of the response, the query as sent first.
+- `OPENBASE_SEARCH_PLAN` sets when questions are split: `auto` (the default: long multi-part questions on the built-in engines), `off` or `always`.
+
+### CDP gateway
+
+- A client sending a large CDP message (tens of MiB) on a slow or busy link
+  is no longer disconnected with `client_closed` for a missed ping: it is
+  seen as active while the message arrives, not only when it is complete.
 
 ## v0.1.0 (first release)
 
