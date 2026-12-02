@@ -12,8 +12,7 @@ Reviewers trust what they can watch. Record the change working, then link it.
 One flow that shows the change from the user's side, three to eight steps:
 open the page, do the thing, see the result. For a fix, show the case that
 used to break. Use a local dev server through a tunnel if the change is not
-deployed (`openbase tunnel <port>`, `tunnels_list`, `tunnel_attach`; see
-the verify-ui-change skill).
+deployed (`tunnel_open port=<port>`; see the verify-ui-change skill).
 
 ## 2. Record it
 

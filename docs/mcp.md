@@ -154,7 +154,9 @@ Codex's Streamable HTTP support works too: `url = "https://openbase.example.com/
 
 ## Testing a local dev server
 
-Sessions run on the OpenBase server, so `localhost` in a session is the session itself. Run a reverse tunnel on the machine with the dev server:
+Sessions run on the OpenBase server, so `localhost` in a session is the session itself. With the stdio bridge (`openbase mcp`, which the Claude Code plugin and `openbase connect` set up), the agent opens the tunnel itself: `tunnel_open port=3000` checks that something listens on port 3000 on the bridge's machine, opens a tunnel from there with the bridge's key, and attaches it to the current session. The agent needs no shell and no key; the tunnel stays open until the bridge stops, and a second call for the same port reuses it.
+
+Without the bridge, run a reverse tunnel on the machine with the dev server:
 
 ```sh
 OPENBASE_URL=https://openbase.example.com OPENBASE_API_KEY=$OB_KEY openbase tunnel 3000
@@ -189,7 +191,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
 | Connected accounts | `account_connect` (a person signs in once; saved to a context), `account_wait`, `accounts_list` (domains and last use, never cookie values), `account_delete` (see [embed.md](embed.md#connected-accounts)) |
-| Tunnels | `tunnels_list`, `tunnel_attach` (`force`) |
+| Tunnels | `tunnels_list`, `tunnel_attach` (`force`), `tunnel_open` (`port`, served by the stdio bridge) |
 | Challenges | `list_challenges` (CAPTCHAs and bot challenges on the session's pages, with a screenshot and each one's box). OpenBase does not solve them: hand the step to a person with `handoff` and `wait_for_human` (see [stealth.md](stealth.md#captchas-and-bot-challenges)) |
 | Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
 | Diagnosing | `explain_slow` (where a session's or step's time went: network by phase and host, main thread, browser, OpenBase overhead, with stall, burst, slow-TTFB and slow-DNS flags), `crash_reports` (see [observability.md](observability.md#crash-reports)) |

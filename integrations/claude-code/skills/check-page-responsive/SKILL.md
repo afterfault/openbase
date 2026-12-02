@@ -7,8 +7,8 @@ description: Check how a page looks and behaves at phone, tablet and desktop wid
 
 ## Quick check
 
-1. `session_create` (attach a tunnel first for a local dev server:
-   `openbase tunnel <port>`, `tunnels_list`, `tunnel_attach`).
+1. `session_create` (for a local dev server, then `tunnel_open
+   port=<port>`).
 2. `check_page url=<page>`. It loads the page at mobile, tablet and desktop
    sizes in a throwaway context and reports, per size: the URL the load ended
    on and its verdict (so a redirect to a sign-in page is not mistaken for the

@@ -1412,6 +1412,31 @@
    "name": "tunnel_attach"
   },
   {
+   "description": "Reach a dev server on this machine from the browser session: opens a tunnel for the port and attaches it to the current session (or sessionId); then open http://localhost:<port> in the session. Start the dev server first. The tunnel stays open until this MCP server stops; calling again for the same port reuses it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "attach to a session another client started",
+      "type": "boolean"
+     },
+     "port": {
+      "description": "the port the dev server listens on, on this machine",
+      "type": "integer"
+     },
+     "sessionId": {
+      "description": "session to attach to; default the current session",
+      "type": "string"
+     }
+    },
+    "required": [
+     "port"
+    ],
+    "type": "object"
+   },
+   "name": "tunnel_open"
+  },
+  {
    "annotations": {
     "idempotentHint": true,
     "readOnlyHint": true
