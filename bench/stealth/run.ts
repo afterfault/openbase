@@ -8,6 +8,8 @@
 // Settings: STATE_ENV (a bench/scripts/stack.sh env file) or OPENBASE_BASE_URL
 // and OPENBASE_API_KEY; BENCH_PROXY, an http, https or socks5 URL with
 // optional user:password, that both modes leave through (unset: direct);
+// BENCH_EXIT, the name of a home exit of the key's project that both modes
+// leave through instead (docs/home-exit.md);
 // BENCH_SITES, a file of URLs to use instead of sites.txt; BENCH_WAIT_MS,
 // how long a site may take to settle after load (default 8000);
 // BENCH_LOCALE and BENCH_TIMEZONE, the locale and IANA time zone of where
@@ -76,7 +78,7 @@ async function open(mode: Mode): Promise<Session> {
     try {
       s = await api("/v1/sessions", {
         method: "POST",
-        body: JSON.stringify({ browserSettings, proxies: proxies() }),
+        body: JSON.stringify({ browserSettings, proxies: proxies(), egress: env.BENCH_EXIT ? { exit: env.BENCH_EXIT } : undefined }),
       });
       break;
     } catch (e) {
@@ -280,7 +282,7 @@ const runDir = join(here, "runs");
 mkdirSync(runDir, { recursive: true });
 const runFile = join(runDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
 const save = () => writeFileSync(runFile, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-const via = env.BENCH_PROXY ? "proxy" : "direct";
+const via = env.BENCH_EXIT ? "exit" : env.BENCH_PROXY ? "proxy" : "direct";
 
 if (part === "fingerprint" || part === "all") {
   const results: Record<Mode, any> = {} as any;

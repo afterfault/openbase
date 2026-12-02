@@ -122,7 +122,7 @@ func TestChromeBrands(t *testing.T) {
 func strconvItoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestChromeMetadata(t *testing.T) {
-	m, err := chromeMetadata("Chrome/131.0.6778.85", "6.8.0")
+	m, err := chromeMetadata("Chrome/131.0.6778.85")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,10 +130,10 @@ func TestChromeMetadata(t *testing.T) {
 	if full[0] != (brand{"Google Chrome", "131.0.6778.85"}) || full[2] != (brand{"Not_A Brand", "24.0.0.0"}) {
 		t.Fatalf("full version list = %v", full)
 	}
-	if m["platform"] != "Linux" || m["fullVersion"] != "131.0.6778.85" || m["platformVersion"] != "6.8.0" {
+	if m["platform"] != "Windows" || m["fullVersion"] != "131.0.6778.85" || m["platformVersion"] != "19.0.0" {
 		t.Fatalf("metadata = %v", m)
 	}
-	if _, err := chromeMetadata("HeadlessChrome/x", ""); err == nil {
+	if _, err := chromeMetadata("HeadlessChrome/x"); err == nil {
 		t.Fatal("an unparsable product was accepted")
 	}
 }
@@ -228,5 +228,13 @@ func TestWorkAreaOnXvfb(t *testing.T) {
 	want := fmt.Sprintf("_NET_WORKAREA(CARDINAL) = 0, 0, %d, %d", s.Width, s.Height-contract.StealthTaskbar)
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("work area %q, want %q", got, want)
+	}
+}
+
+func TestWindowsUserAgent(t *testing.T) {
+	got := windowsUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36")
+	want := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

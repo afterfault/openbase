@@ -31,7 +31,7 @@ Where the proof is a CI job, it runs on every pull request in
 | MCP over Streamable HTTP (`/mcp`) | works | integration: `TestMCP` (every tool), `TestConnect/streamable_http`; examples: `mcp` (the Claude Code and Cursor configs) |
 | `/llms.txt`, `/llms-full.txt` | works | go: `TestLLMSFullIsCurrent` in `docs/llms`; examples: the agent setup test fetches `/llms.txt` from the stack |
 | `advancedStealth` | works: stealth mode for personal sessions, with challenge detection ([stealth.md](stealth.md)) | go: `TestResolveStealth`, `TestChallengeDetector` (every vendor on real Chromium); bench: [benchmarks.md](benchmarks.md#stealth) |
-| Captcha solving (`solveCaptchas`), fingerprint `os`, `verified`, ad blocking | refused with `400`: OpenBase does not solve CAPTCHAs or evade bot checks | [spec/COVERAGE.md](../spec/COVERAGE.md) |
+| Captcha solving (`solveCaptchas`), fingerprint `os`, `verified`, ad blocking | refused with `400`: OpenBase does not solve CAPTCHAs, and stealth sets the browser's identity itself | [spec/COVERAGE.md](../spec/COVERAGE.md) |
 | Your own proxies (`proxies` on a session, or `OPENBASE_PROXY_POOL`) | works | [spec/COVERAGE.md](../spec/COVERAGE.md) |
 
 ## Agent frameworks
