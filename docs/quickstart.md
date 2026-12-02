@@ -4,7 +4,7 @@ Install the CLI, start OpenBase with Docker, sign in to a site once, and give
 your coding agent the browser. These are the same steps as the
 [README quickstart](../README.md#quickstart), with more detail.
 
-[![A scripted coding agent checks a local dev server through OpenBase while the dashboard shows the same browser live](media/demos/hero.png)](media/demos/hero.mp4)
+[![An agent app built on OpenBase: four agents, each in its own live Chromium session, embedded in the app; a person takes control of one to sign in, then gives it back](media/demos/hero.png)](media/demos/hero.mp4)
 
 **Measured: 10.0 s from install to the first running session** on a warm
 machine: Linux, Docker Engine, both images already pulled, and the release

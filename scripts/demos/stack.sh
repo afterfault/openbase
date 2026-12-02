@@ -15,6 +15,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${DEMOS_WORK:=$PWD/.demos-work}"
 : "${DEMOS_PORT:=18600}"
 : "${DEMOS_SMTP_PORT:=18625}"
+# Origins allowed to embed the live view (the hero's agent app).
+: "${DEMOS_LIVE_ORIGINS:=http://localhost:18612}"
 [[ "$DEMOS_TAG" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]] || { echo "stack.sh: DEMOS_TAG must be lowercase letters, digits, - or _" >&2; exit 1; }
 project="openbase-demos-$DEMOS_TAG"
 dir="$DEMOS_WORK/stack"
@@ -33,6 +35,7 @@ up() {
       printf 'OPENBASE_BROWSER_IMAGE=openbase/browser:%s\nOPENBASE_FUNCTION_IMAGE=openbase/functions:%s\n' "$DEMOS_TAG" "$DEMOS_TAG"
       printf 'OPENBASE_SECRET_KEY=%s\nOPENBASE_ADMIN_KEY=%s\nOPENBASE_BOOTSTRAP_API_KEY=ob_demo_%s\n' "$(hex)" "$(hex)" "$(hex)"
       printf 'OPENBASE_SEARCH_URL=http://searxng:8080\nOPENBASE_FUNCTIONS_ENABLED=true\nSEARXNG_SECRET=%s\n' "$(hex)"
+      printf 'OPENBASE_LIVE_ALLOWED_ORIGINS=%s\n' "$DEMOS_LIVE_ORIGINS"
     } > "$dir/.env"
   fi
   printf 'services:\n  openbase:\n    image: openbase/openbase:%s\n' "$DEMOS_TAG" > "$dir/images.yml"

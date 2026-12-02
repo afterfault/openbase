@@ -42,9 +42,11 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ### Docs and dashboard
 
-- The README leads with what a coding agent can do with OpenBase, restores the
-  feature, media, terminal and docs sections, and has a new hero recorded at
-  1600 px from a scripted coding agent (`scripts/demos/hero-flow.mjs`). The
+- The README leads with what agents and the apps built on them get from
+  OpenBase, has an early-preview note, restores the feature, media, terminal
+  and docs sections, and has a new hero recorded at 1600 px: an agent app
+  (`scripts/demos/fleet`) that embeds four live sessions, one of which a person
+  takes over and hands back (`scripts/demos/hero.mjs`). The
   session page header in the dashboard is one line with the status, and the
   facts sit in a single row.
 
