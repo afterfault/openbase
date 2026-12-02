@@ -67,10 +67,14 @@ func (t Target) String() string {
 
 func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }
 
-// NoMatchError is a selector that matches nothing, with selectors for the
-// page's main landmarks that do match, for the caller to try instead.
+// NoMatchError is a selector that matches nothing, with the elements closest
+// to what it asked for or, when none are close, selectors for the page's
+// main landmarks, for the caller to try instead.
 type NoMatchError struct {
-	Selector   string
+	Selector string
+	// Closest are elements whose role and name share the words the selector
+	// asked for, as "role "name" [ref=eN]", nearest first.
+	Closest    []string
 	Candidates []string
 	// Waited is how long the lookup waited for a match.
 	Waited time.Duration
@@ -88,7 +92,9 @@ func (e *NoMatchError) Error() string {
 		msg += "; the page has cross-origin frames that selectors cannot search (" + strings.Join(e.Frames, ", ") +
 			"): to act inside one, navigate to its URL"
 	}
-	if len(e.Candidates) > 0 {
+	if len(e.Closest) > 0 {
+		msg += "; closest on this page: " + strings.Join(e.Closest, ", ") + " (use one of these refs, or take a snapshot)"
+	} else if len(e.Candidates) > 0 {
 		msg += "; selectors that match on this page: " + strings.Join(e.Candidates, ", ") + " (or take a snapshot and use a ref)"
 	} else {
 		msg += "; take a snapshot and use a ref"
@@ -207,7 +213,12 @@ func (b *Browser) find(ctx context.Context, tab *Tab, t Target, deadline time.Ti
 	}
 	if r.Result.ObjectID == "" {
 		ne := &NoMatchError{Selector: t.Selector, Waited: time.Since(start).Round(100 * time.Millisecond)}
-		_ = b.eval(ctx, tab, landmarksJS, &ne.Candidates)
+		if tree, err := b.axTree(ctx, tab, ""); err == nil {
+			ne.Closest = b.closest(tree, tab, t.Selector)
+		}
+		if len(ne.Closest) == 0 {
+			_ = b.eval(ctx, tab, landmarksJS, &ne.Candidates)
+		}
 		_ = b.eval(ctx, tab, crossFramesJS, &ne.Frames)
 		return 0, ne
 	}
