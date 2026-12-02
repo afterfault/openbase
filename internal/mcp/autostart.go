@@ -19,7 +19,7 @@ import (
 // to act on or read. Session, run and diagnostic tools never start one.
 func startsSession(tool string, driving bool) bool {
 	switch tool {
-	case "snapshot", "screenshot", "extract", "wait_for", "tabs":
+	case "snapshot", "screenshot", "extract", "query", "wait_for", "tabs":
 		return true
 	}
 	return driving

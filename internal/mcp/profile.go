@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/browser"
+)
+
+// Tool profiles. A client picks one with ?profile= on the MCP URL (openbase
+// mcp --profile). The full profile lists every tool. The browse profile lists
+// only the tools an agent needs to use websites, so every turn carries a
+// smaller tool list, and its instructions are about browsing. Tools left out
+// of a profile still answer a call by name.
+const (
+	ProfileFull   = "full"
+	ProfileBrowse = "browse"
+)
+
+// Profiles are the accepted profile names.
+var Profiles = []string{ProfileFull, ProfileBrowse}
+
+// BrowseTools are the tools the browse profile lists.
+var BrowseTools = map[string]bool{
+	"session_create": true, "session_release": true,
+	"navigate": true, "snapshot": true, "query": true, "extract": true, "screenshot": true,
+	"click": true, "type": true, "fill": true, "select_option": true, "press": true, "scroll": true,
+	"hover": true, "drag": true, "wait_for": true, "tabs": true, "handle_dialog": true, "upload_file": true,
+	"handoff": true, "wait_for_human": true,
+}
+
+const browseInstructions = `OpenBase runs a real Chromium browser for you. Page tools start a session when none is open; call session_create only to choose options (stealth, a saved context, a viewport). Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. To read data (links, result rows, prices, counts) use query with a CSS selector, which returns JSON with a selector for each match, or extract for a page's text. Take a screenshot only to check how something looks: it does not help find elements. When a site needs a login or a CAPTCHA, call handoff, then wait_for_human.`
+
+// validProfile reports whether name is a profile ("" is full).
+func validProfile(name string) bool { return name == "" || slices.Contains(Profiles, name) }
+
+// profileOf is the profile the request's client chose.
+func profileOf(req sdk.Request) string {
+	if x := req.GetExtra(); x != nil && x.TokenInfo != nil {
+		p, _ := x.TokenInfo.Extra["profile"].(string)
+		return p
+	}
+	return ""
+}
+
+// inProfile reports whether a profile lists a tool.
+func inProfile(profile, tool string) bool {
+	return profile != ProfileBrowse || BrowseTools[tool]
+}
+
+// browseInit gives a browse client the browsing instructions.
+func browseInit(res sdk.Result, req sdk.Request) sdk.Result {
+	init, ok := res.(*sdk.InitializeResult)
+	if !ok || init == nil || profileOf(req) != ProfileBrowse {
+		return res
+	}
+	out := *init
+	out.Instructions = browseInstructions
+	return &out
+}
+
+type queryIn struct {
+	Selector  string   `json:"selector" jsonschema:"CSS (a.result, table tr) or a Playwright-style selector (text=Price, role=link)"`
+	Attrs     []string `json:"attrs,omitempty" jsonschema:"attributes to read for each match (default [href]); href, src and action come back as absolute URLs; value reads a field's current value, never a password's"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"most matches to return (default 50, at most 500); count is always the total"`
+	MaxText   int      `json:"maxText,omitempty" jsonschema:"characters of text per match (default 200, at most 2000)"`
+	SessionID string   `json:"sessionId,omitempty"`
+	Tab       string   `json:"tab,omitempty"`
+}
+
+// queryTool reads elements as data: what agents otherwise ask evaluate for.
+func (s *Server) queryTool() {
+	add(s, &sdk.Tool{Name: "query", Description: "Read the elements a selector matches as JSON: the total count and, for each match, its tag, visible text, the attributes you name (href by default) and a selector that targets it in click, type and the other tools. Read-only: it runs no script of yours. Use it to list links, result rows, prices or counts instead of a snapshot or evaluate.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in queryIn) (result, error) {
+			if in.Selector == "" {
+				return result{}, fmt.Errorf("selector is required")
+			}
+			b, err := k.browser(ctx, in.SessionID)
+			if err != nil {
+				return result{}, err
+			}
+			r, err := b.Query(ctx, in.Tab, in.Selector, in.Attrs, in.Limit, in.MaxText)
+			if err != nil {
+				return result{}, err
+			}
+			out, _ := json.Marshal(r)
+			text := string(out)
+			if r.Count > len(r.Items) {
+				text += fmt.Sprintf("\n[%d of %d matches; pass limit for more, up to %d]", len(r.Items), r.Count, browser.MaxQueryLimit)
+			}
+			return result{text: text}, nil
+		})
+}
