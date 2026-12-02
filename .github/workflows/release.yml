@@ -247,7 +247,7 @@ jobs:
           [ "$(wc -l < dist/release/images.txt)" -eq 3 ] || { echo "expected 3 image digests, got: $DIGESTS" >&2; exit 1; }
           cp dist/openbase-compose.tar.gz dist/openbase-operator.yaml dist/openbase-operator-crd.yaml \
             dist/openbase-operator-admission-policy.yaml dist/openbase-*.tgz dist/cli/openbase_* dist/cli/openbase.rb \
-            scripts/install.sh dist/release/
+            scripts/install.sh scripts/install.ps1 dist/release/
           (cd dist/release && sha256sum -- * > SHA256SUMS)
           cat dist/release/SHA256SUMS
       - name: Build provenance
