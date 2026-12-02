@@ -11,8 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TLC_VERSION=1.8.0
-TLC_SHA256=df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469
+# A stable release: tlaplus rebuilds the jar of its rolling pre-release (v1.8.0)
+# in place, which breaks a SHA-256 pin.
+TLC_VERSION=1.7.4
+TLC_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 JRE_NAME=OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2
 JRE_URL=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/$JRE_NAME.tar.gz
 JRE_SHA256=18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
@@ -56,7 +58,7 @@ check() {
   [ -n "$want" ] && workers=1
   start=$(date +%s)
   set +e
-  "$java" -XX:+UseParallelGC -Xmx"${TLA_HEAP:-4g}" -cp "$jar" tlc2.TLC -workers "$workers" -noGenerateSpecTE \
+  "$java" -XX:+UseParallelGC -Xmx"${TLA_HEAP:-4g}" -cp "$jar" tlc2.TLC -workers "$workers" \
     -metadir "$out/meta-${cfg%.cfg}" -config "$cfg" SafeAction.tla >"$out/${cfg%.cfg}.log" 2>&1
   rc=$?
   set -e
