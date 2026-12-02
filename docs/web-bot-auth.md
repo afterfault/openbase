@@ -12,7 +12,7 @@ Sites block automated traffic because they cannot tell a well-behaved agent
 from abuse. A signed request states "this is agent X, run by operator Y", and
 it can be checked with a public key, not guessed from heuristics. A site or
 its CDN can then allow, rate-limit or charge that agent on purpose. OpenBase
-does not solve CAPTCHAs or evade bot checks.
+does not solve CAPTCHAs.
 
 Signing is for sessions where the agent acts as itself: tests, evals, CI and
 crawls. A personal session, where the agent acts in a person's own logged-in

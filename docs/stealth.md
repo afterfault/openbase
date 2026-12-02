@@ -10,11 +10,12 @@ A session can run in one of two ways:
   These sessions can sign their requests as an agent with
   [Web Bot Auth](web-bot-auth.md), so a site can let them in on purpose.
 
-Stealth makes a personal session look like the person's own browser (their
-locale, time zone and screen) instead of a headless default. It keeps the
-network path untouched and tells your agent when a site puts up a CAPTCHA or
-bot challenge. OpenBase does not solve CAPTCHAs or evade bot checks: a
-challenge goes to your agent, and then to the person. Stealth does not change
+Stealth makes a session look like a person's own browser instead of an
+automated one: Chrome on Windows, with the person's locale, time zone and
+screen, and none of the signs bot checks look for. It keeps the network path
+untouched and tells your agent when a site still puts up a CAPTCHA or bot
+challenge. OpenBase does not solve CAPTCHAs: a challenge goes to your agent,
+and then to the person. Stealth does not change
 what a session is allowed to do: [navigation policies](navigation-policies.md),
 [safe-action holds](safe-actions.md) and receipts work the same in a stealth
 session.
@@ -54,7 +55,17 @@ gets stealth by default and asks for `botAuth` signs, with stealth off.
 
 ## What a site sees
 
-In a stealth session, a page reads a desktop Chrome on Linux:
+In a stealth session, a page reads a desktop Chrome on Windows:
+
+- **Chrome on Windows.** Some sites refuse Chrome on Linux from a server's
+  address, since a Linux desktop is rare among people and common among bots,
+  and let the same browser in as Windows. A stealth session says Windows
+  everywhere a page or a server can read it: the `User-Agent` header and
+  `navigator.userAgent` (`Windows NT 10.0; Win64; x64`, as Chrome on Windows 11
+  sends), `navigator.platform` (`Win32`), and the platform in
+  `navigator.userAgentData` and `Sec-CH-UA-Platform` (`Windows`, version
+  `19.0.0`), in pages, frames and workers, from the first request. Sessions
+  without stealth keep Chromium's own Linux identity.
 
 - **No automation flags.** `navigator.webdriver` is `false`, there is no
   "controlled by automated test software" bar, and the user agent never says
@@ -90,8 +101,12 @@ What stealth does not change:
   and the renderer string says so. Run sessions on a host with a GPU passed
   through to show a real one, or set `browserSettings.softwareWebGL: false`
   to have no WebGL at all; neither is faked.
+- **Fonts only Windows ships.** Arial, Times New Roman and Courier New are
+  present with their exact metrics (the Liberation fonts), so pages measure
+  them as on Windows; Segoe UI, Calibri and other Windows-only fonts are not
+  in the image.
 - **Speech voices.** The browser image has no speech engine, so
-  `speechSynthesis.getVoices()` is empty, as on a Linux desktop without one.
+  `speechSynthesis.getVoices()` is empty.
 - **Scripts that read the page through CDP.** A client such as Playwright or
   Puppeteer enables CDP domains and injects its own helper scripts; how much
   of that a page can see is up to the client. OpenBase's own recorder and
@@ -154,8 +169,8 @@ the person's own connection.
 ## CAPTCHAs and bot challenges
 
 Stealth makes challenges rarer, not impossible. OpenBase does not solve
-CAPTCHAs or evade bot checks. When a challenge appears, OpenBase finds it and
-tells your agent, which can hand the step to a person.
+CAPTCHAs. When a challenge appears, OpenBase finds it and tells your agent,
+which can hand the step to a person.
 
 **Detection.** A stealth session's agent checks its pages every two seconds
 for Cloudflare's challenge page and Turnstile, reCAPTCHA (v2, the image

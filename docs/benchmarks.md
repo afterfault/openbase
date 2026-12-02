@@ -569,41 +569,43 @@ One session per mode reads the signals on example.com, then loads bot.sannysoft.
 
 ### Real sites
 
-Thirty public retail, airline, hotel and bank sign-in pages, one load each in a fresh session per mode (`bench/stealth/sites.txt`). Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.
+Thirty public retail, airline, hotel and bank sign-in pages, one load each in a fresh session per mode (`bench/stealth/sites.txt`), run on 2 December 2026. Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.
 
-| Outcome | Stealth off | Stealth on |
+The same sessions, leaving from two places: the server's data-centre address, and a [home exit](home-exit.md) on a home connection (`BENCH_EXIT=home`). Stealth on and off gave the same outcome on every site in both runs; the table shows stealth on.
+
+| Outcome | Data-centre address | Home exit |
 |---|---|---|
-| ok | 19 | 20 |
-| ok+widget | 1 | 0 |
-| challenge | 2 | 2 |
-| blocked | 8 | 8 |
+| ok | 18 | **26** |
+| ok+widget | 2 | 1 |
+| challenge | 3 | 1 |
+| blocked | 7 | **2** |
 
-| Site | Stealth off | Stealth on |
+| Site | Data-centre address | Home exit |
 |---|---|---|
 | www.amazon.com | ok (202) | ok (202) |
-| www.walmart.com | ok (200) | ok (200) |
-| www.target.com | ok+widget (200) | ok (200) |
+| www.walmart.com | ok+widget (200) | ok (200) |
+| www.target.com | ok+widget (200) | ok+widget (200) |
 | www.bestbuy.com | ok (200) | ok (200) |
 | www.homedepot.com | ok (200) | ok (200) |
 | www.lowes.com | ok (200) | ok (200) |
 | www.costco.com | ok (200) | ok (200) |
-| www.macys.com | blocked (200) | blocked (200) |
-| www.kohls.com | blocked (200) | blocked (200) |
-| www.nike.com | blocked (403) | blocked (403) |
-| www.ebay.com | ok (200) | blocked (403) |
-| www.etsy.com | challenge (403) | blocked (403) |
+| www.macys.com | blocked (200) | **ok (200)** |
+| www.kohls.com | blocked (200) | **ok (200)** |
+| www.nike.com | blocked (403) | **ok (200)** |
+| www.ebay.com | ok (200) | ok (200) |
+| www.etsy.com | challenge (403) | challenge (403) |
 | www.united.com | ok (200) | ok (200) |
 | www.delta.com | ok (200) | ok (200) |
-| www.aa.com | blocked (200) | blocked (200) |
+| www.aa.com | blocked (200) | **ok (200)** |
 | www.southwest.com | ok (200) | ok (200) |
 | www.ryanair.com | ok (200) | ok (200) |
-| www.lufthansa.com | blocked (403) | blocked (403) |
+| www.lufthansa.com | blocked (403) | **ok (200)** |
 | www.booking.com | ok (202) | ok (202) |
-| www.expedia.com | challenge (429) | challenge (429) |
-| www.marriott.com | blocked (200) | ok (200, empty title) |
-| www.hilton.com | blocked (403) | blocked (403) |
+| www.expedia.com | challenge (429) | blocked (429) |
+| www.marriott.com | blocked (200) | **ok (200)** |
+| www.hilton.com | blocked (403) | **ok (200)** |
 | www.airbnb.com | ok (200) | ok (200) |
-| www.hotels.com | blocked (429) | challenge (429) |
+| www.hotels.com | challenge (429) | blocked (429) |
 | secure.chase.com | ok (200) | ok (200) |
 | www.bankofamerica.com | ok (200) | ok (200) |
 | connect.secure.wellsfargo.com | ok (200) | ok (200) |
@@ -611,9 +613,8 @@ Thirty public retail, airline, hotel and bank sign-in pages, one load each in a 
 | online.citi.com | ok (200) | ok (200) |
 | www.americanexpress.com | ok (200) | ok (200) |
 
-- **From a data-centre address, the address decides most outcomes.** The same eight sites block or challenge both modes, and the totals barely move. Stealth removes what the browser gives away; it cannot make a data-centre address look residential. Personal sessions get the most from it through the person's own network: an upstream proxy they control or a home exit.
-- The differences on single sites (eBay, Etsy, Marriott, Hotels.com) are one load each and flip between runs, so read them as noise, not as stealth helping or hurting.
-- Seven sites first failed to start a session while the host was busy. They were loaded again in a second pass, and the table shows that pass.
+- **The address decides most outcomes, and a home exit fixes it.** Every site that blocked the data-centre address loaded through the home exit. The two still refused are Expedia and Hotels.com, one company, answering with 429 rate limits.
+- **The browser's identity decides the rest.** Some sites refuse Chrome on Linux from a server and let the same browser in as Windows (classes.berkeley.edu answers 403 for the Linux user agent and the page for Windows, with the same TLS and headers). Stealth sessions present as Chrome on Windows for that reason ([stealth](stealth.md)).
 
 ## Reproduce
 
