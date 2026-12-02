@@ -23,11 +23,19 @@ every run leaves proof.
 
 ## Try it in Claude Code
 
-With Docker running (macOS or Linux; Windows binaries are on the
-[releases page](https://github.com/afterfault/openbase/releases)):
+With Docker running, install the CLI and start OpenBase:
 
 ```sh
+# macOS and Linux
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
+```
+
+```sh
 openbase up
 ```
 
