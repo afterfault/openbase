@@ -313,6 +313,13 @@ func (s *Server) sweepRuns(ctx context.Context) {
 				s.log.Info("ended abandoned runs", "source", source, "count", n)
 			}
 		}
+		if days := s.d.Config.RetentionDays; days > 0 {
+			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if _, err := s.d.DB.ExpireSitePages(sctx, time.Duration(days)*24*time.Hour); err != nil && ctx.Err() == nil {
+				s.log.Warn("could not expire remembered pages; will retry", "error", err.Error())
+			}
+			cancel()
+		}
 		select {
 		case <-ctx.Done():
 			return

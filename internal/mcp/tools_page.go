@@ -383,7 +383,9 @@ func (s *Server) pageTools() {
 					requested = ""
 				}
 				j := load(ctx, b, in.Tab, requested, before.Seq, again)
-				text := withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), note)
+				_, title, _, _ := b.Page(ctx, in.Tab)
+				k.rememberPage(ctx, r, j, title)
+				text := withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), note)
 				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
 			}
 			if !safe {
