@@ -127,7 +127,9 @@ func TestBridgeTunnelOpen(t *testing.T) {
 			}
 		}
 		_ = cs.Close()
-		<-done
+		if err := <-done; err != nil {
+			t.Logf("bridge returned: %v", err)
+		}
 		cancel()
 		hs.Close()
 	}

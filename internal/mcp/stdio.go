@@ -327,7 +327,7 @@ func (br *bridge) tunnelOpen(ctx context.Context, req *sdk.CallToolRequest, in t
 	if in.Port < 1 || in.Port > 65535 {
 		return toolText(true, "port must be between 1 and 65535"), nil, nil
 	}
-	if !listening(in.Port) {
+	if !listening(ctx, in.Port) {
 		return toolText(true, fmt.Sprintf("nothing is listening on localhost:%d on this machine: start the dev server, then call tunnel_open again", in.Port)), nil, nil
 	}
 	id, err := br.tunnelFor(ctx, in.Port)
@@ -392,9 +392,10 @@ func (br *bridge) tunnelFor(ctx context.Context, port int) (string, error) {
 // listening reports whether a server accepts connections on port, on
 // 127.0.0.1 or ::1 (some dev servers bind only one of them, as the tunnel
 // client also allows for).
-func listening(port int) bool {
+func listening(ctx context.Context, port int) bool {
+	d := net.Dialer{Timeout: 2 * time.Second}
 	for _, h := range []string{"127.0.0.1", "::1"} {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort(h, strconv.Itoa(port)), 2*time.Second)
+		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(h, strconv.Itoa(port)))
 		if err == nil {
 			_ = c.Close()
 			return true

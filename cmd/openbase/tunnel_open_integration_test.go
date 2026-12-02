@@ -42,7 +42,9 @@ func TestTunnelOpenFromTheBridge(t *testing.T) {
 	t.Cleanup(func() {
 		_ = cs.Close()
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Logf("bridge returned: %v", err)
+		}
 	})
 	a := agent{t, cs}
 
