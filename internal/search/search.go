@@ -28,6 +28,8 @@ type Request struct {
 	IncludeDomains               []string
 	ExcludeDomains               []string
 	StartPublished, EndPublished *time.Time
+	// pages caps the backend pages Run reads; 0 reads up to three.
+	pages int
 }
 
 // Result is one normalised hit. Snippet and Rank are OpenBase additions.
@@ -203,7 +205,11 @@ func Run(ctx context.Context, b Backend, req Request) ([]Result, error) {
 		return out, nil
 	}
 	ctx = context.WithValue(ctx, pagesKey{}, &pages{slow: map[string]bool{}})
-	for page := 1; page <= 3 && len(out) < req.NumResults; page++ {
+	pages := 3
+	if req.pages > 0 {
+		pages = req.pages
+	}
+	for page := 1; page <= pages && len(out) < req.NumResults; page++ {
 		hits, err := b.Search(ctx, req.Query, page)
 		if err != nil {
 			if page > 1 {

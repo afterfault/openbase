@@ -27,10 +27,13 @@ import (
 
 // Platform holds the phase 4 services: fetch, search, functions, webhooks.
 type Platform struct {
-	Guard     *netguard.Guard
-	Search    search.Backend
-	Webhooks  *webhook.Dispatcher
-	Functions *functions.Manager
+	Guard  *netguard.Guard
+	Search search.Backend
+	// SearchPlan is the query planning mode (search.PlanAuto, PlanOff or
+	// PlanAlways); empty is off.
+	SearchPlan string
+	Webhooks   *webhook.Dispatcher
+	Functions  *functions.Manager
 }
 
 // SetPlatform installs the phase 4 services before Public is mounted.
@@ -380,8 +383,8 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	ctx, notes := search.WithNotes(ctx)
-	results, err := search.Run(ctx, a.platform.Search, search.Request{Query: q, NumResults: n, IncludeDomains: v.IncludeDomains, ExcludeDomains: v.ExcludeDomains,
-		StartPublished: start, EndPublished: v.EndPublishedDate})
+	results, searched, err := search.RunPlanned(ctx, a.platform.Search, search.Request{Query: q, NumResults: n, IncludeDomains: v.IncludeDomains, ExcludeDomains: v.ExcludeDomains,
+		StartPublished: start, EndPublished: v.EndPublishedDate}, a.platform.SearchPlan)
 	var nu *search.NoUsableError
 	if errors.As(err, &nu) {
 		return problem{503, nu.Error() + ". Search engines often block datacenter addresses: set a search provider, or run SearXNG where its engines answer (see docs/search.md)"}
@@ -392,7 +395,11 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, _ store.Project) er
 	if l := notes.List(); len(l) > 0 {
 		w.Header().Set("X-OpenBase-Search-Degraded", headerValue(strings.Join(l, "; "), 1024))
 	}
-	write(w, 200, map[string]any{"requestId": uuid.NewString(), "query": v.Query, "results": results})
+	body := map[string]any{"requestId": uuid.NewString(), "query": v.Query, "results": results}
+	if len(searched) > 0 {
+		body["subQueries"] = searched
+	}
+	write(w, 200, body)
 	return nil
 }
 

@@ -95,7 +95,7 @@ func startPlatform(ctx context.Context, cfg config.Config, db *store.Store, svc 
 	if err != nil {
 		return nil, err
 	}
-	a.SetPlatform(api.Platform{Guard: guard, Search: backend, Webhooks: d, Functions: m})
+	a.SetPlatform(api.Platform{Guard: guard, Search: backend, SearchPlan: cfg.SearchPlan, Webhooks: d, Functions: m})
 	return p, nil
 }
 

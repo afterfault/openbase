@@ -46,6 +46,9 @@ type Platform struct {
 	SearchProvider, SearchAPIKey string
 	// SearchProbeInterval is how often the SearXNG engines are checked.
 	SearchProbeInterval time.Duration
+	// SearchPlan is when a long multi-part query is split into keyword
+	// queries: auto, off or always (internal/search, plan.go).
+	SearchPlan string
 	// WebhookAllowHTTP lets endpoints use plain http (development only).
 	WebhookAllowHTTP bool
 	// WebhookRetryBase is the first retry delay; it doubles per attempt up to
@@ -151,6 +154,11 @@ func platformSettings(c *Config) error {
 	}
 	if p.SearchProbeInterval, err = duration("SEARCH_PROBE_INTERVAL", "30m"); err != nil {
 		return err
+	}
+	switch p.SearchPlan = strings.ToLower(setting("SEARCH_PLAN", "auto")); p.SearchPlan {
+	case "auto", "off", "always":
+	default:
+		return errors.New("OPENBASE_SEARCH_PLAN must be auto, off or always")
 	}
 	switch strings.ToLower(setting("WEBHOOK_ALLOW_HTTP", "false")) {
 	case "true", "1":
