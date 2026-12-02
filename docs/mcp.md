@@ -296,3 +296,12 @@ server's. It applies to the stdio bridge only. See [home-exit.md](home-exit.md).
 ## Replicas
 
 MCP session state (project, client, the API key and owner label it acts as, the sessions it started or chose to use, current browser session, eval run and its screenshot setting) is stored in Postgres, not in the replica's memory, so a client may reach any replica behind the load balancer with no sticky sessions. If the replica serving a client dies, its next request goes to another one and carries on with the same `Mcp-Session-Id`, the same current session and the same run; a tool call that was in flight when the replica died fails and can be retried. The server sends no standalone event stream (`GET /mcp` answers `405`), so nothing is lost with a replica but in-flight calls. An unknown or expired `Mcp-Session-Id` answers `404`, and the client starts a new MCP session.
+
+### Site memory
+
+OpenBase remembers the pages a project's agents reached on each site (host and path only, no query string). When navigate lands on a missing page, an error page or a bot check, its result lists up to five pages on that site that worked, closest to the requested URL first:
+
+    pages on example.com that this project's agents reached:
+    - https://example.com/news/public-relations "Press releases"
+
+Pages are kept per project, are not recorded for sessions with strict privacy or stealth sessions, expire with OPENBASE_RETENTION_DAYS and are deleted with the project.
