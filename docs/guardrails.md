@@ -173,9 +173,12 @@ nolintlint refuses a `//nolint` without a reason or without a linter name, and
   pending run when a newer one queues, whatever `cancel-in-progress` says, so
   only runs that may replace each other share a group:
   - `ci`, `verify` and `chromium-freshness`: pull request runs share one group
-    per pull request, and a newer push cancels the older run. Every other run
-    (a push to main, a tag, a release, a schedule, a manual dispatch) gets a
-    group of its own (`github.run_id`), so nothing cancels or replaces it.
+    per pull request, and a newer push cancels the older run. For `ci` and
+    `chromium-freshness`, pushes to main share one group too, and a newer push
+    cancels the older run: its result no longer describes main, and the
+    queue it builds delays every pull request. Every other run (a tag, a
+    release, a schedule, a manual dispatch) gets a group of its own
+    (`github.run_id`), so nothing cancels or replaces it.
   - `cla`: the group is set on the job, so a skipped comment run joins none.
     `pull_request_target` runs share one group per pull request and cancel
     older ones; each signing or recheck comment run gets its own group.
