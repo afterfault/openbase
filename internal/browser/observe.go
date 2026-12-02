@@ -559,9 +559,13 @@ func (b *Browser) Baseline(ctx context.Context, tabID string) {
 
 // quiet waits, up to limit, for the fetches and XHRs the tab started after
 // request seq to finish, then briefly for the page to render what they
-// brought, so a change report includes it.
+// brought, so a change report includes it. A page often starts its fetch a
+// moment after the action (in an event handler or a timer), and the browser
+// reports the request after that, so when nothing has started yet it waits
+// up to quietGrace for something to start before calling the page quiet.
 func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Duration) {
-	deadline := time.Now().Add(limit)
+	start := time.Now()
+	deadline := start.Add(limit)
 	waited := false
 	for {
 		b.mu.Lock()
@@ -572,17 +576,25 @@ func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Durat
 				break
 			}
 		}
+		started := b.seq > seq
 		b.mu.Unlock()
-		if !busy || time.Now().After(deadline) || ctx.Err() != nil {
+		if time.Now().After(deadline) || ctx.Err() != nil {
 			break
 		}
-		waited = true
+		if !busy && (waited || started || time.Since(start) >= quietGrace) {
+			break
+		}
+		waited = waited || busy
 		time.Sleep(25 * time.Millisecond)
 	}
 	if waited {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// quietGrace is how long a change report waits for a request to start after
+// an action that has started none yet.
+const quietGrace = 200 * time.Millisecond
 
 // Changes reports, in at most limit bytes, what changed on a tab since its
 // last snapshot or change report, after waiting for the fetches started
