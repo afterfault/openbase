@@ -215,6 +215,7 @@ func (s *Server) register() {
 	s.actionTools()
 	s.challengeTools()
 	s.pageTools()
+	s.queryTool()
 	s.devTools()
 	s.runTools()
 	s.observeTools()
@@ -235,27 +236,32 @@ func (s *Server) hiddenTools(ctx context.Context, project string) map[string]boo
 	return nil
 }
 
-// listTools answers tools/list with the tools the caller's project can use.
+// listTools answers tools/list with the tools the caller's project can use
+// and its profile lists, and gives a browse client its instructions.
 func (s *Server) listTools(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		res, err := next(ctx, method, req)
+		if err == nil && method == "initialize" {
+			return browseInit(res, req), nil
+		}
 		list, ok := res.(*sdk.ListToolsResult)
 		if err != nil || !ok || list == nil {
 			return res, err
 		}
+		profile := profileOf(req)
 		var project string
 		if x := req.GetExtra(); x != nil && x.TokenInfo != nil {
 			p, _ := x.TokenInfo.Extra["project"].(store.Project)
 			project = p.ID
 		}
 		hidden := s.hiddenTools(ctx, project)
-		if len(hidden) == 0 {
+		if len(hidden) == 0 && profile != ProfileBrowse {
 			return res, nil
 		}
 		out := *list
 		out.Tools = make([]*sdk.Tool, 0, len(list.Tools))
 		for _, t := range list.Tools {
-			if !hidden[t.Name] {
+			if !hidden[t.Name] && inProfile(profile, t.Name) {
 				out.Tools = append(out.Tools, t)
 			}
 		}
@@ -319,6 +325,9 @@ type projectKey struct{}
 
 type keyIDKey struct{}
 
+// profileKey carries the tool profile the client chose (?profile=).
+type profileKey struct{}
+
 // rawKeyKey holds the request's project API key, for verify_run, whose
 // checks call the REST API as the project.
 type rawKeyKey struct{}
@@ -365,6 +374,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		key, _ := r.Context().Value(keyIDKey{}).(string)
 		extra := map[string]any{"project": p, "key": key}
+		if profile, ok := r.Context().Value(profileKey{}).(string); ok {
+			extra["profile"] = profile
+		}
 		if raw, ok := r.Context().Value(rawKeyKey{}).(secret.Secret); ok {
 			extra["rawKey"] = raw
 		}
@@ -383,7 +395,13 @@ func (s *Server) Handler() http.Handler {
 		// Tool calls such as wait_for_human stream for minutes; the server's
 		// whole-request read deadline would otherwise cancel them.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		profile := r.URL.Query().Get("profile")
+		if !validProfile(profile) {
+			http.Error(w, "profile must be full or browse", http.StatusBadRequest)
+			return
+		}
 		ctx := context.WithValue(r.Context(), projectKey{}, p)
+		ctx = context.WithValue(ctx, profileKey{}, profile)
 		ctx = context.WithValue(ctx, keyIDKey{}, api.KeyID(r))
 		// The admin key acting as a project (X-OpenBase-Project) is not
 		// handed on: it would let a check act as every project.

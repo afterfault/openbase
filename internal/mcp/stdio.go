@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,8 @@ type BridgeOptions struct {
 	// Exit, when set, is the home exit every session_create uses unless
 	// the call names its own exit or proxies.
 	Exit string
+	// Profile, when set, is the tool profile to ask for (full or browse).
+	Profile string
 }
 
 type keyTransport struct {
@@ -191,6 +194,9 @@ func (br *bridge) sync(ctx context.Context) (int, error) {
 
 func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 	endpoint := strings.TrimRight(br.o.BaseURL, "/") + "/mcp"
+	if br.o.Profile != "" {
+		endpoint += "?profile=" + url.QueryEscape(br.o.Profile)
+	}
 	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{br.o.APIKey, br.label, http.DefaultTransport}}}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
