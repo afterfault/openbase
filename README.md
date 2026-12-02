@@ -13,7 +13,7 @@ every run leaves proof.
 [![Self-hosted: Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.2.0](https://img.shields.io/badge/early%20preview-v0.2.0-2448c8)](#early-preview)
 
-[Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
+[Why OpenBase](#why-openbase) · [Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
 
 </div>
 
@@ -42,6 +42,62 @@ every run leaves proof.
   fresh sandbox, idle sessions sleep and wake on the next call, logins are
   saved every second, and an MCP client carries on when a server replica dies
   ([architecture](docs/ARCHITECTURE.md)).
+
+## Why OpenBase
+
+Most agents browse through a developer tool pointed at one browser:
+Playwright MCP or agent-browser driving a Chromium on the machine the agent
+runs on. That is fine for one agent on one laptop. Agents now run in the
+cloud, many at once, for hours and for other people, and they need what a
+browser on a laptop cannot give them. OpenBase is the browser layer built for
+that.
+
+| What an agent needs | A local driver (Playwright MCP, agent-browser) | OpenBase |
+|---|---|---|
+| Its own browser | One Chromium on the host, shared by whatever runs there | A Chromium per session in its own container or Pod, ready in 57 ms from a warm pool |
+| To run where the agent runs | A desktop and Chromium installed next to every agent | Runs on your servers or Kubernetes; agents connect over MCP or CDP, and reach a local dev server through `openbase tunnel` |
+| A person in the loop | Someone sitting at that machine | Live view, take over and hand back, handoff links, all embeddable in your own app |
+| To know what a page really is | A page, to interpret alone | Every load gets a verdict: ok, error page, bot check, sign-in wall or rate limit (it waits out `Retry-After` and retries) |
+| To recover from wrong guesses | A failed selector or a 404 | A miss names the closest elements with refs; a 404 lists the pages other agents of the project reached on that site |
+| A small context | Page dumps the agent must re-read | Actions report what changed; the `browse` profile serves 21 tools in half the tool-list size |
+| To survive failures | A crashed browser ends the run | A failed sandbox is replaced, an out-of-memory tab reloads without ending the session, and an MCP client carries on when a server replica dies |
+| To be believed | The agent's own account | Every step saved with a page snapshot, recordings with MP4, signed receipts, `openbase verify` on pull requests |
+| To be let in | A headless default | Stealth sessions present as Chrome on Windows with Chrome's own brands, a desktop screen and the person's locale and time zone; a home exit gives them a home address: 26 of 30 retail, airline, hotel and bank sites load, against 18 from a data-centre address ([benchmarks](docs/benchmarks.md#real-sites)) |
+
+Hosted browser APIs give you a remote Chromium per session. OpenBase gives you
+that too, with a Browserbase-compatible API, on your own machines, and adds the
+layer agents need above the browser: verdicts, site memory, handoff, recovery
+and proof.
+
+### Building an agentic development environment
+
+An ADE runs many coding agents side by side, each on its own branch, and
+every one of them needs to open the app it is changing and show you the
+result. OpenBase gives each agent its own browser and each branch its own dev
+server through a tunnel, so agents never share a tab or a login. Your ADE
+embeds the live view with `@openbase/embed`, so people watch agents work and
+take control from inside your product. `check_page`, `visual_compare` and
+`openbase verify` turn "I think it works" into screenshots, recordings and
+receipts attached to the change. It speaks MCP and CDP, so it works with
+Claude Code, Codex, Cursor, Gemini CLI and anything else that does.
+
+### Cloud computers and sandboxed agents
+
+A cloud sandbox has no display, no GPU and a data-centre address, and
+installing a browser in every sandbox makes each one heavier and slower to
+start. With OpenBase the sandbox keeps none of that: its agent connects to a
+browser over the network, sessions sleep when idle and wake on the next call,
+logins are saved and encrypted, and a proxy or home exit decides which address
+sites see. A sandbox's own dev server is one `openbase tunnel` away.
+
+### What a browser on this infrastructure looks like
+
+When every tab is a session on infrastructure, a browser changes shape: any
+tab can be handed to an agent and taken back, keeps working while your laptop
+is closed, can be watched live by someone else, and leaves a record of what
+happened in it. The browser you see becomes a thin client over sessions that
+people and agents share. OpenBase is the infrastructure underneath that kind
+of browser.
 
 ## Early preview
 
@@ -182,10 +238,11 @@ you proof, while you watch the same browser live.
 - **Sign in once.** `openbase login URL` opens a live view; you sign in and the
   profile is saved, encrypted, for later sessions
   ([saved logins](docs/quickstart.md#3-sign-in-to-a-site-once)).
-- **Look like your own browser.** Personal sessions carry your login, locale,
-  time zone, screen and network instead of a headless default. OpenBase does
-  not solve CAPTCHAs or evade bot checks: when a page shows a challenge, the
-  agent is told and can hand the step to you ([stealth](docs/stealth.md)).
+- **Look like your own browser.** Stealth sessions present as Chrome on
+  Windows, with Chrome's own brands, a desktop screen, your login, locale and
+  time zone, and no automation flags; a home exit gives them your address.
+  When a page still shows a CAPTCHA, the agent is told and hands that step to
+  you ([stealth](docs/stealth.md)).
 - **Keep a record.** Sessions keep console, network and CDP logs and
   recordings with MP4 downloads. `record_flow` makes a captioned MP4 and GIF of
   a flow, and every MCP tool call is saved as a step of a run
@@ -207,7 +264,6 @@ you proof, while you watch the same browser live.
   server, or the Helm chart on Kubernetes. Sessions, logins and recordings stay
   in your Postgres and storage ([self-hosting](#self-hosting)).
 
-OpenBase does not do fingerprint spoofing, CAPTCHA solving or bot evasion.
 
 <table>
 <tr>
