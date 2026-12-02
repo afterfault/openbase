@@ -13,13 +13,38 @@ every run leaves proof.
 [![Self-hosted: Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.2.0](https://img.shields.io/badge/early%20preview-v0.2.0-2448c8)](#early-preview)
 
-[Why OpenBase](#why-openbase) · [Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
+[Try it in Claude Code](#try-it-in-claude-code) · [Why OpenBase](#why-openbase) · [Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
 
 </div>
 
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent app built on OpenBase. Four agents each drive their own live Chromium session on a real site, all four embedded in the app. One reaches a sign-in; a person takes control in the embedded view, signs in and gives the browser back; the agent finishes and the run's steps and page snapshots appear beside it."></a>
 
 <sub>An agent app built on OpenBase, recorded on a live stack and played at 1.25x: four agents, each in its own Chromium on a real site, embedded with <code>@openbase/embed</code>. One needs a sign-in; a person takes control, signs in and hands the browser back, and the run's steps appear. The agents are scripted (no model); the app is <a href="scripts/demos/fleet">scripts/demos/fleet</a>. <a href="docs/media/demos/hero.mp4">MP4</a></sub>
+
+## Try it in Claude Code
+
+With Docker running (macOS or Linux; Windows binaries are on the
+[releases page](https://github.com/afterfault/openbase/releases)):
+
+```sh
+curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
+openbase up
+```
+
+Then, in Claude Code:
+
+```text
+/plugin marketplace add afterfault/openbase
+/plugin install openbase@openbase
+/reload-plugins
+```
+
+Now ask for something that needs a browser, such as *"start the dev server
+and check the sign-up page on a phone and on a desktop"*. Claude opens its own
+browser, reaches your dev server through a tunnel it opens itself (no key in
+your shell, no second terminal), checks the page and keeps the browser live
+in a pane beside the chat. For Codex, Cursor, Gemini CLI and other MCP
+clients: `openbase connect <client>`.
 
 ## What you get
 
