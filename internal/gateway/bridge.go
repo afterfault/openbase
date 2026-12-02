@@ -30,7 +30,12 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 	// agent's socket, where it waits, and wakes the session.
 	// sent counts reads from the client, so a ping it cannot answer while it
 	// is still sending a large message is not taken for a dead connection.
+	// progress says whether a client message is part way through: then a
+	// missed pong is expected, since the client is still sending, or we are
+	// not reading it because the browser is slow to take the message. The
+	// idle timeout still ends a client that stops sending.
 	var sent atomic.Int64
+	var progress wsrelay.Progress
 	fromClientActivity := func() {
 		sent.Add(1)
 		c.touch()
@@ -39,9 +44,9 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 	workers.Go(func() {
 		var source bool
 		if filter != nil {
-			source, _ = wsrelay.FilterCopy(ctx, up, client, fromClientActivity, fromClient, filter, oversize)
+			source, _ = wsrelay.FilterCopyTracked(ctx, up, client, fromClientActivity, fromClient, filter, oversize, &progress)
 		} else {
-			source, _ = wsrelay.Copy(ctx, up, client, fromClientActivity, fromClient)
+			source, _ = wsrelay.CopyTracked(ctx, up, client, fromClientActivity, fromClient, &progress)
 		}
 		if source {
 			c.stop(contract.DisconnectClientClosed)
@@ -57,7 +62,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 			c.stop(contract.DisconnectClientClosed)
 		}
 	})
-	ping := func(conn *websocket.Conn, failure contract.DisconnectReason, frozen bool, sending *atomic.Int64) {
+	ping := func(conn *websocket.Conn, failure contract.DisconnectReason, frozen bool, sending *atomic.Int64, midMessage *wsrelay.Progress) {
 		tick := time.NewTicker(30 * time.Second)
 		defer tick.Stop()
 		for {
@@ -80,7 +85,7 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 				stop()
 				// A client reads its pong only between messages: one still
 				// sending us data during the probe is alive.
-				if err != nil && sending != nil && sending.Load() != before && ctx.Err() == nil {
+				if err != nil && sending != nil && (sending.Load() != before || midMessage.Open()) && ctx.Err() == nil {
 					continue
 				}
 				if err != nil && frozen && (pause.paused.Load() || pause.gen.Load() != gen) && ctx.Err() == nil {
@@ -93,8 +98,8 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 			}
 		}
 	}
-	workers.Go(func() { ping(client, contract.DisconnectClientClosed, false, &sent) })
-	workers.Go(func() { ping(up, contract.DisconnectUpstreamError, true, nil) })
+	workers.Go(func() { ping(client, contract.DisconnectClientClosed, false, &sent, &progress) })
+	workers.Go(func() { ping(up, contract.DisconnectUpstreamError, true, nil, nil) })
 	idle := time.NewTimer(g.opts.IdleTimeout)
 	defer idle.Stop()
 	for {
