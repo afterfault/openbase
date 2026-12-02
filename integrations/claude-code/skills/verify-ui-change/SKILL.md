@@ -22,9 +22,9 @@ Show that the change works in a browser; do not infer it from the diff.
 Sessions run on the OpenBase server, so `localhost` inside a session is the
 session, not this machine. For a dev server on this machine:
 
-1. Run `openbase tunnel <port>` here, in the background.
-2. `session_create`, then `tunnels_list` and `tunnel_attach` (pass
-   `tunnelId` when more than one tunnel is open).
+1. Start the dev server if it is not running.
+2. `session_create`, then `tunnel_open port=<port>`: it opens a tunnel from
+   this machine and attaches it to the session.
 3. Open `http://localhost:<port>/...` in the session.
 
 A public or staging URL needs no tunnel.

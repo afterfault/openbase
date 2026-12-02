@@ -13,8 +13,8 @@ Write the steps down first, each with what should be true after it:
 2. Fill the form and submit - the page goes to `/welcome` and greets the user.
 
 Use test data, never a real person's account, unless the user gave you one.
-For a local dev server, attach a tunnel first (see the verify-ui-change skill:
-`openbase tunnel <port>`, `tunnels_list`, `tunnel_attach`).
+For a local dev server, call `tunnel_open port=<port>` first (see the
+verify-ui-change skill).
 
 ## Run it
 

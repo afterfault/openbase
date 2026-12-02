@@ -6,8 +6,10 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,5 +75,60 @@ func TestBridgeForwardsProgressToken(t *testing.T) {
 		if s := fmt.Sprint(got[i]); s != w {
 			t.Errorf("call %d: remote saw progress token %q, want %q", i, s, w)
 		}
+	}
+}
+
+// The bridge serves tunnel_open itself when the server has tunnel_attach,
+// and says plainly when nothing listens on the port.
+func TestBridgeTunnelOpen(t *testing.T) {
+	for _, withAttach := range []bool{true, false} {
+		remote := sdk.NewServer(&sdk.Implementation{Name: "remote", Version: "test"}, nil)
+		remote.AddTool(&sdk.Tool{Name: "navigate", InputSchema: &jsonschema.Schema{Type: "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{}, nil
+		})
+		if withAttach {
+			remote.AddTool(&sdk.Tool{Name: "tunnel_attach", InputSchema: &jsonschema.Schema{Type: "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+				return &sdk.CallToolResult{}, nil
+			})
+		}
+		hs := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return remote }, nil))
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ct, st := sdk.NewInMemoryTransports()
+		done := make(chan error, 1)
+		go func() { done <- Bridge(ctx, BridgeOptions{BaseURL: hs.URL, APIKey: "k", Local: st}) }()
+		cs, err := sdk.NewClient(&sdk.Implementation{Name: "client", Version: "test"}, nil).Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		tools, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := false
+		for _, tool := range tools.Tools {
+			listed = listed || tool.Name == "tunnel_open"
+		}
+		if listed != withAttach {
+			t.Errorf("with tunnel_attach %v: tunnel_open listed %v", withAttach, listed)
+		}
+		if withAttach {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := ln.Addr().(*net.TCPAddr).Port
+			_ = ln.Close()
+			res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "tunnel_open", Arguments: map[string]any{"port": port}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := contentText(res); !res.IsError || !strings.Contains(got, "nothing is listening on localhost:") {
+				t.Errorf("tunnel_open on a closed port: error %v, %q", res.IsError, got)
+			}
+		}
+		_ = cs.Close()
+		<-done
+		cancel()
+		hs.Close()
 	}
 }

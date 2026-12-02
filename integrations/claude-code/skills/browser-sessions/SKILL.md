@@ -114,8 +114,9 @@ When you changed a web UI, show that it works rather than saying so:
   into one run on the dashboard, next to the session's recording.
 
 Testing a dev server on this machine: `localhost` inside a session is the
-session itself. Run `openbase tunnel 3000` here, then `tunnels_list` and
-`tunnel_attach`, and open `http://localhost:3000` in the session.
+session itself. Call `tunnel_open port=3000`: it opens a tunnel from this
+machine and attaches it to the current session. Then open
+`http://localhost:3000` in the session.
 
 ## Safe-action holds
 

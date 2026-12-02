@@ -617,8 +617,9 @@ func TestMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		list, err := cs.ListTools(t.Context(), nil)
-		if err != nil || len(list.Tools) != len(want.Tools) {
-			t.Fatalf("stdio tools: %v (%d of %d)", err, len(list.Tools), len(want.Tools))
+		// The bridge serves every server tool, plus its own tunnel_open.
+		if err != nil || len(list.Tools) != len(want.Tools)+1 {
+			t.Fatalf("stdio tools: %v (%d, want the server's %d plus tunnel_open)", err, len(list.Tools), len(want.Tools))
 		}
 		if msg := s.fail("session_use", map[string]any{"sessionId": sid}); !strings.Contains(msg, "started by integration #") {
 			t.Fatalf("stdio session_use on another client's session: %s", msg)

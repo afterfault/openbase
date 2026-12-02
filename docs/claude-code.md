@@ -96,8 +96,8 @@ Claude hand it a check.
 ### Your local dev server
 
 Sessions run on the OpenBase server, so `localhost` inside a session is not
-your machine. The skills open a tunnel for you: `openbase tunnel 3000` on
-your machine, then `tunnel_attach` in the session, and
+your machine. The skills open a tunnel for you: `tunnel_open port=3000`
+opens one from your machine and attaches it to the session, and
 `http://localhost:3000` opens your dev server. See [docs/mcp.md](mcp.md).
 
 ### The live pane

@@ -335,7 +335,7 @@ func observePage(ctx context.Context, b *browser.Browser, tab, observe string, s
 }
 
 func (s *Server) pageTools() {
-	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, run 'openbase tunnel <port>' on your machine and tunnel_attach first."},
+	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
 			r, b, pending, err := k.browserSession(ctx, in.SessionID)
 			if err != nil {

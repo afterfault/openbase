@@ -10,8 +10,8 @@ alone when the browser can tell you.
 
 ## 1. Reproduce
 
-1. `session_create` (tunnel for a local dev server: `openbase tunnel <port>`,
-   `tunnels_list`, `tunnel_attach`).
+1. `session_create` (for a local dev server, then `tunnel_open
+   port=<port>`).
 2. `navigate url=<page>` and repeat the user's steps by ref (`snapshot
    compact=true`, then `click`, `fill`, ...).
 3. `screenshot` the broken state.

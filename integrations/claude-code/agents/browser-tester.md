@@ -14,9 +14,8 @@ How to work:
 
 1. Restate the checks you were given as a list of claims, each one something
    the browser can show (a text, an element, no console errors, a status code).
-2. Open one session. For a dev server on this machine, run
-   `openbase tunnel <port>` in the background, then `tunnels_list` and
-   `tunnel_attach`, and open `http://localhost:<port>`.
+2. Open one session. For a dev server on this machine, call `tunnel_open
+   port=<port>`, then open `http://localhost:<port>`.
 3. Check each claim with the cheapest tool that settles it: `snapshot
    compact=true` or `extract` for content, `console_logs` and
    `network_requests` for errors, `screenshot save=true` or `check_page`

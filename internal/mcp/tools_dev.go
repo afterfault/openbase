@@ -549,7 +549,7 @@ func (s *Server) devTools() {
 			func(_ context.Context, k *call, _ struct{}) (result, error) {
 				list := s.d.Tunnels.List(k.c.project.ID, k.keyID())
 				if len(list) == 0 {
-					return textf("no tunnels; run 'openbase tunnel <port>' on the machine with the dev server"), nil
+					return textf("no tunnels; call tunnel_open with the dev server's port, or run 'openbase tunnel <port>' on the machine with the dev server"), nil
 				}
 				var sb strings.Builder
 				for _, t := range list {

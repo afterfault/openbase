@@ -14,8 +14,8 @@ tool list, the server has no inbox configured: say so and stop.
 ## Steps
 
 1. `inbox_create`: returns a fresh address. Note it.
-2. `session_create` (tunnel for a local dev server: `openbase tunnel <port>`,
-   `tunnels_list`, `tunnel_attach`), then `navigate url=<sign-up page>`.
+2. `session_create` (for a local dev server, then `tunnel_open
+   port=<port>`), then `navigate url=<sign-up page>`.
 3. `snapshot compact=true`, then `fill fields=[...]` with the inbox address
    and test data, and submit by ref.
 4. `inbox_messages inbox=<address> waitSeconds=30`: returns each message's
