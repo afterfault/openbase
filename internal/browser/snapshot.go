@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -123,7 +125,11 @@ type SnapshotOptions struct {
 	// except in interactive mode, which is meant to be small.
 	Hrefs    *bool
 	MaxChars int
-	settled  bool // already waited once for an empty page
+	// Find returns only the lines matching this regular expression (or
+	// plain text; case-insensitive), each under its landmark path with a
+	// few lines of context. MaxChars bounds the answer.
+	Find    string
+	settled bool // already waited once for an empty page
 }
 
 // AXIssue is an accessibility problem found in the tree.
@@ -207,6 +213,35 @@ type renderer struct {
 	// same-origin links print as their path.
 	hrefs bool
 	base  *url.URL
+	// keep records each line, with its depth and landmark path, for find;
+	// path is the landmarks around the node being walked, and marks says
+	// how much of each landmark the output holds (markShown and so on).
+	keep  bool
+	lines []rline
+	path  []string
+	marks map[int64]int
+}
+
+// rline is a snapshot line as find searches it.
+type rline struct {
+	text  string
+	depth int
+	path  string
+}
+
+// enter and leave track the landmark around the lines being written.
+func (r *renderer) enter(n *axNode, role, name string) {
+	r.path = append(r.path, markLabel(n, role, name))
+	if r.marks != nil && !r.truncated {
+		r.marks[n.Backend] = markPartly
+	}
+}
+
+func (r *renderer) leave(n *axNode) {
+	r.path = r.path[:len(r.path)-1]
+	if r.marks != nil && !r.truncated {
+		r.marks[n.Backend] = markShown
+	}
 }
 
 func quote(s string, n int) string {
@@ -228,6 +263,9 @@ func (r *renderer) line(depth int, s string) {
 	r.sb.WriteString(strings.Repeat("  ", depth))
 	r.sb.WriteString(s)
 	r.sb.WriteByte('\n')
+	if r.keep {
+		r.lines = append(r.lines, rline{text: s, depth: depth, path: strings.Join(r.path, " > ")})
+	}
 }
 
 func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
@@ -268,6 +306,10 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 	if structuralRoles[role] && name == "" {
 		children(depth, parentName)
 		return
+	}
+	if isLandmark(role, name) && n.Backend > 0 {
+		r.enter(n, role, name)
+		defer r.leave(n)
 	}
 	r.audit(n, role, name)
 	if r.interactive && !interactiveRoles[role] {
@@ -372,13 +414,13 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 		return "", nil, err
 	}
 	b.remember(t, treeRefs(tree))
-	r := &renderer{b: b, ctx: ctx, tab: t, max: o.MaxChars, interactive: o.Interactive, compact: o.Compact, hrefs: !o.Interactive}
-	if o.Hrefs != nil {
-		r.hrefs = *o.Hrefs
-	}
-	b.mu.Lock()
-	r.base, _ = url.Parse(t.URL)
-	b.mu.Unlock()
+	b.keep(t, tree)
+	base := func() *url.URL {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		u, _ := url.Parse(t.URL)
+		return u
+	}()
 	start := tree.root
 	if o.Ref != "" || o.Selector != "" {
 		id, err := b.node(ctx, t, Target{Ref: o.Ref, Selector: o.Selector})
@@ -414,23 +456,30 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 			}
 			return "", nil, fmt.Errorf("ref %s is not in the current page; take a new snapshot", o.Ref)
 		}
-		r.walk(tree, start, 0, "")
-	} else {
-		for _, id := range start.ChildIDs {
-			r.walk(tree, tree.nodes[id], 0, "")
+	}
+	// render walks the tree in at most max bytes (0: all of it); keep also
+	// records each line for find.
+	render := func(size int, keep bool) *renderer {
+		r := &renderer{b: b, ctx: ctx, tab: t, max: size, interactive: o.Interactive, compact: o.Compact, hrefs: !o.Interactive, base: base, keep: keep, marks: map[int64]int{}}
+		if o.Hrefs != nil {
+			r.hrefs = *o.Hrefs
 		}
+		if start != tree.root {
+			r.walk(tree, start, 0, "")
+		} else {
+			for _, id := range start.ChildIDs {
+				r.walk(tree, tree.nodes[id], 0, "")
+			}
+		}
+		r.flush()
+		return r
 	}
-	r.flush()
-	b.mu.Lock()
-	head := fmt.Sprintf("Tab %s: %s\nURL: %s\n", t.ID, quote(t.Title, 200), t.URL)
-	if t.dialog != nil {
-		head += fmt.Sprintf("Open %s dialog: %s (answer it with handle_dialog)\n", t.dialog.Type, quote(t.dialog.Message, 300))
+	find := o.Find != ""
+	limit := o.MaxChars
+	if find {
+		limit = 0
 	}
-	b.mu.Unlock()
-	out := head + r.sb.String()
-	if r.truncated {
-		out += "… (truncated at " + strconv.Itoa(o.MaxChars) + " characters: pass ref to snapshot one part, or interactive=true)\n"
-	}
+	r := render(limit, find)
 	if r.sb.Len() == 0 && o.Ref == "" && !o.settled {
 		// A page between documents or still rendering: wait for it once.
 		var state string
@@ -442,10 +491,171 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 		o.settled = true
 		return b.snapshot(ctx, t, o)
 	}
-	if r.sb.Len() == 0 {
-		out += "(the page has no visible content yet)\n"
+	b.mu.Lock()
+	head := fmt.Sprintf("Tab %s: %s\nURL: %s\n", t.ID, quote(t.Title, 200), t.URL)
+	if t.dialog != nil {
+		head += fmt.Sprintf("Open %s dialog: %s (answer it with handle_dialog)\n", t.dialog.Type, quote(t.dialog.Message, 300))
 	}
-	return out, r.issues, nil
+	b.mu.Unlock()
+	switch {
+	case find:
+		budget := o.MaxChars - len(head)
+		if o.MaxChars <= 0 {
+			budget = 1 << 30
+		}
+		return head + findLines(r.lines, o.Find, budget), r.issues, nil
+	case r.truncated:
+		return head + overBudget(tree, start, o.MaxChars-len(head), render), r.issues, nil
+	case r.sb.Len() == 0:
+		return head + "(the page has no visible content yet)\n", r.issues, nil
+	}
+	return head + r.sb.String(), r.issues, nil
+}
+
+// overBudget is a snapshot of a page longer than its budget: an outline of
+// every landmark (with ref, element count and whether it is shown), then as
+// much of the page as fits, then how to read the rest.
+func overBudget(tree *axTree, start *axNode, budget int, render func(size int, keep bool) *renderer) string {
+	entries, total := outline(tree, start)
+	intro := fmt.Sprintf("This page is longer than maxChars; it has %s. Outline (snapshot ref=<ref> reads one part whole, find=<text> searches the whole page):\n", elements(total))
+	if len(entries) == 0 {
+		intro = fmt.Sprintf("This page is longer than maxChars; it has %s and no landmarks (find=<text> searches the whole page, snapshot ref=<ref> reads one part).\n", elements(total))
+	}
+	foot := "… (cut at maxChars: the outline above lists every part; read one with snapshot ref=<ref>, or search with find=<text>)\n"
+	// The outline is kept to half the budget; with every landmark marked
+	// "(partly shown)", the longest mark, it sizes the room left for content.
+	most := map[int64]int{}
+	for _, e := range entries {
+		most[e.ref] = markPartly
+	}
+	half := max(budget/2, 600)
+	room := budget - len(intro) - len(outlineText(entries, most, half)) - len("---\n") - len(foot)
+	shown := map[int64]int{}
+	content := ""
+	if room > 0 {
+		r := render(room, false)
+		content, shown = r.sb.String(), r.marks
+	}
+	return intro + outlineText(entries, shown, half) + "---\n" + content + foot
+}
+
+// unsearched is what find leaves out of a line: refs and link targets.
+var unsearched = regexp.MustCompile(` \[ref=e\d+\]|^\[e\d+\] | -> \S+$`)
+
+// findContext is how many lines find shows after a match (deeper or level
+// with it), like grep -A.
+const findContext = 6
+
+// findLines is a snapshot of the lines matching pattern (a regular
+// expression or, if it is not one, plain text; case-insensitive), each
+// block under its landmark path, with its parent line before it and a few
+// lines after. Over budget it keeps the first match of every landmark
+// before more matches of any one, and says where the others are.
+func findLines(lines []rline, pattern string, budget int) string {
+	re, err := regexp.Compile("(?i)" + pattern)
+	if err != nil {
+		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(pattern))
+	}
+	type block struct {
+		from, to, matches int
+		path              string
+	}
+	var blocks []*block
+	total := 0
+	for i, l := range lines {
+		if !re.MatchString(unsearched.ReplaceAllString(l.text, "")) {
+			continue
+		}
+		total++
+		from, end := i, i
+		if i > 0 && lines[i-1].depth < l.depth {
+			from = i - 1
+		}
+		for j := i + 1; j < len(lines) && j <= i+findContext && lines[j].depth >= l.depth; j++ {
+			end = j
+		}
+		if n := len(blocks); n > 0 && from <= blocks[n-1].to+1 && blocks[n-1].path == l.path {
+			blocks[n-1].to = max(blocks[n-1].to, end)
+			blocks[n-1].matches++
+			continue
+		}
+		blocks = append(blocks, &block{from: from, to: end, matches: 1, path: l.path})
+	}
+	quoted := strconv.Quote(pattern)
+	if total == 0 {
+		return "no matches for " + quoted + " (find searches the names, values and text of every element on the page)\n"
+	}
+	text := func(bl *block) string {
+		var sb strings.Builder
+		where := bl.path
+		if where == "" {
+			where = "outside landmarks"
+		}
+		sb.WriteString("in " + where + ":\n")
+		base := lines[bl.from].depth
+		for _, l := range lines[bl.from : bl.to+1] {
+			base = min(base, l.depth)
+		}
+		for _, l := range lines[bl.from : bl.to+1] {
+			sb.WriteString(strings.Repeat("  ", l.depth-base) + l.text + "\n")
+		}
+		return sb.String()
+	}
+	// The first block of every landmark, then the rest, in page order.
+	order := make([]*block, 0, len(blocks))
+	firsts := map[string]bool{}
+	for _, bl := range blocks {
+		if !firsts[bl.path] {
+			firsts[bl.path] = true
+			order = append(order, bl)
+		}
+	}
+	for _, bl := range blocks {
+		if len(order) == len(blocks) {
+			break
+		}
+		if !slices.Contains(order, bl) {
+			order = append(order, bl)
+		}
+	}
+	head := fmt.Sprintf("%d matches for %s:\n", total, quoted)
+	if total == 1 {
+		head = "1 match for " + quoted + ":\n"
+	}
+	used := len(head) + 200
+	picked := map[*block]bool{}
+	for _, bl := range order {
+		if n := len(text(bl)); used+n <= budget || len(picked) == 0 {
+			used += n
+			picked[bl] = true
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(head)
+	left := map[string]int{}
+	var leftOrder []string
+	for _, bl := range blocks {
+		if picked[bl] {
+			sb.WriteString(text(bl))
+			continue
+		}
+		if left[bl.path] == 0 {
+			leftOrder = append(leftOrder, bl.path)
+		}
+		left[bl.path] += bl.matches
+	}
+	if len(leftOrder) > 0 {
+		var parts []string
+		for _, p := range leftOrder {
+			where := p
+			if where == "" {
+				where = "outside landmarks"
+			}
+			parts = append(parts, fmt.Sprintf("%d in %s", left[p], where))
+		}
+		sb.WriteString("… more matches not shown: " + clipRunes(strings.Join(parts, "; "), 600) + ". Narrow find, or snapshot ref=<ref> to read one part.\n")
+	}
+	return sb.String()
 }
 
 // landmarks start a section line in the compact view.
@@ -476,7 +686,7 @@ func (r *renderer) flush() {
 		r.line(0, q)
 		return
 	}
-	note := " … (text cut: snapshot with ref=" + Ref(r.textRef) + " and a larger maxChars shows the rest)"
+	note := " … (text cut: snapshot with ref=" + Ref(r.textRef) + " shows the rest)"
 	if r.textRef == 0 {
 		note = " … (text cut)"
 	}
@@ -587,6 +797,10 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		label := role
 		if name != "" {
 			label += " " + quoteless(name, 80)
+		}
+		if n.Backend > 0 {
+			r.enter(n, role, name)
+			defer r.leave(n)
 		}
 		r.line(0, "== "+label+" ==")
 		children(name)

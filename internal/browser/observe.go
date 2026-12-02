@@ -1,0 +1,620 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package browser
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// pageState is a tab's page as the agent last saw it, from its last
+// snapshot or change report. The next change report is measured against it.
+type pageState struct {
+	doc        int // the tab's document count when it was taken
+	url, title string
+	nodes      map[int64]seenNode
+	order      []int64 // node refs in document order
+	texts      []seenText
+}
+
+// seenNode is an element as change reports compare it.
+type seenNode struct {
+	role, name   string
+	props, value string // as a snapshot line shows them
+	where        string // the innermost landmark around it, as a label
+}
+
+// seenText is text a change report watches: a live region's (key is its
+// ref, label its role and ref) or a line that reads like a result count
+// (key 0).
+type seenText struct {
+	key                int64
+	label, where, text string
+}
+
+// liveRoles announce their changes to screen readers; a change report
+// shows their new text.
+var liveRoles = map[string]bool{"status": true, "alert": true, "log": true, "marquee": true, "timer": true}
+
+// countText matches text that reads like a result count: "37 results",
+// "Showing 1-20 of 400", "No matches".
+var countText = regexp.MustCompile(`(?i)\b\d[\d,.]*\+?\s+(results?|items?|products?|matches|hits|listings|entries|records|rows|jobs|homes|properties|reviews|articles|posts|courses|hotels|flights|stays|found)\b|\bof\s+\d[\d,.]*\b|\bno\s+(results|matches|items|products)\b`)
+
+// isLandmark reports a node that outlines and change reports group by: a
+// landmark, or a region with a name.
+func isLandmark(role, name string) bool { return landmarks[role] && (role != "region" || name != "") }
+
+// markLabel names a landmark as outlines and change reports print it.
+func markLabel(n *axNode, role, name string) string {
+	s := role
+	if name != "" {
+		s += " " + quote(name, 60)
+	}
+	if n.Backend > 0 {
+		s += " [ref=" + Ref(n.Backend) + "]"
+	}
+	return s
+}
+
+// nodeProps is an element's state as a snapshot line shows it, without
+// focus, which moves with every action.
+func nodeProps(n *axNode) string {
+	var sb strings.Builder
+	for _, want := range shownProps {
+		if want == "focused" {
+			continue
+		}
+		for _, p := range n.Properties {
+			if p.Name != want || p.Value == nil {
+				continue
+			}
+			switch v := p.Value.str(); v {
+			case "false", "":
+			case "true":
+				sb.WriteString(" [" + want + "]")
+			default:
+				sb.WriteString(" [" + want + "=" + v + "]")
+			}
+		}
+	}
+	return sb.String()
+}
+
+func liveProp(n *axNode) bool {
+	for _, p := range n.Properties {
+		if p.Name == "live" && p.Value != nil {
+			if v := p.Value.str(); v == "polite" || v == "assertive" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// textOf is the visible text under n, cut at about 200 characters.
+func textOf(t *axTree, n *axNode) string {
+	var parts []string
+	size := 0
+	var visit func(n *axNode)
+	visit = func(n *axNode) {
+		if n == nil || size > 200 {
+			return
+		}
+		if n.Role.str() == "StaticText" {
+			if s := strings.TrimSpace(n.Name.str()); s != "" {
+				parts = append(parts, s)
+				size += len(s)
+			}
+			return
+		}
+		for _, id := range n.ChildIDs {
+			visit(t.nodes[id])
+		}
+	}
+	visit(n)
+	return strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
+}
+
+// see records what a change report compares in a tree: the elements a
+// snapshot gives refs to, landmarks, live regions and result counts.
+func see(t *axTree) *pageState {
+	s := &pageState{nodes: map[int64]seenNode{}}
+	var visit func(n *axNode, where, parent string, live bool)
+	visit = func(n *axNode, where, parent string, live bool) {
+		if n == nil {
+			return
+		}
+		if !n.Ignored {
+			role, name := n.Role.str(), strings.TrimSpace(n.Name.str())
+			switch role {
+			case "InlineTextBox", "LineBreak", "ListMarker":
+				return
+			case "StaticText":
+				if !live && name != "" && len(name) <= 160 && !strings.Contains(parent, name) && countText.MatchString(name) {
+					s.texts = append(s.texts, seenText{where: where, text: name})
+				}
+				return
+			}
+			if n.Backend > 0 && n != t.root && (interactiveRoles[role] || isLandmark(role, name) || liveRoles[role]) {
+				if _, dup := s.nodes[n.Backend]; !dup {
+					value := ""
+					if v := n.Value.str(); v != "" && role != "link" {
+						value = v
+					}
+					s.nodes[n.Backend] = seenNode{role: role, name: name, props: nodeProps(n), value: value, where: where}
+					s.order = append(s.order, n.Backend)
+				}
+			}
+			if !live && n.Backend > 0 && (liveRoles[role] || liveProp(n)) {
+				text := name
+				if text == "" {
+					text = textOf(t, n)
+				}
+				s.texts = append(s.texts, seenText{key: n.Backend, label: role + " [ref=" + Ref(n.Backend) + "]", where: where, text: text})
+				live = true
+			}
+			if isLandmark(role, name) {
+				where = markLabel(n, role, name)
+			}
+			if name != "" && n != t.root {
+				parent = name
+			}
+		}
+		for _, id := range n.ChildIDs {
+			visit(t.nodes[id], where, parent, live)
+		}
+	}
+	visit(t.root, "", "", false)
+	return s
+}
+
+// line prints an element as a change report lists it: like a snapshot line.
+func (n seenNode) line(ref int64) string {
+	s := n.role
+	if n.name != "" {
+		s += " " + quote(n.name, 100)
+	}
+	s += n.props + " [ref=" + Ref(ref) + "]"
+	if n.value != "" {
+		s += ": " + quote(n.value, 80)
+	}
+	return s
+}
+
+// changes reports what differs between old and now in at most limit bytes:
+// the URL and title, dialogs, live region and result count text, and the
+// elements added, removed or changed, grouped by landmark.
+func (now *pageState) changes(old *pageState, limit int) string {
+	var head []string
+	if now.url != old.url {
+		head = append(head, "url: "+clipRunes(now.url, 200)+" (was "+clipRunes(old.url, 120)+")")
+	}
+	if now.title != old.title {
+		head = append(head, "title: "+quote(now.title, 120)+" (was "+quote(old.title, 80)+")")
+	}
+
+	// An element whose node was replaced by one with the same role, name,
+	// state and place was only re-rendered; its old ref still finds it.
+	key := func(n seenNode) string {
+		return n.role + "\x00" + n.name + "\x00" + n.props + "\x00" + n.value + "\x00" + n.where
+	}
+	gone := map[string][]int64{}
+	for _, id := range old.order {
+		if _, ok := now.nodes[id]; !ok {
+			k := key(old.nodes[id])
+			gone[k] = append(gone[k], id)
+		}
+	}
+	rerendered := map[int64]bool{}
+	added := map[int64]bool{}
+	for _, id := range now.order {
+		if _, ok := old.nodes[id]; ok {
+			continue
+		}
+		if ids := gone[key(now.nodes[id])]; len(ids) > 0 {
+			rerendered[ids[0]] = true
+			gone[key(now.nodes[id])] = ids[1:]
+			continue
+		}
+		added[id] = true
+	}
+
+	type group struct {
+		where   string
+		lines   []string
+		removed []string
+	}
+	var groups []*group
+	byWhere := map[string]*group{}
+	get := func(w string) *group {
+		if g := byWhere[w]; g != nil {
+			return g
+		}
+		g := &group{where: w}
+		byWhere[w] = g
+		groups = append(groups, g)
+		return g
+	}
+	dialog := func(role string) bool { return role == "dialog" || role == "alertdialog" }
+	for _, id := range now.order {
+		n := now.nodes[id]
+		if added[id] {
+			if dialog(n.role) {
+				head = append(head, "opened: "+n.line(id))
+				continue
+			}
+			get(n.where).lines = append(get(n.where).lines, "+ "+n.line(id))
+			continue
+		}
+		o, ok := old.nodes[id]
+		if !ok || o == n {
+			continue
+		}
+		var was []string
+		if o.name != n.name {
+			was = append(was, quote(o.name, 60))
+		}
+		if o.props != n.props && o.props != "" {
+			was = append(was, strings.TrimSpace(o.props))
+		}
+		if o.value != n.value {
+			was = append(was, quote(o.value, 60))
+		}
+		line := "~ " + n.line(id)
+		if len(was) > 0 {
+			line += " (was " + strings.Join(was, " ") + ")"
+		}
+		get(n.where).lines = append(get(n.where).lines, line)
+	}
+	for _, id := range old.order {
+		if _, ok := now.nodes[id]; ok || rerendered[id] {
+			continue
+		}
+		n := old.nodes[id]
+		if dialog(n.role) {
+			head = append(head, "closed: "+n.line(id))
+			continue
+		}
+		get(n.where).removed = append(get(n.where).removed, "- "+n.line(id))
+	}
+
+	// Live regions and result counts.
+	was := map[int64]string{}
+	for _, t := range old.texts {
+		if t.key != 0 {
+			was[t.key] = t.text
+		}
+	}
+	for _, t := range now.texts {
+		if t.key == 0 {
+			continue
+		}
+		if w, ok := was[t.key]; !ok && t.text != "" {
+			head = append(head, t.label+": "+quote(t.text, 200))
+		} else if ok && w != t.text {
+			head = append(head, t.label+": "+quote(t.text, 200)+" (was "+quote(w, 80)+")")
+		}
+	}
+	count := map[string]int{}
+	for _, t := range old.texts {
+		if t.key == 0 {
+			count[t.where+"\x00"+t.text]++
+		}
+	}
+	var newer []seenText
+	for _, t := range now.texts {
+		if t.key != 0 {
+			continue
+		}
+		if k := t.where + "\x00" + t.text; count[k] > 0 {
+			count[k]--
+		} else {
+			newer = append(newer, t)
+		}
+	}
+	var older []seenText
+	for _, t := range old.texts {
+		if k := t.where + "\x00" + t.text; t.key == 0 && count[k] > 0 {
+			count[k]--
+			older = append(older, t)
+		}
+	}
+	for _, t := range newer {
+		line := "text: " + quote(t.text, 160)
+		if t.where != "" {
+			line += " in " + t.where
+		}
+		for i, o := range older {
+			if o.where == t.where {
+				line += " (was " + quote(o.text, 80) + ")"
+				older = append(older[:i], older[i+1:]...)
+				break
+			}
+		}
+		head = append(head, line)
+	}
+	for _, o := range older {
+		head = append(head, "text gone: "+quote(o.text, 80))
+	}
+
+	var sb strings.Builder
+	sb.WriteString("changes:\n")
+	left := 0
+	put := func(s string) bool {
+		if sb.Len()+len(s)+1 > limit {
+			return false
+		}
+		sb.WriteString(s + "\n")
+		return true
+	}
+	for i, h := range head {
+		if !put(h) {
+			left += len(head) - i
+			break
+		}
+	}
+	for _, g := range groups {
+		items := g.lines
+		if len(g.removed) > 4 {
+			items = append(items, g.removed[:3]...)
+			items = append(items, "- … and "+strconv.Itoa(len(g.removed)-3)+" more removed")
+		} else {
+			items = append(items, g.removed...)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		title := "in " + g.where + ":"
+		if g.where == "" {
+			title = "outside landmarks:"
+		}
+		if left > 0 || sb.Len()+len(title)+len(items[0])+5 > limit {
+			left += len(items)
+			continue
+		}
+		put(title)
+		for i, it := range items {
+			if left > 0 || !put("  "+it) {
+				left += len(items) - i
+				break
+			}
+		}
+	}
+	if sb.Len() == len("changes:\n") && left == 0 {
+		return "no change on the page"
+	}
+	if left > 0 {
+		fmt.Fprintf(&sb, "… and %d more changes; call snapshot (find=<text> searches the page)\n", left)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// outlineEntry is a landmark, or on a page with few landmarks a heading, as
+// an outline lists it.
+type outlineEntry struct {
+	depth   int
+	label   string
+	ref     int64
+	count   int // elements inside it
+	heading bool
+}
+
+// outline lists the landmarks under start with how many elements each
+// holds, and the headings (levels 1 to 3) where the page has fewer than
+// two landmarks. total is the number of elements under start.
+func outline(t *axTree, start *axNode) (entries []outlineEntry, total int) {
+	var open []int
+	var visit func(n *axNode)
+	visit = func(n *axNode) {
+		if n == nil {
+			return
+		}
+		pushed := false
+		if !n.Ignored {
+			role, name := n.Role.str(), strings.TrimSpace(n.Name.str())
+			switch role {
+			case "StaticText", "InlineTextBox", "LineBreak", "ListMarker":
+				return
+			}
+			if n.Backend > 0 && interactiveRoles[role] {
+				total++
+				for _, i := range open {
+					entries[i].count++
+				}
+			}
+			switch {
+			case n.Backend > 0 && isLandmark(role, name):
+				entries = append(entries, outlineEntry{depth: len(open), label: markLabel(n, role, name), ref: n.Backend})
+				open = append(open, len(entries)-1)
+				pushed = true
+			case n.Backend > 0 && role == "heading" && headingLevel(n) <= 3:
+				entries = append(entries, outlineEntry{depth: len(open), label: "heading " + quote(name, 80) + " [ref=" + Ref(n.Backend) + "]", ref: n.Backend, heading: true})
+			}
+		}
+		for _, id := range n.ChildIDs {
+			visit(t.nodes[id])
+		}
+		if pushed {
+			open = open[:len(open)-1]
+		}
+	}
+	visit(start)
+	marks := 0
+	for _, e := range entries {
+		if !e.heading {
+			marks++
+		}
+	}
+	if marks >= 2 {
+		kept := entries[:0]
+		for _, e := range entries {
+			if !e.heading {
+				kept = append(kept, e)
+			}
+		}
+		entries = kept
+	}
+	return entries, total
+}
+
+func elements(n int) string {
+	if n == 1 {
+		return "1 element"
+	}
+	return strconv.Itoa(n) + " elements"
+}
+
+func headingLevel(n *axNode) int {
+	for _, p := range n.Properties {
+		if p.Name == "level" && p.Value != nil {
+			if l, err := strconv.Atoi(p.Value.str()); err == nil {
+				return l
+			}
+		}
+	}
+	return 2
+}
+
+// Where a landmark stands in a snapshot cut at its budget.
+const (
+	markNotShown = iota
+	markPartly
+	markShown
+)
+
+// outlineText prints entries in at most limit bytes. With shown, each
+// landmark also says whether the snapshot below it shows it.
+func outlineText(entries []outlineEntry, shown map[int64]int, limit int) string {
+	var sb strings.Builder
+	for i, e := range entries {
+		line := strings.Repeat("  ", e.depth) + "- " + e.label
+		if !e.heading {
+			line += ": " + elements(e.count)
+			if shown != nil {
+				line += [...]string{" (not shown)", " (partly shown)", " (shown)"}[shown[e.ref]]
+			}
+		}
+		if sb.Len()+len(line)+1 > limit {
+			fmt.Fprintf(&sb, "… and %d more; find=<text> searches them\n", len(entries)-i)
+			break
+		}
+		sb.WriteString(line + "\n")
+	}
+	return sb.String()
+}
+
+// pageOutline is what a change report says about a new document: its
+// landmarks with refs and sizes, so the agent knows what to read.
+func pageOutline(t *axTree, limit int) string {
+	entries, total := outline(t, t.root)
+	head := "new page, " + elements(total)
+	if len(entries) == 0 {
+		return head + ", no landmarks or headings: snapshot reads it"
+	}
+	head += "; outline (snapshot ref=<ref> reads a part, find=<text> searches the page):\n"
+	return strings.TrimRight(head+outlineText(entries, nil, limit-len(head)), "\n")
+}
+
+// keep makes tree the page the tab's next change report is measured
+// against, and returns the one it replaces.
+func (b *Browser) keep(t *Tab, tree *axTree) (old, now *pageState) {
+	now = see(tree)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now.doc, now.url, now.title = t.docs, t.URL, t.Title
+	old, t.seen = t.seen, now
+	return old, now
+}
+
+// Seq is the browser's request counter, to pass to Changes.
+func (b *Browser) Seq() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seq
+}
+
+// Baseline makes sure the tab has a page to measure the next change report
+// against, reading the page only when it has none for the current document.
+func (b *Browser) Baseline(ctx context.Context, tabID string) {
+	t, err := b.acquire(ctx, tabID)
+	if err != nil {
+		return
+	}
+	defer b.release(t)
+	b.mu.Lock()
+	ok := t.seen != nil && t.seen.doc == t.docs
+	b.mu.Unlock()
+	if ok {
+		return
+	}
+	if tree, err := b.axTree(ctx, t, ""); err == nil {
+		b.keep(t, tree)
+	}
+}
+
+// quiet waits, up to limit, for the fetches and XHRs the tab started after
+// request seq to finish, then briefly for the page to render what they
+// brought, so a change report includes it. A page often starts its fetch a
+// moment after the action (in an event handler or a timer), and the browser
+// reports the request after that, so when nothing has started yet it waits
+// up to quietGrace for something to start before calling the page quiet.
+func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Duration) {
+	start := time.Now()
+	deadline := start.Add(limit)
+	waited := false
+	for {
+		b.mu.Lock()
+		busy := false
+		for _, r := range b.pending {
+			if r.Tab == t.ID && r.Seq > seq && (r.Type == "XHR" || r.Type == "Fetch") {
+				busy = true
+				break
+			}
+		}
+		started := b.seq > seq
+		b.mu.Unlock()
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			break
+		}
+		if !busy && (waited || started || time.Since(start) >= quietGrace) {
+			break
+		}
+		waited = waited || busy
+		time.Sleep(25 * time.Millisecond)
+	}
+	if waited {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// quietGrace is how long a change report waits for a request to start after
+// an action that has started none yet.
+const quietGrace = 200 * time.Millisecond
+
+// Changes reports, in at most limit bytes, what changed on a tab since its
+// last snapshot or change report, after waiting for the fetches started
+// after request seq (from Seq). The refs it shows work like a snapshot's.
+// On a new document, or a tab never read, it outlines the page instead.
+func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit int) (string, error) {
+	t, err := b.acquire(ctx, tabID)
+	if err != nil {
+		return "", err
+	}
+	defer b.release(t)
+	b.quiet(ctx, t, seq, 2*time.Second)
+	tree, err := b.axTree(ctx, t, "")
+	if err != nil {
+		return "", err
+	}
+	b.remember(t, treeRefs(tree))
+	old, now := b.keep(t, tree)
+	if old == nil || old.doc != now.doc {
+		return pageOutline(tree, limit), nil
+	}
+	return now.changes(old, limit), nil
+}
