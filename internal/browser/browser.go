@@ -159,6 +159,9 @@ type Tab struct {
 	navSeq int64
 	// crashed holds why the tab's renderer died, until Recover reloads it.
 	crashed string
+	// ready is closed once attaching the tab has turned its CDP domains on
+	// (or failed to); nil for a tab made outside attach.
+	ready chan struct{}
 	// dead is closed when the renderer dies, so calls waiting on it end:
 	// Chromium never answers them.
 	dead chan struct{}
@@ -395,13 +398,14 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 	}
 	b.mu.Lock()
 	b.tabSeq++
-	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{})}
+	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{}), ready: make(chan struct{})}
 	b.tabs = append(b.tabs, tab)
 	b.note("tab.opened", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "url": tab.URL, "title": tab.Title})
 	if b.active == nil || t.Opener != "" {
 		b.activate(tab)
 	}
 	b.mu.Unlock()
+	defer close(tab.ready)
 	step := enableTimeout
 	if t.created {
 		step = createdEnableTimeout
@@ -832,6 +836,15 @@ func (b *Browser) NewTab(ctx context.Context, url string) (string, error) {
 			if t.TargetID == r.TargetID {
 				b.activate(t)
 				b.mu.Unlock()
+				// Discovery may still be enabling the tab: a navigation
+				// before Network.enable lands would go unrecorded.
+				if t.ready != nil {
+					select {
+					case <-t.ready:
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				}
 				return t.ID, nil
 			}
 		}

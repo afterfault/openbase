@@ -26,13 +26,51 @@ import (
 
 // Request is a client's message to the daemon.
 type Request struct {
-	// Op is lease, release or status.
+	// Op is lease, release, status or run.
 	Op      string `json:"op"`
 	Profile string `json:"profile,omitempty"`
 	Headed  bool   `json:"headed,omitempty"`
 	// Browser is the executable to start when the profile has no browser
 	// running; the client finds it, so its settings (OPENBASE_CHROME) apply.
 	Browser string `json:"browser,omitempty"`
+	// Run is a browse command (openbase b) for op run.
+	Run *RunRequest `json:"run,omitempty"`
+}
+
+// RunRequest is a browse command (openbase b) for the daemon to run in the
+// caller's own session: a browser context of its own that lasts between
+// commands.
+type RunRequest struct {
+	// Session names the caller's session; Why says how it was chosen.
+	Session string `json:"session"`
+	Why     string `json:"why,omitempty"`
+	// Anchor is a process whose exit ends the session (0: none).
+	Anchor int `json:"anchor,omitempty"`
+	// Args are the command and its arguments, paths made absolute.
+	Args []string `json:"args"`
+	// Script is the content of eval's file, read by the caller.
+	Script string `json:"script,omitempty"`
+	JSON   bool   `json:"json,omitempty"`
+	// Profile, Headed and Browser start the session's browser, as a lease
+	// does; BrowserError is why the caller found no browser.
+	Profile      string `json:"profile,omitempty"`
+	Headed       bool   `json:"headed,omitempty"`
+	Browser      string `json:"browser,omitempty"`
+	BrowserError string `json:"browserError,omitempty"`
+}
+
+// RunReply is a browse command's result. The caller writes Files (images,
+// PDFs) to their paths, so they belong to the caller.
+type RunReply struct {
+	Output string `json:"output,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Files  []File `json:"files,omitempty"`
+}
+
+// File is a file a browse command made.
+type File struct {
+	Path string `json:"path"`
+	Data []byte `json:"data"`
 }
 
 // Reply is the daemon's answer.
@@ -50,6 +88,8 @@ type Reply struct {
 	Note string `json:"note,omitempty"`
 	// Status.
 	Status *Status `json:"status,omitempty"`
+	// Run: a browse command's result.
+	Run *RunReply `json:"run,omitempty"`
 }
 
 // Status describes the daemon.
@@ -85,6 +125,8 @@ type DaemonOptions struct {
 	Log io.Writer
 	// Ready, when set, is called once the socket listens.
 	Ready func()
+	// Run serves browse commands (op run); nil: the daemon refuses them.
+	Run func(ctx context.Context, r *RunRequest) *RunReply
 }
 
 // ErrDaemonRunning means another daemon already serves the socket.
@@ -241,6 +283,11 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 	switch req.Op {
 	case "status":
 		return Reply{Status: d.status()}
+	case "run":
+		if d.o.Run == nil || req.Run == nil {
+			return Reply{Error: "this daemon does not run browse commands"}
+		}
+		return Reply{Run: d.o.Run(ctx, req.Run)}
 	case "release":
 		if leased[req.Profile] {
 			delete(leased, req.Profile)

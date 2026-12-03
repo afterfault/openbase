@@ -259,6 +259,9 @@ you proof, while you watch the same browser live.
   desktop sizes and reports failed requests, console errors, contrast and
   overflow, with a screenshot of each. `visual_compare` catches layout changes
   against a saved baseline ([MCP tools](docs/mcp.md#tools)).
+- **Drive it from the shell.** `openbase b goto localhost:3000`, `openbase b snapshot -i`, `openbase b click @e3`:
+  short commands that drive a browser on your own machine, each agent in its
+  own context, about 40 ms per warm command ([browse commands](docs/cli-browse.md)).
 - **Reach your localhost.** `openbase tunnel 3000` lets a session open your dev
   server at `http://localhost:3000`, with hot reload
   ([tunnels](docs/mcp.md#testing-a-local-dev-server)).
@@ -333,7 +336,7 @@ automation code, run next to the browser), [webhooks](docs/webhooks.md),
 | Topic | Read |
 |---|---|
 | **Start** | [Quickstart](docs/quickstart.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
-| **Coding agents** | [MCP server and tools](docs/mcp.md) · [Claude Code plugin](docs/claude-code.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
+| **Coding agents** | [MCP server and tools](docs/mcp.md) · [Browse commands](docs/cli-browse.md) · [Claude Code plugin](docs/claude-code.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
 | **Agent apps** | [Embed a live browser](docs/embed.md) · [Embed example](examples/embed-ade) · [Connected accounts](docs/embed.md#connected-accounts) |
 | **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) · [Audio](docs/audio.md) |
 | **Network** | [Home exit](docs/home-exit.md) · [Navigation policies](docs/navigation-policies.md) · [Deterministic runs](docs/deterministic-runs.md) |

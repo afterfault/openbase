@@ -17,6 +17,7 @@ var sources = []string{
 	"docs/quickstart.md",
 	"docs/mcp.md",
 	"docs/local-mode.md",
+	"docs/cli-browse.md",
 	"docs/compatibility.md",
 	"docs/choosing-a-runtime.md",
 }

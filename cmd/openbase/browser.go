@@ -17,6 +17,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/localcli"
 	"github.com/afterfault/openbase/internal/mcp"
 )
 
@@ -39,7 +40,11 @@ func browserCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		err = local.RunDaemon(ctx, local.DaemonOptions{Dir: dir, Logger: logger, Log: os.Stderr})
+		// The daemon also runs openbase b's commands, each caller in a
+		// session of its own.
+		host := localcli.NewHost(dir, logger)
+		defer host.Close()
+		err = local.RunDaemon(ctx, local.DaemonOptions{Dir: dir, Logger: logger, Log: os.Stderr, Run: host.Run})
 		if errors.Is(err, local.ErrDaemonRunning) {
 			return nil
 		}

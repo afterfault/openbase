@@ -15,6 +15,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 
 - [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
 - [Local mode](https://github.com/afterfault/openbase/blob/main/docs/local-mode.md): `openbase mcp` on a Chrome on your own machine with no server, which tools need a server, and how the mode is chosen
+- [Browse commands](https://github.com/afterfault/openbase/blob/main/docs/cli-browse.md): `openbase b`, shell commands that drive a local browser (goto, snapshot refs, click, screenshot, console, network), how each caller gets its own session, and moving from a browse CLI
 - [Embedding](https://github.com/afterfault/openbase/blob/main/docs/embed.md): show an agent's live browser in your own app, the session activity stream, scoped embed tokens, take control, MCP `_meta`, connected accounts
 - [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
 - [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
