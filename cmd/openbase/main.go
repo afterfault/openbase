@@ -312,11 +312,17 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	if *profile != "" && !slices.Contains(mcp.Profiles, *profile) {
 		return fmt.Errorf("--profile must be full or browse, not %q", *profile)
 	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	c, err := config.LoadClient()
 	if err != nil {
-		return err
+		// A person at a terminal reads the error. An MCP client shows
+		// only "connection closed" when the server exits, so serve
+		// openbase_status, which tells the agent what is wrong.
+		if fi, serr := os.Stdin.Stat(); serr == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			return err
+		}
+		return mcp.Bridge(ctx, mcp.BridgeOptions{Logger: logger, SetupError: err})
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if *port > 0 {

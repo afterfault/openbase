@@ -36,6 +36,9 @@ type BridgeOptions struct {
 	Exit string
 	// Profile, when set, is the tool profile to ask for (full or browse).
 	Profile string
+	// SetupError, when set, is why the bridge has no settings (no API key,
+	// say): it serves only openbase_status, which explains it.
+	SetupError error
 }
 
 type keyTransport struct {
@@ -73,6 +76,10 @@ type bridge struct {
 	// srv serves the remote tools locally; tools names the ones it has.
 	srv   *sdk.Server
 	tools map[string]bool
+	// down is why the bridge has no server, nil once it has one.
+	down error
+	// online serializes goOnline.
+	online sync.Mutex
 
 	// ctx lasts as long as the bridge: tunnels that tunnel_open starts run
 	// on it. tunnels holds them by local port.
@@ -102,9 +109,27 @@ func (br *bridge) setOwner(local *sdk.ServerSession) {
 	br.owner.CompareAndSwap(nil, &l)
 }
 
+// bridgeFirstWait bounds the first attempt to reach the server. MCP clients
+// give a server about 30 seconds to start and show only "connection closed"
+// when it does not, so the bridge must answer well before that.
+var bridgeFirstWait = 8 * time.Second
+
+// bridgeRetry is the longest wait between attempts while the server is
+// unreachable.
+var bridgeRetry = 15 * time.Second
+
+// statusName is the tool the bridge serves while it has no server: it says
+// why and what to fix, and tries again.
+const statusName = "openbase_status"
+
+const offlineInstructions = "OpenBase gives you cloud browsers. Its server did not answer when this MCP server started, so only openbase_status is listed: call it for the reason and the fix. The browser tools appear by themselves once the server answers."
+
 // Bridge serves the remote OpenBase MCP server's tools on a local transport
 // (stdio by default), for clients that only start MCP servers as commands.
-// It returns when the local client disconnects.
+// It always starts: when the server is unreachable, or o.SetupError says the
+// bridge has no settings, it serves openbase_status, which explains why,
+// and (unless the settings are missing) keeps trying and lists the server's
+// tools once it answers. It returns when the local client disconnects.
 func Bridge(ctx context.Context, o BridgeOptions) error {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
@@ -133,10 +158,6 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 			}
 		},
 	})
-	remote, err := br.connect(ctx)
-	if err != nil {
-		return err
-	}
 	defer func() {
 		br.mu.Lock()
 		if br.remote != nil {
@@ -144,25 +165,133 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		}
 		br.mu.Unlock()
 	}()
-	init := remote.InitializeResult()
-	instructions := ""
-	if init != nil {
-		instructions = init.Instructions
+	down := o.SetupError
+	instructions := offlineInstructions
+	if down == nil {
+		cctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		remote, err := br.connect(cctx)
+		cancel()
+		if err != nil {
+			down = err
+		} else if init := remote.InitializeResult(); init != nil {
+			instructions = init.Instructions
+		}
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
 	br.mu.Lock()
 	br.srv = srv
 	br.mu.Unlock()
-	n, err := br.sync(ctx)
-	if err != nil {
-		return err
+	if down == nil {
+		n, err := br.sync(ctx)
+		if err != nil {
+			down = err
+		} else {
+			o.Logger.Info("bridging OpenBase MCP", "server", o.BaseURL, "tools", n)
+		}
 	}
-	o.Logger.Info("bridging OpenBase MCP", "server", o.BaseURL, "tools", n)
+	if down != nil {
+		br.mu.Lock()
+		br.down = down
+		br.mu.Unlock()
+		sdk.AddTool(srv, statusTool(), br.status)
+		if o.SetupError != nil {
+			o.Logger.Error("OpenBase is not set up; serving openbase_status", "error", down.Error())
+		} else {
+			o.Logger.Warn("OpenBase server unreachable; serving openbase_status and retrying", "server", o.BaseURL, "error", down.Error())
+			go br.retry(ctx)
+		}
+	}
 	ss, err := srv.Connect(ctx, o.Local, nil)
 	if err != nil {
 		return err
 	}
 	return ss.Wait()
+}
+
+func statusTool() *sdk.Tool {
+	return &sdk.Tool{
+		Name:        statusName,
+		Title:       "OpenBase status",
+		Description: "Says why the OpenBase browser tools are not listed (the server this connects to, the error, what to fix) and tries to connect again now. The browser tools appear by themselves once the server answers.",
+	}
+}
+
+// status answers openbase_status: it tries the server once more.
+func (br *bridge) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+	if br.o.SetupError != nil {
+		return toolText(true, setupHelp(br.o.SetupError)), nil, nil
+	}
+	if err := br.goOnline(ctx); err != nil {
+		return toolText(true, br.explain(err)), nil, nil
+	}
+	br.mu.Lock()
+	n := len(br.tools)
+	br.mu.Unlock()
+	return toolText(false, fmt.Sprintf("Connected to the OpenBase server at %s: its %d browser tools are listed now.", br.o.BaseURL, n)), nil, nil
+}
+
+// retry tries the server until it answers, waiting 2 s, then 4 s, and so
+// on up to bridgeRetry.
+func (br *bridge) retry(ctx context.Context) {
+	wait := 2 * time.Second
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(min(wait, bridgeRetry)):
+		}
+		if br.goOnline(ctx) == nil {
+			return
+		}
+		wait *= 2
+	}
+}
+
+// goOnline connects to the server and lists its tools in place of
+// openbase_status. It does nothing when the bridge is already connected.
+func (br *bridge) goOnline(ctx context.Context) error {
+	br.online.Lock()
+	defer br.online.Unlock()
+	br.mu.Lock()
+	down := br.down
+	br.mu.Unlock()
+	if down == nil {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+	defer cancel()
+	_, err := br.connect(cctx)
+	if err == nil {
+		_, err = br.sync(ctx)
+	}
+	br.mu.Lock()
+	br.down = err
+	srv := br.srv
+	br.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	srv.RemoveTools(statusName)
+	br.o.Logger.Warn("connected to the OpenBase server", "server", br.o.BaseURL)
+	return nil
+}
+
+// explain turns a failure to reach the server into what to do about it.
+func (br *bridge) explain(err error) string {
+	s := err.Error()
+	fix := "Nothing answered there: start the server (openbase up), or the tunnel or VPN that reaches it, and check OPENBASE_URL in this MCP server's settings."
+	switch l := strings.ToLower(s); {
+	case strings.Contains(l, "401") || strings.Contains(l, "unauthorized"):
+		fix = "The server refused the API key: set OPENBASE_API_KEY in this MCP server's settings to a key of that server (openbase up saves one on the machine that runs it)."
+	case strings.Contains(l, "403") || strings.Contains(l, "forbidden"):
+		fix = "The server refused this key for MCP: use a key of a project that may use the MCP tools."
+	}
+	return fmt.Sprintf("The OpenBase server at %s is not reachable: %s\n%s\nThe bridge keeps trying (every %s at most) and lists the browser tools as soon as the server answers; call openbase_status again to check now.", br.o.BaseURL, s, fix, bridgeRetry)
+}
+
+// setupHelp explains settings the bridge cannot start without.
+func setupHelp(err error) string {
+	return fmt.Sprintf("OpenBase is not set up for this MCP server: %v\nMCP clients pass OPENBASE_URL and OPENBASE_API_KEY in the server's settings; for Claude Code: claude mcp add openbase -e OPENBASE_URL=<url> -e OPENBASE_API_KEY=<key> -- openbase mcp. Or run openbase up on this machine: the bridge then uses the key it saves. Restart the MCP server after fixing it.", err)
 }
 
 // sync makes the local tools the remote server's: it adds the ones the
@@ -171,7 +300,7 @@ func (br *bridge) sync(ctx context.Context) (int, error) {
 	br.mu.Lock()
 	remote, srv := br.remote, br.srv
 	br.mu.Unlock()
-	if srv == nil {
+	if srv == nil || remote == nil {
 		return 0, nil
 	}
 	listed := map[string]bool{}
@@ -258,6 +387,12 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 // restarted or dropped the MCP session. The new connection starts with no
 // current browser session.
 func (br *bridge) callRemote(ctx context.Context, remote *sdk.ClientSession, p *sdk.CallToolParams) (*sdk.CallToolResult, error) {
+	if remote == nil {
+		var err error
+		if remote, err = br.connect(ctx); err != nil {
+			return nil, err
+		}
+	}
 	res, err := remote.CallTool(ctx, p)
 	if err != nil && (errors.Is(err, sdk.ErrSessionMissing) || errors.Is(err, sdk.ErrConnectionClosed)) && ctx.Err() == nil {
 		br.o.Logger.Warn("OpenBase MCP session lost; reconnecting", "error", err.Error())

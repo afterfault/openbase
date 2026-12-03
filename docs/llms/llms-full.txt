@@ -541,6 +541,8 @@ and a view token, so your app can attach without parsing tool text.
 
 ### Claude Code plugin
 
+When `openbase mcp` cannot reach the server as it starts (the server is down, a tunnel or VPN is not up yet, the key is refused), it still starts within a few seconds and lists one tool, `openbase_status`, instead of exiting: MCP clients show only "connection closed" for a server that exits. `openbase_status` names the server, the error and the fix, and tries again; the bridge also retries by itself (every 15 seconds at most) and lists the browser tools as soon as the server answers. Without any settings (no `OPENBASE_API_KEY` and no key saved by `openbase up`) it serves `openbase_status` with the setup steps; run by hand in a terminal, it prints the error and exits.
+
 The [Claude Code plugin](claude-code.md) bundles the `openbase mcp` server
 with skills (verify a UI change, test a flow, sign in with a person's help,
 record proof for a PR, check a page at every width, debug in the browser,

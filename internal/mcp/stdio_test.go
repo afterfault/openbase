@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -132,5 +133,133 @@ func TestBridgeTunnelOpen(t *testing.T) {
 		}
 		cancel()
 		hs.Close()
+	}
+}
+
+// listNames returns the names of the tools the bridge lists.
+func listNames(ctx context.Context, t *testing.T, cs *sdk.ClientSession) []string {
+	t.Helper()
+	var names []string
+	for tool, err := range cs.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatalf("list tools: %v", err)
+		}
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func callText(ctx context.Context, t *testing.T, cs *sdk.ClientSession, name string) (string, bool) {
+	t.Helper()
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	return contentText(res), res.IsError
+}
+
+// startBridge runs a bridge on in-memory transports and connects a client.
+func startBridge(ctx context.Context, t *testing.T, o BridgeOptions) *sdk.ClientSession {
+	t.Helper()
+	ct, st := sdk.NewInMemoryTransports()
+	o.Local = st
+	go func() { _ = Bridge(ctx, o) }()
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "client", Version: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// A bridge whose server is down still starts, says why through
+// openbase_status, and lists the server's tools once it answers. MCP
+// clients show only "connection closed" for a server that exits.
+func TestBridgeStartsWithoutServer(t *testing.T) {
+	oldWait, oldRetry := bridgeFirstWait, bridgeRetry
+	bridgeFirstWait, bridgeRetry = 2*time.Second, 300*time.Millisecond
+	t.Cleanup(func() { bridgeFirstWait, bridgeRetry = oldWait, oldRetry })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close() // nothing listens until the server starts below
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	started := time.Now()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + addr, APIKey: "k"})
+	if d := time.Since(started); d > 10*time.Second {
+		t.Fatalf("bridge took %s to answer; MCP clients give up near 30 s", d)
+	}
+	if got := listNames(ctx, t, cs); len(got) != 1 || got[0] != statusName {
+		t.Fatalf("tools without a server = %v, want only %s", got, statusName)
+	}
+	text, isErr := callText(ctx, t, cs, statusName)
+	if !isErr || !strings.Contains(text, "http://"+addr) || !strings.Contains(text, "openbase up") {
+		t.Fatalf("openbase_status without a server = %v %q", isErr, text)
+	}
+
+	remote := sdk.NewServer(&sdk.Implementation{Name: "remote", Version: "test"}, nil)
+	remote.AddTool(&sdk.Tool{Name: "echo", InputSchema: &jsonschema.Schema{Type: "object"}}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}, nil
+	})
+	l2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listen again on %s: %v", addr, err)
+	}
+	hs := httptest.NewUnstartedServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return remote }, nil))
+	hs.Listener = l2
+	hs.Start()
+	// The bridge keeps a stream open to the server: drop it, or Close waits.
+	defer func() { hs.CloseClientConnections(); hs.Close() }()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got := listNames(ctx, t, cs)
+		if len(got) == 1 && got[0] == "echo" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tools after the server started = %v, want [echo]", got)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if text, isErr := callText(ctx, t, cs, "echo"); isErr || text != "ok" {
+		t.Fatalf("echo through the bridge = %v %q", isErr, text)
+	}
+}
+
+// A key the server refuses is named as the problem.
+func TestBridgeRefusedKey(t *testing.T) {
+	oldWait := bridgeFirstWait
+	bridgeFirstWait = 2 * time.Second
+	t.Cleanup(func() { bridgeFirstWait = oldWait })
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "invalid API key", http.StatusUnauthorized)
+	}))
+	defer hs.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: hs.URL, APIKey: "wrong"})
+	text, isErr := callText(ctx, t, cs, statusName)
+	if !isErr || !strings.Contains(text, "refused the API key") {
+		t.Fatalf("openbase_status with a refused key = %v %q", isErr, text)
+	}
+}
+
+// Without settings the bridge starts and says how to set it up.
+func TestBridgeSetupError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{SetupError: errors.New("OPENBASE_API_KEY is not set here")})
+	if got := listNames(ctx, t, cs); len(got) != 1 || got[0] != statusName {
+		t.Fatalf("tools without settings = %v, want only %s", got, statusName)
+	}
+	text, isErr := callText(ctx, t, cs, statusName)
+	if !isErr || !strings.Contains(text, "OPENBASE_API_KEY is not set here") || !strings.Contains(text, "claude mcp add openbase") {
+		t.Fatalf("openbase_status without settings = %v %q", isErr, text)
 	}
 }
