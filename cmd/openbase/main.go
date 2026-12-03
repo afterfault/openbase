@@ -64,7 +64,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -96,6 +96,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return serve(ctx)
 	case "mcp":
 		return mcpBridge(ctx, args[1:], usage)
+	case "browser":
+		return browserCommand(ctx, args[1:], out)
 	case "tunnel":
 		return runTunnel(ctx, args[1:], out, usage)
 	case "functions":
@@ -299,7 +301,8 @@ func llmsHandler(body []byte) http.Handler {
 	})
 }
 
-// mcpBridge serves the remote server's MCP tools on stdin and stdout.
+// mcpBridge serves the MCP tools on stdin and stdout: on this machine's
+// browser (local mode), or the remote server's (mcpMode decides).
 func mcpBridge(ctx context.Context, args []string, usage string) error {
 	f := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -314,6 +317,31 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	c, err := config.LoadClient()
+	var remote *config.Client
+	if err == nil {
+		remote = &c
+	}
+	mode, why, merr := mcpMode(remote)
+	if merr != nil {
+		return merr
+	}
+	if mode == mcp.ModeLocal {
+		headed, herr := headedSetting()
+		if herr != nil {
+			return herr
+		}
+		if *port > 0 {
+			logger.Warn("--tunnel is for a server's browser; the local browser reaches localhost directly", "port", *port)
+		}
+		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+		if os.Getenv("OPENBASE_MODE") == mcp.ModeLocal {
+			o.Mode = mcp.ModeLocal
+		} else if remote != nil {
+			o.Remote = &mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit, Profile: *profile}
+		}
+		return mcp.Local(ctx, o)
+	}
+	logger.Info("openbase mcp uses the server", "why", why)
 	if err != nil {
 		// A person at a terminal reads the error. An MCP client shows
 		// only "connection closed" when the server exits, so serve

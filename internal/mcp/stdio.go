@@ -377,9 +377,9 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		}
 		res, err := br.callRemote(ctx, remote, p)
 		if err != nil {
-			return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "OpenBase server unreachable: " + err.Error()}}}, nil
+			res = &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "OpenBase server unreachable: " + err.Error()}}}
 		}
-		return res, nil
+		return stamp(res, ModeRemote, "mode: remote (OpenBase server at "+br.o.BaseURL+")"), nil
 	}
 }
 

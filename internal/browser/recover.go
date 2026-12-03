@@ -61,7 +61,7 @@ func (b *Browser) Recover(ctx context.Context) []string {
 		unenabled := d.tab.unenabled
 		b.mu.Unlock()
 		if unenabled {
-			if err := b.enable(ctx, d.tab); err != nil {
+			if err := b.enable(ctx, d.tab, enableTimeout); err != nil {
 				notes = append(notes, fmt.Sprintf("%s; reloaded %s, but the tab still does not answer (%v): open a new tab", note, d.url, err))
 				continue
 			}

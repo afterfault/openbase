@@ -14,6 +14,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 ## Using it
 
 - [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
+- [Local mode](https://github.com/afterfault/openbase/blob/main/docs/local-mode.md): `openbase mcp` on a Chrome on your own machine with no server, which tools need a server, and how the mode is chosen
 - [Embedding](https://github.com/afterfault/openbase/blob/main/docs/embed.md): show an agent's live browser in your own app, the session activity stream, scoped embed tokens, take control, MCP `_meta`, connected accounts
 - [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
 - [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
@@ -490,7 +491,7 @@ Source: https://github.com/afterfault/openbase/blob/main/docs/mcp.md
 OpenBase serves the [Model Context Protocol](https://modelcontextprotocol.io) so coding agents (Claude Code, Claude Desktop, Cursor, Codex and any other MCP client) can open real Chromium sessions to see, test and prove the web UIs they build.
 
 - **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API.
-- **stdio** through `openbase mcp`, a small bridge that forwards a local stdio client to a server's `/mcp`. Use it for clients that only launch MCP servers as commands.
+- **stdio** through `openbase mcp`. On a developer machine it drives a Chrome on that machine by default, with no server at all ([local mode](local-mode.md)); with a server configured, it also forwards the server-only tools to the server's `/mcp`, and `OPENBASE_MODE=remote` makes it a plain bridge to the server.
 
 [![A coding agent checks a local dev server through OpenBase MCP](media/demos/mcp-coding-agent.png)](media/demos/mcp-coding-agent.mp4)
 
@@ -541,7 +542,7 @@ and a view token, so your app can attach without parsing tool text.
 
 ### Claude Code plugin
 
-When `openbase mcp` cannot reach the server as it starts (the server is down, a tunnel or VPN is not up yet, the key is refused), it still starts within a few seconds and lists one tool, `openbase_status`, instead of exiting: MCP clients show only "connection closed" for a server that exits. `openbase_status` names the server, the error and the fix, and tries again; the bridge also retries by itself (every 15 seconds at most) and lists the browser tools as soon as the server answers. Without any settings (no `OPENBASE_API_KEY` and no key saved by `openbase up`) it serves `openbase_status` with the setup steps; run by hand in a terminal, it prints the error and exits.
+In remote mode, when `openbase mcp` cannot reach the server as it starts (the server is down, a tunnel or VPN is not up yet, the key is refused), it still starts within a few seconds and lists one tool, `openbase_status`, instead of exiting: MCP clients show only "connection closed" for a server that exits. `openbase_status` names the server, the error and the fix, and tries again; the bridge also retries by itself (every 15 seconds at most) and lists the browser tools as soon as the server answers. Without any settings (no `OPENBASE_API_KEY` and no key saved by `openbase up`) it serves `openbase_status` with the setup steps; run by hand in a terminal, it prints the error and exits.
 
 The [Claude Code plugin](claude-code.md) bundles the `openbase mcp` server
 with skills (verify a UI change, test a flow, sign in with a person's help,
@@ -642,6 +643,8 @@ env = { OPENBASE_URL = "https://openbase.example.com", OPENBASE_API_KEY = "<key>
 Codex's Streamable HTTP support works too: `url = "https://openbase.example.com/mcp"` with `bearer_token_env_var = "OPENBASE_API_KEY"`.
 
 ## Testing a local dev server
+
+In [local mode](local-mode.md) (the default for `openbase mcp` on a developer machine) the browser runs on your machine, so `http://localhost:3000` opens your dev server with no tunnel. The rest of this section is about server sessions.
 
 Sessions run on the OpenBase server, so `localhost` in a session is the session itself. With the stdio bridge (`openbase mcp`, which the Claude Code plugin and `openbase connect` set up), the agent opens the tunnel itself: `tunnel_open port=3000` checks that something listens on port 3000 on the bridge's machine, opens a tunnel from there with the bridge's key, and attaches it to the current session. The agent needs no shell and no key; the tunnel stays open until the bridge stops, and a second call for the same port reuses it.
 
@@ -796,6 +799,203 @@ OpenBase remembers the pages a project's agents reached on each site (host and p
     - https://example.com/news/public-relations "Press releases"
 
 Pages are kept per project, are not recorded for sessions with strict privacy or stealth sessions, expire with OPENBASE_RETENTION_DAYS and are deleted with the project.
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/local-mode.md
+
+# Local mode
+
+`openbase mcp` drives a Chrome on your own machine by default. There is
+nothing to start first: no Docker, no database, no server and no network
+connection. The browser uses your IP address and reaches `localhost`
+and your private network directly, so a dev server on port 3000 is simply
+`http://localhost:3000`.
+
+```sh
+claude mcp add openbase -- openbase mcp
+```
+
+That is the whole setup. The first page tool (`navigate`, `snapshot` and
+the others) starts the browser; `initialize` and the tool list answer at
+once, without starting anything or touching the network.
+
+## Which browser
+
+`openbase mcp` looks for, in this order:
+
+1. `OPENBASE_CHROME`, when set (an absolute path to a Chrome or Chromium).
+2. Google Chrome, installed for everyone or for you.
+3. Chromium (Linux and macOS).
+4. Microsoft Edge.
+5. A Chrome for Testing that `openbase browser install` put in
+   `~/.openbase/browsers` (the newest one).
+
+`openbase browser status` prints the browser it found and the local daemon,
+if one runs. When no browser is found, every page tool answers with the
+places it looked and the fix: install Chrome, run `openbase browser install`,
+or set `OPENBASE_CHROME`.
+
+The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
+window), with its own profile under `~/.openbase/local/<profile>`. It never
+opens or changes your own Chrome profile, and its debugging port listens on
+`127.0.0.1` only.
+
+## One browser for many agents
+
+Each `openbase mcp` process (one per agent session) asks a small per-user
+daemon for the browser instead of starting its own. The first one starts the
+daemon; it listens on a socket in `~/.openbase/local` that only you can open,
+runs one browser per profile, closes the browser 20 seconds after its last
+client leaves, and exits a minute after that.
+
+- Every connection gets its own browser context: its own tabs, cookies,
+  storage and cache. One agent cannot see, navigate or close another's tabs,
+  and an agent whose process dies takes only its own context with it.
+- Logins do not carry over between connections: a context ends with its
+  connection. For a login that more than one agent uses, sign in within one
+  session, or use a server's saved contexts.
+- `OPENBASE_LOCAL_PROFILE=NAME` runs a separate browser with a separate
+  profile directory, for work that must not share a browser process with the
+  rest.
+- When the browser crashes, the next page call starts it again and says so
+  in its result. Tabs and refs from before do not carry over.
+
+## Which mode serves a call
+
+`OPENBASE_MODE` chooses: `auto` (the default), `local` or `remote`.
+
+- `local`: this machine's browser, and server tools are not offered.
+- `remote`: the OpenBase server named by `OPENBASE_URL` or saved by
+  `openbase up`, as before local mode existed ([mcp.md](mcp.md)).
+- `auto`: local, unless
+  - this is a server box: Linux with no display, and an OpenBase server
+    answers on a loopback `OPENBASE_URL` (such as `openbase up` on that box);
+    then it uses that server;
+  - no local browser is found but a server is configured; then it uses the
+    server.
+
+In `auto` with a server configured, page tools still run locally, and the
+server-only tools are listed and forwarded to the server. If the server does
+not answer, page tools keep working locally and a server-only tool says the
+server did not answer and how to fix that. `session_create` with
+`where: "remote"` starts a session on the server; when the server does not
+answer it starts a local one and says why.
+
+Every result ends with one line naming what served it, `mode: local (this
+machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
+`_meta.openbase.mode` (`local` or `remote`). `openbase_status` reports both
+sides and why the mode was chosen.
+
+## Tools
+
+With no server configured, local mode lists 24 tools. A server lists each
+tool below that its configuration turns on (the inbox tools need a mail
+domain, for example). The server-only tools answer a call by name with what they need and
+how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
+`openbase up`), or `OPENBASE_MODE=remote`.
+
+| Tool | Local | Notes |
+| --- | --- | --- |
+| `openbase_status` | yes | the mode, why it was chosen, the local browser and daemon, and the server when one is configured |
+| `session_create` | yes | starts a fresh browser context on this machine; `where: "remote"` asks for a server session instead |
+| `session_release` | yes | closes this connection's browser context and its tabs |
+| `session_info` | yes | the local session, its tabs and the browser serving it |
+| `sessions_list` | yes | the one local session of this connection |
+| `navigate` | yes | reaches `localhost` and your network directly; no site memory (a server feature) |
+| `snapshot` | yes | same arguments and output as server mode |
+| `click` | yes | same arguments and output as server mode |
+| `drag` | yes | same arguments and output as server mode |
+| `hover` | yes | same arguments and output as server mode |
+| `type` | yes | same arguments and output as server mode |
+| `fill` | yes | same arguments and output as server mode |
+| `select_option` | yes | same arguments and output as server mode |
+| `press` | yes | same arguments and output as server mode |
+| `scroll` | yes | same arguments and output as server mode |
+| `screenshot` | yes | `save: true` writes the file under `~/.openbase/local/screenshots` and returns its path |
+| `extract` | yes | same arguments and output as server mode |
+| `query` | yes | same arguments and output as server mode |
+| `evaluate` | yes | always on: it is your own browser (a server project turns it on per project) |
+| `tabs` | yes | same arguments and output as server mode |
+| `wait_for` | yes | same arguments and output as server mode |
+| `handle_dialog` | yes | same arguments and output as server mode |
+| `console_logs` | yes | same arguments and output as server mode |
+| `network_requests` | yes | same arguments and output as server mode |
+| `session_use` | server only | local mode has one browser session per connection |
+| `session_extend` | server only | local sessions have no idle timeout to extend |
+| `live_view` | server only | live-view links are served by the server |
+| `recording` | server only | session recordings are made and stored by the server |
+| `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
+| `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
+| `check_page` | server only | page audits store their screenshots as server artifacts |
+| `visual_baseline_save` | server only | visual baselines are stored by the server |
+| `visual_compare` | server only | visual baselines are stored by the server |
+| `handoff` | server only | a person takes over through the server's live view |
+| `wait_for_human` | server only | a person takes over through the server's live view |
+| `control_state` | server only | control handoff between agent and person is tracked by the server |
+| `upload_file` | server only | files are copied into the session's sandbox by the server |
+| `downloads` | server only | downloads are collected from the session's sandbox and stored by the server |
+| `run_start` | server only | eval runs and their steps are stored by the server |
+| `run_end` | server only | eval runs and their steps are stored by the server |
+| `run_info` | server only | eval runs and their steps are stored by the server |
+| `contexts_create` | server only | named contexts (saved cookies and storage) are kept by the server |
+| `contexts_list` | server only | named contexts (saved cookies and storage) are kept by the server |
+| `account_connect` | server only | connected accounts are saved logins kept by the server |
+| `account_wait` | server only | connected accounts are saved logins kept by the server |
+| `account_delete` | server only | connected accounts are saved logins kept by the server |
+| `accounts_list` | server only | connected accounts are saved logins kept by the server |
+| `list_pending_actions` | server only | safe-action holds are enforced by the server's sandbox |
+| `approve_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `reject_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `decide_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `list_challenges` | server only | bot challenges are tracked by the server's sandbox |
+| `explain_slow` | server only | timing records are kept by the server |
+| `perf_trace` | server only | traces are stored as server artifacts |
+| `crash_reports` | server only | crash reports are collected from server sandboxes |
+| `inbox_create` | server only | test mailboxes are served by the server |
+| `inbox_messages` | server only | test mailboxes are served by the server |
+| `tunnels_list` | server only | tunnels bring a port to a cloud browser; the local browser reaches localhost directly |
+| `tunnel_attach` | server only | tunnels bring a port to a cloud browser; the local browser reaches localhost directly |
+| `tunnel_open` | server only | opens a tunnel from this machine to a server session (remote mode); the local browser reaches localhost directly |
+
+`--profile browse` limits local mode to the browse tools, as it does on a
+server. `--tunnel` is ignored in local mode (with a warning): the local
+browser reaches your ports directly.
+
+## Privacy and safe actions
+
+- **Stored data.** Local mode stores nothing about your browsing: no run
+  steps, recordings, screencast frames, logs or site memory. A screenshot
+  is written to disk only with `save: true`.
+- **Masking.** Saved screenshots and JPEG screenshots have every text field,
+  password field and text area painted over, as in a server's standard
+  privacy level. The PNG a `screenshot` returns to the agent, like the page
+  `snapshot` reads, is unmasked, as on a server.
+- **Privacy levels.** `strict` is a setting of a server project, so it does
+  not apply locally; nothing is stored that it would remove.
+- **Safe-action holds do not apply locally.** On a server the session's
+  sandbox holds sensitive actions (payments, sends, deletes) for approval;
+  there is no sandbox in local mode, so the agent's actions run as it makes
+  them, in a browser with your network access. Use a server session
+  (`OPENBASE_MODE=remote`, or `session_create where: "remote"`) for work
+  that needs holds, an audit trail or isolation from your network.
+
+## Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPENBASE_MODE` | `auto` | `auto`, `local` or `remote`, as above. |
+| `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
+| `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
+| `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
+| `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket and log, profiles and saved screenshots. |
+
+## Commands
+
+- `openbase browser status`: the browser found and the daemon's browsers and clients.
+- `openbase browser install`: downloads the current stable Chrome for Testing
+  into `~/.openbase/browsers`, for machines without Chrome or Edge.
 
 
 ---

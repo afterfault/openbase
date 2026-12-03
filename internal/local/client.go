@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package local
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/afterfault/openbase/internal/safeexec"
+	"github.com/afterfault/openbase/internal/safefile"
+)
+
+// Client is a connection to the daemon. Its leases end when it closes, or
+// when the process holding it exits.
+type Client struct {
+	mu   sync.Mutex
+	conn net.Conn
+	r    *bufio.Reader
+}
+
+// ClientOptions configure Dial.
+type ClientOptions struct {
+	Dir string
+	// Spawn starts the daemon when none answers; default: this executable
+	// with "browser daemon", detached so it outlives this process. Nil
+	// with NoSpawn set: never start one.
+	Spawn   func(dir string) error
+	NoSpawn bool
+}
+
+// spawnWait bounds how long Dial waits for a daemon it started.
+var spawnWait = 10 * time.Second
+
+// Dial connects to the daemon, starting it when none runs.
+func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
+	socket := SocketPath(o.Dir)
+	if c, err := dialSocket(ctx, socket); err == nil {
+		return c, nil
+	}
+	if o.NoSpawn {
+		return nil, errNoDaemon
+	}
+	spawn := o.Spawn
+	if spawn == nil {
+		spawn = SpawnDaemon
+	}
+	if err := spawn(o.Dir); err != nil {
+		return nil, fmt.Errorf("start the local browser daemon: %w", err)
+	}
+	deadline := time.Now().Add(spawnWait)
+	var last error
+	for time.Now().Before(deadline) {
+		c, err := dialSocket(ctx, socket)
+		if err == nil {
+			return c, nil
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", socket, spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+}
+
+func dialSocket(ctx context.Context, socket string) (*Client, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{conn: c, r: bufio.NewReader(c)}, nil
+}
+
+// SpawnDaemon starts "<this executable> browser daemon" detached from this
+// process, with its output in dir/daemon.log.
+func SpawnDaemon(dir string) error {
+	if err := ensureDir(dir); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	logPath := filepath.Join(dir, "daemon.log")
+	// Each daemon writes a new log; the one before is kept as .old.
+	_ = os.Rename(logPath, logPath+".old")
+	log, err := safefile.CreateFile(logPath, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	start := func(detach bool) error {
+		prog, err := safeexec.Abs(exe) // this executable
+		if err != nil {
+			return err
+		}
+		// The daemon outlives this client: no context ends it.
+		cmd := prog.Command(context.Background(), "browser", "daemon")
+		cmd.Env = append(os.Environ(), "OPENBASE_LOCAL_DIR="+dir)
+		cmd.Stdout, cmd.Stderr = log, log
+		cmd.Dir = dir
+		detached(cmd, detach)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
+	// Leaving the parent's job (Windows) lets the daemon outlive an MCP
+	// client that kills its whole process tree; not every job allows it.
+	if err := start(true); err != nil {
+		return start(false)
+	}
+	return nil
+}
+
+// do sends one request and reads its reply.
+func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return Reply{}, errors.New("the connection to the local browser daemon is closed")
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(startWait + 15*time.Second)
+	}
+	_ = c.conn.SetDeadline(deadline)
+	defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
+	b, _ := json.Marshal(req)
+	if _, err := c.conn.Write(append(b, '\n')); err != nil {
+		return Reply{}, c.lost(err)
+	}
+	line, err := c.r.ReadBytes('\n')
+	if err != nil {
+		return Reply{}, c.lost(err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return Reply{}, err
+	}
+	if rep.Error != "" {
+		return rep, errors.New(rep.Error)
+	}
+	return rep, nil
+}
+
+// lost closes a connection that failed, so the next Dial starts over.
+func (c *Client) lost(err error) error {
+	_ = c.conn.Close()
+	c.conn = nil
+	return fmt.Errorf("the local browser daemon connection closed: %w", err)
+}
+
+// Alive reports whether the connection to the daemon is still open.
+func (c *Client) Alive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
+}
+
+// Lease returns a running browser for the profile (starting it if needed)
+// and holds it until Release or Close. Asking again for a profile the
+// client holds does not add a lease; it restarts a browser that exited.
+func (c *Client) Lease(ctx context.Context, profile string, headed bool, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed, Browser: browserPath})
+}
+
+// Release ends the client's lease on a profile.
+func (c *Client) Release(ctx context.Context, profile string) error {
+	_, err := c.do(ctx, Request{Op: "release", Profile: profile})
+	return err
+}
+
+// Status describes the daemon and its browsers.
+func (c *Client) Status(ctx context.Context) (*Status, error) {
+	rep, err := c.do(ctx, Request{Op: "status"})
+	if err != nil {
+		return nil, err
+	}
+	return rep.Status, nil
+}
+
+// Close ends the connection and with it the client's leases.
+func (c *Client) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+}
