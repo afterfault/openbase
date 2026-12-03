@@ -263,3 +263,12 @@ ways out can implement the same interface.
 ### Short drops
 
 A home exit on a laptop loses its connection now and then: the machine sleeps, switches network, or answers a ping late under memory pressure. Both sides allow three late pings in a row before they drop the connection (a closed connection still ends it at once), and the exit reconnects within seconds. A page load that starts while an exit that was online in the last two minutes is reconnecting waits up to 10 seconds for it instead of failing with `ERR_TUNNEL_CONNECTION_FAILED`.
+
+### Sessions the MCP server starts by itself
+
+The default exit also covers the sessions the MCP server starts without a
+`session_create` call (`navigate` with no session open, or a replacement for a
+session that ended): the bridge sends it in the `X-OpenBase-Exit` header on
+every request, and those sessions use it. An MCP client that connects over
+HTTP without the bridge can send the same header. A `session_create` that
+names its own exit or proxies still wins.

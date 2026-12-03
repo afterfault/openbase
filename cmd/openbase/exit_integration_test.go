@@ -22,6 +22,8 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/exit"
+	"github.com/afterfault/openbase/internal/mcp"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // A real session whose browser goes out through a home exit: the site sees
@@ -96,6 +98,24 @@ func TestHomeExit(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// An MCP client that names the exit in its default-exit header gets it
+	// on the session navigate starts by itself (no session_create call).
+	{
+		cs, err := sdk.NewClient(&sdk.Implementation{Name: "exit-header", Version: "1"}, nil).Connect(ctx,
+			&sdk.StreamableClientTransport{Endpoint: f.base + "/mcp", HTTPClient: &http.Client{Transport: exitHeader{f.key, "home"}}, MaxRetries: -1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := agent{t, cs}
+		nav, _ := a.call("navigate", map[string]any{"url": "http://site.test:" + port + "/"})
+		snap, _ := a.call("snapshot", nil)
+		if !strings.Contains(snap, "127.0.0.2") {
+			t.Fatalf("navigate with %s: home did not carry the session it started:\nnavigate: %s\nsnapshot: %s", mcp.ExitHeader, nav, snap)
+		}
+		a.call("session_release", nil)
+		_ = cs.Close()
+	}
+
 	// Sessions name only exits of their own project.
 	f.json(ctx, "POST", "/v1/sessions", f.key, `{"egress":{"exit":"elsewhere"}}`).expect(t, 400, nil)
 	f.json(ctx, "POST", "/v1/sessions", f.otherKey, `{"egress":{"exit":"home"}}`).expect(t, 400, nil)
@@ -151,12 +171,17 @@ func TestHomeExit(t *testing.T) {
 	deadline = time.Now().Add(10 * time.Second)
 	for {
 		f.json(ctx, "GET", "/v1/x/exits/"+created.ID, f.key, "").expect(t, 200, &info)
-		if len(info.Usage) > 0 || time.Now().After(deadline) {
+		if len(info.Usage) >= 2 || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	if len(info.Usage) != 1 || info.Usage[0].SessionID != b.ID || info.Usage[0].BytesReceived == 0 {
+	// Two sessions used it: the one navigate started above, and b.
+	used := false
+	for _, u := range info.Usage {
+		used = used || (u.SessionID == b.ID && u.BytesReceived > 0)
+	}
+	if len(info.Usage) != 2 || !used {
 		t.Fatalf("usage %+v", info.Usage)
 	}
 
@@ -186,4 +211,15 @@ func TestHomeExit(t *testing.T) {
 	if !found {
 		t.Fatalf("no exit violation in %+v", list.Violations)
 	}
+}
+
+// exitHeader sends an API key and a default home exit, like the stdio bridge
+// started with --exit.
+type exitHeader struct{ key, exit string }
+
+func (h exitHeader) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-BB-API-Key", h.key)
+	r.Header.Set(mcp.ExitHeader, h.exit)
+	return http.DefaultTransport.RoundTrip(r)
 }

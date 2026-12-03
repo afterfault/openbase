@@ -70,7 +70,7 @@ func TestBridgeSendsLabel(t *testing.T) {
 	}))
 	defer srv.Close()
 	label := ""
-	c := &http.Client{Transport: keyTransport{"k", func() string { return label }, http.DefaultTransport}}
+	c := &http.Client{Transport: keyTransport{key: "k", label: func() string { return label }, base: http.DefaultTransport}}
 	for _, l := range []string{"", "claude-code #ab12cd34"} {
 		label = l
 		res, err := c.Get(srv.URL)
