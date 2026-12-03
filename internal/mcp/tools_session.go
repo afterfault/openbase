@@ -359,6 +359,11 @@ func (e startFailed) Unwrap() error { return e.err }
 var (
 	capacityWait = 60 * time.Second
 	capacityPoll = time.Second
+	// createRetryBudget: a create that took longer than this before it
+	// failed already retried its start with more time on the server, so
+	// session_create reports it instead of running the whole start again
+	// and keeping the agent waiting minutes for the same answer.
+	createRetryBudget = 45 * time.Second
 )
 
 func createRetrying(ctx context.Context, create func() (store.Session, error)) (store.Session, error) {
@@ -366,6 +371,7 @@ func createRetrying(ctx context.Context, create func() (store.Session, error)) (
 	// ends; waiting for it here beats an agent retrying by hand.
 	until := time.Now().Add(capacityWait)
 	for try := 1; ; try++ {
+		began := time.Now()
 		r, err := create()
 		if busy := (*store.Busy)(nil); errors.As(err, &busy) {
 			wait := min(max(busy.RetryAfter, capacityPoll), 5*time.Second)
@@ -384,7 +390,7 @@ func createRetrying(ctx context.Context, create func() (store.Session, error)) (
 		if err == nil || !errors.As(err, &se) || !se.Retryable {
 			return r, err
 		}
-		if try == createTries {
+		if try == createTries || time.Since(began) > createRetryBudget {
 			return r, startFailed{tries: try, err: se}
 		}
 		select {
