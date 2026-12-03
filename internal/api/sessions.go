@@ -31,6 +31,10 @@ type settings struct {
 	// load in this session (image, font, media, stylesheet). Off by default.
 	BlockResources []string
 
+	// Audio is an OpenBase extension: a virtual speaker and microphone
+	// (docs/audio.md). Off by default.
+	Audio bool
+
 	// Diet is an OpenBase extension: "off" (default), "agent" or "strict".
 	// It lets the egress proxy refuse and cut bytes an agent does not need
 	// (fonts, media, ads, large images), which needs TLS interception.
@@ -192,6 +196,7 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if in.BlockResources, err = blockResources(b.BlockResources); err != nil {
 		return in, err
 	}
+	in.Audio = b.Audio
 	if in.Observe, err = observeParams(b); err != nil {
 		return in, err
 	}
@@ -464,6 +469,9 @@ func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) err
 	}
 	if v.BotAuth != nil {
 		out["botAuth"] = v.BotAuth
+	}
+	if v.Audio {
+		out["audio"] = true
 	}
 	write(w, 200, out)
 	return nil

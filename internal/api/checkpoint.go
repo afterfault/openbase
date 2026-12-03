@@ -109,7 +109,7 @@ func (a *API) fork(w http.ResponseWriter, r *http.Request, p store.Project) erro
 	}
 	// A fork keeps its source's browser: its viewport, lifetime settings and
 	// region come from the source session.
-	in.Viewport, in.KeepAlive, in.Region, in.SoftwareWebGL = src.Viewport, src.KeepAlive, src.Region, src.SoftwareWebGL
+	in.Viewport, in.KeepAlive, in.Region, in.SoftwareWebGL, in.Audio = src.Viewport, src.KeepAlive, src.Region, src.SoftwareWebGL, src.Audio
 	in.Timeout = int(src.ExpiresAt.Sub(src.CreatedAt).Seconds())
 	// Its recording could not start with a full snapshot, so a fork never records.
 	in.RecordSession = false

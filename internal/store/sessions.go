@@ -69,6 +69,8 @@ type CreateParams struct {
 	SoftwareWebGL                                  bool
 	// BlockResources lists resource types Chromium blocks in this session.
 	BlockResources []string
+	// Audio gives the session a virtual speaker and microphone.
+	Audio bool
 	// IdleTimeoutSec is the session's idle sleep (0: off).
 	IdleTimeoutSec int
 	// Observe holds the opt-in observability settings.
@@ -141,6 +143,7 @@ type Session struct {
 	FunctionBridge   bool            `json:"-"`
 	SoftwareWebGL    bool            `json:"-"`
 	BlockResources   []string        `json:"-"`
+	Audio            bool            `json:"-"`
 	Observe          ObserveOptions  `json:"-"`
 	BotAuth          *BotAuthOptions `json:"-"`
 	// CrashReportID is the session's newest crash report, "" without one.
@@ -177,7 +180,7 @@ func (s Session) Original() Session {
 const sessionCols = `id,project_id,created_at,updated_at,expires_at,ended_at,status,
 	keep_alive,region,metadata,running_at,agent_url,coalesce(extension_id,''),viewport_width,viewport_height,failure_reason,failure_detail,public_base,connect_base,
 	coalesce(context_id,''),context_persist,ca_certificates,egress,record_session,proxy_bytes,coalesce(owner,''),release_requested,start_path,function_bridge,software_webgl,block_resources,
-	observe_options,coalesce(crash_report_id,''),bot_auth,idle_timeout_sec,paused_at,activity_timeout_sec,` + linkEpoch + `,creator_key,creator_client`
+	observe_options,coalesce(crash_report_id,''),bot_auth,idle_timeout_sec,paused_at,activity_timeout_sec,` + linkEpoch + `,creator_key,creator_client,audio`
 
 // linkEpoch is the epoch a session's links are signed for: its own plus its
 // project's. Both only grow, so revoking either changes it.
@@ -185,7 +188,7 @@ const linkEpoch = `link_epoch+coalesce((SELECT p.link_epoch FROM projects p WHER
 
 func session(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth, &s.IdleTimeoutSec, &s.PausedAt, &s.ActivityTimeoutSec, &s.LinkEpoch, &s.CreatorKey, &s.CreatorClient)
+	err := row.Scan(&s.ID, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.EndedAt, &s.Status, &s.KeepAlive, &s.Region, &s.Metadata, &s.RunningAt, &s.AgentURL, &s.ExtensionID, &s.Viewport.Width, &s.Viewport.Height, &s.FailureReason, &s.FailureDetail, &s.PublicBase, &s.ConnectBase, &s.ContextID, &s.ContextPersist, &s.CACertificates, &s.Egress, &s.RecordSession, &s.ProxyBytes, &s.Owner, &s.ReleaseRequested, &s.StartPath, &s.FunctionBridge, &s.SoftwareWebGL, &s.BlockResources, &s.Observe, &s.CrashReportID, &s.BotAuth, &s.IdleTimeoutSec, &s.PausedAt, &s.ActivityTimeoutSec, &s.LinkEpoch, &s.CreatorKey, &s.CreatorClient, &s.Audio)
 	s.StartedAt = s.CreatedAt
 	return s, missing(err)
 }
@@ -287,10 +290,10 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth,idle_timeout_sec,creator_key,creator_client)
-			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25,$26,$27,$28) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth,idle_timeout_sec,creator_key,creator_client,audio)
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25,$26,$27,$28,$29) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec, p.CreatorKey, p.CreatorClient))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec, p.CreatorKey, p.CreatorClient, p.Audio))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2,lease_expires_at=now()+$3*interval '1 second' WHERE id=$1", p.ContextID, record.ID, seconds(cmp.Or(p.ContextLease, ContextLease)))

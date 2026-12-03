@@ -27,6 +27,7 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
       chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+      pulseaudio pulseaudio-utils \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser \
  && install -d -m 0755 /etc/chromium/policies/managed

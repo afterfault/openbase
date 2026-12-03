@@ -40,6 +40,7 @@ type createIn struct {
 	Stealth         *bool          `json:"stealth,omitempty" jsonschema:"look like the person's own browser, not a headless default (docs/stealth.md); default: the project's setting, which is on for a personal context or mode personal"`
 	Mode            string         `json:"mode,omitempty" jsonschema:"personal (a person's own browsing: stealth by default) or automation (never stealth by default)"`
 	HumanInput      bool           `json:"humanInput,omitempty" jsonschema:"pace typing, clicks and scrolls like a person's"`
+	Audio           bool           `json:"audio,omitempty" jsonschema:"give the browser a virtual speaker and microphone: pages play sound and get the microphone without a prompt; see audio_record and audio_play"`
 	Options         map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
 }
 
@@ -110,6 +111,9 @@ func (s *Server) sessionTools() {
 			if in.SafeActions != nil {
 				bs["safeActions"] = in.SafeActions
 			}
+			if in.Audio {
+				bs["audio"] = true
+			}
 			in.stealthSettings(bs)
 			if len(bs) > 0 {
 				body["browserSettings"] = bs
@@ -118,7 +122,9 @@ func (s *Server) sessionTools() {
 			if _, set := body["timeout"]; !set {
 				body["timeout"] = window
 			}
-			if _, set := body["idleTimeoutSec"]; !set && idleSleep(s.d.Config) {
+			// An audio session may be listening to a call between tool calls,
+			// so it does not sleep.
+			if _, set := body["idleTimeoutSec"]; !set && idleSleep(s.d.Config) && !in.Audio {
 				body["idleTimeoutSec"] = sandboxSleepSec
 			}
 			body["keepAlive"] = in.KeepAlive == nil || *in.KeepAlive
