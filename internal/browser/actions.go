@@ -974,17 +974,22 @@ func (b *Browser) fill(ctx context.Context, tab *Tab, t Target, value string) er
 	return nil
 }
 
+// selectJS picks options of a <select>: this, the control of a <label>, or
+// the one <select> inside a wrapper.
 const selectJS = `function(want) {
-  if (this.tagName !== "SELECT") return {error: "not a <select> element; click the option instead"};
+  let s = this;
+  if (s.tagName === "LABEL" && s.control) s = s.control;
+  if (s.tagName !== "SELECT") { const inner = s.querySelectorAll ? s.querySelectorAll("select") : []; if (inner.length === 1) s = inner[0]; }
+  if (s.tagName !== "SELECT") return {error: "not a <select> element; click the option instead"};
   const picked = [];
-  for (const o of this.options) {
+  for (const o of s.options) {
     const hit = want.includes(o.value) || want.includes(o.label) || want.includes(o.text.trim());
-    if (hit && (this.multiple || picked.length === 0)) { picked.push(o.label || o.value); o.selected = true; }
-    else if (this.multiple) o.selected = false;
+    if (hit && (s.multiple || picked.length === 0)) { picked.push(o.label || o.value); o.selected = true; }
+    else if (s.multiple) o.selected = false;
   }
-  if (!picked.length) return {error: "no option matches " + JSON.stringify(want) + "; options: " + JSON.stringify([...this.options].slice(0, 30).map(o => o.label || o.value))};
-  this.dispatchEvent(new Event("input", {bubbles: true}));
-  this.dispatchEvent(new Event("change", {bubbles: true}));
+  if (!picked.length) return {error: "no option matches " + JSON.stringify(want) + "; options: " + JSON.stringify([...s.options].slice(0, 30).map(o => o.label || o.value))};
+  s.dispatchEvent(new Event("input", {bubbles: true}));
+  s.dispatchEvent(new Event("change", {bubbles: true}));
   return {picked};
 }`
 
@@ -1348,6 +1353,37 @@ func (b *Browser) HandleDialog(ctx context.Context, tabID string, accept bool, p
 	return nil
 }
 
+// hideOverlaysJS hides, for an element capture, the fixed and sticky
+// elements drawn over the element (this): a site's sticky header or a
+// floating button would cover it in the image. Its ancestors and
+// descendants stay. When the element reaches past the viewport the capture
+// grows the viewport, which moves fixed elements, so any fixed element
+// across its width is hidden. restoreOverlaysJS puts them back.
+const hideOverlaysJS = `function() {
+  const r = this.getBoundingClientRect();
+  const tall = r.top < 0 || r.bottom > innerHeight;
+  const hidden = [];
+  for (const e of document.querySelectorAll("body *")) {
+    if (e === this || e.contains(this) || this.contains(e)) continue;
+    const pos = getComputedStyle(e).position;
+    if (pos !== "fixed" && pos !== "sticky") continue;
+    const o = e.getBoundingClientRect();
+    if (o.width < 1 || o.height < 1 || o.right <= r.left || o.left >= r.right) continue;
+    if ((o.bottom <= r.top || o.top >= r.bottom) && !(tall && pos === "fixed")) continue;
+    hidden.push([e, e.style.getPropertyValue("visibility"), e.style.getPropertyPriority("visibility")]);
+  }
+  for (const [e] of hidden) e.style.setProperty("visibility", "hidden", "important");
+  const k = Symbol.for("openbase.overlays");
+  window[k] = (window[k] || []).concat(hidden);
+  return hidden.length;
+}`
+
+const restoreOverlaysJS = `(() => {
+  const k = Symbol.for("openbase.overlays");
+  for (const [e, v, p] of window[k] || []) { if (v) e.style.setProperty("visibility", v, p); else e.style.removeProperty("visibility"); }
+  delete window[k];
+})()`
+
 // ScreenshotOptions shape a capture.
 type ScreenshotOptions struct {
 	Target   Target
@@ -1434,6 +1470,13 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 		clip = &[3]float64{minX + m.CSSLayoutViewport.PageX, minY + m.CSSLayoutViewport.PageY, maxX - minX}
 		p["clip"] = map[string]any{"x": clip[0], "y": clip[1], "width": clip[2], "height": maxY - minY, "scale": 1}
 		p["captureBeyondViewport"] = true
+		var n int
+		if err := b.callOn(ctx, tab, id, hideOverlaysJS, nil, &n); err != nil {
+			return nil, staleError(o.Target, err)
+		}
+		if n > 0 {
+			defer func() { _ = b.eval(context.WithoutCancel(ctx), tab, restoreOverlaysJS, nil) }()
+		}
 	case o.FullPage:
 		h := min(m.CSSContentSize.Height, 16000)
 		clip = &[3]float64{0, 0, m.CSSContentSize.Width}

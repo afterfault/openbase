@@ -42,9 +42,7 @@ func (s *Server) lifetimeTools() {
 			if sec == 0 {
 				sec = cmpOr(r.ActivityTimeoutSec, defaultIdleWindow)
 			}
-			if sec < 60 || sec > 21600 {
-				return result{}, errors.New("seconds must be between 60 and 21600")
-			}
+			sec, clamped := clampWindow(sec, "seconds")
 			end, err := s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, sec, r.ActivityTimeoutSec > 0)
 			if err != nil {
 				return result{}, err
@@ -56,7 +54,7 @@ func (s *Server) lifetimeTools() {
 			if time.Until(end) < time.Duration(sec)*time.Second-5*time.Second {
 				text += fmt.Sprintf(" (sessions run at most %s from creation)", store.MaxSessionLifetime)
 			}
-			return result{text: text}, nil
+			return result{text: withNote(text, clamped)}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "contexts_create", Description: "Create a named browser context: cookies, storage and logins that sessions load with session_create contextId (persistContext saves them back)."},

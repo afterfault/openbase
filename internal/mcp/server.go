@@ -846,10 +846,10 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 				return k.replace(ctx, r, tool, force, starts)
 			}
 		}
-		if !starts {
-			return store.Session{}, errors.New("no current session: call session_create first, or pass sessionId")
+		if !starts || k.tool != "navigate" {
+			return store.Session{}, errors.New(noSession)
 		}
-		started, err := k.autoStart(ctx, nil)
+		started, err := k.autoStart(ctx, nil, "")
 		if err != nil {
 			return store.Session{}, err
 		}

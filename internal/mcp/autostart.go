@@ -14,9 +14,13 @@ import (
 	"github.com/afterfault/openbase/internal/store"
 )
 
-// startsSession reports whether a call to the tool starts a session when the
-// connection has none, or replaces a current one that failed: it needs a page
-// to act on or read. Session, run and diagnostic tools never start one.
+// noSession is the error for a page tool called with no session to act on.
+const noSession = "no current session: navigate to a URL starts one, or call session_create (or pass sessionId)"
+
+// startsSession reports whether a call to the tool replaces a current
+// session that failed: it needs a page to act on or read. Only navigate
+// starts a session when the connection has none, or when its current one
+// was released. Session, run and diagnostic tools never start one.
 func startsSession(tool string, driving bool) bool {
 	switch tool {
 	case "snapshot", "screenshot", "extract", "query", "wait_for", "tabs":
@@ -37,24 +41,55 @@ func replaceable(r store.Session) bool {
 }
 
 // replace answers a call whose session r has ended: a call that needs a page
-// gets a new session in r's place when r failed or timed out; any other gets
-// the ended message.
+// gets a new session in r's place when r failed or timed out; navigate also
+// gets one, with the defaults, when r ended any other way (released); any
+// other call gets the ended message.
 func (k *call) replace(ctx context.Context, r store.Session, tool string, force, starts bool) (store.Session, error) {
-	if !starts || !replaceable(r) {
+	var id string
+	var err error
+	switch restart(k.tool, starts, r) {
+	case restartInPlace:
+		id, err = k.autoStart(ctx, &r, "")
+	case restartFresh:
+		id, err = k.autoStart(ctx, nil, fmt.Sprintf("session %s ended (%s)", r.ID, endReason(r, time.Now())))
+	default:
 		return r, k.ended(ctx, r)
 	}
-	id, err := k.autoStart(ctx, &r)
 	if err != nil {
 		return r, err
 	}
 	return k.sessionFor(ctx, id, tool, force)
 }
 
-// autoStart starts a session for a call that needs a page: when the
-// connection has none (prev nil), with the defaults session_create uses; in
-// place of prev when it failed, with prev's context and viewport, reopening
-// its tabs. The call's result says what happened.
-func (k *call) autoStart(ctx context.Context, prev *store.Session) (string, error) {
+// How a call replaces the ended session it would have used.
+const (
+	restartNone    = iota // the call fails with the ended message
+	restartInPlace        // a new session takes r's context, viewport and tabs
+	restartFresh          // a new session with the defaults
+)
+
+// restart decides how a call to tool replaces its ended session r. starts
+// is false for a call that named its session or needs no page: it never
+// gets a new one. A failed or timed-out session is replaced in place;
+// navigate also starts afresh after a session that ended any other way
+// (released). A session still starting is waited for, not replaced.
+func restart(tool string, starts bool, r store.Session) int {
+	switch {
+	case !starts:
+		return restartNone
+	case replaceable(r):
+		return restartInPlace
+	case tool == "navigate" && r.Status != store.Pending && r.Status != store.Running:
+		return restartFresh
+	}
+	return restartNone
+}
+
+// autoStart starts a session for a call that needs a page: with prev nil,
+// with the defaults session_create uses (why says why: "" is no session was
+// open); in place of prev when it failed, with prev's context and viewport,
+// reopening its tabs. The call's result says what happened.
+func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (string, error) {
 	s := k.s
 	body := map[string]any{"timeout": defaultIdleWindow, "keepAlive": true}
 	if idleSleep(s.d.Config) {
@@ -94,10 +129,13 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session) (string, erro
 		return "", err
 	}
 	if prev == nil {
-		k.notes = append(k.notes, fmt.Sprintf("no session was open, so this call started session %s (session_create sets contextId, viewport, stealth and other options)", r.ID))
+		if why == "" {
+			why = "no session was open"
+		}
+		k.notes = append(k.notes, fmt.Sprintf("Started session %s with the defaults because %s (session_create sets contextId, viewport, exit, stealth and other options)", r.ID, why))
 		return r.ID, nil
 	}
-	note := fmt.Sprintf("session %s ended (%s), so this call started session %s in its place", prev.ID, endReason(*prev, time.Now()), r.ID)
+	note := fmt.Sprintf("Started session %s in place of session %s, which ended (%s)", r.ID, prev.ID, endReason(*prev, time.Now()))
 	if prev.ContextID != "" {
 		note += fmt.Sprintf(" with context %s and its logins", prev.ContextID)
 	}

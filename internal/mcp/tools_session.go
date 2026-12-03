@@ -28,7 +28,7 @@ type createIn struct {
 	ContextID       string         `json:"contextId,omitempty" jsonschema:"browser context (cookies, storage, logins) to load: its id or name; with persistContext a new name creates it"`
 	PersistContext  bool           `json:"persistContext,omitempty" jsonschema:"save the context back when the session ends"`
 	Viewport        string         `json:"viewport,omitempty" jsonschema:"mobile, tablet, desktop or WIDTHxHEIGHT (default 1280x800)"`
-	TimeoutSeconds  int            `json:"timeoutSeconds,omitempty" jsonschema:"idle timeout in seconds, 60 to 21600: the session ends this long after its last tool call (default 1800; session_extend changes it)"`
+	TimeoutSeconds  int            `json:"timeoutSeconds,omitempty" jsonschema:"idle timeout in seconds, 60 to 21600 (a value outside is clamped): the session ends this long after its last tool call (default 1800; session_extend changes it)"`
 	KeepAlive       *bool          `json:"keepAlive,omitempty" jsonschema:"keep running with no CDP client attached (default true)"`
 	RecordSession   *bool          `json:"recordSession,omitempty" jsonschema:"record the session (default true)"`
 	Proxies         any            `json:"proxies,omitempty" jsonschema:"proxies, as in POST /v1/sessions: true or a list of proxy objects"`
@@ -114,7 +114,7 @@ func (s *Server) sessionTools() {
 			if len(bs) > 0 {
 				body["browserSettings"] = bs
 			}
-			window := cmpOr(in.TimeoutSeconds, defaultIdleWindow)
+			window, clamped := clampWindow(cmpOr(in.TimeoutSeconds, defaultIdleWindow), "timeoutSeconds")
 			if _, set := body["timeout"]; !set {
 				body["timeout"] = window
 			}
@@ -150,6 +150,9 @@ func (s *Server) sessionTools() {
 			text := fmt.Sprintf("session %s %s (now current on this connection), ends %s unless used: each tool call keeps it %d s more\nlive view: call live_view for a link", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339), window)
 			if _, set := in.Options["timeout"]; set {
 				text = fmt.Sprintf("session %s %s (now current on this connection), expires %s (fixed lifetime; session_extend moves it)\nlive view: call live_view for a link", r.ID, r.Status, r.ExpiresAt.UTC().Format(time.RFC3339))
+			}
+			if clamped != "" {
+				text += "\n" + clamped
 			}
 			if prev != "" && prev != r.ID {
 				text += fmt.Sprintf("\nsession %s was current before and keeps running; calls without sessionId now go to %s, so pass sessionId when you drive several sessions", prev, r.ID)
@@ -233,7 +236,7 @@ func (s *Server) sessionTools() {
 				k.c.mu.Unlock()
 			}
 			if id == "" {
-				return result{}, fmt.Errorf("no current session: call session_create first, or pass sessionId")
+				return result{}, errors.New(noSession)
 			}
 			r, err := s.d.DB.Get(ctx, k.c.project.ID, id)
 			if err != nil {

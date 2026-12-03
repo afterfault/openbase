@@ -467,6 +467,8 @@ const ariaKindJS = `function() {
   if (role === "combobox" || this.getAttribute("aria-haspopup") || this.hasAttribute("aria-expanded")) return this.tagName === "INPUT" ? "input" : "combobox";
   if (this.tagName === "INPUT" && this.hasAttribute("list")) return "input";
   if (this.closest('[role=combobox]')) return "combobox";
+  // A wrapper around one combobox control (ng-select, react-select): open it by clicking the wrapper.
+  if (this.querySelectorAll('[role=combobox], [aria-haspopup=listbox]').length === 1) return "combobox";
   return "";
 }`
 
