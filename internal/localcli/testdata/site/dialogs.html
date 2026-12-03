@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Afterfault -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+
+<html><head><meta charset="utf-8"><title>Fixture dialogs</title></head>
+<body>
+<h1>Dialogs</h1>
+<button id="alert" onclick="alert('Saved!'); document.getElementById('out').textContent = 'alert done'">Alert</button>
+<button id="confirm" onclick="document.getElementById('out').textContent = 'confirm: ' + confirm('Delete the file?')">Confirm</button>
+<button id="prompt" onclick="document.getElementById('out').textContent = 'prompt: ' + prompt('Your name?', 'default name')">Prompt</button>
+<p id="out"></p>
+</body></html>

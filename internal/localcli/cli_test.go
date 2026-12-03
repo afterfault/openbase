@@ -49,6 +49,8 @@ type world struct {
 	t    *testing.T
 	site string // host:port of the fixture site, as localhost
 	out  string // a directory for files
+	dir  string // the daemon's directory
+	stop func() // stops the daemon
 }
 
 func newWorld(t *testing.T) *world {
@@ -64,29 +66,74 @@ func newWorld(t *testing.T) *world {
 	t.Setenv("OPENBASE_SESSION", "")
 	t.Setenv("OPENBASE_LOCAL_HEADED", "")
 	t.Setenv("OPENBASE_LOCAL_PROFILE", "")
-	host := NewHost(dir, nil)
+	t.Setenv("OPENBASE_TEST_CLICK", "")
+	srv := httptest.NewServer(siteHandler())
+	w := &world{t: t, site: strings.Replace(srv.Listener.Addr().String(), "127.0.0.1", "localhost", 1), out: t.TempDir(), dir: dir}
+	w.start()
+	t.Cleanup(func() {
+		w.stop()
+		srv.Close()
+		_ = os.RemoveAll(dir)
+	})
+	return w
+}
+
+// start runs a daemon with the browse host in the world's directory.
+func (w *world) start() {
+	w.t.Helper()
+	host := NewHost(w.dir, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- local.RunDaemon(ctx, local.DaemonOptions{Dir: dir, Grace: time.Second, Idle: time.Minute, Run: host.Run, Ready: func() { close(ready) }})
+		done <- local.RunDaemon(ctx, local.DaemonOptions{Dir: w.dir, Grace: time.Second, Idle: time.Minute, Run: host.Run, Ready: func() { close(ready) }})
 	}()
 	select {
 	case <-ready:
 	case err := <-done:
-		t.Fatalf("daemon: %v", err)
+		w.t.Fatalf("daemon: %v", err)
 	}
-	srv := httptest.NewServer(http.FileServer(http.Dir("testdata/site")))
-	t.Cleanup(func() {
-		host.Close()
-		cancel()
-		if err := <-done; err != nil {
-			t.Logf("daemon: %v", err)
+	var once sync.Once
+	w.stop = func() {
+		once.Do(func() {
+			host.Close()
+			cancel()
+			if err := <-done; err != nil {
+				w.t.Logf("daemon: %v", err)
+			}
+		})
+	}
+}
+
+// restart stops the daemon, and its browser, and starts a new one.
+func (w *world) restart() {
+	w.stop()
+	w.start()
+}
+
+// siteHandler serves testdata/site, and a login that sets a lasting and a
+// session cookie.
+func siteHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServer(http.Dir("testdata/site")))
+	mux.HandleFunc("POST /login", func(rw http.ResponseWriter, r *http.Request) {
+		if r.FormValue("user") == "" {
+			http.Error(rw, "no user", http.StatusBadRequest)
+			return
 		}
-		srv.Close()
-		_ = os.RemoveAll(dir)
+		http.SetCookie(rw, &http.Cookie{Name: "sid", Value: "fixture-" + r.FormValue("user"), Path: "/", MaxAge: 3600, HttpOnly: true})
+		http.SetCookie(rw, &http.Cookie{Name: "tmp", Value: "1", Path: "/"})
+		http.Redirect(rw, r, "/account.html", http.StatusSeeOther)
 	})
-	return &world{t: t, site: strings.Replace(srv.Listener.Addr().String(), "127.0.0.1", "localhost", 1), out: t.TempDir()}
+	mux.HandleFunc("/whoami", func(rw http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("sid")
+		if err != nil {
+			_, _ = fmt.Fprint(rw, "nobody")
+			return
+		}
+		_, _ = fmt.Fprint(rw, c.Value)
+	})
+	return mux
 }
 
 // b runs openbase b as one session and returns stdout, stderr and the exit
@@ -288,7 +335,7 @@ func TestCommands(t *testing.T) {
 	snap = w.ok(s, "snapshot", "-i")
 	link := ref(t, snap, `link "Next page"`)
 	contains(t, "unknown ref", w.fails(s, "click", "@e999"), "@e999 is not a ref on this page", "openbase b snapshot")
-	contains(t, "not a ref", w.fails(s, "click", "@x1"), "only @e refs")
+	contains(t, "not a ref", w.fails(s, "click", "@x1"), "refs are @eN and @cN")
 	contains(t, "click a link", w.ok(s, "click", link), "-> http://"+w.site+"/next.html", "refs from before are stale")
 	contains(t, "stale ref", w.fails(s, "click", link), link+" is stale", "openbase b snapshot")
 	contains(t, "back", w.ok(s, "back"), "Back to http://"+home)

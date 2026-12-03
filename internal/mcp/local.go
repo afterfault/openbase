@@ -25,6 +25,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/onscreen"
 	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/version"
 )
@@ -104,7 +105,8 @@ var localTools = map[string]bool{
 }
 
 // localOwn are session tools with a local meaning of their own.
-var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true}
+// handoff opens the page in a window on this machine's screen.
+var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true, "handoff": true}
 
 // RemoteOnly are the server-mode tools local mode cannot serve, each with
 // what it needs the server for. With a server configured they are listed
@@ -122,7 +124,6 @@ var RemoteOnly = map[string]string{
 	"check_page":           "page audits store their screenshots as server artifacts",
 	"visual_baseline_save": "visual baselines are stored by the server",
 	"visual_compare":       "visual baselines are stored by the server",
-	"handoff":              "a person takes over through the server's live view",
 	"wait_for_human":       "a person takes over through the server's live view",
 	"control_state":        "control handoff between agent and person is tracked by the server",
 	"upload_file":          "files are copied into the session's sandbox by the server",
@@ -257,6 +258,12 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		if name == "session_create" {
 			t.t.InputSchema = withWhere(t.t.InputSchema.(*jsonschema.Schema))
 		}
+		if name == "handoff" {
+			t.t.InputSchema = withLocalHandoff(t.t.InputSchema.(*jsonschema.Schema))
+			tt := *t.t
+			tt.Description = "Open the page in a browser window on this machine's screen so the person can log in, solve a CAPTCHA or approve something; the call returns when they press Done (or close the window, or the timeout passes) and the session keeps their cookies and storage. On a server session (session_create where:\"remote\") it creates a live-view link instead; then call wait_for_human."
+			t.t = &tt
+		}
 		l.listed[name] = true
 		l.srv.AddTool(t.t, l.handler(name))
 	}
@@ -283,6 +290,84 @@ func Local(ctx context.Context, o LocalOptions) error {
 		return err
 	}
 	return ss.Wait()
+}
+
+// withLocalHandoff adds handoff's local arguments.
+func withLocalHandoff(s *jsonschema.Schema) *jsonschema.Schema {
+	c := *s
+	c.Properties = maps.Clone(s.Properties)
+	if c.Properties == nil {
+		c.Properties = map[string]*jsonschema.Schema{}
+	}
+	c.Required = nil
+	c.Properties["url"] = &jsonschema.Schema{Type: "string", Description: "local: the page to open in the window (default the current page)"}
+	c.Properties["timeoutSeconds"] = &jsonschema.Schema{Type: "integer", Description: "local: how long to wait for the person (default 600, at most 3600)"}
+	return &c
+}
+
+// handoff gives the local session to the person in a window on this
+// machine's screen and takes it back, with their cookies and storage.
+func (l *localSide) handoff(ctx context.Context, in map[string]any) (string, error) {
+	b, notes, err := l.browser(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	_, _, current, _ := b.Page(ctx, "")
+	target := current
+	if u, _ := in["url"].(string); u != "" {
+		target = u
+		if !strings.Contains(u, "://") {
+			target = "https://" + u
+		}
+	}
+	if target == "" || strings.HasPrefix(target, "about:") {
+		return "", errors.New("the session has no page to hand over: pass url, or navigate first")
+	}
+	timeout := 10 * time.Minute
+	if n, ok := in["timeoutSeconds"].(float64); ok && n > 0 {
+		timeout = min(time.Duration(n)*time.Second, time.Hour)
+	}
+	list, err := b.StateCookies(ctx)
+	if err != nil {
+		return "", err
+	}
+	l.mu.Lock()
+	client, found := l.client, l.found
+	l.mu.Unlock()
+	w, err := onscreen.Open(ctx, client, l.o.Profile, found.Path, l.o.Logger)
+	if err != nil {
+		return "", err
+	}
+	defer w.Close(ctx)
+	res, err := w.Handoff(ctx, onscreen.HandoffOptions{URL: target, State: browser.State{Cookies: list, Origins: b.LocalStorage(ctx)},
+		Timeout: timeout, TestClick: os.Getenv("OPENBASE_TEST_CLICK")})
+	if err != nil {
+		return "", fmt.Errorf("handoff: %w", err)
+	}
+	if err := b.SetStateCookies(ctx, res.State.Cookies, true); err != nil {
+		return "", fmt.Errorf("take back the window's cookies: %w", err)
+	}
+	_, active := b.Tabs()
+	if active == "" {
+		if active, err = b.NewTab(ctx, "about:blank"); err != nil {
+			return "", err
+		}
+	}
+	if err := b.RestoreLocalStorage(ctx, active, res.State.Origins); err != nil {
+		return "", fmt.Errorf("take back the window's storage: %w", err)
+	}
+	back := res.URL
+	if back == "" || strings.HasPrefix(back, "about:") {
+		back = target
+	}
+	if _, err := b.Navigate(ctx, active, back, 30*time.Second); err != nil {
+		return "", err
+	}
+	how := map[string]string{"done": "the person pressed Done", "closed": "the person closed the window",
+		"timeout": "no one pressed Done within " + timeout.String() + "; what the window held is taken back anyway", "handback": "handed back"}[res.How]
+	_, title, now, _ := b.Page(ctx, active)
+	return joinLines(strings.Join(notes, "\n"), fmt.Sprintf("Handed back after %s (%s). The session kept the window's %d cookie(s); take a new snapshot (refs from before are stale).\nNow at %s (%s)",
+		res.Waited.Round(time.Second), how, len(res.State.Cookies), now, title)), nil
 }
 
 // withWhere adds session_create's where argument.
@@ -634,6 +719,18 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 			return l.localResult("no local session is open; the next page call starts one")
 		}
 		return l.localResult("session local released: its tabs, cookies and storage are gone; the next page call starts a new one")
+	case "handoff":
+		if onRemote {
+			delete(in, "url")
+			delete(in, "timeoutSeconds")
+			raw, _ := json.Marshal(in)
+			return l.forward(ctx, req, name, raw)
+		}
+		text, err := l.handoff(ctx, in)
+		if err != nil {
+			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
+		}
+		return l.localResult(text)
 	case "session_info", "sessions_list":
 		if onRemote {
 			return l.forward(ctx, req, name, args)

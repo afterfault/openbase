@@ -5,6 +5,7 @@ package localcli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,26 +23,36 @@ const Usage = `openbase b: drive a browser on this machine from the shell. Each 
 its own browser context and tabs in a shared local browser.
 
 Navigate   goto <url> | back | forward | reload | url | title
-Read       snapshot [-i] [-c] [-D] [-a] [-o <png>] [-s <selector>]
-           text [@eN|selector] | html [@eN|selector]
-Act        click <@eN|selector> | fill <@eN|selector> <text> | type <text>
+Read       snapshot [-i] [-c] [-C] [-d N] [-D] [-a] [-o <png>] [-s <selector>]
+           text [@eN|selector] | html [@eN|selector] | diff <url1> <url2>
+Act        click <@eN|@cN|selector> | fill <@eN|selector> <text> | type <text>
            press <key> | select <@eN|selector> <value>... | hover <@eN|selector>
-           scroll [up|down|top|bottom|@eN|selector]
+           scroll [up|down|top|bottom|@eN|selector] | upload <@eN|selector> <file>...
            wait <selector|ms|--load|--networkidle> [--timeout <ms>]
+Dialogs    dialog [accept [text] | dismiss | --clear]  (default: accept as they open)
 Script     js "<expression>" | eval <file.js>
 Capture    screenshot [path] [--full] [--viewport WxH] [--el @eN|selector]
            responsive [dir|prefix] | pdf [path]
 Inspect    console [--errors] [--warnings] [--clear] | network [--failed] [--clear]
            perf | cookies [--values]
+Logins     cookies import <file> [--domain d]  (JSON or Netscape cookies.txt)
+           cookies import --from chrome|edge [--domain d]  (asks the person first)
+           handoff [url] [--timeout 10m] | handback
 Tabs       tabs | tab <n> | newtab [url] | closetab [n]
 Session    viewport <WxH|reset> | status | stop
+Several    chain '<command>' '<command>'...  (or one command per line on stdin)
 
-Flags      --session <name> (or OPENBASE_SESSION) picks the session; --json prints JSON.
-Refs       snapshot prints @e1, @e2...; they work until the page navigates.
+Flags      --session <name> (or OPENBASE_SESSION) picks the session; --json prints JSON;
+           --profile <name> keeps the session's logins in a saved profile.
+Refs       snapshot prints @e1, @e2... (and @c1... with -C); they work until the page navigates.
 `
 
-// commandTimeout bounds one command, browser start included.
-const commandTimeout = 3 * time.Minute
+// commandTimeout bounds one command, browser start included; waiting for a
+// person (handoff, a consent page) gets longer.
+const (
+	commandTimeout = 3 * time.Minute
+	personTimeout  = 70 * time.Minute
+)
 
 // Main runs "openbase b ARGS" and returns the process's exit code.
 func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -49,21 +60,27 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: "+format+"\n", a...)
 		return code
 	}
-	var flag string
+	var flag, login string
 	jsonOut := false
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "--json":
 			jsonOut = true
-		case a == "--session":
+		case a == "--session" || a == "--profile":
 			if i+1 >= len(args) {
-				return fail(2, "--session needs a name")
+				return fail(2, "%s needs a name", a)
 			}
-			flag = args[i+1]
+			if a == "--session" {
+				flag = args[i+1]
+			} else {
+				login = args[i+1]
+			}
 			i++
 		case strings.HasPrefix(a, "--session="):
 			flag = strings.TrimPrefix(a, "--session=")
+		case strings.HasPrefix(a, "--profile="):
+			login = strings.TrimPrefix(a, "--profile=")
 		default:
 			rest = append(rest, a)
 		}
@@ -76,10 +93,6 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprint(stdout, Usage)
 		return 0
 	}
-	cmd := rest[0]
-	if _, ok := commands[cmd]; !ok && cmd != "stop" && cmd != "status" {
-		return fail(2, "unknown command %q; run `openbase b help` for the list", cmd)
-	}
 	caller, err := Identify(flag, os.Getenv)
 	if err != nil {
 		return fail(2, "%v", err)
@@ -88,8 +101,26 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "%v", err)
 	}
-	req := &local.RunRequest{Session: caller.Session, Why: caller.Why, Anchor: caller.Anchor, JSON: jsonOut,
-		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed}
+	base := local.RunRequest{Session: caller.Session, Why: caller.Why, Anchor: caller.Anchor, JSON: jsonOut,
+		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, Login: login, TestClick: os.Getenv("OPENBASE_TEST_CLICK")}
+	if rest[0] == "chain" {
+		return runChain(ctx, base, caller, rest[1:], stdout, stderr)
+	}
+	return runOne(ctx, base, caller, rest, stdout, stderr)
+}
+
+// runOne runs one command.
+func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []string, stdout, stderr io.Writer) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(stderr, "error: "+format+"\n", a...)
+		return code
+	}
+	cmd := rest[0]
+	if _, ok := commands[cmd]; !ok && !hostCommand(cmd) {
+		return fail(2, "unknown command %q; run `openbase b help` for the list", cmd)
+	}
+	req := base
+	var err error
 	if req.Args, req.Script, err = prepare(rest, os.TempDir()); err != nil {
 		return fail(2, "%v", err)
 	}
@@ -97,7 +128,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, "%v", err)
 	}
-	inspect := cmd == "stop" || cmd == "status"
+	inspect := cmd == "stop" || cmd == "status" || cmd == "handback"
 	if !inspect {
 		if f, ferr := local.Find(); ferr != nil {
 			req.BrowserError = ferr.Error()
@@ -105,17 +136,24 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			req.Browser = f.Path
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	timeout := commandTimeout
+	if cmd == "handoff" || cmd == "cookies" && len(rest) > 1 && rest[1] == "import" {
+		timeout = personTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c, err := local.Dial(ctx, local.ClientOptions{Dir: dir, NoSpawn: inspect})
 	if err != nil {
+		if cmd == "handback" {
+			return fail(1, "no handoff is waiting: the local browser daemon is not running")
+		}
 		if inspect {
 			return notRunning(cmd, caller, stdout)
 		}
 		return fail(1, "%v", err)
 	}
 	defer c.Close()
-	rep, err := c.Run(ctx, req)
+	rep, err := c.Run(ctx, &req)
 	if err != nil {
 		if strings.Contains(err.Error(), "unknown op") || strings.Contains(err.Error(), "does not run browse commands") {
 			pid := 0
@@ -141,6 +179,107 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(1, "%s", rep.Error)
 	}
 	return 0
+}
+
+// chainInput reads the commands chain runs when none are given as
+// arguments.
+var chainInput io.Reader = os.Stdin
+
+// runChain runs several commands in one call, in order, and stops at the
+// first that fails. Each argument is one command line; with none, the
+// lines of stdin are (# starts a comment), or a JSON array of argument
+// arrays.
+func runChain(ctx context.Context, base local.RunRequest, caller Caller, lines []string, stdout, stderr io.Writer) int {
+	var cmds [][]string
+	if len(lines) == 0 {
+		b, err := io.ReadAll(io.LimitReader(chainInput, 1<<20))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: read the commands: %v\n", err)
+			return 2
+		}
+		if t := strings.TrimSpace(string(b)); strings.HasPrefix(t, "[") {
+			if err := json.Unmarshal([]byte(t), &cmds); err != nil {
+				_, _ = fmt.Fprintln(stderr, "error: chain's JSON input is an array of commands, each an array of strings: [[\"goto\",\"example.com\"],[\"snapshot\",\"-i\"]]")
+				return 2
+			}
+		} else {
+			lines = strings.Split(t, "\n")
+		}
+	}
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		words, err := splitWords(l)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %q: %v\n", l, err)
+			return 2
+		}
+		cmds = append(cmds, words)
+	}
+	if len(cmds) == 0 {
+		_, _ = fmt.Fprintln(stderr, "error: usage: openbase b chain '<command>' '<command>'... (or one command per line on stdin)")
+		return 2
+	}
+	for i, words := range cmds {
+		if len(words) == 0 || words[0] == "chain" {
+			_, _ = fmt.Fprintf(stderr, "error: command %d is empty or a chain\n", i+1)
+			return 2
+		}
+		if !base.JSON {
+			_, _ = fmt.Fprintf(stdout, "> %s\n", strings.Join(words, " "))
+		}
+		if code := runOne(ctx, base, caller, words, stdout, stderr); code != 0 {
+			if len(cmds) > i+1 {
+				_, _ = fmt.Fprintf(stderr, "chain stopped at command %d of %d; the rest did not run\n", i+1, len(cmds))
+			}
+			return code
+		}
+	}
+	return 0
+}
+
+// splitWords splits a command line as a shell would: spaces separate
+// words, quotes group them, and a backslash escapes the next character
+// outside single quotes.
+func splitWords(s string) ([]string, error) {
+	var words []string
+	var cur strings.Builder
+	in, quote, escaped := false, rune(0), false
+	for _, r := range s {
+		switch {
+		case escaped:
+			cur.WriteRune(r)
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped, in = true, true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, in = r, true
+		case r == ' ' || r == '\t':
+			if in {
+				words = append(words, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if quote != 0 || escaped {
+		return nil, errors.New("unclosed quote or trailing backslash")
+	}
+	if in {
+		words = append(words, cur.String())
+	}
+	return words, nil
 }
 
 // notRunning answers stop and status when no daemon runs.
@@ -283,6 +422,62 @@ func prepare(args []string, tmp string) ([]string, string, error) {
 		}
 		p, err := abs(tmpl)
 		return []string{cmd, "--out", p}, "", err
+	case "upload":
+		if len(rest) < 2 {
+			return nil, "", usage("upload <@eN|selector> <file>...")
+		}
+		out := []string{cmd, rest[0]}
+		for _, f := range rest[1:] {
+			p, err := abs(f)
+			if err != nil {
+				return nil, "", err
+			}
+			if fi, err := os.Stat(p); err != nil || fi.IsDir() {
+				return nil, "", fmt.Errorf("upload: no such file: %s", f)
+			}
+			out = append(out, p)
+		}
+		return out, "", nil
+	case "cookies":
+		if len(rest) == 0 || rest[0] != "import" {
+			return args, "", nil
+		}
+		out := []string{cmd, "import"}
+		script := ""
+		for i := 1; i < len(rest); i++ {
+			a := rest[i]
+			switch a {
+			case "--from", "--domain", "--browser-profile", "--timeout", "--user-data-dir":
+				next := rest[i+1:]
+				if len(next) == 0 {
+					return nil, "", fmt.Errorf("%s needs a value", a)
+				}
+				v := next[0]
+				if a == "--user-data-dir" {
+					p, err := abs(v)
+					if err != nil {
+						return nil, "", err
+					}
+					v = p
+				}
+				out = append(out, a, v)
+				i++
+			default:
+				if strings.HasPrefix(a, "-") || script != "" {
+					return nil, "", usage("cookies import <file> [--domain d] | cookies import --from chrome|edge [--domain d]")
+				}
+				b, err := os.ReadFile(a) //nolint:gosec // the file the caller named
+				if err != nil {
+					return nil, "", err
+				}
+				if len(b) > 16<<20 {
+					return nil, "", fmt.Errorf("%s is too large for a cookie file", a)
+				}
+				script = string(b)
+				out = append(out, filepath.Base(a))
+			}
+		}
+		return out, script, nil
 	case "pdf":
 		if len(rest) > 1 {
 			return nil, "", usage("pdf [path]")

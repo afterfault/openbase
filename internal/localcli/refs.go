@@ -20,10 +20,14 @@ type refTable struct {
 	seq  map[int]int64
 	num  map[int64]int
 	next int
+	// cseq, cnum and cnext number the @c refs (snapshot -C) the same way.
+	cseq  map[int]int64
+	cnum  map[int64]int
+	cnext int
 }
 
 func newRefTable(navs int) *refTable {
-	return &refTable{navs: navs, seq: map[int]int64{}, num: map[int64]int{}}
+	return &refTable{navs: navs, seq: map[int]int64{}, num: map[int64]int{}, cseq: map[int]int64{}, cnum: map[int64]int{}}
 }
 
 // table returns a tab's current ref table, starting a new one after a
@@ -46,6 +50,17 @@ func (t *refTable) label(backend int64) string {
 		t.num[backend], t.seq[n] = n, backend
 	}
 	return "@e" + strconv.Itoa(n)
+}
+
+// cursorLabel numbers an element snapshot -C found: @c1, @c2...
+func (t *refTable) cursorLabel(backend int64) string {
+	n, ok := t.cnum[backend]
+	if !ok {
+		t.cnext++
+		n = t.cnext
+		t.cnum[backend], t.cseq[n] = n, backend
+	}
+	return "@c" + strconv.Itoa(n)
 }
 
 var snapshotRef = regexp.MustCompile(`\[ref=e(\d+)\]`)
@@ -106,8 +121,11 @@ func (s *session) target(arg string) (browser.Target, error) {
 		}
 		return browser.Target{Selector: arg}, nil
 	}
+	if strings.HasPrefix(arg, "@c") {
+		return s.cursorTarget(arg)
+	}
 	if !strings.HasPrefix(arg, "@e") {
-		return browser.Target{}, fmt.Errorf("%s: only @e refs exist here; take them from `openbase b snapshot -i`, or pass a CSS selector", arg)
+		return browser.Target{}, fmt.Errorf("%s: refs are @eN and @cN; take them from `openbase b snapshot -i`, or pass a CSS selector", arg)
 	}
 	n, err := strconv.Atoi(arg[2:])
 	if err != nil || n <= 0 {
@@ -131,6 +149,23 @@ func (s *session) target(arg string) (browser.Target, error) {
 		return browser.Target{}, fmt.Errorf("%s is stale: the page navigated after the snapshot that gave it; run `openbase b snapshot` for fresh refs", arg)
 	}
 	return browser.Target{Ref: browser.Ref(t.seq[n])}, nil
+}
+
+// cursorTarget reads an @cN ref from snapshot -C.
+func (s *session) cursorTarget(arg string) (browser.Target, error) {
+	n, err := strconv.Atoi(arg[2:])
+	if err != nil || n <= 0 {
+		return browser.Target{}, fmt.Errorf("%s is not a ref: @c refs look like @c3 and come from `openbase b snapshot -C`", arg)
+	}
+	_, active := s.b.Tabs()
+	t := s.refs[active]
+	if t == nil || t.cseq[n] == 0 {
+		return browser.Target{}, fmt.Errorf("%s is not a ref on this page: run `openbase b snapshot -C` (or -i) first and use the @c refs it prints", arg)
+	}
+	if t.navs != s.b.Navs(active) {
+		return browser.Target{}, fmt.Errorf("%s is stale: the page navigated after the snapshot that gave it; run `openbase b snapshot -C` for fresh refs", arg)
+	}
+	return browser.Target{Ref: browser.Ref(t.cseq[n])}, nil
 }
 
 // tabNumber is a tab's number as the commands show it (t3 is 3).

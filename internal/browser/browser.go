@@ -149,6 +149,8 @@ type Tab struct {
 	old map[int64]bool
 	// busy holds one token while a call acts on the tab (see acquire).
 	busy chan struct{}
+	// hooks get the events of local mode's own calls (see hook).
+	hooks map[string]func(json.RawMessage)
 	// opened is closed when a JavaScript dialog opens; nil until a call
 	// waits on it.
 	opened chan struct{}
@@ -259,6 +261,12 @@ type Browser struct {
 	// of that context, and the browser disposes of it when the connection
 	// closes.
 	browserContext string
+
+	// autoDialog answers JavaScript dialogs as they open (AnswerDialogs);
+	// dialogs are the ones it answered.
+	autoDialog *DialogAnswer
+	dialogs    []DialogRecord
+	dialogSeq  int64
 }
 
 // note reports activity; it never blocks.
@@ -579,6 +587,9 @@ func (b *Browser) handle(e event) {
 	if tab == nil {
 		return
 	}
+	if h := tab.hooks[e.method]; h != nil {
+		h(e.params)
+	}
 	switch {
 	case strings.HasPrefix(e.method, "Network."):
 		b.network(tab, e.method, e.params)
@@ -625,7 +636,7 @@ func (b *Browser) handle(e event) {
 		var p struct {
 			Type, Message, DefaultPrompt string
 		}
-		if json.Unmarshal(e.params, &p) == nil {
+		if json.Unmarshal(e.params, &p) == nil && !b.autoAnswer(tab, p.Type, p.Message, p.DefaultPrompt) {
 			tab.dialog = &Dialog{p.Type, p.Message, p.DefaultPrompt}
 			if tab.opened != nil {
 				close(tab.opened)

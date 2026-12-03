@@ -144,8 +144,9 @@ func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
 	if !ok {
 		deadline = time.Now().Add(startWait + 15*time.Second)
 	}
-	_ = c.conn.SetDeadline(deadline)
-	defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
+	conn := c.conn // lost clears c.conn
+	_ = conn.SetDeadline(deadline)
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	b, _ := json.Marshal(req)
 	if _, err := c.conn.Write(append(b, '\n')); err != nil {
 		return Reply{}, c.lost(err)
@@ -183,6 +184,25 @@ func (c *Client) Alive() bool {
 // client holds does not add a lease; it restarts a browser that exited.
 func (c *Client) Lease(ctx context.Context, profile string, headed bool, browserPath string) (Reply, error) {
 	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed, Browser: browserPath})
+}
+
+// LeaseWindow returns the profile's on-screen browser: headed, with a
+// profile directory of its own, so a person can see and use its windows.
+func (c *Client) LeaseWindow(ctx context.Context, profile, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Window: true, Browser: browserPath})
+}
+
+// LeaseConsentWindow leases the on-screen browser for a consent page. The
+// daemon refuses it while another on-screen window is open, and refuses any
+// other on-screen window while it lasts.
+func (c *Client) LeaseConsentWindow(ctx context.Context, profile, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Window: true, Consent: true, Browser: browserPath})
+}
+
+// ReleaseWindow ends the client's lease on the profile's on-screen browser.
+func (c *Client) ReleaseWindow(ctx context.Context, profile string) error {
+	_, err := c.do(ctx, Request{Op: "release", Profile: profile, Window: true})
+	return err
 }
 
 // Release ends the client's lease on a profile.

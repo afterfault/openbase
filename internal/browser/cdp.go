@@ -7,10 +7,12 @@
 package browser
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,9 +50,99 @@ type reply struct {
 	err    error
 }
 
-// conn is one browser-level CDP WebSocket with flattened target sessions.
+// transport carries whole CDP messages: a WebSocket, or a stream of
+// NUL-terminated messages (a local browser reached through its daemon).
+type transport interface {
+	Read() ([]byte, error)
+	Write(ctx context.Context, data []byte) error
+	Close() error
+}
+
+type wsTransport struct{ ws *websocket.Conn }
+
+func (t wsTransport) Read() ([]byte, error) {
+	_, data, err := t.ws.Read(context.Background())
+	return data, err
+}
+
+func (t wsTransport) Write(ctx context.Context, data []byte) error {
+	return t.ws.Write(ctx, websocket.MessageText, data)
+}
+
+func (t wsTransport) Close() error { return t.ws.Close(websocket.StatusNormalClosure, "") }
+
+// streamTransport is CDP over a byte stream, each message ended by a NUL,
+// as Chrome's --remote-debugging-pipe speaks it.
+type streamTransport struct {
+	c   net.Conn
+	r   *bufio.Reader
+	wmu sync.Mutex
+}
+
+func (t *streamTransport) Read() ([]byte, error) {
+	b, err := t.r.ReadBytes(0)
+	if err != nil {
+		return nil, err
+	}
+	return b[:len(b)-1], nil
+}
+
+func (t *streamTransport) Write(ctx context.Context, data []byte) error {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = t.c.SetWriteDeadline(dl)
+		defer func() { _ = t.c.SetWriteDeadline(time.Time{}) }()
+	}
+	_, err := t.c.Write(append(data, 0))
+	return err
+}
+
+func (t *streamTransport) Close() error { return t.c.Close() }
+
+// StreamDialer connects to endpoints that are not WebSocket URLs; local
+// mode registers the one for its daemon.
+type StreamDialer struct {
+	Match func(endpoint string) bool
+	Dial  func(ctx context.Context, endpoint string) (net.Conn, error)
+}
+
+var (
+	dialersMu sync.Mutex
+	dialers   []StreamDialer
+)
+
+// RegisterStreamDialer adds a way to reach endpoints that carry
+// NUL-terminated CDP messages.
+func RegisterStreamDialer(d StreamDialer) {
+	dialersMu.Lock()
+	defer dialersMu.Unlock()
+	dialers = append(dialers, d)
+}
+
+func dialTransport(ctx context.Context, endpoint, token string) (transport, error) {
+	dialersMu.Lock()
+	list := append([]StreamDialer(nil), dialers...)
+	dialersMu.Unlock()
+	for _, d := range list {
+		if d.Match(endpoint) {
+			c, err := d.Dial(ctx, endpoint)
+			if err != nil {
+				return nil, err
+			}
+			return &streamTransport{c: c, r: bufio.NewReaderSize(c, 1<<20)}, nil
+		}
+	}
+	ws, err := wsrelay.Dial(ctx, endpoint, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	return wsTransport{ws}, nil
+}
+
+// conn is one browser-level CDP connection with flattened target sessions.
 type conn struct {
-	ws      *websocket.Conn
+	ws      transport
 	next    atomic.Int64
 	mu      sync.Mutex
 	pending map[int64]chan reply
@@ -61,7 +153,7 @@ type conn struct {
 }
 
 func dial(ctx context.Context, endpoint, token string, events func(event)) (*conn, error) {
-	ws, err := wsrelay.Dial(ctx, endpoint, token, nil)
+	ws, err := dialTransport(ctx, endpoint, token)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the session browser: %w", err)
 	}
@@ -75,7 +167,7 @@ func dial(ctx context.Context, endpoint, token string, events func(event)) (*con
 func (c *conn) read() {
 	defer close(c.done)
 	for {
-		_, data, err := c.ws.Read(context.Background())
+		data, err := c.ws.Read()
 		if err != nil {
 			c.fail(ErrClosed)
 			return
@@ -136,7 +228,7 @@ func (c *conn) write(ctx context.Context, id int64, session, method string, para
 	if err != nil {
 		return err
 	}
-	return c.ws.Write(ctx, websocket.MessageText, data)
+	return c.ws.Write(ctx, data)
 }
 
 // call sends one command and waits for its reply.
@@ -207,7 +299,7 @@ func (c *conn) send(session, method string, params any) {
 }
 
 func (c *conn) close() {
-	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	_ = c.ws.Close()
 	c.fail(ErrClosed)
 }
 

@@ -53,6 +53,8 @@ func init() {
 		"console": cmdConsole, "network": cmdNetwork, "perf": cmdPerf, "cookies": cmdCookies,
 		"tabs": cmdTabs, "tab": cmdTab, "newtab": cmdNewTab, "closetab": cmdCloseTab,
 		"viewport": cmdViewport,
+		"upload":   cmdUpload, "dialog": cmdDialog, "dialog-accept": cmdDialog, "dialog-dismiss": cmdDialog,
+		"diff": cmdDiff, "handoff": cmdHandoff,
 	}
 }
 
@@ -225,7 +227,7 @@ func cmdSnapshot(ctx context.Context, s *session, _ *local.RunRequest, args []st
 		return result{}, err
 	}
 	if len(rest) > 0 {
-		return result{}, usage("snapshot [-i] [-c] [-D] [-a] [-o <png>] [-s <selector>]")
+		return result{}, usage("snapshot [-i] [-c] [-C] [-d N] [-D] [-a] [-o <png>] [-s <selector>]")
 	}
 	has := func(names ...string) bool {
 		for _, n := range names {
@@ -235,13 +237,17 @@ func cmdSnapshot(ctx context.Context, s *session, _ *local.RunRequest, args []st
 		}
 		return false
 	}
-	if has("-d", "--depth") {
-		return result{}, errors.New("-d (depth) is not supported; scope the snapshot with -s <selector> instead")
+	depth := -1
+	if v := f["-d"] + f["--depth"]; has("-d", "--depth") {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return result{}, errors.New("-d takes a depth: 0 for the outermost elements only, 1 to add their children, and so on")
+		}
+		depth = n
 	}
+	// -i lists what can be clicked, so it includes -C's elements too.
+	cursor := has("-C", "--cursor-interactive", "-i", "--interactive")
 	var notes []string
-	if has("-C", "--cursor-interactive") {
-		notes = append(notes, "note: -C is not supported: the snapshot lists elements by their accessible role, and @c refs do not exist; use a CSS selector for an element with no role")
-	}
 	o := browser.SnapshotOptions{Interactive: has("-i", "--interactive"), Compact: has("-c", "--compact")}
 	o.Selector = f["-s"] + f["--selector"]
 	_, tab := s.b.Tabs()
@@ -253,7 +259,28 @@ func cmdSnapshot(ctx context.Context, s *session, _ *local.RunRequest, args []st
 		return result{}, err
 	}
 	raw = strings.TrimRight(snapshotHead.ReplaceAllString(raw, "Tab $1:"), "\n ")
-	text, shown := s.table(tab).rewrite(raw)
+	table := s.table(tab)
+	text, shown := table.rewrite(raw)
+	if depth >= 0 {
+		text = limitDepth(text, depth)
+	}
+	cursorRefs := 0
+	if cursor {
+		els, err := s.b.CursorInteractive(ctx, tab, o.Selector, 100)
+		if err != nil {
+			notes = append(notes, "note: no @c refs: "+err.Error())
+		}
+		if len(els) > 0 {
+			var b strings.Builder
+			b.WriteString("\nclickable without an accessible role (cursor:pointer, onclick, tabindex):")
+			for _, e := range els {
+				backend, _ := browser.ParseRef(e.Ref)
+				b.WriteString("\n  " + table.cursorLabel(backend) + " " + e.Label)
+			}
+			text += b.String()
+			cursorRefs = len(els)
+		}
+	}
 	res := result{text: text, notes: notes}
 	if has("-D", "--diff") {
 		prev, had := s.prev[tab]
@@ -270,7 +297,7 @@ func cmdSnapshot(ctx context.Context, s *session, _ *local.RunRequest, args []st
 	}
 	s.prev[tab] = text
 	s.lastSnap = tab
-	res.data = map[string]any{"snapshot": text, "diff": has("-D", "--diff"), "output": res.text, "refs": len(shown)}
+	res.data = map[string]any{"snapshot": text, "diff": has("-D", "--diff"), "output": res.text, "refs": len(shown), "cursorRefs": cursorRefs}
 	if out := f["-o"] + f["--output"]; out != "" || has("-a", "--annotate") {
 		if out == "" {
 			return result{}, errors.New("-a needs an output path (the CLI fills one in)")
@@ -851,13 +878,16 @@ func cmdPerf(ctx context.Context, s *session, _ *local.RunRequest, args []string
 	return result{text: text, data: m}, nil
 }
 
-func cmdCookies(ctx context.Context, s *session, _ *local.RunRequest, args []string) (result, error) {
+func cmdCookies(ctx context.Context, s *session, r *local.RunRequest, args []string) (result, error) {
+	if len(args) > 0 && args[0] == "import" {
+		return cmdCookiesImport(ctx, s, r, args[1:])
+	}
 	f, rest, err := flags(args)
 	if err != nil {
 		return result{}, err
 	}
 	if err := only(f, "--values"); err != nil || len(rest) > 0 {
-		return result{}, usage("cookies [--values]")
+		return result{}, usage("cookies [--values] | cookies import <file> | cookies import --from chrome|edge [--domain example.com]")
 	}
 	_, values := f["--values"]
 	cs, err := s.b.Cookies(ctx)

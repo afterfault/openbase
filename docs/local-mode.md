@@ -32,8 +32,11 @@ or set `OPENBASE_CHROME`.
 
 The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
 window), with its own profile under `~/.openbase/local/<profile>`. It never
-opens or changes your own Chrome profile, and its debugging port listens on
-`127.0.0.1` only.
+opens or changes your own Chrome profile, and it opens no debugging port:
+the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
+agents reach it only through the daemon's socket, which only you can open.
+No other program on the machine, and no other user, can connect to it
+through a port.
 
 ## One browser for many agents
 
@@ -83,7 +86,7 @@ sides and why the mode was chosen.
 
 ## Tools
 
-With no server configured, local mode lists 24 tools. A server lists each
+With no server configured, local mode lists 25 tools. A server lists each
 tool below that its configuration turns on (the inbox tools need a mail
 domain, for example). The server-only tools answer a call by name with what they need and
 how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
@@ -115,6 +118,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `handle_dialog` | yes | same arguments and output as server mode |
 | `console_logs` | yes | same arguments and output as server mode |
 | `network_requests` | yes | same arguments and output as server mode |
+| `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
 | `session_use` | server only | local mode has one browser session per connection |
 | `session_extend` | server only | local sessions have no idle timeout to extend |
 | `live_view` | server only | live-view links are served by the server |
@@ -126,8 +130,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `check_page` | server only | page audits store their screenshots as server artifacts |
 | `visual_baseline_save` | server only | visual baselines are stored by the server |
 | `visual_compare` | server only | visual baselines are stored by the server |
-| `handoff` | server only | a person takes over through the server's live view |
-| `wait_for_human` | server only | a person takes over through the server's live view |
+| `wait_for_human` | server only | waits on a server handoff link; a local `handoff` already waits for Done |
 | `control_state` | server only | control handoff between agent and person is tracked by the server |
 | `upload_file` | server only | files are copied into the session's sandbox by the server |
 | `downloads` | server only | downloads are collected from the session's sandbox and stored by the server |
@@ -158,11 +161,103 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 server. `--tunnel` is ignored in local mode (with a warning): the local
 browser reaches your ports directly.
 
+## Handoff
+
+A person sometimes has to step in: a login with SSO or a passkey, a CAPTCHA,
+a confirmation. `openbase b handoff [url]` (and the MCP `handoff` tool) opens
+the session's page in a browser window on your screen, with the session's
+cookies and storage. You do what is needed there, then click **Done, hand
+back** at the top right of the page. The window closes, and the agent's
+session continues headless with the window's cookies and storage, on the
+page you left.
+
+- The window is a separate, visible browser of the same local daemon and
+  profile; the agent's own browser stays headless.
+- The Done control is drawn by OpenBase in the page, in a closed shadow root
+  and its own script world: the site cannot see or click it, and only a real
+  click counts.
+- Closing the window, `openbase b handback` from another shell, or the timeout
+  (`--timeout`, default 10 minutes, at most an hour) also end it; the session
+  keeps what the window held then.
+
+## Saved logins
+
+By default a session starts empty and forgets its cookies when it ends.
+`--profile <name>` on `openbase b` commands names a saved login instead: the
+session starts with the cookies and localStorage last saved under that name
+and writes back what changes after each command, so a login made once (by
+hand with `handoff`, or by import) lasts across sessions, restarts and
+reboots.
+
+- Saved logins live in `~/.openbase/local/logins/<name>.json`, readable
+  only by you (mode 0600 in a 0700 folder) and encrypted: on Windows for
+  your user with DPAPI; on macOS and Linux with AES-256-GCM under a random
+  key made once per machine and kept in your login Keychain or desktop
+  keyring (through `security` or `secret-tool`). Delete the file to
+  forget one.
+- Where there is no keyring (a Linux server without a desktop session, CI),
+  saved logins are written as plain JSON, still readable only by you. The
+  first command that saves one in a session says so. A file saved plain is
+  encrypted the next time it is saved on a machine with a keyring; an
+  encrypted file cannot be read on another machine or after the key is
+  removed from the keyring.
+- Two sessions on one saved login each write back only what they changed.
+- A session keeps the saved login it started with; `stop` it to use another.
+
+## Cookie import from your browser
+
+`openbase b cookies import --from chrome|edge [--domain example.com]` copies
+cookies from your own browser profile (`--browser-profile "Profile 1"` and
+`--user-data-dir` pick another) into the session, and into its saved login
+with `--profile`.
+
+**You allow every import.** Before anything is read, a page opens on your
+screen naming the browser, the profile it reads, where the cookies go and,
+for each domain, how many cookies there are and how many cannot be read.
+Nothing is copied unless you tick domains and click **Allow**. **Deny**,
+closing the page, or no answer within the timeout (default 2 minutes) copies
+nothing, and the command says so. No flag or setting skips the page, and
+only a real click on it counts.
+
+- No site starts ticked, also those the agent named with `--domain`: you
+  tick each one.
+- **Allow** stays inactive until the page has been on screen and focused
+  for a second, counted again each time it comes back, so a click meant for
+  another window that appears under the pointer does nothing.
+- While a consent page is open it is the only OpenBase window: no handoff
+  window opens, and no OpenBase browser brings a window to the front. A
+  consent page does not open while a handoff window is open.
+
+- Only the domains you allow are read and decrypted; cookies never leave
+  this machine and are written only into the session (and its saved login).
+- Without `--domain` the page lists the sites in the profile.
+- What consent stops: web pages (they cannot reach the page or click it),
+  the agent's `openbase` commands and MCP tools (none of them can answer
+  it), and other users' processes on the same machine (the browsers have no
+  debugging port, and the daemon's socket is yours alone). What it does not
+  stop: a program running as your own user with full shell access. Such a
+  program can read your browser's cookie store directly, without
+  OpenBase, so do not give an agent a shell you would not give your
+  browser's cookies to.
+
+What can be read depends on the system:
+
+| System | Cookies encrypted with | Import |
+| --- | --- | --- |
+| macOS | a key in your login Keychain ("Chrome Safe Storage") | yes; macOS asks you once to allow Keychain access |
+| Linux | a fixed key (`v10`) or the desktop keyring (`v11`, read with `secret-tool`) | yes; `v11` needs `secret-tool` and an unlocked keyring |
+| Windows | DPAPI (`v10`) | yes, for your own user |
+| Windows, Chrome 127+ and Edge with app-bound encryption (`v20`) | a key only the browser's elevated service can use | no: these cookies are counted on the consent page and left behind; sign in with `handoff` instead |
+
+On Windows a running Chrome or Edge can hold its cookie file locked; the
+command then asks you to quit the browser, or to sign in with `handoff`.
+
 ## Privacy and safe actions
 
 - **Stored data.** Local mode stores nothing about your browsing: no run
   steps, recordings, screencast frames, logs or site memory. A screenshot
-  is written to disk only with `save: true`.
+  is written to disk only with `save: true`, and cookies and storage only
+  for a [saved login](#saved-logins) you name.
 - **Masking.** Saved screenshots and JPEG screenshots have every text field,
   password field and text area painted over, as in a server's standard
   privacy level. The PNG a `screenshot` returns to the agent, like the page

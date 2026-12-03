@@ -6,13 +6,17 @@ package local
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,10 +30,23 @@ import (
 
 // Request is a client's message to the daemon.
 type Request struct {
-	// Op is lease, release, status or run.
+	// Op is lease, release, status, run or cdp. cdp turns the connection
+	// into a CDP connection to the profile's running browser: after the
+	// reply, NUL-terminated CDP messages each way.
 	Op      string `json:"op"`
 	Profile string `json:"profile,omitempty"`
 	Headed  bool   `json:"headed,omitempty"`
+	// Window asks for the profile's on-screen browser instead: a headed
+	// one of its own (profile directory <profile>.window), which shows a
+	// person a window to take over in (handoff) or to answer a consent page.
+	Window bool `json:"window,omitempty"`
+	// Consent leases the on-screen browser for a consent page: only when
+	// no other on-screen window is open, and while it is, no other may
+	// open or come to the front.
+	Consent bool `json:"consent,omitempty"`
+	// Token is what op cdp shows to reach the on-screen browser while a
+	// consent page is open: the consent lease's own.
+	Token string `json:"token,omitempty"`
 	// Browser is the executable to start when the profile has no browser
 	// running; the client finds it, so its settings (OPENBASE_CHROME) apply.
 	Browser string `json:"browser,omitempty"`
@@ -57,6 +74,13 @@ type RunRequest struct {
 	Headed       bool   `json:"headed,omitempty"`
 	Browser      string `json:"browser,omitempty"`
 	BrowserError string `json:"browserError,omitempty"`
+	// Login names the saved login profile (openbase b --profile) the
+	// session keeps its cookies and storage in; "" for none.
+	Login string `json:"login,omitempty"`
+	// TestClick, from OPENBASE_TEST_CLICK, makes a handoff or consent page
+	// click its own button: "done" or "deny". It exists for tests and
+	// demonstrations; nothing can click Allow this way.
+	TestClick string `json:"testClick,omitempty"`
 }
 
 // RunReply is a browse command's result. The caller writes Files (images,
@@ -76,7 +100,8 @@ type File struct {
 // Reply is the daemon's answer.
 type Reply struct {
 	Error string `json:"error,omitempty"`
-	// Lease: the browser's CDP endpoint, on loopback.
+	// Lease: where to reach the browser's CDP (through this daemon's
+	// socket; see CDPEndpoint).
 	Endpoint string `json:"endpoint,omitempty"`
 	Browser  string `json:"browser,omitempty"`
 	Pid      int    `json:"pid,omitempty"`
@@ -139,9 +164,24 @@ type daemon struct {
 
 	mu       sync.Mutex
 	clients  int
+	conns    int // numbers connections
 	idle     *time.Timer
 	browsers map[string]*instance
+	// consent is the open consent page's lease, if any.
+	consent *consentLease
 }
+
+// consentLease is an open consent page: its connection, on-screen browser
+// and token.
+type consentLease struct {
+	conn    int
+	profile string
+	token   string
+}
+
+// windowSuffix marks a profile's on-screen browser; profile names cannot
+// contain a dot, so it never names a profile of its own.
+const windowSuffix = ".window"
 
 type instance struct {
 	profile string
@@ -149,6 +189,7 @@ type instance struct {
 	// guarded by daemon.mu:
 	chrome *Chrome
 	leases int
+	cdp    int // open CDP connections
 	close  *time.Timer
 }
 
@@ -240,6 +281,8 @@ func (d *daemon) idleExit() {
 func (d *daemon) serve(ctx context.Context, c net.Conn) {
 	d.mu.Lock()
 	d.clients++
+	d.conns++
+	conn := d.conns
 	d.idle.Stop()
 	d.mu.Unlock()
 	leased := map[string]bool{}
@@ -249,6 +292,9 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 			d.release(p)
 		}
 		d.mu.Lock()
+		if d.consent != nil && d.consent.conn == conn {
+			d.consent = nil
+		}
 		d.clients--
 		if d.clients == 0 {
 			d.idle.Reset(d.o.Idle)
@@ -270,8 +316,11 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 		var rep Reply
 		if err := json.Unmarshal(line, &req); err != nil {
 			rep.Error = "bad request: " + err.Error()
+		} else if req.Op == "cdp" {
+			d.serveCDP(ctx, c, r, enc, req)
+			return
 		} else {
-			rep = d.handle(ctx, req, leased)
+			rep = d.handle(ctx, req, leased, conn)
 		}
 		if enc.Encode(rep) != nil {
 			return
@@ -279,7 +328,7 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 	}
 }
 
-func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool) Reply {
+func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool, conn int) Reply {
 	switch req.Op {
 	case "status":
 		return Reply{Status: d.status()}
@@ -289,8 +338,19 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		}
 		return Reply{Run: d.o.Run(ctx, req.Run)}
 	case "release":
+		if req.Profile == "" {
+			req.Profile = DefaultProfile
+		}
+		if req.Window {
+			req.Profile += windowSuffix
+		}
 		if leased[req.Profile] {
 			delete(leased, req.Profile)
+			d.mu.Lock()
+			if d.consent != nil && d.consent.conn == conn && d.consent.profile == req.Profile {
+				d.consent = nil
+			}
+			d.mu.Unlock()
 			d.release(req.Profile)
 		}
 		return Reply{}
@@ -301,11 +361,25 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		if err := ValidProfile(req.Profile); err != nil {
 			return Reply{Error: err.Error()}
 		}
-		rep, err := d.lease(ctx, req, !leased[req.Profile])
+		if req.Window {
+			req.Profile += windowSuffix
+			req.Headed = true
+		}
+		token, err := d.windowGate(req, leased, conn)
 		if err != nil {
 			return Reply{Error: err.Error()}
 		}
+		rep, err := d.lease(ctx, req, !leased[req.Profile])
+		if err != nil {
+			if token != "" {
+				d.mu.Lock()
+				d.consent = nil
+				d.mu.Unlock()
+			}
+			return Reply{Error: err.Error()}
+		}
 		leased[req.Profile] = true
+		rep.Endpoint = CDPEndpoint(d.socket, req.Profile, token)
 		return rep
 	}
 	return Reply{Error: "unknown op " + req.Op}
@@ -356,7 +430,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 		in.chrome = c
 		d.mu.Unlock()
 	}
-	rep := Reply{Endpoint: c.Endpoint, Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Started: started}
+	rep := Reply{Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Started: started}
 	if req.Headed != c.Headed {
 		mode := "headless"
 		if c.Headed {
@@ -413,4 +487,185 @@ func (d *daemon) status() *Status {
 		}
 	}
 	return st
+}
+
+// windowGate keeps a consent page alone on the screen. A consent lease is
+// refused while any on-screen window is open, and takes a token only its
+// own CDP connection shows; while it lasts, no other on-screen window
+// opens. It returns the consent lease's token.
+func (d *daemon) windowGate(req Request, leased map[string]bool, conn int) (string, error) {
+	if !req.Window && !req.Consent {
+		return "", nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.consent != nil {
+		return "", errors.New("a consent page is open on the screen: answer it first")
+	}
+	if !req.Consent {
+		return "", nil
+	}
+	if !req.Window {
+		return "", errors.New("a consent page needs the on-screen browser")
+	}
+	for name, in := range d.browsers {
+		if strings.HasSuffix(name, windowSuffix) && (in.leases > 0 || in.cdp > 0) || leased[name] && strings.HasSuffix(name, windowSuffix) {
+			return "", errors.New("another OpenBase window is open on the screen (a handoff): finish or close it first, then ask again")
+		}
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	d.consent = &consentLease{conn: conn, profile: req.Profile, token: hex.EncodeToString(b)}
+	return d.consent.token, nil
+}
+
+// raising are the commands that bring a window to the front or move it;
+// while a consent page is open, only its own connection may send them.
+var raising = map[string]bool{"Page.bringToFront": true, "Target.activateTarget": true, "Browser.setWindowBounds": true}
+
+// serveCDP turns c into a CDP connection to a profile's running browser.
+func (d *daemon) serveCDP(ctx context.Context, c net.Conn, r *bufio.Reader, enc *json.Encoder, req Request) {
+	if req.Profile == "" {
+		req.Profile = DefaultProfile
+	}
+	refuse := func(msg string) { _ = enc.Encode(Reply{Error: msg}) }
+	if err := ValidProfile(req.Profile); err != nil {
+		refuse(err.Error())
+		return
+	}
+	if req.Window {
+		req.Profile += windowSuffix
+	}
+	d.mu.Lock()
+	in := d.browsers[req.Profile]
+	var chrome *Chrome
+	if in != nil {
+		chrome = in.chrome
+	}
+	mine := d.consent != nil && req.Token != "" && req.Token == d.consent.token && d.consent.profile == req.Profile
+	if d.consent != nil && req.Window && !mine {
+		d.mu.Unlock()
+		refuse("a consent page is open on the screen: answer it first")
+		return
+	}
+	if chrome == nil || !chrome.Alive() {
+		d.mu.Unlock()
+		refuse("profile " + req.Profile + " has no browser running: lease it first")
+		return
+	}
+	in.cdp++
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		in.cdp--
+		d.mu.Unlock()
+	}()
+	gate := func(method string) error {
+		if !raising[method] || mine {
+			return nil
+		}
+		d.mu.Lock()
+		open := d.consent != nil
+		d.mu.Unlock()
+		if open {
+			return errors.New("a consent page is open on the screen: no other window may come to the front")
+		}
+		return nil
+	}
+	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	client, err := chrome.mux.attach(actx, gate)
+	cancel()
+	if err != nil {
+		refuse("connect to the browser: " + err.Error())
+		return
+	}
+	if enc.Encode(Reply{}) != nil {
+		client.close()
+		return
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-client.gone:
+		}
+		_ = c.Close()
+	}()
+	client.serve(r, c, func() { _ = c.Close() })
+}
+
+// cdpScheme starts the endpoints CDPEndpoint makes.
+const cdpScheme = "openbase-local:"
+
+// CDPEndpoint names a profile's browser as reached through the daemon's
+// socket (profile includes the on-screen suffix); token is a consent
+// lease's, or "".
+func CDPEndpoint(socket, profile, token string) string {
+	q := url.Values{"profile": {profile}}
+	if token != "" {
+		q.Set("token", token)
+	}
+	return cdpScheme + socket + "#" + q.Encode()
+}
+
+// IsCDPEndpoint reports whether endpoint is one CDPEndpoint made.
+func IsCDPEndpoint(endpoint string) bool { return strings.HasPrefix(endpoint, cdpScheme) }
+
+// DialCDP connects to the browser a CDPEndpoint names. The connection
+// carries NUL-terminated CDP messages each way.
+func DialCDP(ctx context.Context, endpoint string) (net.Conn, error) {
+	rest, ok := strings.CutPrefix(endpoint, cdpScheme)
+	i := strings.LastIndex(rest, "#")
+	if !ok || i < 0 {
+		return nil, fmt.Errorf("not a local browser endpoint: %q", endpoint)
+	}
+	q, err := url.ParseQuery(rest[i+1:])
+	if err != nil {
+		return nil, err
+	}
+	req := Request{Op: "cdp", Profile: q.Get("profile"), Token: q.Get("token")}
+	if p, ok := strings.CutSuffix(req.Profile, windowSuffix); ok {
+		req.Profile, req.Window = p, true
+	}
+	var dialer net.Dialer
+	c, err := dialer.DialContext(ctx, "unix", rest[:i])
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	}
+	b, _ := json.Marshal(req)
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	// Read the reply a byte at a time: what follows it is the stream.
+	var line []byte
+	one := make([]byte, 1)
+	for {
+		if _, err := c.Read(one); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		if one[0] == '\n' {
+			break
+		}
+		if line = append(line, one[0]); len(line) > 64<<10 {
+			_ = c.Close()
+			return nil, errors.New("the local browser daemon sent a reply too long")
+		}
+	}
+	_ = c.SetDeadline(time.Time{})
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	if rep.Error != "" {
+		_ = c.Close()
+		return nil, errors.New(rep.Error)
+	}
+	return c, nil
 }

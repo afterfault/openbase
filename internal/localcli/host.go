@@ -17,6 +17,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/logins"
 )
 
 // Host runs browse commands inside the local browser daemon. Each caller
@@ -102,12 +103,14 @@ func (h *Host) Run(ctx context.Context, r *local.RunRequest) *local.RunReply {
 		return &local.RunReply{Error: "no command; run `openbase b help` for the list"}
 	}
 	cmd := r.Args[0]
-	if _, ok := commands[cmd]; !ok && cmd != "stop" && cmd != "status" {
+	if _, ok := commands[cmd]; !ok && !hostCommand(cmd) {
 		return &local.RunReply{Error: fmt.Sprintf("unknown command %q; run `openbase b help` for the list", cmd)}
 	}
 	switch cmd {
 	case "stop":
 		return h.stop(r)
+	case "handback":
+		return h.handback(r)
 	case "status":
 		h.mu.Lock()
 		s := h.sessions[r.Session]
@@ -172,6 +175,12 @@ func (h *Host) session(r *local.RunRequest) (*session, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if s := h.sessions[r.Session]; s != nil {
+		if r.Login != "" && r.Login != s.login {
+			if s.login == "" {
+				return nil, fmt.Errorf("session %s started without --profile, and a session keeps the profile it started with: run `openbase b stop` first, or use another --session", r.Session)
+			}
+			return nil, fmt.Errorf("session %s uses login profile %s; run `openbase b stop` first to switch, or use another --session", r.Session, s.login)
+		}
 		return s, nil
 	}
 	if !sessionName.MatchString(r.Session) {
@@ -184,10 +193,36 @@ func (h *Host) session(r *local.RunRequest) (*session, error) {
 	if err := local.ValidProfile(profile); err != nil {
 		return nil, fmt.Errorf("OPENBASE_LOCAL_PROFILE: %w", err)
 	}
-	s := &session{h: h, name: r.Session, why: r.Why, anchor: r.Anchor, profile: profile, headed: r.Headed,
-		used: time.Now(), refs: map[string]*refTable{}, prev: map[string]string{}}
+	if r.Login != "" {
+		if err := logins.Valid(r.Login); err != nil {
+			return nil, err
+		}
+	}
+	s := &session{h: h, name: r.Session, why: r.Why, anchor: r.Anchor, profile: profile, headed: r.Headed, login: r.Login,
+		used: time.Now(), refs: map[string]*refTable{}, prev: map[string]string{}, dialog: browser.DialogAnswer{Accept: true}}
 	h.sessions[r.Session] = s
 	return s, nil
+}
+
+// hostCommand reports the commands the host answers itself.
+func hostCommand(cmd string) bool { return cmd == "stop" || cmd == "status" || cmd == "handback" }
+
+// handback ends the handoff the caller's session waits on, from the
+// agent's side. It does not wait for the session's lock: the handoff
+// holds it.
+func (h *Host) handback(r *local.RunRequest) *local.RunReply {
+	h.mu.Lock()
+	s := h.sessions[r.Session]
+	var ch chan struct{}
+	if s != nil {
+		ch, s.handback = s.handback, nil
+	}
+	h.mu.Unlock()
+	if ch == nil {
+		return &local.RunReply{Error: fmt.Sprintf("no handoff is waiting in session %s", r.Session)}
+	}
+	close(ch)
+	return &local.RunReply{Output: fmt.Sprintf("Handing back: the handoff in session %s ends now; its command prints what the session kept.", r.Session)}
 }
 
 // stop ends the caller's session.
@@ -269,7 +304,17 @@ type session struct {
 	anchor  int
 	profile string
 	headed  bool
-	used    time.Time // guarded by h.mu
+	// login is the saved login profile (--profile) the session keeps its
+	// cookies and storage in, or ""; synced is what the session last read
+	// from or wrote to it.
+	login  string
+	synced browser.State
+	// plainNoted: the session said once that its login profile is saved
+	// unencrypted.
+	plainNoted bool
+	used       time.Time // guarded by h.mu
+	// handback ends the handoff the session waits on; guarded by h.mu.
+	handback chan struct{}
 
 	mu       sync.Mutex // one command at a time
 	closed   bool
@@ -282,6 +327,8 @@ type session struct {
 	logMark  int64
 	netMark  int64
 	viewport *browser.Viewport
+	// dialog is how the session answers JavaScript dialogs.
+	dialog browser.DialogAnswer
 }
 
 // end closes the session's browser context and its lease, and returns how
@@ -291,6 +338,11 @@ func (s *session) end() int {
 	defer s.mu.Unlock()
 	s.closed = true
 	n := 0
+	if s.b != nil && s.login != "" && s.b.Alive() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		s.save(ctx)
+		cancel()
+	}
 	if s.b != nil {
 		tabs, _ := s.b.Tabs()
 		n = len(tabs)
@@ -348,6 +400,19 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 			return notes, fmt.Errorf("open a tab: %w", err)
 		}
 	}
+	b.AnswerDialogs(&s.dialog)
+	if s.login != "" {
+		st, err := logins.Load(s.h.dir, s.login)
+		if err == nil {
+			err = restore(ctx, b, st)
+		}
+		if err != nil {
+			b.Close()
+			return notes, fmt.Errorf("login profile %s: %w", s.login, err)
+		}
+		s.synced = st
+		notes = append(notes, fmt.Sprintf("note: login profile %s: %d cookie(s) and the storage of %d site(s) restored", s.login, len(st.Cookies), len(st.Origins)))
+	}
 	s.b, s.lease = b, rep
 	if s.viewport != nil {
 		_ = b.SetViewport(ctx, "", s.viewport)
@@ -367,8 +432,19 @@ func (s *session) run(ctx context.Context, r *local.RunRequest) (result, error) 
 	for _, n := range s.b.Recover(ctx) {
 		notes = append(notes, "note: "+n)
 	}
+	mark := s.b.DialogSeq()
 	res, err := commands[r.Args[0]](ctx, s, r, r.Args[1:])
 	res.notes = append(notes, res.notes...)
+	if s.b != nil {
+		for _, d := range s.b.Dialogs(mark) {
+			res.notes = append(res.notes, dialogNote(d))
+		}
+		if s.login != "" && s.b.Alive() {
+			if n := s.save(ctx); n != "" {
+				res.notes = append(res.notes, n)
+			}
+		}
+	}
 	if err != nil && errors.Is(err, browser.ErrClosed) {
 		// The browser went away during the command; the next one starts it.
 		s.b.Close()
@@ -386,7 +462,8 @@ var errorWords = strings.NewReplacer(
 	"take a full snapshot", "run `openbase b snapshot`",
 	"take a snapshot", "run `openbase b snapshot`",
 	"use select_option", "use `openbase b select`",
-	"use upload_file", "file uploads are not part of openbase b yet",
+	"use upload_file", "use `openbase b upload`",
+	"call handle_dialog (accept true or false) to answer it", "answer it with `openbase b dialog accept` or `openbase b dialog dismiss`",
 	"use click", "use `openbase b click`",
 )
 
