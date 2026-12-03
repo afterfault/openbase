@@ -16,8 +16,11 @@ import (
 
 func defaultProfile(home, browser string) (string, error) {
 	dir := filepath.Join("Google", "Chrome")
-	if browser == "chromium" {
+	switch browser {
+	case "chromium":
 		dir = "Chromium"
+	case "edge":
+		dir = "Microsoft Edge"
 	}
 	return filepath.Join(home, "Library", "Application Support", dir, "Default"), nil
 }
@@ -26,8 +29,11 @@ func defaultProfile(home, browser string) (string, error) {
 // asks the user to allow it.
 func keyring(ctx context.Context, src Source) (Decrypter, error) {
 	service := "Chrome Safe Storage"
-	if src.Browser == "chromium" {
+	switch src.Browser {
+	case "chromium":
 		service = "Chromium Safe Storage"
+	case "edge":
+		service = "Microsoft Edge Safe Storage"
 	}
 	security, err := safeexec.Fixed("security")
 	if err != nil {

@@ -185,6 +185,18 @@ func (c *Client) Lease(ctx context.Context, profile string, headed bool, browser
 	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed, Browser: browserPath})
 }
 
+// LeaseWindow returns the profile's on-screen browser: headed, with a
+// profile directory of its own, so a person can see and use its windows.
+func (c *Client) LeaseWindow(ctx context.Context, profile, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Window: true, Browser: browserPath})
+}
+
+// ReleaseWindow ends the client's lease on the profile's on-screen browser.
+func (c *Client) ReleaseWindow(ctx context.Context, profile string) error {
+	_, err := c.do(ctx, Request{Op: "release", Profile: profile, Window: true})
+	return err
+}
+
 // Release ends the client's lease on a profile.
 func (c *Client) Release(ctx context.Context, profile string) error {
 	_, err := c.do(ctx, Request{Op: "release", Profile: profile})

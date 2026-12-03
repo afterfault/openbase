@@ -1,0 +1,7 @@
+### Browse commands: logins, handoff and the missing commands
+
+- `openbase b handoff [url]` opens the session's page in a browser window on your screen for a login, CAPTCHA or confirmation, and returns when you click **Done, hand back** (or close the window, run `openbase b handback`, or the timeout passes). The session keeps the window's cookies and storage. The MCP `handoff` tool does the same in local mode. See [docs/local-mode.md](../docs/local-mode.md#handoff).
+- `--profile <name>` keeps a session's cookies and localStorage as a saved login under `~/.openbase/local/logins` (owner-only; DPAPI-encrypted on Windows), restored on the next session and across restarts. Sessions without it stay empty, as before.
+- `openbase b cookies import --from chrome|edge [--domain d]` copies cookies from your own browser after you allow it on a consent page on your screen, which lists the domains and cookie counts; Deny, closing it or no answer copies nothing. macOS Keychain, Linux v10/v11 and Windows DPAPI cookies are read; Windows app-bound (v20) cookies are counted and left behind, with handoff as the way in.
+- `openbase b cookies import <file>` reads JSON cookie lists, Playwright storage states and Netscape `cookies.txt`.
+- New commands: `upload`, `dialog accept|dismiss` (dialogs are accepted by default, and each command notes the dialogs it met with their text), `diff <url1> <url2>`, `chain` (several commands in one call), and `snapshot -C` (`@c` refs for clickable elements with no role) and `-d N`.

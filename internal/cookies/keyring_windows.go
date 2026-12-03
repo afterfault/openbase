@@ -23,8 +23,11 @@ func defaultProfile(home, browser string) (string, error) {
 		local = filepath.Join(home, "AppData", "Local")
 	}
 	dir := filepath.Join("Google", "Chrome")
-	if browser == "chromium" {
+	switch browser {
+	case "chromium":
 		dir = "Chromium"
+	case "edge":
+		dir = filepath.Join("Microsoft", "Edge")
 	}
 	return filepath.Join(local, dir, "User Data", "Default"), nil
 }

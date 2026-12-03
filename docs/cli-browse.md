@@ -73,7 +73,8 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `goto <url>` | Opens a URL in the active tab (opening one if none). `localhost:3000`, `127.0.0.1`, private addresses and single-word hosts get `http://`; other bare hosts get `https://`. Prints the final URL, status and title. |
 | `back`, `forward`, `reload` | History navigation in the active tab. |
 | `url`, `title` | The active tab's URL or title. |
-| `snapshot [-i] [-c] [-s <sel>] [-D] [-a] [-o <png>]` | The accessibility tree with refs. `-i` interactive elements only, `-c` compact, `-s` only under a selector, `-D` a unified diff against the tab's previous snapshot, `-a` / `-o <png>` also writes a screenshot with each ref boxed and labelled. |
+| `snapshot [-i] [-c] [-C] [-d N] [-s <sel>] [-D] [-a] [-o <png>]` | The accessibility tree with refs. `-i` interactive elements only, `-c` compact, `-C` adds `@c` refs for clickable elements with no accessible role (a `div` with `cursor: pointer`, `onclick` or `tabindex`; `-i` includes them), `-d N` keeps N levels below the outermost (`-d 0` the outermost only), `-s` only under a selector, `-D` a unified diff against the tab's previous snapshot, `-a` / `-o <png>` also writes a screenshot with each ref boxed and labelled. |
+| `diff <url1> <url2>` | Loads both pages in tabs of their own and prints a unified diff of their text; the session's tabs stay as they were. |
 | `text [@eN\|sel]` | The visible text of the page or an element. |
 | `html [@eN\|sel]` | The outer HTML of an element, or the whole document. |
 | `click <@eN\|sel>` | Clicks the element, as a person would (it scrolls it into view and checks nothing covers it). |
@@ -82,6 +83,8 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `press <key>` | Presses a key or chord: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Control+A`. |
 | `select <@eN\|sel> <value>...` | Picks options of a `<select>` by value or label. |
 | `hover <@eN\|sel>` | Moves the mouse over the element. |
+| `upload <@eN\|sel> <file>...` | Sets the files of a file input and prints the names and sizes the page now holds. Paths are relative to your shell's directory. |
+| `dialog [accept [text] \| dismiss \| --clear]` | How JavaScript dialogs (`alert`, `confirm`, `prompt`, `beforeunload`) are answered as they open: accepted by default, `accept <text>` answers prompts with the text, `dismiss` cancels them. Each command notes the dialogs it met, with their text; `dialog` alone lists them. `dialog-accept` and `dialog-dismiss` are aliases. |
 | `scroll [up\|down\|top\|bottom\|@eN\|sel]` | Scrolls a screen up or down, to the top or bottom (the default), or to an element. |
 | `wait <sel\|ms\|--load\|--networkidle> [--timeout <ms>]` | Waits for a selector to be visible, a number of milliseconds, the load event, or no network activity. Default timeout 15 s. |
 | `js "<expression>"` | Evaluates JavaScript in the page; strings print as they are, other values as JSON. Promises are awaited. |
@@ -93,12 +96,17 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `network [--failed] [--clear]` | Finished requests: method, status, type, URL, time and size. `--failed` network errors and HTTP 4xx/5xx only. |
 | `perf` | Timing of the page's last load: TTFB, DOMContentLoaded, load, FCP, LCP, CLS, long tasks, requests and bytes. |
 | `cookies [--values]` | The session's cookies; values are hidden unless `--values`. |
+| `cookies import <file> [--domain d]` | Adds cookies from a file: a JSON list (as cookie export extensions, Puppeteer and CDP write them), a Playwright storage state (its localStorage too), or a Netscape `cookies.txt`. `--domain` (comma-separated) keeps only those sites. |
+| `cookies import --from chrome\|edge [--domain d]` | Copies cookies from your own browser, after you allow it on a page that opens on your screen. See [cookie import](local-mode.md#cookie-import-from-your-browser). |
+| `handoff [url] [--timeout 10m]` | Opens the session's page (or the URL) in a browser window on your screen, with the session's cookies, for you to sign in or solve a CAPTCHA. It returns when you click **Done, hand back** (or close the window, or the timeout passes, default 10 minutes, at most an hour), and the session keeps the window's cookies and storage. See [handoff](local-mode.md#handoff). |
+| `handback` | Ends a waiting `handoff` of this session from another shell. |
 | `tabs`, `tab <n>`, `newtab [url]`, `closetab [n]` | List the session's tabs (`*` marks the active one), switch, open and close. |
 | `viewport <WxH\|mobile\|tablet\|desktop\|reset>` | Sets the size of every tab in the session, now and for new tabs. |
 | `status` | The session and why it was chosen, the browser, the session's tabs and the daemon. |
 | `stop` | Ends the session and closes its tabs. The browser closes 20 s after the last session or MCP client leaves, and the daemon a minute after that. |
+| `chain '<command>' '<command>'...` | Runs several commands in one call, in order, and stops at the first that fails. Each argument is one command line (quote it as in a shell); with no arguments it reads one command per line from stdin, or a JSON array of argument arrays. Text output puts `> command` before each result; `--json` prints one JSON line per command. |
 
-Flags for every command: `--session <name>` and `--json`, which prints
+Flags for every command: `--session <name>`, `--profile <name>` (a [saved login](local-mode.md#saved-logins): the session starts with its cookies and storage and writes back what changes) and `--json`, which prints
 `{"ok": true, "result": ...}` with structured fields (refs count, requests,
 cookies, tabs, paths) instead of text.
 
@@ -118,7 +126,8 @@ says so: that session's tabs, cookies and refs are gone.
 
 `openbase b` follows [local mode's rules](local-mode.md#privacy-and-safe-actions):
 
-- Nothing about the browsing is stored besides the files you ask for.
+- Nothing about the browsing is stored besides the files you ask for, and a
+  saved login's cookies and storage when you pass `--profile`.
 - Screenshots (`screenshot`, `responsive`, `snapshot -a`) are written with
   every text field, password field and text area painted over.
 - `network` hides credentials in URLs (passwords, tokens and keys in query
@@ -135,7 +144,7 @@ change only the binary name:
 | --- | --- |
 | `$B goto <url>`, `back`, `forward`, `reload`, `url` | Same. |
 | `$B text`, `html [sel]` | Same; `text` and `html` also take a ref. |
-| `$B snapshot -i -c -s <sel> -D -a -o <path>` | Same. `-d N` is not supported (use `-s`); `-C` and `@c` refs are not supported. |
+| `$B snapshot -i -c -C -d N -s <sel> -D -a -o <path>` | Same; `-C` gives `@c` refs that `click` and the other commands take. |
 | `$B click @e3`, `fill @e4 "v"`, `select`, `hover`, `type`, `press` | Same. |
 | `$B scroll [sel]` | Same, plus `up`, `down`, `top`, `bottom`. |
 | `$B wait <sel\|--networkidle\|--load>` | Same, plus `wait <ms>` and `--timeout <ms>`. |
@@ -150,7 +159,15 @@ change only the binary name:
 | `$B links`, `forms`, `attrs`, `css`, `is` | `openbase b js "..."` (for example `js "[...document.links].map(a => a.href)"`). |
 | `$B accessibility` | `openbase b snapshot`. |
 | `$B storage` | `openbase b js "JSON.stringify(localStorage)"`. |
-| `$B upload`, `dialog-accept`, `dialog-dismiss`, `chain`, `diff`, `cookie-import`, `cookie-import-browser`, `header`, `useragent`, `handoff` | Not available yet. |
+| `$B upload <sel> <file>` | Same; it also takes a ref and several files. |
+| `$B dialog-accept [text]`, `dialog-dismiss` | Same (also `dialog accept [text]`, `dialog dismiss`); the choice holds until changed, and dialogs are accepted by default. |
+| `$B diff <url1> <url2>` | Same. |
+| `$B chain` | Same idea: `openbase b chain 'goto example.com' 'snapshot -i'`, or commands on stdin (lines or JSON). |
+| `$B cookie-import <file>` | `openbase b cookies import <file>`. |
+| `$B cookie-import-browser chrome --domain d` | `openbase b cookies import --from chrome --domain d`; you allow each import on a page on your screen. |
+| `$B handoff [url]` | `openbase b handoff [url]`; it waits until you click Done, and `openbase b handback` ends it from another shell. |
+| A persistent profile | `--profile <name>` on each command. |
+| `$B header`, `useragent` | Not available yet. |
 
 In a skill, replace the binary (for example `B=openbase` with `$B b goto ...`,
 or an alias `b() { openbase b "$@"; }`).

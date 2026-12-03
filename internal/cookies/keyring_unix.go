@@ -16,8 +16,11 @@ import (
 
 func defaultProfile(home, browser string) (string, error) {
 	dir := "google-chrome"
-	if browser == "chromium" {
+	switch browser {
+	case "chromium":
 		dir = "chromium"
+	case "edge":
+		dir = "microsoft-edge"
 	}
 	return filepath.Join(home, ".config", dir, "Default"), nil
 }
@@ -26,8 +29,11 @@ func defaultProfile(home, browser string) (string, error) {
 // the one Chrome keeps in the desktop keyring (read with secret-tool).
 func keyring(ctx context.Context, src Source) (Decrypter, error) {
 	app := "chrome"
-	if src.Browser == "chromium" {
+	switch src.Browser {
+	case "chromium":
 		app = "chromium"
+	case "edge":
+		app = "microsoft-edge"
 	}
 	return &CBC{Iterations: 1, V10: func() ([]byte, error) { return LinuxV10Password, nil }, V11: func() ([]byte, error) {
 		tool, _ := safeexec.Fixed("secret-tool") // when missing, the zero Program fails below

@@ -30,6 +30,10 @@ type Request struct {
 	Op      string `json:"op"`
 	Profile string `json:"profile,omitempty"`
 	Headed  bool   `json:"headed,omitempty"`
+	// Window asks for the profile's on-screen browser instead: a headed
+	// one of its own (profile directory <profile>.window), which shows a
+	// person a window to take over in (handoff) or to answer a consent page.
+	Window bool `json:"window,omitempty"`
 	// Browser is the executable to start when the profile has no browser
 	// running; the client finds it, so its settings (OPENBASE_CHROME) apply.
 	Browser string `json:"browser,omitempty"`
@@ -57,6 +61,13 @@ type RunRequest struct {
 	Headed       bool   `json:"headed,omitempty"`
 	Browser      string `json:"browser,omitempty"`
 	BrowserError string `json:"browserError,omitempty"`
+	// Login names the saved login profile (openbase b --profile) the
+	// session keeps its cookies and storage in; "" for none.
+	Login string `json:"login,omitempty"`
+	// TestClick, from OPENBASE_TEST_CLICK, makes a handoff or consent page
+	// click its own button: "done" or "deny". It exists for tests and
+	// demonstrations; nothing can click Allow this way.
+	TestClick string `json:"testClick,omitempty"`
 }
 
 // RunReply is a browse command's result. The caller writes Files (images,
@@ -142,6 +153,10 @@ type daemon struct {
 	idle     *time.Timer
 	browsers map[string]*instance
 }
+
+// windowSuffix marks a profile's on-screen browser; profile names cannot
+// contain a dot, so it never names a profile of its own.
+const windowSuffix = ".window"
 
 type instance struct {
 	profile string
@@ -289,6 +304,12 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		}
 		return Reply{Run: d.o.Run(ctx, req.Run)}
 	case "release":
+		if req.Profile == "" {
+			req.Profile = DefaultProfile
+		}
+		if req.Window {
+			req.Profile += windowSuffix
+		}
 		if leased[req.Profile] {
 			delete(leased, req.Profile)
 			d.release(req.Profile)
@@ -300,6 +321,10 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		}
 		if err := ValidProfile(req.Profile); err != nil {
 			return Reply{Error: err.Error()}
+		}
+		if req.Window {
+			req.Profile += windowSuffix
+			req.Headed = true
 		}
 		rep, err := d.lease(ctx, req, !leased[req.Profile])
 		if err != nil {

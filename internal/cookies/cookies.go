@@ -233,7 +233,7 @@ func (g GCM) Decrypt(v []byte) ([]byte, error) {
 
 // Source is a Chrome profile directory and how to decrypt it.
 type Source struct {
-	// Browser is "chrome" or "chromium".
+	// Browser is "chrome", "edge" or "chromium".
 	Browser string
 	// Profile is the profile directory, such as .../Google/Chrome/Default.
 	Profile string
@@ -260,8 +260,8 @@ func cookieFile(profile string) (string, error) {
 
 // Read returns the profile's unexpired cookies for domain and its subdomains.
 func Read(ctx context.Context, src Source, domain string) ([]Cookie, error) {
-	if src.Browser != "chrome" && src.Browser != "chromium" {
-		return nil, errors.New("--import-from supports chrome and chromium")
+	if src.Browser != "chrome" && src.Browser != "chromium" && src.Browser != "edge" {
+		return nil, errors.New("--import-from supports chrome, edge and chromium")
 	}
 	d, err := keyring(ctx, src)
 	if err != nil {
@@ -276,46 +276,78 @@ func ReadFile(ctx context.Context, profile, domain string, d Decrypter) ([]Cooki
 	if err != nil {
 		return nil, err
 	}
+	list, _, err := readDB(ctx, profile, func(host string) bool { return Matches(host, domain) }, d, false)
+	return list, err
+}
+
+// openDB opens a private copy of the profile's cookie database (Chrome holds
+// the database open) and returns it with its schema version and a cleanup.
+func openDB(profile string) (*sql.DB, int, func(), error) {
 	db, err := cookieFile(profile)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
-	// Chrome holds the database open; read a private copy.
 	tmp, err := os.MkdirTemp("", "openbase-cookies-*")
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
-	defer func() { _ = os.RemoveAll(tmp) }()
+	cleanup := func() { _ = os.RemoveAll(tmp) }
 	copied := filepath.Join(tmp, "Cookies")
 	for _, suffix := range []string{"", "-wal", "-journal"} {
 		if err := copyFile(db+suffix, copied+suffix); err != nil && (suffix == "" || !errors.Is(err, fs.ErrNotExist)) {
-			return nil, fmt.Errorf("could not copy the cookie database: %w", err)
+			cleanup()
+			return nil, 0, nil, fmt.Errorf("%w: %w", ErrLocked, err)
 		}
 	}
 	conn, err := sql.Open("sqlite", "file:"+filepath.ToSlash(copied)+"?mode=ro")
 	if err != nil {
-		return nil, err
+		cleanup()
+		return nil, 0, nil, err
 	}
-	defer func() { _ = conn.Close() }()
 	meta := 0
 	var mv string
-	if err := conn.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='version'").Scan(&mv); err == nil {
+	if err := conn.QueryRowContext(context.Background(), "SELECT value FROM meta WHERE key='version'").Scan(&mv); err == nil {
 		meta, _ = strconv.Atoi(mv)
 	}
-	// Partitioned (CHIPS) cookies belong to one top-level site; written back
-	// as plain cookies they would be sent everywhere, so they are left out.
-	// Databases from before partitioning have no top_frame_site_key column.
-	const columns = "host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite"
-	rows, err := conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies WHERE top_frame_site_key = ''")
+	return conn, meta, func() { _ = conn.Close(); cleanup() }, nil
+}
+
+// ErrLocked means the cookie database could not be copied: on Windows the
+// browser keeps it locked while it runs.
+var ErrLocked = errors.New("could not copy the cookie database (on Windows the browser keeps it locked while it runs)")
+
+// cookieRows selects the unpartitioned cookies. Partitioned (CHIPS) cookies
+// belong to one top-level site; written back as plain cookies they would be
+// sent everywhere, so they are left out. Databases from before
+// partitioning have no top_frame_site_key column.
+func cookieRows(ctx context.Context, conn *sql.DB, columns string) (*sql.Rows, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies WHERE top_frame_site_key = ''") //nolint:gosec // columns come from this package's callers, never from input
 	if err != nil {
-		rows, err = conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies")
+		rows, err = conn.QueryContext(ctx, "SELECT "+columns+" FROM cookies") //nolint:gosec // as above
 	}
 	if err != nil {
 		return nil, fmt.Errorf("unexpected Chrome cookie database: %w", err)
 	}
+	return rows, nil
+}
+
+// readDB reads the unexpired cookies whose host key match accepts. Strict,
+// a value that cannot be decrypted fails the read; lenient, it is skipped
+// and counted by reason.
+func readDB(ctx context.Context, profile string, match func(string) bool, d Decrypter, lenient bool) ([]Cookie, map[string]int, error) {
+	conn, meta, done, err := openDB(profile)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
+	rows, err := cookieRows(ctx, conn, "host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite")
+	if err != nil {
+		return nil, nil, err
+	}
 	defer func() { _ = rows.Close() }()
 	now := time.Now()
 	var out []Cookie
+	skipped := map[string]int{}
 	for rows.Next() {
 		var c Cookie
 		var plain string
@@ -323,9 +355,9 @@ func ReadFile(ctx context.Context, profile, domain string, d Decrypter) ([]Cooki
 		var expires int64
 		var secure, httpOnly, sameSite int
 		if err := rows.Scan(&c.Domain, &c.Name, &plain, &enc, &c.Path, &expires, &secure, &httpOnly, &sameSite); err != nil {
-			return nil, errors.New("unexpected Chrome cookie database row")
+			return nil, nil, errors.New("unexpected Chrome cookie database row")
 		}
-		if !Matches(c.Domain, domain) {
+		if !match(c.Domain) {
 			continue
 		}
 		if expires != 0 {
@@ -334,27 +366,50 @@ func ReadFile(ctx context.Context, profile, domain string, d Decrypter) ([]Cooki
 				continue
 			}
 		}
-		value := []byte(plain)
-		if len(enc) > 0 {
-			if value, err = d.Decrypt(enc); err != nil {
-				return nil, fmt.Errorf("cookie %s on %s: %w", c.Name, c.Domain, err)
+		value, err := decryptValue(c.Domain, []byte(plain), enc, meta, d)
+		if err != nil {
+			if lenient {
+				skipped[Unreadable(enc)]++
+				continue
 			}
-			// Since database version 24 the plaintext starts with
-			// SHA-256(host_key), which binds the value to its domain.
-			if meta >= 24 {
-				h := sha256.Sum256([]byte(c.Domain))
-				if len(value) < len(h) || !bytes.Equal(value[:len(h)], h[:]) {
-					return nil, fmt.Errorf("cookie %s on %s: %w", c.Name, c.Domain, errValue)
-				}
-				value = value[len(h):]
-			}
+			return nil, nil, fmt.Errorf("cookie %s on %s: %w", c.Name, c.Domain, err)
 		}
 		c.Value = Value{string(value)}
 		c.Secure, c.HTTPOnly = secure != 0, httpOnly != 0
 		c.SameSite = map[int]string{0: "None", 1: "Lax", 2: "Strict"}[sameSite]
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	return out, skipped, rows.Err()
+}
+
+// decryptValue returns a cookie's plaintext value.
+func decryptValue(host string, plain, enc []byte, meta int, d Decrypter) ([]byte, error) {
+	if len(enc) == 0 {
+		return plain, nil
+	}
+	value, err := d.Decrypt(enc)
+	if err != nil {
+		return nil, err
+	}
+	// Since database version 24 the plaintext starts with SHA-256(host_key),
+	// which binds the value to its domain.
+	if meta >= 24 {
+		h := sha256.Sum256([]byte(host))
+		if len(value) < len(h) || !bytes.Equal(value[:len(h)], h[:]) {
+			return nil, errValue
+		}
+		value = value[len(h):]
+	}
+	return value, nil
+}
+
+// Unreadable says why a value encrypted as enc may not be readable by
+// another program, or "could not be decrypted" when nothing is known.
+func Unreadable(enc []byte) string {
+	if len(enc) >= 3 && string(enc[:3]) == "v20" {
+		return "app-bound encryption (v20)"
+	}
+	return "could not be decrypted"
 }
 
 // chromeTime converts microseconds since 1601-01-01 UTC.
