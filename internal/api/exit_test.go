@@ -17,6 +17,9 @@ func TestExitParam(t *testing.T) {
 	if err != nil || e == nil || e.Exit != "home" {
 		t.Fatalf("%+v %v", e, err)
 	}
+	if e, err := exitParam(config.Config{EgressDisabled: true}, nil, name("none")); e != nil || err != nil {
+		t.Fatalf("exit none asks for no exit: %v %v", e, err)
+	}
 	if e, err := exitParam(config.Config{}, nil, nil); e != nil || err != nil {
 		t.Fatalf("no exit: %+v %v", e, err)
 	}

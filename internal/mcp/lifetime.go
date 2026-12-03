@@ -24,6 +24,24 @@ const (
 	endWarning        = 60 * time.Second
 )
 
+// Idle windows sessions accept, in seconds.
+const (
+	minIdleWindow = 60
+	maxIdleWindow = 21600
+)
+
+// clampWindow brings an idle window into the range sessions accept; note says
+// what changed, "" when nothing did.
+func clampWindow(sec int, field string) (int, string) {
+	switch {
+	case sec < minIdleWindow:
+		return minIdleWindow, fmt.Sprintf("%s %d is below the minimum, so it is %d", field, sec, minIdleWindow)
+	case sec > maxIdleWindow:
+		return maxIdleWindow, fmt.Sprintf("%s %d is above the maximum, so it is %d", field, sec, maxIdleWindow)
+	}
+	return sec, ""
+}
+
 // endedError says which session a call needed, when and why it ended, and
 // how to carry on.
 type endedError struct{ msg string }
@@ -68,9 +86,9 @@ func (k *call) ended(ctx context.Context, r store.Session) error {
 	urls := k.c.tabs[r.ID]
 	k.c.mu.Unlock()
 	if len(urls) > 0 {
-		fmt.Fprintf(&sb, "\nits open tabs were: %s\ncreate a new session with session_create and open them again", strings.Join(urls, " "))
+		fmt.Fprintf(&sb, "\nits open tabs were: %s\nnavigate to one (without sessionId) to start a new session, or create one with session_create and open them again", strings.Join(urls, " "))
 	} else {
-		sb.WriteString("\ncreate a new one with session_create")
+		sb.WriteString("\nnavigate (without sessionId) starts a new session, or create one with session_create")
 	}
 	if r.ContextID != "" {
 		fmt.Fprintf(&sb, " (contextId %s keeps its logins)", r.ContextID)

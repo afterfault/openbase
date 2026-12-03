@@ -14,7 +14,7 @@ import (
 	"github.com/afterfault/openbase/internal/store"
 )
 
-var startedPattern = regexp.MustCompile(`this call started session ([0-9a-f-]{36})`)
+var startedPattern = regexp.MustCompile(`Started session ([0-9a-f-]{36})`)
 
 // An agent never has to start or restart a session by hand: its first page
 // call starts one, and a session that dies under it is replaced on the next
@@ -47,7 +47,7 @@ func TestMCPSessionsStartThemselves(t *testing.T) {
 
 	snap, _ := a.call("snapshot", nil)
 	m = startedPattern.FindStringSubmatch(snap)
-	if m == nil || m[1] == first || !strings.Contains(snap, "session "+first+" ended") || !strings.Contains(snap, "in its place") || !strings.Contains(snap, "reopened data:text/html") {
+	if m == nil || m[1] == first || !strings.Contains(snap, "in place of session "+first+", which ended") || !strings.Contains(snap, "reopened data:text/html") {
 		t.Fatalf("snapshot after the session died: %s", snap)
 	}
 	if !strings.Contains(snap, "Heal me") {

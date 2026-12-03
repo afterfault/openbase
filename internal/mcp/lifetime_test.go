@@ -26,9 +26,9 @@ func TestEndedSessionMessage(t *testing.T) {
 		want []string
 	}{
 		{"idle timeout", store.Session{ID: "s1", Status: store.TimedOut, KeepAlive: true, CreatedAt: created, ExpiresAt: ended, EndedAt: &ended, ActivityTimeoutSec: 1800, ContextID: "c1"},
-			[]string{"session s1 ended at 2026-11-28T10:45:00Z (idle timeout 1800 s)", "last URL https://shop.example/cart", "create a new one with session_create (contextId c1 keeps its logins)"}},
+			[]string{"session s1 ended at 2026-11-28T10:45:00Z (idle timeout 1800 s)", "last URL https://shop.example/cart", "navigate (without sessionId) starts a new session, or create one with session_create (contextId c1 keeps its logins)"}},
 		{"fixed timeout", store.Session{ID: "s2", Status: store.TimedOut, CreatedAt: created, ExpiresAt: created.Add(300 * time.Second), EndedAt: &ended},
-			[]string{"session s2 ended at 2026-11-28T10:45:00Z (timeout 300 s)", "create a new one with session_create"}},
+			[]string{"session s2 ended at 2026-11-28T10:45:00Z (timeout 300 s)", "navigate (without sessionId) starts a new session"}},
 		{"released", store.Session{ID: "s3", Status: store.Completed, ReleaseRequested: true, CreatedAt: created, ExpiresAt: ended.Add(time.Hour), EndedAt: &ended},
 			[]string{"(released)"}},
 		{"failed", store.Session{ID: "s4", Status: store.Failed, FailureDetail: "browser crashed", CreatedAt: created, ExpiresAt: ended.Add(time.Hour), EndedAt: &ended},

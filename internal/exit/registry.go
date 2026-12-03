@@ -407,6 +407,10 @@ func (r *Registry) serveCreate(w http.ResponseWriter, req *http.Request, project
 		fail(w, http.StatusBadRequest, "name must be 1 to 63 lowercase letters, digits and dashes, starting with a letter or digit")
 		return
 	}
+	if b.Name == "none" {
+		fail(w, http.StatusBadRequest, "name none is reserved: egress.exit \"none\" asks for no home exit")
+		return
+	}
 	if msg := checkCaps(b.MaxConnections, b.MaxBytesPerSec); msg != "" {
 		fail(w, http.StatusBadRequest, msg)
 		return

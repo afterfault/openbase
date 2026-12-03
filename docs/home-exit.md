@@ -125,7 +125,11 @@ exit is offline, paused, deleted, over its connection cap, or refuses a
 destination, the connection fails, the page shows a short OpenBase error
 (for example `OpenBase: home exit "home" is offline`), and the session gets a
 navigation violation of kind `exit` with the reason. The session keeps
-running; pages load again once the exit is back.
+running; pages load again once the exit is back. Over MCP, `navigate` answers
+`net::ERR_TUNNEL_CONNECTION_FAILED` with the exit's name and how to go on. To
+browse from the server's address instead, create a session with
+`egress.exit: "none"`; it also overrides the bridge's `--exit` default, and no
+exit can be named `none`.
 
 ## Caps, usage and pausing
 

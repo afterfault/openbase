@@ -335,7 +335,7 @@ func observePage(ctx context.Context, b *browser.Browser, tab, observe string, s
 }
 
 func (s *Server) pageTools() {
-	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
+	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. With no current session, or after the current one was released, it starts one with the defaults and says so. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
 			r, b, pending, err := k.browserSession(ctx, in.SessionID)
 			if err != nil {
@@ -358,7 +358,7 @@ func (s *Server) pageTools() {
 				before, _ := b.Document(in.Tab)
 				note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
 				if err != nil {
-					return result{}, err
+					return result{}, k.unreachable(ctx, r, err)
 				}
 				if safe {
 					// A page that submits a form as it loads gets that page
@@ -494,7 +494,7 @@ func (s *Server) pageTools() {
 			})
 		})
 
-	add(s, &sdk.Tool{Name: "select_option", Description: "Select options in a <select> by value or label."},
+	add(s, &sdk.Tool{Name: "select_option", Description: "Select options in a <select> (or its label, or a wrapper holding one) by value or label. On a custom dropdown (ARIA combobox or listbox, or a wrapper holding one) it opens it and clicks the option whose label matches."},
 		func(ctx context.Context, k *call, in selectIn) (result, error) {
 			t, err := target(in.Ref, in.Selector)
 			if err != nil {
@@ -529,7 +529,7 @@ func (s *Server) pageTools() {
 			})
 		})
 
-	add(s, &sdk.Tool{Name: "screenshot", Description: "Capture the viewport, the full page or one element as an image.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "screenshot", Description: "Capture the viewport, the full page or one element as an image. An element shot leaves out fixed and sticky elements drawn over it (a sticky header, a floating button).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in screenshotIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
