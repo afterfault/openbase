@@ -285,13 +285,33 @@ func (br *bridge) explain(err error) string {
 	s := err.Error()
 	fix := "Nothing answered there: start the server (openbase up), or the tunnel or VPN that reaches it, and check OPENBASE_URL in this MCP server's settings."
 	switch l := strings.ToLower(s); {
-	case strings.Contains(l, "401") || strings.Contains(l, "unauthorized"):
+	case statusCode(l, "401") || strings.Contains(l, "unauthorized"):
 		fix = "The server refused the API key: set OPENBASE_API_KEY in this MCP server's settings to a key of that server (openbase up saves one on the machine that runs it)."
-	case strings.Contains(l, "403") || strings.Contains(l, "forbidden"):
+	case statusCode(l, "403") || strings.Contains(l, "forbidden"):
 		fix = "The server refused this key for MCP: use a key of a project that may use the MCP tools."
 	}
 	return fmt.Sprintf("The OpenBase server at %s is not reachable: %s\n%s\nThe bridge keeps trying (every %s at most) and lists the browser tools as soon as the server answers; call openbase_status again to check now.", br.o.BaseURL, s, fix, bridgeRetry)
 }
+
+// statusCode reports whether s holds code as a number of its own, so a port
+// or an address that contains the digits (127.0.0.1:40371) is not read as
+// the status.
+func statusCode(s, code string) bool {
+	for i := strings.Index(s, code); i >= 0; {
+		end := i + len(code)
+		if (i == 0 || !isDigit(s[i-1])) && (end == len(s) || !isDigit(s[end])) {
+			return true
+		}
+		j := strings.Index(s[i+1:], code)
+		if j < 0 {
+			return false
+		}
+		i += 1 + j
+	}
+	return false
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // setupHelp explains settings the bridge cannot start without.
 func setupHelp(err error) string {

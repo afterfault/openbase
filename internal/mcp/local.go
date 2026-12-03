@@ -115,6 +115,8 @@ var RemoteOnly = map[string]string{
 	"session_extend":       "local sessions have no idle timeout to extend",
 	"live_view":            "live-view links are served by the server",
 	"recording":            "session recordings are made and stored by the server",
+	"audio_record":         "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
+	"audio_play":           "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
 	"record_flow":          "MP4 and GIF recordings are encoded and stored by the server",
 	"verify_run":           "proof bundles (video, HAR, trace, digests) are recorded and stored by the server",
 	"check_page":           "page audits store their screenshots as server artifacts",

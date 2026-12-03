@@ -264,3 +264,18 @@ func TestBridgeSetupError(t *testing.T) {
 		t.Fatalf("openbase_status without settings = %v %q", isErr, text)
 	}
 }
+
+func TestStatusCode(t *testing.T) {
+	for s, want := range map[string]bool{
+		"unexpected status 403": true,
+		"403 forbidden":         true,
+		"(403)":                 true,
+		"dial tcp 127.0.0.1:40371: connect: connection refused": false,
+		"post http://10.4.0.3:14030/mcp: connection refused":    false,
+		"": false,
+	} {
+		if got := statusCode(s, "403"); got != want {
+			t.Errorf("statusCode(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
