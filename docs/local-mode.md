@@ -119,6 +119,8 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `session_extend` | server only | local sessions have no idle timeout to extend |
 | `live_view` | server only | live-view links are served by the server |
 | `recording` | server only | session recordings are made and stored by the server |
+| `audio_record` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
+| `audio_play` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
 | `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
 | `check_page` | server only | page audits store their screenshots as server artifacts |
