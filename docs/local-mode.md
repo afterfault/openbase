@@ -188,6 +188,9 @@ browser reaches your ports directly.
 
 ## Commands
 
+- `openbase b <command>`: drive the same local browser from the shell, one
+  command per step, for agents and scripts that run shell commands. See
+  [browse commands](cli-browse.md).
 - `openbase browser status`: the browser found and the daemon's browsers and clients.
 - `openbase browser install`: downloads the current stable Chrome for Testing
   into `~/.openbase/browsers`, for machines without Chrome or Edge.

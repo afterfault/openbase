@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Fixture home</title>
+<style>body{margin:20px} #tall{height:2400px} #hovered{display:none}</style></head>
+<body>
+<h1>Fixture home</h1>
+<p id="intro">Plain text for the text command.</p>
+<a id="next" href="/next.html">Next page</a>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'hello ' + document.getElementById('name').value + ' ' + document.getElementById('color').value;">
+  <label for="name">Name</label> <input id="name" name="name">
+  <label for="color">Color</label>
+  <select id="color"><option value="red">Red</option><option value="blue">Blue</option></select>
+  <button id="go" type="submit">Greet</button>
+</form>
+<p id="out"></p>
+<button id="boom" onclick="console.error('boom clicked'); setTimeout(() => { throw new Error('async kaboom') })">Make an error</button>
+<div id="hover" onmouseover="document.getElementById('hovered').style.display='block'">Hover me</div>
+<p id="hovered">You hovered</p>
+<img src="/missing.png" alt="missing image">
+<div id="tall">tall</div>
+<p id="bottom">Bottom</p>
+<script>console.log('page ready'); fetch('/api/broken').catch(() => {});</script>
+</body></html>

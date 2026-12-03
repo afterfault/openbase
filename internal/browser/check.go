@@ -459,24 +459,10 @@ func (b *Browser) Trace(ctx context.Context, tabID, url string, settle time.Dura
 		return Metrics{}, nil, err
 	}
 	b.networkIdle(ctx, tab, settle)
-	var raw struct {
-		TTFB, DCL, Load, FCP, LCP, CLS float64
-		Long                           []float64
-	}
-	var v json.RawMessage
-	if err := b.eval(ctx, tab, metricsJS, &v); err != nil {
+	m, err := b.metrics(ctx, tab)
+	if err != nil {
 		return Metrics{}, nil, err
 	}
-	if err := json.Unmarshal(v, &raw); err != nil {
-		return Metrics{}, nil, err
-	}
-	m := Metrics{TTFB: round(raw.TTFB), FCP: round(raw.FCP), LCP: round(raw.LCP), CLS: float64(int(raw.CLS*1000)) / 1000,
-		DOMContentLoaded: round(raw.DCL), Load: round(raw.Load), LongTasks: len(raw.Long)}
-	for _, d := range raw.Long {
-		m.LongestTask = max(m.LongestTask, round(d))
-		m.TotalBlockingTime += max(0, d-50)
-	}
-	m.TotalBlockingTime = round(m.TotalBlockingTime)
 	reqs, _ := b.Requests(NetworkFilter{After: mark, Tab: tab.ID})
 	for _, r := range reqs {
 		m.Requests++

@@ -31,6 +31,7 @@ import (
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/keys"
+	"github.com/afterfault/openbase/internal/localcli"
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
@@ -64,7 +65,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -98,6 +99,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return mcpBridge(ctx, args[1:], usage)
 	case "browser":
 		return browserCommand(ctx, args[1:], out)
+	case "b":
+		if code := localcli.Main(ctx, args[1:], out, os.Stderr); code != 0 {
+			return &exitError{code: code}
+		}
+		return nil
 	case "tunnel":
 		return runTunnel(ctx, args[1:], out, usage)
 	case "functions":

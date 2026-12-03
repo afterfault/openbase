@@ -191,6 +191,18 @@ func (c *Client) Status(ctx context.Context) (*Status, error) {
 	return rep.Status, nil
 }
 
+// Run sends a browse command to the daemon and waits for its result.
+func (c *Client) Run(ctx context.Context, r *RunRequest) (*RunReply, error) {
+	rep, err := c.do(ctx, Request{Op: "run", Run: r})
+	if err != nil {
+		return nil, err
+	}
+	if rep.Run == nil {
+		return nil, errors.New("the local browser daemon sent no result")
+	}
+	return rep.Run, nil
+}
+
 // Close ends the connection and with it the client's leases.
 func (c *Client) Close() {
 	c.mu.Lock()

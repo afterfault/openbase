@@ -15,6 +15,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 
 - [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
 - [Local mode](https://github.com/afterfault/openbase/blob/main/docs/local-mode.md): `openbase mcp` on a Chrome on your own machine with no server, which tools need a server, and how the mode is chosen
+- [Browse commands](https://github.com/afterfault/openbase/blob/main/docs/cli-browse.md): `openbase b`, shell commands that drive a local browser (goto, snapshot refs, click, screenshot, console, network), how each caller gets its own session, and moving from a browse CLI
 - [Embedding](https://github.com/afterfault/openbase/blob/main/docs/embed.md): show an agent's live browser in your own app, the session activity stream, scoped embed tokens, take control, MCP `_meta`, connected accounts
 - [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
 - [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
@@ -1003,9 +1004,181 @@ browser reaches your ports directly.
 
 ## Commands
 
+- `openbase b <command>`: drive the same local browser from the shell, one
+  command per step, for agents and scripts that run shell commands. See
+  [browse commands](cli-browse.md).
 - `openbase browser status`: the browser found and the daemon's browsers and clients.
 - `openbase browser install`: downloads the current stable Chrome for Testing
   into `~/.openbase/browsers`, for machines without Chrome or Edge.
+
+
+---
+
+Source: https://github.com/afterfault/openbase/blob/main/docs/cli-browse.md
+
+# Browse commands: `openbase b`
+
+`openbase b` drives a browser on your own machine from the shell. An agent
+runs one short command per step (`openbase b goto localhost:3000`,
+`openbase b snapshot -i`, `openbase b click @e3`) and reads plain text back.
+It uses the same browser and daemon as [local mode](local-mode.md): no server,
+Docker or network setup, and `localhost` is reachable directly.
+
+```sh
+openbase b goto localhost:3000
+openbase b snapshot -i          # interactive elements, with refs @e1, @e2...
+openbase b fill @e3 "ada@example.com"
+openbase b click @e5
+openbase b console --errors
+openbase b screenshot shot.png
+openbase b stop                 # end this caller's session
+```
+
+The first command starts the daemon and the browser (Chrome or Edge, found
+as in [local mode](local-mode.md#which-browser)), headless unless
+`OPENBASE_LOCAL_HEADED=true`. Later commands reuse them: a warm command
+takes about 30-50 ms.
+
+## Sessions: who sees which tabs
+
+Every command runs in a **session**, its own browser context with its own
+tabs, cookies, storage, refs, console and network log. Sessions share one
+browser process but never see each other's pages. The session is chosen by
+the first of these that applies:
+
+1. `--session NAME` on the command line.
+2. `OPENBASE_SESSION=NAME` in the environment.
+3. `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in the shells it starts:
+   the session is `claude-<id>`, so every command of one Claude Code session
+   shares tabs, and two Claude Code sessions are kept apart.
+4. Otherwise, the nearest parent process that is not a shell or wrapper (`sh`,
+   `bash`, `zsh`, `fish`, `pwsh`, `powershell`, `cmd`, `env`, `sudo`,
+   `timeout`, `xargs` and the like): the session is `pid-<pid>`. An agent
+   starts a new shell for each command, but its own process stays the same,
+   so its commands share a session.
+
+Names are 1-64 letters, digits, `.`, `_` and `-`. A session ends with
+`openbase b stop`, after 30 minutes with no command, or when the process it
+follows exits (the Claude Code process named by `CLAUDE_PID`, or the
+`pid-<pid>` process). Run several agents or test runs side by side by giving
+each its own `--session` or `OPENBASE_SESSION`. `openbase b status` shows the
+session a command would use and why.
+
+## Refs
+
+`snapshot` prints the page's accessibility tree with a ref before each
+element:
+
+```text
+Tab 1: "Sign in"
+URL: http://localhost:3000/login
+@e1 heading "Sign in" [level=1]
+@e2 textbox "Email"
+@e3 textbox "Password"
+@e4 button "Sign in"
+```
+
+Any command that takes an element accepts a ref (`@e4`) or a CSS selector
+(`#submit`, `form button`). An element keeps its ref across snapshots of the
+same page. Refs belong to one tab and work until that tab navigates; after
+that a ref is stale and the command says to run `openbase b snapshot` again.
+`click` and `press` report when they made the page navigate.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `goto <url>` | Opens a URL in the active tab (opening one if none). `localhost:3000`, `127.0.0.1`, private addresses and single-word hosts get `http://`; other bare hosts get `https://`. Prints the final URL, status and title. |
+| `back`, `forward`, `reload` | History navigation in the active tab. |
+| `url`, `title` | The active tab's URL or title. |
+| `snapshot [-i] [-c] [-s <sel>] [-D] [-a] [-o <png>]` | The accessibility tree with refs. `-i` interactive elements only, `-c` compact, `-s` only under a selector, `-D` a unified diff against the tab's previous snapshot, `-a` / `-o <png>` also writes a screenshot with each ref boxed and labelled. |
+| `text [@eN\|sel]` | The visible text of the page or an element. |
+| `html [@eN\|sel]` | The outer HTML of an element, or the whole document. |
+| `click <@eN\|sel>` | Clicks the element, as a person would (it scrolls it into view and checks nothing covers it). |
+| `fill <@eN\|sel> <text>` | Replaces the value of an input, text area or editable element. |
+| `type <text>` | Types into the focused element, key by key. |
+| `press <key>` | Presses a key or chord: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Control+A`. |
+| `select <@eN\|sel> <value>...` | Picks options of a `<select>` by value or label. |
+| `hover <@eN\|sel>` | Moves the mouse over the element. |
+| `scroll [up\|down\|top\|bottom\|@eN\|sel]` | Scrolls a screen up or down, to the top or bottom (the default), or to an element. |
+| `wait <sel\|ms\|--load\|--networkidle> [--timeout <ms>]` | Waits for a selector to be visible, a number of milliseconds, the load event, or no network activity. Default timeout 15 s. |
+| `js "<expression>"` | Evaluates JavaScript in the page; strings print as they are, other values as JSON. Promises are awaited. |
+| `eval <file.js>` | Evaluates a script file; its last expression is the result. |
+| `screenshot [path] [--full] [--viewport WxH] [--el @eN\|sel]` | Writes a PNG, JPEG or WebP (by extension) and prints the path and size. `--full` captures the whole page, `--viewport 390x844` captures at that size, `--el` (or a bare ref or selector) one element. Without a path it writes `openbase-screenshot.png` in the temp directory. |
+| `responsive [dir\|prefix]` | Full-page screenshots at 375x812, 768x1024 and 1280x720: `dir/mobile.png`... or `prefix-mobile.png`... |
+| `pdf [path]` | Prints the page to PDF (headless only). |
+| `console [--errors] [--warnings] [--clear]` | Console messages and uncaught exceptions of the session's tabs; `--errors` errors and exceptions only. `--clear` hides what was shown from later calls. |
+| `network [--failed] [--clear]` | Finished requests: method, status, type, URL, time and size. `--failed` network errors and HTTP 4xx/5xx only. |
+| `perf` | Timing of the page's last load: TTFB, DOMContentLoaded, load, FCP, LCP, CLS, long tasks, requests and bytes. |
+| `cookies [--values]` | The session's cookies; values are hidden unless `--values`. |
+| `tabs`, `tab <n>`, `newtab [url]`, `closetab [n]` | List the session's tabs (`*` marks the active one), switch, open and close. |
+| `viewport <WxH\|mobile\|tablet\|desktop\|reset>` | Sets the size of every tab in the session, now and for new tabs. |
+| `status` | The session and why it was chosen, the browser, the session's tabs and the daemon. |
+| `stop` | Ends the session and closes its tabs. The browser closes 20 s after the last session or MCP client leaves, and the daemon a minute after that. |
+
+Flags for every command: `--session <name>` and `--json`, which prints
+`{"ok": true, "result": ...}` with structured fields (refs count, requests,
+cookies, tabs, paths) instead of text.
+
+## Output and errors
+
+Output is terse text for an agent to read. A command that fails prints
+`error: ...` on stderr, saying what to do next (for example `@e7 is stale:
+the page navigated after the snapshot that gave it; run \`openbase b
+snapshot\` for fresh refs`), and exits 1; a wrong command or flag exits 2.
+Files (screenshots, PDFs) are written where the command was run, relative
+paths included, and the path is printed.
+
+If the browser crashes or is closed, the next command starts it again and
+says so: that session's tabs, cookies and refs are gone.
+
+## Privacy
+
+`openbase b` follows [local mode's rules](local-mode.md#privacy-and-safe-actions):
+
+- Nothing about the browsing is stored besides the files you ask for.
+- Screenshots (`screenshot`, `responsive`, `snapshot -a`) are written with
+  every text field, password field and text area painted over.
+- `network` hides credentials in URLs (passwords, tokens and keys in query
+  strings), and `cookies` hides values unless asked with `--values`.
+- There are no safe-action holds: commands act at once, in a browser with your
+  network access.
+
+## Moving from a browse CLI
+
+Commands keep the shapes of a typical browse CLI, so most scripts and skills
+change only the binary name:
+
+| A browse CLI | `openbase b` |
+| --- | --- |
+| `$B goto <url>`, `back`, `forward`, `reload`, `url` | Same. |
+| `$B text`, `html [sel]` | Same; `text` and `html` also take a ref. |
+| `$B snapshot -i -c -s <sel> -D -a -o <path>` | Same. `-d N` is not supported (use `-s`); `-C` and `@c` refs are not supported. |
+| `$B click @e3`, `fill @e4 "v"`, `select`, `hover`, `type`, `press` | Same. |
+| `$B scroll [sel]` | Same, plus `up`, `down`, `top`, `bottom`. |
+| `$B wait <sel\|--networkidle\|--load>` | Same, plus `wait <ms>` and `--timeout <ms>`. |
+| `$B viewport <WxH>` | Same. |
+| `$B js <expr>`, `eval <file>` | Same. |
+| `$B console [--clear\|--errors]`, `network [--clear]` | Same, plus `network --failed`. |
+| `$B cookies`, `perf` | Same; cookie values need `--values`. |
+| `$B screenshot [--viewport] [@ref\|sel] [path]` | Same; `--viewport` alone captures the viewport (the default), `--viewport WxH` resizes for the shot, `--full` the whole page. |
+| `$B pdf [path]`, `responsive [prefix]` | Same. |
+| `$B tabs`, `tab <id>`, `newtab [url]`, `closetab [id]` | Same. |
+| `$B status`, `stop` | Same; `stop` ends this caller's session only. |
+| `$B links`, `forms`, `attrs`, `css`, `is` | `openbase b js "..."` (for example `js "[...document.links].map(a => a.href)"`). |
+| `$B accessibility` | `openbase b snapshot`. |
+| `$B storage` | `openbase b js "JSON.stringify(localStorage)"`. |
+| `$B upload`, `dialog-accept`, `dialog-dismiss`, `chain`, `diff`, `cookie-import`, `cookie-import-browser`, `header`, `useragent`, `handoff` | Not available yet. |
+
+In a skill, replace the binary (for example `B=openbase` with `$B b goto ...`,
+or an alias `b() { openbase b "$@"; }`).
+
+## Settings
+
+`openbase b` reads the [local mode settings](local-mode.md#settings)
+(`OPENBASE_CHROME`, `OPENBASE_LOCAL_HEADED`, `OPENBASE_LOCAL_PROFILE`,
+`OPENBASE_LOCAL_DIR`) and `OPENBASE_SESSION`. A browser already running for
+the profile keeps its headless or headed mode until it closes.
 
 
 ---
