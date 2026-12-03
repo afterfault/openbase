@@ -53,8 +53,17 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	if spawn == nil {
 		spawn = SpawnDaemon
 	}
-	if err := spawn(o.Dir); err != nil {
-		return nil, fmt.Errorf("start the local browser daemon: %w", err)
+	// Clients that start together (several agent sessions opening at once)
+	// start one daemon: the one that takes the spawn lock starts it, the
+	// others wait for its socket.
+	if release, ok := spawnLock(o.Dir); ok {
+		defer release()
+		if c, err := dialSocket(ctx, socket); err == nil {
+			return c, nil // started while this client took the lock
+		}
+		if err := spawn(o.Dir); err != nil {
+			return nil, fmt.Errorf("start the local browser daemon: %w", err)
+		}
 	}
 	deadline := time.Now().Add(spawnWait)
 	var last error
@@ -211,4 +220,28 @@ func (c *Client) Close() {
 		_ = c.conn.Close()
 		c.conn = nil
 	}
+}
+
+// spawnLockStale is when a spawn lock is taken to be left by a client that
+// died while starting the daemon.
+const spawnLockStale = 30 * time.Second
+
+// spawnLock takes dir/spawn.lock, which marks a client starting the daemon.
+// It reports false while another client holds it.
+func spawnLock(dir string) (release func(), ok bool) {
+	if err := ensureDir(dir); err != nil {
+		return nil, false
+	}
+	path := filepath.Join(dir, "spawn.lock")
+	for range 2 {
+		if err := safefile.Create(path, nil, 0o600); err == nil {
+			return func() { _ = os.Remove(path) }, true
+		}
+		fi, serr := os.Stat(path)
+		if serr != nil || time.Since(fi.ModTime()) < spawnLockStale {
+			return nil, false
+		}
+		_ = os.Remove(path) // left by a client that died while starting
+	}
+	return nil, false
 }
