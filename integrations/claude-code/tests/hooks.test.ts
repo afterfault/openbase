@@ -3,7 +3,7 @@
 
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
-import { cliEnv, redact, resultImage } from '../hooks/lib'
+import { cliBrowserCheck, cliEnv, redact, resultImage } from '../hooks/lib'
 
 type On = Parameters<TestBody>[1]
 
@@ -119,6 +119,34 @@ test('with requireBrowserCheck, Stop asks for a browser check until one runs', {
   await $.classic.PostToolUse(edit('/app/src/Navbar.tsx'))
   await $.tool.call({ tool: 'mcp__plugin_openbase_openbase__check_page', url: 'http://localhost:3000' })
   expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('a page checked with openbase b counts as the browser check', { options: { requireBrowserCheck: true } }, async ($, on) => {
+  mock.clock(on)
+  engine(on, UP)
+  on('classic.PostToolUse', () => ({}))
+  on('classic.Stop', () => ({}))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  await $.classic.PostToolUse(edit('/app/src/Navbar.tsx'))
+  await $.tool.call({ tool: 'Bash', command: 'openbase b goto http://localhost:3000 && openbase b console --errors' })
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  await $.classic.PostToolUse(edit('/app/src/Navbar.tsx'))
+  await $.tool.call({ tool: 'Bash', command: 'openbase b stop' })
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain('/app/src/Navbar.tsx')
+})
+
+test('cliBrowserCheck reads shell commands', async () => {
+  expect(cliBrowserCheck('Bash', { command: 'openbase b goto http://localhost:3000' })).toBe(true)
+  expect(cliBrowserCheck('Bash', { command: 'cd app && openbase b --session qa snapshot -i' })).toBe(true)
+  expect(cliBrowserCheck('PowerShell', { command: '& openbase.exe b screenshot shot.png' })).toBe(true)
+  expect(cliBrowserCheck('Bash', { command: '/usr/local/bin/openbase b text' })).toBe(true)
+  expect(cliBrowserCheck('Bash', { command: 'openbase b stop' })).toBe(false)
+  expect(cliBrowserCheck('Bash', { command: 'echo openbase b goto' })).toBe(true)
+  expect(cliBrowserCheck('Bash', { command: 'myopenbase b goto x' })).toBe(false)
+  expect(cliBrowserCheck('Bash', { command: 'git commit -m "snapshot"' })).toBe(false)
+  expect(cliBrowserCheck('Read', { command: 'openbase b goto x' })).toBe(false)
 })
 
 test('a screenshot result yields its image in either block shape', async () => {

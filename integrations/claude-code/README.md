@@ -7,7 +7,9 @@ Full guide: [docs/claude-code.md](../../docs/claude-code.md).
   server (tools: [docs/mcp.md](../../docs/mcp.md)).
 - **Skills**: `verify-ui-change`, `test-user-flow`, `login-with-handoff`,
   `prove-it-for-a-pr`, `check-page-responsive`, `debug-in-browser`,
-  `signup-with-inbox` and the general `browser-sessions` skill ([skills/](skills/)).
+  `signup-with-inbox`, the general `browser-sessions` skill, and `browse`,
+  which drives the local browser with `openbase b` shell commands and no MCP
+  tools ([skills/](skills/)).
 - **Agent**: `browser-tester` runs a check in its own context and returns
   PASS or FAIL with evidence links ([agents/](agents/)).
 - **Hooks and pane** ([hooks/register.tsx](hooks/register.tsx)):

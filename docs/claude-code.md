@@ -73,8 +73,57 @@ by name (`/openbase:verify-ui-change`).
 | `debug-in-browser` | Blank screens, dead buttons, slow pages: reproduce, then read the console, network and timings before fixing. |
 | `signup-with-inbox` | Flows that send mail: a throwaway inbox, the verification or reset link, followed in the browser. |
 | `browser-sessions` | Everything else: reading a page, a one-off form, saved logins, forks, safe actions. |
+| `browse` | QA passes, design reviews and dev-server checks on this machine with `openbase b` shell commands, no MCP tools. See [Browse from the shell](#browse-from-the-shell). |
 
 ![verify-ui-change answering "I changed the navbar, check it looks right"](media/claude-code/skill-run.png)
+
+### Browse from the shell
+
+The `browse` skill (`/openbase:browse`) drives the browser on your machine
+with [`openbase b`](cli-browse.md): one short shell command per step
+(`openbase b goto localhost:3000`, `openbase b snapshot -i`,
+`openbase b click @e3`) that prints plain text. It is the default for local
+work: QA of a site or dev server, design reviews at phone, tablet and desktop
+widths, console and failed-request checks, screenshots Claude saves to files
+and reads. It needs only the `openbase` CLI on your PATH and a Chrome or
+Edge, and it puts no tool schemas in Claude's context.
+
+| Use | When |
+|---|---|
+| The `browse` skill (`openbase b`) | Pages on this machine, `localhost` dev servers, quick QA and design passes, any shell-driven agent. |
+| The MCP tools and the other skills | An OpenBase server: recordings and proof for PRs, live view and the pane, test inboxes, safe-action holds, sessions shared with other people. |
+
+Every Claude Code session gets its own browser session: `openbase b` picks
+up `CLAUDE_CODE_SESSION_ID` by itself, so two Claude Code windows never see
+each other's tabs. Give a subagent or a parallel run its own with
+`--session <name>` or `OPENBASE_SESSION`. For sign-ins, builds that list
+`handoff` in `openbase b help` open a window on your screen where you sign
+in, and `--profile <name>` keeps the login for next time; otherwise the
+`login-with-handoff` skill does it on a server. Claude never types your
+password.
+
+Skills and scripts written for a browse CLI change only the binary name:
+
+| A browse CLI | `openbase b` |
+| --- | --- |
+| `$B goto <url>`, `back`, `forward`, `reload`, `url` | Same. |
+| `$B text`, `html [sel]` | Same; `text` and `html` also take a ref. |
+| `$B snapshot -i -c -s <sel> -D -a -o <path>` | Same. `-d N` is not supported (use `-s`); `-C` and `@c` refs are not supported. |
+| `$B click @e3`, `fill @e4 "v"`, `select`, `hover`, `type`, `press` | Same. |
+| `$B scroll [sel]` | Same, plus `up`, `down`, `top`, `bottom`. |
+| `$B wait <sel\|--networkidle\|--load>` | Same, plus `wait <ms>` and `--timeout <ms>`. |
+| `$B viewport <WxH>` | Same. |
+| `$B js <expr>`, `eval <file>` | Same. |
+| `$B console [--clear\|--errors]`, `network [--clear]` | Same, plus `network --failed`. |
+| `$B cookies`, `perf` | Same; cookie values need `--values`. |
+| `$B screenshot [--viewport] [@ref\|sel] [path]` | Same; `--viewport` alone captures the viewport (the default), `--viewport WxH` resizes for the shot, `--full` the whole page. |
+| `$B pdf [path]`, `responsive [prefix]` | Same. |
+| `$B tabs`, `tab <id>`, `newtab [url]`, `closetab [id]` | Same. |
+| `$B status`, `stop` | Same; `stop` ends this caller's session only. |
+| `$B links`, `forms`, `attrs`, `css`, `is` | `openbase b js "..."` (for example `js "[...document.links].map(a => a.href)"`). |
+| `$B accessibility` | `openbase b snapshot`. |
+| `$B storage` | `openbase b js "JSON.stringify(localStorage)"`. |
+| `$B upload`, `dialog-accept`, `dialog-dismiss`, `chain`, `diff`, `cookie-import`, `cookie-import-browser`, `header`, `useragent`, `handoff` | Not available yet. |
 
 ### The browser-tester agent
 

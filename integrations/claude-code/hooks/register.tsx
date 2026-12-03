@@ -7,6 +7,7 @@ import type { Elements, PluginOptions, Register } from 'claude-code'
 import type { Current } from '../types'
 import {
   actionOf,
+  cliBrowserCheck,
   cliEnv,
   cut,
   editedFile,
@@ -571,7 +572,13 @@ export const register: Register = (on, options: PluginOptions) => {
 
   on('tool.call', async ($, e, next) => {
     const name = openbaseTool(e.tool)
-    if (!name) return next(e)
+    if (!name) {
+      // A page checked with the openbase b CLI counts as a browser check too.
+      if (!cliBrowserCheck(e.tool, e)) return next(e)
+      const ran = await next(e)
+      if (ran.deny === undefined && !ran.isError) pending.clear()
+      return ran
+    }
     const ran = await next(e)
     if (!clashTold) {
       clashTold = true

@@ -181,3 +181,13 @@ export function cliEnv(
 export function redact(text: string): string {
   return text.replace(/([?&](?:token|live)=)[^&\s"'<>]+/gi, '$1…')
 }
+
+/** An openbase b command that opens or reads a page, in a shell command line. */
+const CLI_CHECK = /(?:^|[\s;&|(`'"/\\])openbase(?:\.exe)?['"]?\s+b\s(?:[^\n;&|]*?\s)?(?:goto|snapshot|screenshot|text|console|network|diff|chain|responsive)(?:\s|$)/
+
+/** True when a shell tool call checks a page with the openbase b CLI. */
+export function cliBrowserCheck(tool: string, input: unknown): boolean {
+  if (tool !== 'Bash' && tool !== 'PowerShell') return false
+  const command = (input as { command?: unknown } | null)?.command
+  return typeof command === 'string' && CLI_CHECK.test(command)
+}
