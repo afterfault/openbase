@@ -553,6 +553,7 @@ func (c *client) session(ctx context.Context) error {
 func (c *client) ping(ctx context.Context, conn *websocket.Conn, fail context.CancelFunc) {
 	t := time.NewTicker(pingInterval)
 	defer t.Stop()
+	misses := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -562,7 +563,7 @@ func (c *client) ping(ctx context.Context, conn *websocket.Conn, fail context.Ca
 		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
 		err := conn.Ping(pctx)
 		cancel()
-		if err != nil {
+		if missed(err, &misses) {
 			fail()
 			return
 		}

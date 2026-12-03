@@ -59,12 +59,20 @@ import (
 
 // Limits.
 const (
-	pairTimeout    = 10 * time.Second
-	pairingLife    = 10 * time.Minute
-	maxStreams     = 1024
-	maxExits       = 32
-	pingInterval   = 20 * time.Second
-	pingTimeout    = 15 * time.Second
+	pairTimeout  = 10 * time.Second
+	pairingLife  = 10 * time.Minute
+	maxStreams   = 1024
+	maxExits     = 32
+	pingInterval = 20 * time.Second
+	pingTimeout  = 15 * time.Second
+	// pingMisses pongs in a row may be late before a side gives up on the
+	// control channel: a laptop exit under memory pressure, or a slow link,
+	// answers a ping late now and then. A closed connection ends it at once.
+	pingMisses = 3
+	// reconnectGrace is how long a connection through an exit that dropped
+	// in the last recentDrop waits for it to come back before failing.
+	reconnectGrace = 10 * time.Second
+	recentDrop     = 2 * time.Minute
 	writeTimeout   = 10 * time.Second
 	dataReadLimit  = 1 << 20
 	maxUsageRows   = 200
@@ -175,9 +183,10 @@ type Registry struct {
 	ipHeader     string
 
 	// Tunable in tests.
-	pairTimeout  time.Duration
-	pingInterval time.Duration
-	now          func() time.Time
+	pairTimeout    time.Duration
+	pingInterval   time.Duration
+	reconnectGrace time.Duration
+	now            func() time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -185,8 +194,10 @@ type Registry struct {
 
 	mu     sync.Mutex
 	closed bool
-	live   map[string]*live                  // by exit id
-	usage  map[string]map[string]*usageEntry // exit id -> session id
+	live   map[string]*live // by exit id
+	// dropped is when each exit last went offline, for reconnectGrace.
+	dropped map[string]time.Time
+	usage   map[string]map[string]*usageEntry // exit id -> session id
 
 	failMu sync.Mutex
 	fails  map[[sha256.Size]byte]*failures // pairing failures by code digest
@@ -268,7 +279,7 @@ func NewRegistry(opts Options) *Registry {
 	}
 	return &Registry{db: opts.Store, sessions: opts.Sessions, authenticate: opts.Authenticate, log: log,
 		trusted: opts.TrustedProxies, ipHeader: header,
-		pairTimeout: pairTimeout, pingInterval: pingInterval, now: time.Now,
+		pairTimeout: pairTimeout, pingInterval: pingInterval, reconnectGrace: reconnectGrace, now: time.Now, dropped: map[string]time.Time{},
 		ctx: ctx, cancel: cancel, live: map[string]*live{}, usage: map[string]map[string]*usageEntry{}, fails: map[[sha256.Size]byte]*failures{}}
 }
 
@@ -719,6 +730,9 @@ func (r *Registry) serveConnect(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	<-ctx.Done()
+	r.mu.Lock()
+	r.dropped[e.ID] = r.now()
+	r.mu.Unlock()
 	r.log.Info("home exit offline", "exitId", e.ID, "projectId", e.ProjectID)
 }
 
@@ -799,6 +813,7 @@ func (r *Registry) readControl(l *live) {
 func (r *Registry) ping(l *live) {
 	t := time.NewTicker(r.pingInterval)
 	defer t.Stop()
+	misses := 0
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -808,7 +823,7 @@ func (r *Registry) ping(l *live) {
 		ctx, cancel := context.WithTimeout(l.ctx, pingTimeout)
 		err := l.ctrl.Ping(ctx)
 		cancel()
-		if err != nil {
+		if missed(err, &misses) {
 			l.cancel()
 			return
 		}
@@ -901,7 +916,7 @@ func (r *Registry) serveAgent(w http.ResponseWriter, req *http.Request) {
 		fail(w, http.StatusServiceUnavailable, fmt.Sprintf("home exit %q is paused", name))
 		return
 	}
-	l, s, cut, secret, msg := r.openStream(e)
+	l, s, cut, secret, msg := r.openStreamWaiting(req.Context(), e)
 	if msg != "" {
 		fail(w, http.StatusServiceUnavailable, fmt.Sprintf("home exit %q %s", name, msg))
 		return
@@ -1200,4 +1215,41 @@ func failErr(w http.ResponseWriter, err error) {
 	default:
 		fail(w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+// missed counts a ping that got no pong in time and reports whether the
+// control channel is gone: closed, or pingMisses pongs late in a row.
+func missed(err error, misses *int) bool {
+	if err == nil {
+		*misses = 0
+		return false
+	}
+	*misses++
+	return !errors.Is(err, context.DeadlineExceeded) || *misses >= pingMisses
+}
+
+// openStreamWaiting is openStream, except that an exit that went offline in
+// the last recentDrop gets reconnectGrace to come back first. A laptop exit
+// drops its control channel now and then (sleep, a late pong, a network
+// switch) and is back in seconds: a page load in between should not fail.
+func (r *Registry) openStreamWaiting(ctx context.Context, e store.Exit) (*live, *stream, context.Context, string, string) {
+	deadline := r.now().Add(r.reconnectGrace)
+	for {
+		l, s, cut, secret, msg := r.openStream(e)
+		if msg != "is offline" || !r.droppedRecently(e.ID) || !r.now().Before(deadline) {
+			return l, s, cut, secret, msg
+		}
+		select {
+		case <-ctx.Done():
+			return l, s, cut, secret, msg
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func (r *Registry) droppedRecently(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.dropped[id]
+	return ok && r.now().Sub(t) < recentDrop
 }
