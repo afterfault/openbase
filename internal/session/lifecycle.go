@@ -442,7 +442,7 @@ func (s *Service) retryStart(l *live, r store.Session, sandbox string, try *star
 			return false
 		case <-wait.C:
 			try.n++
-			try.timeout = s.startTimeout()
+			try.timeout = s.retryTimeout(try.timeout)
 			try.deadline = time.Now().Add(try.timeout)
 			return true
 		case <-l.wake:
@@ -455,6 +455,16 @@ func (s *Service) retryStart(l *live, r store.Session, sandbox string, try *star
 			return false
 		}
 	}
+}
+
+// retryTimeout is the time the next start attempt gets after one that had
+// last. A missed start says this host starts sandboxes slower than the
+// timeout assumes, and the host load the timeout follows can miss that (a
+// busy Docker daemon or disk, or a burst of starts the one-minute load
+// average has not caught yet). A retry with the same time would miss the
+// same way, so it gets twice as long, up to OPENBASE_SESSION_START_TIMEOUT_MAX.
+func (s *Service) retryTimeout(last time.Duration) time.Duration {
+	return max(s.startTimeout(), min(2*last, s.cfg.StartTimeoutLimit()))
 }
 
 // discard removes a failed attempt's sandbox and any other the runtime still
