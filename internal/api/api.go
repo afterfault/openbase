@@ -171,10 +171,18 @@ func Problem(err error) (int, string) {
 		p = problem{503, "browser failed to start"}
 		if f, ok := errors.AsType[session.StartError](err); ok {
 			p.message += ": " + f.Detail
+			if f.Retryable {
+				p.message += ". " + startRetry
+			}
 		}
 	}
 	return p.code, p.message
 }
+
+// startRetry is what a caller can do about a start a busy host explains.
+const startRetry = "Nothing was kept, so creating the session again is safe (with a new Idempotency-Key if you sent one). " +
+	"If starts keep failing, the operator can raise OPENBASE_SESSION_START_TIMEOUT or keep browsers ready with OPENBASE_WARM_POOL_SIZE"
+
 func write(w http.ResponseWriter, code int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
