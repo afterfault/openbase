@@ -221,6 +221,7 @@ func (s *Server) register() {
 	s.observeTools()
 	s.verifyTools()
 	s.embedTools()
+	s.audioTools()
 }
 
 // hiddenTools are the tools a project's settings turn off. They are left out

@@ -23,4 +23,5 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 - [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
 - [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
 - [Stealth](https://github.com/afterfault/openbase/blob/main/docs/stealth.md): personal sessions, your own proxy, CAPTCHA and bot-challenge detection with a handoff to a person
+- [Audio](https://github.com/afterfault/openbase/blob/main/docs/audio.md): a virtual speaker and microphone per session, PCM streams, audio_record and audio_play
 - [Configuration](https://github.com/afterfault/openbase/blob/main/docs/configuration.md): every OPENBASE_ setting

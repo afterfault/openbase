@@ -58,6 +58,8 @@ type api struct {
 	// inflight holds each client connection's unanswered commands
 	// (*inflight keys): a sandbox awaiting a reply is not idle.
 	inflight sync.Map
+	// audio is the session's audio server, nil unless it has audio.
+	audio atomic.Pointer[audioServer]
 }
 
 func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
@@ -155,6 +157,14 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.EscapedPath() == contract.AgentPathActivity && r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(contract.AgentActivity{IdleMS: s.idleMS()})
+		return
+	}
+	if p := r.URL.EscapedPath(); strings.HasPrefix(p, contract.AgentPathAudio) {
+		if a := s.audio.Load(); a != nil {
+			a.serve(w, r, p)
+		} else {
+			wsrelay.HTTPError(w, http.StatusNotFound, errAudioOff.Error())
+		}
 		return
 	}
 	if p := r.URL.EscapedPath(); p == contract.AgentPathActions || p == contract.AgentPathSeal || strings.HasPrefix(p, contract.AgentPathActions+"/") {

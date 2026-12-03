@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -268,6 +269,16 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	// The display does not depend on the profile, so it starts first and comes
 	// up while the profile, extensions and certificates are prepared.
 	var displayDone <-chan struct{}
+	var sound *audioServer
+	if cfg.Browser.Audio {
+		// Like the display, the audio server comes up while the profile is
+		// prepared; Chromium connects to it when it starts.
+		if sound, err = startAudio(ctx, env, work, logger); err != nil {
+			logger.Error("audio server failed to start", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+		children = append(children, sound.proc)
+	}
 	if !cfg.Browser.Headless {
 		x, err := start(env, "", "/usr/bin/Xvfb", xvfbArgs(cfg.Browser)...)
 		if err != nil {
@@ -315,6 +326,16 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 	}
 	displayed := time.Now()
+	chromeEnv := env
+	if sound != nil {
+		if !waitFor(startup, sound.proc.done, sound.ready) {
+			logger.Error("audio server unavailable")
+			return contract.AgentExitBrowserStart
+		}
+		api.audio.Store(sound)
+		chromeEnv = sound.env
+		extra = append(slices.Clone(extra), audioFlags...)
+	}
 	if cfg.Browser.Stealth != nil && displayDone != nil {
 		if err := waitWorkArea(startup, cfg.Browser); err != nil {
 			// The session still runs; only screen.availHeight reads as the screen's.
@@ -324,7 +345,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
 	// "downloads" lands in the directory the agent collects from.
 	st.oomBase.Store(oomKills())
-	chrome, err := start(env, work, binary, flags(cfg, profile, ext, extra...)...)
+	chrome, err := start(chromeEnv, work, binary, flags(cfg, profile, ext, extra...)...)
 	if err != nil {
 		logger.Error("Chromium failed to start")
 		return contract.AgentExitBrowserStart
@@ -502,6 +523,9 @@ func browserBinary(flavor string, b *contract.SessionConfig) (string, error) {
 	}
 	if !navpolicy.GuardsLocalFiles() {
 		return "", errors.New("the headless-shell image needs the CDP filter's file: guard")
+	}
+	if b.Audio {
+		return "", errors.New("browserSettings.audio needs the default browser image; the headless-shell image has no audio server")
 	}
 	if len(b.BlockResources) > 0 {
 		return "", errors.New("browserSettings.blockResources is not supported by the headless-shell browser image (it loads no extensions); use the default image")

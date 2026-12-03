@@ -195,7 +195,7 @@ const AgentCapabilitiesHeader = "OpenBase-Agent-Capabilities"
 const AgentCapabilityExit = "exit"
 
 // AgentCapabilities is what this version of the agent supports.
-var AgentCapabilities = []string{AgentCapabilityExit}
+var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio}
 
 // HasCapability reports whether an agent response lists capability c.
 func HasCapability(h http.Header, c string) bool {
@@ -309,6 +309,10 @@ type SessionConfig struct {
 	// Firewall makes the agent wait for the runtime's in-sandbox firewall
 	// (FirewallMarker) before it starts anything that opens a connection.
 	Firewall bool `json:"firewall,omitempty"`
+	// Audio runs an audio server with a virtual speaker and microphone
+	// (browserSettings.audio, docs/audio.md). Off, Chromium has no audio
+	// device and no audio process runs.
+	Audio bool `json:"audio,omitempty"`
 }
 
 // ClaimRequest hands a pooled agent to a session: its identity, the agent

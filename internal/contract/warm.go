@@ -36,6 +36,9 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		return "safe_actions"
 	case len(cfg.CACertificates) > 0:
 		return "ca_certificates"
+	case cfg.Audio:
+		// The audio server starts before Chromium, which connects to it at launch.
+		return "audio"
 	case cfg.Stealth != nil:
 		// Pooled browsers run as automation browsers on a display the size
 		// of their viewport; stealth changes the command line and the display.
