@@ -250,6 +250,12 @@ type Browser struct {
 	pointer    point
 	pointerSet bool
 	emit       func(Activity)
+
+	// browserContext, when set, is the browser context this connection
+	// created for itself (ConnectContext): it sees and opens only the pages
+	// of that context, and the browser disposes of it when the connection
+	// closes.
+	browserContext string
 }
 
 // note reports activity; it never blocks.
@@ -271,6 +277,28 @@ func (b *Browser) activate(t *Tab) {
 }
 
 func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
+	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false)
+}
+
+// ConnectContext connects to a browser's CDP endpoint (ws://.../devtools/
+// browser/...) in a browser context of its own: the connection sees, opens
+// and closes only that context's pages, so other connections to the same
+// browser are not affected by it, and the browser disposes of the context,
+// with its tabs, cookies and storage, when the connection closes.
+func ConnectContext(ctx context.Context, sessionID, endpoint string, logger *slog.Logger) (*Browser, error) {
+	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true)
+}
+
+// BrowserContext is the browser context the connection created, or "" for
+// one that sees the whole browser.
+func (b *Browser) BrowserContext() string { return b.browserContext }
+
+// mine reports whether a target belongs to this connection.
+func (b *Browser) mine(t targetInfo) bool {
+	return b.browserContext == "" || t.BrowserContext == b.browserContext
+}
+
+func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
@@ -281,6 +309,16 @@ func connect(ctx context.Context, sessionID, endpoint, token string, logger *slo
 		return nil, err
 	}
 	b.c = c
+	if ownContext {
+		var bc struct {
+			BrowserContextID string `json:"browserContextId"`
+		}
+		if err := c.call(ctx, "", "Target.createBrowserContext", map[string]any{"disposeOnDetach": true}, &bc); err != nil {
+			c.close()
+			return nil, fmt.Errorf("create a browser context: %w", err)
+		}
+		b.browserContext = bc.BrowserContextID
+	}
 	var targets struct {
 		TargetInfos []targetInfo `json:"targetInfos"`
 	}
@@ -289,7 +327,7 @@ func connect(ctx context.Context, sessionID, endpoint, token string, logger *slo
 		return nil, err
 	}
 	for _, t := range targets.TargetInfos {
-		if t.Type == "page" {
+		if t.Type == "page" && b.mine(t) {
 			if err := b.attach(ctx, t); err != nil {
 				b.logger.Debug("attach page", "err", err)
 			}
@@ -331,6 +369,11 @@ type targetInfo struct {
 	URL      string `json:"url"`
 	Title    string `json:"title"`
 	Opener   string `json:"openerId"`
+	// BrowserContext is the browser context the target is in.
+	BrowserContext string `json:"browserContextId"`
+	// created marks a target this client just created: its renderer may
+	// still be starting, so it gets longer to answer (createdEnableTimeout).
+	created bool
 }
 
 func (b *Browser) attach(ctx context.Context, t targetInfo) error {
@@ -359,7 +402,11 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 		b.activate(tab)
 	}
 	b.mu.Unlock()
-	if err := b.enable(ctx, tab); err != nil {
+	step := enableTimeout
+	if t.created {
+		step = createdEnableTimeout
+	}
+	if err := b.enable(ctx, tab, step); err != nil {
 		// A target that does not answer (a renderer that died) is
 		// skipped: the next call reloads it, which brings its renderer
 		// back, then enables it again.
@@ -377,10 +424,15 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 // enableTimeout bounds each step of enabling a tab.
 const enableTimeout = 5 * time.Second
 
+// createdEnableTimeout bounds each step for a tab this client just opened,
+// whose renderer process may still be starting: on a busy machine with
+// little free memory (seen on Windows) that alone takes over 5 seconds.
+const createdEnableTimeout = 30 * time.Second
+
 // enable turns on the CDP domains the tools read. Each step has its own
 // short deadline, so a target that never answers costs seconds, not the
 // caller's whole context.
-func (b *Browser) enable(ctx context.Context, tab *Tab) error {
+func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) error {
 	for _, m := range []struct {
 		method string
 		params any
@@ -393,7 +445,7 @@ func (b *Browser) enable(ctx context.Context, tab *Tab) error {
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
 	} {
-		cctx, cancel := context.WithTimeout(ctx, enableTimeout)
+		cctx, cancel := context.WithTimeout(ctx, step)
 		err := b.c.call(cctx, tab.session, m.method, m.params, nil)
 		cancel()
 		if err != nil {
@@ -452,7 +504,7 @@ func (b *Browser) handle(e event) {
 	switch e.method {
 	case "Target.targetCreated":
 		var p struct{ TargetInfo targetInfo }
-		if json.Unmarshal(e.params, &p) == nil && p.TargetInfo.Type == "page" {
+		if json.Unmarshal(e.params, &p) == nil && p.TargetInfo.Type == "page" && b.mine(p.TargetInfo) {
 			b.mu.Lock()
 			known := b.attached[p.TargetInfo.TargetID]
 			b.mu.Unlock()
@@ -762,10 +814,14 @@ func (b *Browser) NewTab(ctx context.Context, url string) (string, error) {
 	var r struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := b.c.call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &r); err != nil {
+	params := map[string]any{"url": url}
+	if b.browserContext != "" {
+		params["browserContextId"] = b.browserContext
+	}
+	if err := b.c.call(ctx, "", "Target.createTarget", params, &r); err != nil {
 		return "", err
 	}
-	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: url}); err != nil {
+	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: url, created: true}); err != nil {
 		return "", err
 	}
 	// Target discovery may be attaching the same target at this moment, in

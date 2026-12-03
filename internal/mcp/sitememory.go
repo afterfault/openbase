@@ -69,6 +69,9 @@ func rememberable(raw string) (host, path string, ok bool) {
 // privacy setting is strict or it is a stealth session (a person's own
 // browser).
 func (k *call) rememberPage(ctx context.Context, r store.Session, j judged, title string) {
+	if k.s.local != nil {
+		return // site memory is the server's, per project
+	}
 	if !j.has || j.verdict != browser.VerdictOK || j.doc.Status < 200 || j.doc.Status > 299 || r.Observe.Stealth != nil {
 		return
 	}
@@ -89,6 +92,9 @@ func (k *call) rememberPage(ctx context.Context, r store.Session, j judged, titl
 // recallPages lists remembered pages on the site of a page that did not work,
 // for a navigate result, or "" when there are none.
 func (k *call) recallPages(ctx context.Context, j judged, requested string) string {
+	if k.s.local != nil {
+		return ""
+	}
 	if !j.has || (j.verdict != browser.VerdictHTTPError && j.verdict != browser.VerdictChallenge) {
 		return ""
 	}

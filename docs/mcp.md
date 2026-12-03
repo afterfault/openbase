@@ -3,7 +3,7 @@
 OpenBase serves the [Model Context Protocol](https://modelcontextprotocol.io) so coding agents (Claude Code, Claude Desktop, Cursor, Codex and any other MCP client) can open real Chromium sessions to see, test and prove the web UIs they build.
 
 - **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API.
-- **stdio** through `openbase mcp`, a small bridge that forwards a local stdio client to a server's `/mcp`. Use it for clients that only launch MCP servers as commands.
+- **stdio** through `openbase mcp`. On a developer machine it drives a Chrome on that machine by default, with no server at all ([local mode](local-mode.md)); with a server configured, it also forwards the server-only tools to the server's `/mcp`, and `OPENBASE_MODE=remote` makes it a plain bridge to the server.
 
 [![A coding agent checks a local dev server through OpenBase MCP](media/demos/mcp-coding-agent.png)](media/demos/mcp-coding-agent.mp4)
 
@@ -54,7 +54,7 @@ and a view token, so your app can attach without parsing tool text.
 
 ### Claude Code plugin
 
-When `openbase mcp` cannot reach the server as it starts (the server is down, a tunnel or VPN is not up yet, the key is refused), it still starts within a few seconds and lists one tool, `openbase_status`, instead of exiting: MCP clients show only "connection closed" for a server that exits. `openbase_status` names the server, the error and the fix, and tries again; the bridge also retries by itself (every 15 seconds at most) and lists the browser tools as soon as the server answers. Without any settings (no `OPENBASE_API_KEY` and no key saved by `openbase up`) it serves `openbase_status` with the setup steps; run by hand in a terminal, it prints the error and exits.
+In remote mode, when `openbase mcp` cannot reach the server as it starts (the server is down, a tunnel or VPN is not up yet, the key is refused), it still starts within a few seconds and lists one tool, `openbase_status`, instead of exiting: MCP clients show only "connection closed" for a server that exits. `openbase_status` names the server, the error and the fix, and tries again; the bridge also retries by itself (every 15 seconds at most) and lists the browser tools as soon as the server answers. Without any settings (no `OPENBASE_API_KEY` and no key saved by `openbase up`) it serves `openbase_status` with the setup steps; run by hand in a terminal, it prints the error and exits.
 
 The [Claude Code plugin](claude-code.md) bundles the `openbase mcp` server
 with skills (verify a UI change, test a flow, sign in with a person's help,
@@ -155,6 +155,8 @@ env = { OPENBASE_URL = "https://openbase.example.com", OPENBASE_API_KEY = "<key>
 Codex's Streamable HTTP support works too: `url = "https://openbase.example.com/mcp"` with `bearer_token_env_var = "OPENBASE_API_KEY"`.
 
 ## Testing a local dev server
+
+In [local mode](local-mode.md) (the default for `openbase mcp` on a developer machine) the browser runs on your machine, so `http://localhost:3000` opens your dev server with no tunnel. The rest of this section is about server sessions.
 
 Sessions run on the OpenBase server, so `localhost` in a session is the session itself. With the stdio bridge (`openbase mcp`, which the Claude Code plugin and `openbase connect` set up), the agent opens the tunnel itself: `tunnel_open port=3000` checks that something listens on port 3000 on the bridge's machine, opens a tunnel from there with the bridge's key, and attaches it to the current session. The agent needs no shell and no key; the tunnel stays open until the bridge stops, and a second call for the same port reuses it.
 

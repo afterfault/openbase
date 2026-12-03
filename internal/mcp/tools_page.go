@@ -562,7 +562,13 @@ func (s *Server) pageTools() {
 					k.shot = img
 				}
 			}
-			if in.Save {
+			if in.Save && s.local != nil {
+				p, err := s.local.saveShot(img, format)
+				if err != nil {
+					return result{}, err
+				}
+				res.text = "saved: " + p
+			} else if in.Save {
 				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
@@ -840,12 +846,15 @@ func evaluateOff(project string) error {
 func (s *Server) addEvaluate() {
 	add(s, &sdk.Tool{Name: "evaluate", Description: "Run JavaScript in the page and return the result as JSON. Off unless the operator enabled it for this project."},
 		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
-			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
-			if err != nil {
-				return result{}, err
-			}
-			if !on {
-				return result{}, evaluateOff(k.c.project.ID)
+			// Local mode has evaluate on: it is the person's own browser.
+			if s.local == nil {
+				on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+				if err != nil {
+					return result{}, err
+				}
+				if !on {
+					return result{}, evaluateOff(k.c.project.ID)
+				}
 			}
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {

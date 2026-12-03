@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 
 	"github.com/afterfault/openbase/internal/api"
@@ -71,6 +73,10 @@ type Server struct {
 
 	// evaluateOn reads whether a project has evaluate on; tests replace it.
 	evaluateOn func(ctx context.Context, project string) (bool, error)
+
+	// local, when set, serves the tools on this machine's browser (openbase
+	// mcp in local mode): add hands it each tool instead of registering it.
+	local *localSide
 }
 
 // conn is the state of one MCP connection: its current browser session and
@@ -210,6 +216,11 @@ func (s *Server) register() {
 		SupportedProtocolVersions: protocolVersions,
 	})
 	s.srv.AddReceivingMiddleware(s.listTools)
+	s.registerTools()
+}
+
+// registerTools adds every tool (to the MCP server, or to local mode).
+func (s *Server) registerTools() {
 	s.sessionTools()
 	s.lifetimeTools()
 	s.actionTools()
@@ -649,7 +660,8 @@ func scriptURL(raw string) bool {
 // openable refuses a javascript: URL unless the project enables evaluate:
 // opening one runs code in the page, which is what evaluate gates.
 func (s *Server) openable(ctx context.Context, k *call, raw string) error {
-	if !scriptURL(raw) {
+	// Local mode has evaluate on: it is the person's own browser.
+	if !scriptURL(raw) || s.local != nil {
 		return nil
 	}
 	on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
@@ -716,6 +728,22 @@ var unrecorded = map[string]bool{"run_start": true, "run_end": true, "run_info":
 // add registers a tool whose calls are recorded as run steps.
 func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in In) (result, error)) {
 	hint(t)
+	if s.local != nil {
+		schema, err := jsonschema.ForType(reflect.TypeFor[In](), &jsonschema.ForOptions{})
+		if err != nil {
+			panic(fmt.Sprintf("tool %s: %v", t.Name, err))
+		}
+		s.local.define(t, schema, func(ctx context.Context, k *call, raw json.RawMessage) (result, error) {
+			var in In
+			if len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return result{}, fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			return h(ctx, k, in)
+		})
+		return
+	}
 	sdk.AddTool(s.srv, t, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
 		c, err := s.conn(ctx, req)
 		if err != nil {

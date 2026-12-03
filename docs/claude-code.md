@@ -8,8 +8,10 @@ records proof for pull requests, and shows the browser live beside the chat.
 
 ## Install
 
-You need the `openbase` CLI on your PATH and a server to talk to. For a
-server on this machine:
+You need the `openbase` CLI on your PATH. With nothing else, the plugin
+drives a Chrome or Edge on this machine ([local mode](local-mode.md)); the
+server-only tools (recordings, proof bundles, live view, saved logins,
+safe-action holds) need a server. For a server on this machine:
 
 ```sh
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
@@ -95,8 +97,9 @@ Claude hand it a check.
 
 ### Your local dev server
 
-Sessions run on the OpenBase server, so `localhost` inside a session is not
-your machine. The skills open a tunnel for you: `tunnel_open port=3000`
+In local mode the browser runs on your machine: `http://localhost:3000`
+opens your dev server directly. Server sessions run on the OpenBase server,
+so `localhost` inside one is not your machine; there the skills open a tunnel for you: `tunnel_open port=3000`
 opens one from your machine and attaches it to the session, and
 `http://localhost:3000` opens your dev server. See [docs/mcp.md](mcp.md).
 

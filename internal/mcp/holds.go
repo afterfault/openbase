@@ -78,6 +78,16 @@ func (e errPageHeld) Error() string {
 // browser connection. In a safe-action session it also returns the pending
 // actions, and refuses while one of them holds a page load.
 func (k *call) browserSession(ctx context.Context, id string) (store.Session, *browser.Browser, []contract.Action, error) {
+	if k.s.local != nil {
+		b, notes, err := k.s.local.browser(ctx, id)
+		if err != nil {
+			return store.Session{}, nil, nil, err
+		}
+		k.notes = append(k.notes, notes...)
+		k.notes = append(k.notes, b.Recover(ctx)...)
+		k.b = b
+		return store.Session{ID: localSessionID}, b, nil, nil
+	}
 	r, err := k.sessionID(ctx, id)
 	if err != nil {
 		return r, nil, nil, err

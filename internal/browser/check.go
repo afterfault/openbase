@@ -347,7 +347,7 @@ func (b *Browser) scratchTab(ctx context.Context) (*Tab, string, func(), error) 
 		b.mu.Unlock()
 		disposeContext()
 	}
-	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: "about:blank"}); err != nil {
+	if err := b.attach(ctx, targetInfo{TargetID: r.TargetID, Type: "page", URL: "about:blank", created: true}); err != nil {
 		dispose()
 		return nil, "", nil, err
 	}

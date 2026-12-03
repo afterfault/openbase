@@ -1,0 +1,769 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/safefile"
+	"github.com/afterfault/openbase/internal/version"
+)
+
+// Modes of openbase mcp (OPENBASE_MODE).
+const (
+	ModeAuto   = "auto"
+	ModeLocal  = "local"
+	ModeRemote = "remote"
+)
+
+// Modes are the accepted OPENBASE_MODE values.
+var Modes = []string{ModeAuto, ModeLocal, ModeRemote}
+
+// ModeInput is what the mode choice reads.
+type ModeInput struct {
+	Setting string // OPENBASE_MODE: auto (or ""), local or remote
+	GOOS    string
+	// Desktop reports a desktop session (Windows and macOS always; Linux
+	// with DISPLAY or WAYLAND_DISPLAY).
+	Desktop bool
+	// RemoteURL is the configured server, "" when none is configured (no
+	// API key here and none saved by openbase up).
+	RemoteURL string
+	// BrowserErr is why no local browser was found, nil when one was.
+	BrowserErr error
+	// Answers reports whether a server answers at a URL; called only for
+	// a loopback URL on a machine with no desktop session.
+	Answers func(rawURL string) bool
+}
+
+// ChooseMode decides where openbase mcp drives a browser. A developer
+// machine uses its own browser; the server is used when asked
+// (OPENBASE_MODE=remote), on a server (a Linux machine with no desktop where
+// the configured OpenBase server answers on loopback: OpenBase runs right
+// there), or when this machine has no browser to run. It returns local or
+// remote, and why, for openbase_status.
+func ChooseMode(in ModeInput) (mode, why string) {
+	switch in.Setting {
+	case ModeRemote:
+		return ModeRemote, "OPENBASE_MODE=remote"
+	case ModeLocal:
+		return ModeLocal, "OPENBASE_MODE=local"
+	}
+	if in.RemoteURL == "" {
+		return ModeLocal, "auto: this machine's browser (no OpenBase server is configured)"
+	}
+	if !in.Desktop && in.GOOS == "linux" && loopbackURL(in.RemoteURL) && in.Answers != nil && in.Answers(in.RemoteURL) {
+		return ModeRemote, "auto: this machine is an OpenBase server (" + in.RemoteURL + " answers on loopback and there is no desktop session)"
+	}
+	if in.BrowserErr != nil {
+		return ModeRemote, "auto: no browser on this machine (" + in.BrowserErr.Error() + "), so the OpenBase server at " + in.RemoteURL
+	}
+	return ModeLocal, "auto: this machine's browser; the OpenBase server at " + in.RemoteURL + " serves server-only tools and session_create where:\"remote\" (OPENBASE_MODE=remote uses it for everything)"
+}
+
+// loopbackURL reports a URL whose host is this machine.
+func loopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// localTools run through the server's own handlers on the local browser:
+// same names, arguments and results.
+var localTools = map[string]bool{
+	"navigate": true, "snapshot": true, "click": true, "drag": true, "hover": true, "type": true, "fill": true,
+	"select_option": true, "press": true, "scroll": true, "screenshot": true, "extract": true, "query": true,
+	"evaluate": true, "tabs": true, "wait_for": true, "handle_dialog": true, "console_logs": true, "network_requests": true,
+}
+
+// localOwn are session tools with a local meaning of their own.
+var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true}
+
+// RemoteOnly are the server-mode tools local mode cannot serve, each with
+// what it needs the server for. With a server configured they are listed
+// and forwarded to it; without one a call by name gets this reason and how
+// to get the tool.
+var RemoteOnly = map[string]string{
+	"session_use":          "local mode has one browser session per connection",
+	"session_extend":       "local sessions have no idle timeout to extend",
+	"live_view":            "live-view links are served by the server",
+	"recording":            "session recordings are made and stored by the server",
+	"record_flow":          "MP4 and GIF recordings are encoded and stored by the server",
+	"verify_run":           "proof bundles (video, HAR, trace, digests) are recorded and stored by the server",
+	"check_page":           "page audits store their screenshots as server artifacts",
+	"visual_baseline_save": "visual baselines are stored by the server",
+	"visual_compare":       "visual baselines are stored by the server",
+	"handoff":              "a person takes over through the server's live view",
+	"wait_for_human":       "a person takes over through the server's live view",
+	"control_state":        "control handoff between agent and person is tracked by the server",
+	"upload_file":          "files are copied into the session's sandbox by the server",
+	"downloads":            "downloads are collected from the session's sandbox and stored by the server",
+	"run_start":            "eval runs and their steps are stored by the server",
+	"run_end":              "eval runs and their steps are stored by the server",
+	"run_info":             "eval runs and their steps are stored by the server",
+	"contexts_create":      "named contexts (saved cookies and storage) are kept by the server",
+	"contexts_list":        "named contexts (saved cookies and storage) are kept by the server",
+	"account_connect":      "connected accounts are saved logins kept by the server",
+	"account_wait":         "connected accounts are saved logins kept by the server",
+	"account_delete":       "connected accounts are saved logins kept by the server",
+	"accounts_list":        "connected accounts are saved logins kept by the server",
+	"list_pending_actions": "safe-action holds are enforced by the server's sandbox",
+	"approve_action":       "safe-action holds are enforced by the server's sandbox",
+	"reject_action":        "safe-action holds are enforced by the server's sandbox",
+	"decide_action":        "safe-action holds are enforced by the server's sandbox",
+	"list_challenges":      "bot challenges are tracked by the server's sandbox",
+	"explain_slow":         "timing records are kept by the server",
+	"perf_trace":           "traces are stored as server artifacts",
+	"crash_reports":        "crash reports are collected from server sandboxes",
+	"inbox_create":         "test mailboxes are served by the server",
+	"inbox_messages":       "test mailboxes are served by the server",
+	"tunnels_list":         "tunnels bring a port to a cloud browser; the local browser reaches localhost directly",
+	"tunnel_attach":        "tunnels bring a port to a cloud browser; the local browser reaches localhost directly",
+}
+
+// localSessionID names the one session of a local connection.
+const localSessionID = "local"
+
+// LocalOptions configure Local.
+type LocalOptions struct {
+	// Mode is how local mode was chosen (local or auto) and Why the
+	// reason, both for openbase_status.
+	Mode string
+	Why  string
+	// Profile is the local browser profile (default "default"); Headed
+	// shows the browser window.
+	Profile string
+	Headed  bool
+	// Dir is local mode's state directory (default local.Dir()).
+	Dir string
+	// ToolProfile is the tool profile: full or browse.
+	ToolProfile string
+	// Remote is the OpenBase server for server-only tools and
+	// session_create where:"remote"; nil when none is configured or the
+	// mode is local.
+	Remote *BridgeOptions
+	Local  sdk.Transport // default stdio
+	Logger *slog.Logger
+	// Spawn starts the local browser daemon (default: this executable).
+	Spawn func(dir string) error
+}
+
+const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. Every result ends with the mode that served it; openbase_status says why.`
+
+// localSide is openbase mcp serving the page tools on this machine's
+// browser, with a server, when configured, for the rest.
+type localSide struct {
+	o      LocalOptions
+	s      *Server
+	srv    *sdk.Server
+	tools  map[string]*localTool
+	order  []string
+	listed map[string]bool
+	conn   *conn
+	remote *bridge // nil without a server
+
+	mu     sync.Mutex
+	client *local.Client
+	b      *browser.Browser
+	lease  local.Reply
+	found  local.Found
+	// onRemote is set after session_create where:"remote": the page tools
+	// go to the server's session until session_release.
+	onRemote bool
+}
+
+type localTool struct {
+	t   *sdk.Tool
+	run func(ctx context.Context, k *call, raw json.RawMessage) (result, error)
+}
+
+// define records a tool the server registers (add), to serve or forward.
+func (l *localSide) define(t *sdk.Tool, schema *jsonschema.Schema, run func(ctx context.Context, k *call, raw json.RawMessage) (result, error)) {
+	tt := *t
+	tt.InputSchema = schema
+	if _, ok := l.tools[t.Name]; !ok {
+		l.order = append(l.order, t.Name)
+	}
+	l.tools[t.Name] = &localTool{t: &tt, run: run}
+}
+
+// newLocal builds the local server and its tools.
+func newLocal(o LocalOptions) (*localSide, error) {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Profile == "" {
+		o.Profile = local.DefaultProfile
+	}
+	if err := local.ValidProfile(o.Profile); err != nil {
+		return nil, fmt.Errorf("OPENBASE_LOCAL_PROFILE: %w", err)
+	}
+	if o.Dir == "" {
+		d, err := local.Dir()
+		if err != nil {
+			return nil, err
+		}
+		o.Dir = d
+	}
+	if o.Mode == "" {
+		o.Mode = ModeLocal
+	}
+	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}}
+	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
+	l.s.registerTools()
+	if o.Remote != nil {
+		l.remote = &bridge{o: *o.Remote, id: rand.Text()[:8], tools: map[string]bool{}, ctx: context.Background(), tunnels: map[int]*bridgeTunnel{}}
+		if l.remote.o.Logger == nil {
+			l.remote.o.Logger = o.Logger
+		}
+		l.remote.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-local", Version: version.Version}, nil)
+	}
+	l.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: localInstructions, Logger: o.Logger})
+	for _, name := range l.order {
+		t := l.tools[name]
+		serves := localTools[name] || localOwn[name] || l.remote != nil
+		if !serves || !inProfile(o.ToolProfile, name) {
+			continue
+		}
+		if name == "session_create" {
+			t.t.InputSchema = withWhere(t.t.InputSchema.(*jsonschema.Schema))
+		}
+		l.listed[name] = true
+		l.srv.AddTool(t.t, l.handler(name))
+	}
+	sdk.AddTool(l.srv, localStatusTool(), l.status)
+	l.srv.AddReceivingMiddleware(l.unlisted)
+	return l, nil
+}
+
+// Local serves the MCP tools on this machine's browser (local and auto
+// modes). It answers initialize at once: the browser starts on the first
+// page call. It returns when the MCP client disconnects, ending this
+// connection's browser context.
+func Local(ctx context.Context, o LocalOptions) error {
+	l, err := newLocal(o)
+	if err != nil {
+		return err
+	}
+	defer l.close()
+	if o.Local == nil {
+		o.Local = &sdk.StdioTransport{}
+	}
+	ss, err := l.srv.Connect(ctx, o.Local, nil)
+	if err != nil {
+		return err
+	}
+	return ss.Wait()
+}
+
+// withWhere adds session_create's where argument.
+func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
+	c := *s
+	c.Properties = maps.Clone(s.Properties)
+	if c.Properties == nil {
+		c.Properties = map[string]*jsonschema.Schema{}
+	}
+	c.Properties["where"] = &jsonschema.Schema{Type: "string", Enum: []any{"local", "remote"},
+		Description: "local (default): a fresh browser context in this machine's browser; the other arguments are server settings and apply only to remote. remote: a session on the OpenBase server configured for this MCP server (OPENBASE_URL); without one, or when it does not answer, the session is local and the result says why"}
+	return &c
+}
+
+// close ends the connection's browser context and its lease on the browser.
+func (l *localSide) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b != nil {
+		l.b.Close()
+		l.b = nil
+	}
+	if l.client != nil {
+		l.client.Close()
+		l.client = nil
+	}
+	if l.remote != nil {
+		l.remote.mu.Lock()
+		if l.remote.remote != nil {
+			_ = l.remote.remote.Close()
+		}
+		l.remote.mu.Unlock()
+	}
+}
+
+const (
+	localModeLine = "mode: local (this machine's browser)"
+	modeMetaKey   = "openbase"
+)
+
+func (l *localSide) remoteLine() string {
+	return "mode: remote (OpenBase server at " + l.o.Remote.BaseURL + ")"
+}
+
+// stamp adds the mode that served a result: a last line and
+// _meta.openbase.mode.
+func stamp(res *sdk.CallToolResult, mode, line string) *sdk.CallToolResult {
+	if res == nil {
+		res = &sdk.CallToolResult{}
+	}
+	res.Content = append(res.Content, &sdk.TextContent{Text: line})
+	meta := sdk.Meta{}
+	maps.Copy(meta, res.Meta)
+	ob := map[string]any{}
+	if m, ok := meta[modeMetaKey].(map[string]any); ok {
+		maps.Copy(ob, m)
+	}
+	ob["mode"] = mode
+	meta[modeMetaKey] = ob
+	res.Meta = meta
+	return res
+}
+
+func (l *localSide) handler(name string) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		args := req.Params.Arguments
+		switch {
+		case localOwn[name]:
+			return l.own(ctx, req, name, args), nil
+		case localTools[name]:
+			l.mu.Lock()
+			remote := l.onRemote
+			l.mu.Unlock()
+			if remote {
+				return l.forward(ctx, req, name, args), nil
+			}
+			return l.run(ctx, req, name, args), nil
+		}
+		return l.forward(ctx, req, name, args), nil
+	}
+}
+
+// run serves a page tool with the server's handler on the local browser.
+func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
+	k := &call{s: l.s, c: l.conn, req: req, tool: name, driving: drives(name, args)}
+	res, err := l.tools[name].run(ctx, k, args)
+	notes := strings.Join(k.notes, "\n")
+	out := &sdk.CallToolResult{}
+	if err != nil {
+		out.IsError = true
+		out.Content = []sdk.Content{&sdk.TextContent{Text: joinLines(notes, l.describe(err))}}
+	} else {
+		if t := joinLines(notes, res.text); t != "" {
+			out.Content = append(out.Content, &sdk.TextContent{Text: t})
+		}
+		for _, img := range res.images {
+			out.Content = append(out.Content, &sdk.ImageContent{Data: img.data, MIMEType: img.mime})
+		}
+	}
+	out = stamp(out, ModeLocal, localModeLine)
+	out.Meta[modeMetaKey].(map[string]any)["sessionId"] = localSessionID
+	return out
+}
+
+func joinLines(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "\n" + b
+}
+
+// describe explains a failed local call.
+func (l *localSide) describe(err error) string {
+	var nf *local.NotFoundError
+	switch {
+	case errors.As(err, &nf):
+		return "the local browser cannot start: " + nf.Error()
+	case errors.Is(err, browser.ErrClosed):
+		return "the local browser closed during the call (it exited or crashed); the next call starts it again, without the earlier tabs"
+	}
+	return describe(err)
+}
+
+// browser returns the connection's browser, starting the daemon, the
+// browser and the connection's browser context as needed. notes say what
+// happened on the way (a browser that had to start again).
+func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, []string, error) {
+	if id != "" && id != localSessionID {
+		return nil, nil, fmt.Errorf("local mode has one session per connection, %q: leave out sessionId (session_create where:\"remote\" starts a session on an OpenBase server)", localSessionID)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b != nil && l.b.Alive() {
+		return l.b, nil, nil
+	}
+	var notes []string
+	if l.b != nil {
+		l.b.Close()
+		l.b = nil
+		notes = append(notes, "The local browser had closed (it exited or crashed) and started again in a fresh browser context: the earlier tabs, cookies and storage are gone.")
+	}
+	found, err := local.Find()
+	if err != nil {
+		return nil, nil, err
+	}
+	var rep local.Reply
+	for attempt := 0; ; attempt++ {
+		if l.client == nil || !l.client.Alive() {
+			c, err := local.Dial(ctx, local.ClientOptions{Dir: l.o.Dir, Spawn: l.o.Spawn})
+			if err != nil {
+				return nil, nil, err
+			}
+			l.client = c
+		}
+		rep, err = l.client.Lease(ctx, l.o.Profile, l.o.Headed, found.Path)
+		if err == nil {
+			break
+		}
+		// A daemon that went away (it was idle, or killed) is started
+		// again once.
+		if l.client.Alive() || attempt > 0 {
+			return nil, nil, err
+		}
+	}
+	b, err := browser.ConnectContext(ctx, localSessionID, rep.Endpoint, l.o.Logger)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
+	}
+	if rep.Note != "" {
+		notes = append(notes, rep.Note)
+	}
+	l.b, l.lease, l.found = b, rep, found
+	return b, notes, nil
+}
+
+// endLocal closes the connection's browser context and releases its lease.
+func (l *localSide) endLocal(ctx context.Context) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	had := l.b != nil
+	if l.b != nil {
+		l.b.Close()
+		l.b = nil
+	}
+	if l.client != nil && l.client.Alive() {
+		_ = l.client.Release(ctx, l.o.Profile)
+	}
+	return had
+}
+
+// forward serves a tool on the server: a server-only tool, or a page tool
+// while the connection uses a server session.
+func (l *localSide) forward(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
+	if l.remote == nil {
+		return stamp(toolText(true, l.needsServer(name)), ModeLocal, localModeLine)
+	}
+	res, err := l.callRemote(ctx, req, name, args)
+	if err != nil {
+		msg := fmt.Sprintf("%s needs an OpenBase server", name)
+		if why := RemoteOnly[name]; why != "" {
+			msg += " (" + why + ")"
+		}
+		msg += fmt.Sprintf(", and the one at %s did not answer: %v. Start it (openbase up), or the tunnel or VPN that reaches it, or fix OPENBASE_URL; this machine's browser keeps serving the page tools meanwhile.", l.o.Remote.BaseURL, err)
+		return stamp(toolText(true, msg), ModeRemote, l.remoteLine())
+	}
+	return stamp(res, ModeRemote, l.remoteLine())
+}
+
+// needsServer explains a server-only tool called with no server configured.
+func (l *localSide) needsServer(name string) string {
+	why := RemoteOnly[name]
+	if why == "" {
+		why = "it is not one of the page tools local mode serves"
+	}
+	how := "configure a server for this MCP server: set OPENBASE_URL and OPENBASE_API_KEY in its env (or run openbase up on this machine)"
+	if l.o.Mode == ModeLocal {
+		how = "remove OPENBASE_MODE=local (or set OPENBASE_MODE=remote) and " + how
+	}
+	return fmt.Sprintf("%s needs an OpenBase server: %s. Local mode serves the page tools on this machine's browser (openbase_status lists them). To get %s, %s; with OPENBASE_MODE=remote every tool runs on the server.", name, why, name, how)
+}
+
+// callRemote calls a tool on the server, connecting first if needed, within
+// bridgeFirstWait when it has to connect.
+func (l *localSide) callRemote(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) (*sdk.CallToolResult, error) {
+	br := l.remote
+	br.mu.Lock()
+	br.local = req.Session
+	remote := br.remote
+	br.mu.Unlock()
+	br.setOwner(req.Session)
+	if remote == nil {
+		cctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		var err error
+		remote, err = br.connect(cctx)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	p := &sdk.CallToolParams{Name: name, Arguments: args}
+	if name == "session_create" && br.o.Exit != "" {
+		a, err := withDefaultExit(args, br.o.Exit)
+		if err != nil {
+			return toolText(true, err.Error()), nil
+		}
+		p.Arguments = a
+	}
+	if tok := req.Params.GetProgressToken(); tok != nil {
+		p.Meta = sdk.Meta{"progressToken": tok}
+	}
+	return br.callRemote(ctx, remote, p)
+}
+
+// unlisted answers a call to a tool this connection does not list: a
+// server tool with no server configured gets the reason and the fix; with a
+// server, any other name goes to it.
+func (l *localSide) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		cr, ok := req.(*sdk.CallToolRequest)
+		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || cr.Params.Name == localStatusName {
+			return next(ctx, method, req)
+		}
+		name := cr.Params.Name
+		if t := l.tools[name]; t != nil && (localTools[name] || localOwn[name]) {
+			// Left out of the browse profile: it still answers by name.
+			return l.handler(name)(ctx, cr)
+		}
+		if l.remote != nil {
+			return l.forward(ctx, cr, name, cr.Params.Arguments), nil
+		}
+		if _, known := RemoteOnly[name]; known || l.tools[name] != nil {
+			return stamp(toolText(true, l.needsServer(name)), ModeLocal, localModeLine), nil
+		}
+		return next(ctx, method, req)
+	}
+}
+
+// own serves the session tools in local mode.
+func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
+	var in map[string]any
+	_ = json.Unmarshal(args, &in)
+	l.mu.Lock()
+	onRemote := l.onRemote
+	l.mu.Unlock()
+	switch name {
+	case "session_create":
+		where, _ := in["where"].(string)
+		delete(in, "where")
+		note := ""
+		switch where {
+		case "", ModeLocal:
+		case ModeRemote:
+			if l.remote == nil {
+				note = "No OpenBase server is configured for this MCP server (set OPENBASE_URL and OPENBASE_API_KEY in its env, or run openbase up), so this session is local."
+				break
+			}
+			raw, _ := json.Marshal(in)
+			res, err := l.callRemote(ctx, req, name, raw)
+			if err == nil {
+				if !res.IsError {
+					l.mu.Lock()
+					l.onRemote = true
+					l.mu.Unlock()
+					l.endLocal(ctx)
+				}
+				return stamp(res, ModeRemote, l.remoteLine())
+			}
+			note = fmt.Sprintf("The OpenBase server at %s did not answer (%v), so this session is local.", l.o.Remote.BaseURL, err)
+		default:
+			return stamp(toolText(true, "where must be local or remote"), ModeLocal, localModeLine)
+		}
+		l.mu.Lock()
+		l.onRemote = false
+		l.mu.Unlock()
+		replaced := l.endLocal(ctx)
+		b, notes, err := l.browser(ctx, "")
+		if err != nil {
+			return stamp(toolText(true, joinLines(note, l.describe(err))), ModeLocal, localModeLine)
+		}
+		_ = b
+		var ignored []string
+		for k := range in {
+			ignored = append(ignored, k)
+		}
+		slices.Sort(ignored)
+		text := fmt.Sprintf("session %s started: %s", localSessionID, l.describeBrowser())
+		if replaced {
+			text += "\nthe previous local session ended: its tabs, cookies and storage are gone"
+		}
+		if len(ignored) > 0 {
+			text += "\nnot applied locally (server settings; pass where: \"remote\" to use them): " + strings.Join(ignored, ", ")
+		}
+		return l.localResult(joinLines(joinLines(note, strings.Join(notes, "\n")), text))
+	case "session_release":
+		if onRemote {
+			res := l.forward(ctx, req, name, args)
+			l.mu.Lock()
+			l.onRemote = false
+			l.mu.Unlock()
+			return res
+		}
+		if !l.endLocal(ctx) {
+			return l.localResult("no local session is open; the next page call starts one")
+		}
+		return l.localResult("session local released: its tabs, cookies and storage are gone; the next page call starts a new one")
+	case "session_info", "sessions_list":
+		if onRemote {
+			return l.forward(ctx, req, name, args)
+		}
+		l.mu.Lock()
+		b := l.b
+		l.mu.Unlock()
+		if b == nil || !b.Alive() {
+			return l.localResult("no local session is open; the next page call starts one in this machine's browser")
+		}
+		return l.localResult(fmt.Sprintf("session %s, running: %s\n%s", localSessionID, l.describeBrowser(), tabList(ctx, b)))
+	}
+	return stamp(toolText(true, "unknown tool "+name), ModeLocal, localModeLine)
+}
+
+func (l *localSide) localResult(text string) *sdk.CallToolResult {
+	res := stamp(toolText(false, text), ModeLocal, localModeLine)
+	res.Meta[modeMetaKey].(map[string]any)["sessionId"] = localSessionID
+	return res
+}
+
+// describeBrowser says which browser the session runs in.
+func (l *localSide) describeBrowser() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	mode := "headless"
+	if l.lease.Headed {
+		mode = "headed"
+	}
+	return fmt.Sprintf("%s on this machine (%s, %s, profile %s), in a browser context of its own: other sessions on this machine do not see its tabs, cookies or storage", l.found.Kind, l.found.Path, mode, l.o.Profile)
+}
+
+const localStatusName = statusName
+
+func localStatusTool() *sdk.Tool {
+	return &sdk.Tool{
+		Name:        localStatusName,
+		Title:       "OpenBase status",
+		Description: "Say which mode serves the tools (local: this machine's browser; remote: an OpenBase server) and why, the local browser and its daemon, and whether the configured server answers.",
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+	}
+}
+
+// status answers openbase_status in local and auto modes.
+func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "mode: %s, %s\n", ModeLocal, l.o.Why)
+	l.mu.Lock()
+	onRemote := l.onRemote
+	b := l.b
+	l.mu.Unlock()
+	if onRemote {
+		sb.WriteString("this connection's page tools use a server session (session_create where:\"remote\") until session_release\n")
+	}
+	sb.WriteString("\nlocal:\n")
+	if f, err := local.Find(); err != nil {
+		fmt.Fprintf(&sb, "  browser: none: %v\n", err)
+	} else {
+		fmt.Fprintf(&sb, "  browser: %s (%s)\n", f.Path, f.Kind)
+	}
+	mode := "headless"
+	if l.o.Headed {
+		mode = "headed"
+	}
+	fmt.Fprintf(&sb, "  profile: %s (%s), %s\n", l.o.Profile, local.ProfileDir(l.o.Dir, l.o.Profile), mode)
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	c, err := local.Dial(sctx, local.ClientOptions{Dir: l.o.Dir, NoSpawn: true})
+	if err == nil {
+		st, serr := c.Status(sctx)
+		c.Close()
+		if serr == nil {
+			fmt.Fprintf(&sb, "  daemon: running, pid %d, %d clients, socket %s\n", st.Pid, st.Clients-1, st.Socket)
+			for _, in := range st.Browsers {
+				fmt.Fprintf(&sb, "  browser process: profile %s, pid %d, %d sessions, up %s\n", in.Profile, in.Pid, in.Leases, time.Since(in.Since).Round(time.Second))
+			}
+		}
+	} else {
+		sb.WriteString("  daemon: not running (the first page call starts it; it exits when no session needs it)\n")
+	}
+	cancel()
+	if b != nil && b.Alive() {
+		tabs, _ := b.Tabs()
+		fmt.Fprintf(&sb, "  this session: open, %d tabs\n", len(tabs))
+	} else {
+		sb.WriteString("  this session: not started\n")
+	}
+	fmt.Fprintf(&sb, "  tools: %d served locally\n", len(l.listedWhere(func(n string) bool { return localTools[n] || localOwn[n] })))
+	sb.WriteString("\nremote:\n")
+	if l.remote == nil {
+		if l.o.Mode == ModeLocal {
+			sb.WriteString("  not used (OPENBASE_MODE=local)\n")
+		} else {
+			sb.WriteString("  none configured: set OPENBASE_URL and OPENBASE_API_KEY in this MCP server's env (or run openbase up) for server-only tools and session_create where:\"remote\"; OPENBASE_MODE=remote uses the server for everything\n")
+		}
+	} else {
+		fmt.Fprintf(&sb, "  server: %s\n", l.o.Remote.BaseURL)
+		cctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		l.remote.mu.Lock()
+		connected := l.remote.remote != nil
+		l.remote.mu.Unlock()
+		var rerr error
+		if !connected {
+			_, rerr = l.remote.connect(cctx)
+		}
+		cancel()
+		if rerr != nil {
+			fmt.Fprintf(&sb, "  not reachable: %v; server-only tools fail until it answers, and session_create where:\"remote\" falls back to this machine's browser\n", rerr)
+		} else {
+			sb.WriteString("  reachable\n")
+		}
+		fmt.Fprintf(&sb, "  tools: %d forwarded to it\n", len(l.listedWhere(func(n string) bool { return !localTools[n] && !localOwn[n] })))
+	}
+	return stamp(toolText(false, strings.TrimRight(sb.String(), "\n")), ModeLocal, localModeLine), nil, nil
+}
+
+func (l *localSide) listedWhere(f func(string) bool) []string {
+	var out []string
+	for n := range l.listed {
+		if f(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// saveShot stores a screenshot under the local state directory.
+func (l *localSide) saveShot(img []byte, format string) (string, error) {
+	dir := filepath.Join(l.o.Dir, "screenshots")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	ext := strings.Replace(format, "jpeg", "jpg", 1)
+	p := filepath.Join(dir, time.Now().UTC().Format("20060102-150405.000")+"."+ext)
+	return p, safefile.Create(p, img, 0o600)
+}

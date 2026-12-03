@@ -17,6 +17,9 @@ var errStrictShots = errors.New("this session's privacy setting is strict, which
 // recordings: the project's current setting or the session's is strict. A
 // setting that cannot be read counts as strict.
 func (k *call) strict(ctx context.Context) bool {
+	if k.s.local != nil {
+		return false // privacy levels are project settings on a server
+	}
 	p, err := k.s.d.DB.ProjectByID(ctx, k.c.project.ID)
 	if err != nil {
 		return true

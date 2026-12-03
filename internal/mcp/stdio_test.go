@@ -227,7 +227,8 @@ func TestBridgeStartsWithoutServer(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if text, isErr := callText(ctx, t, cs, "echo"); isErr || text != "ok" {
+	// Each result ends with the mode that served it.
+	if text, isErr := callText(ctx, t, cs, "echo"); isErr || text != "ok mode: remote (OpenBase server at http://"+addr+")" {
 		t.Fatalf("echo through the bridge = %v %q", isErr, text)
 	}
 }
