@@ -65,7 +65,9 @@ type guard struct {
 	allow  []netip.Prefix // tests only: ranges reachable despite the rules
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	local  net.Addr // tests only: source address of outgoing connections
-	ifaces func() ([]net.Addr, error)
+	// dialAddr, when set, replaces the dialer (tests only).
+	dialAddr func(ctx context.Context, address string) (net.Conn, error)
+	ifaces   func() ([]net.Addr, error)
 
 	// v6Home is the length of the IPv6 block around each of the machine's
 	// global IPv6 addresses that is refused as the home network.
@@ -273,18 +275,105 @@ func (g *guard) dial(ctx context.Context, target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, LocalAddr: g.local, Control: g.control}
-	var last error = errRefused{reason: reasonUnreachable}
-	for _, a := range addrs {
-		c, err := d.DialContext(ctx, "tcp", a.String())
-		if err == nil {
-			return c, nil
-		}
-		var r errRefused
-		if errors.As(err, &r) {
-			return nil, r
-		}
-		last = errRefused{reason: reasonUnreachable, detail: "the destination did not accept the connection"}
+	addrs = interleave(addrs)
+	dial := g.dialAddr
+	if dial == nil {
+		d := net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, LocalAddr: g.local, Control: g.control}
+		dial = func(ctx context.Context, a string) (net.Conn, error) { return d.DialContext(ctx, "tcp", a) }
 	}
-	return nil, last
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		c   net.Conn
+		err error
+	}
+	results := make(chan result, len(addrs))
+	next, pending := 0, 0
+	start := func() {
+		a := addrs[next].String()
+		next++
+		pending++
+		go func() {
+			c, err := dial(ctx, a)
+			results <- result{c, err}
+		}()
+	}
+	// drain closes what the attempts still running connect, once the dial
+	// has its answer.
+	drain := func(n int) {
+		go func() {
+			for ; n > 0; n-- {
+				if r := <-results; r.c != nil {
+					_ = r.c.Close()
+				}
+			}
+		}()
+	}
+	var last error = errRefused{reason: reasonUnreachable}
+	for {
+		if pending == 0 {
+			if next == len(addrs) {
+				return nil, last
+			}
+			start()
+		}
+		var stagger <-chan time.Time
+		if next < len(addrs) {
+			stagger = time.After(dialStagger)
+		}
+		select {
+		case r := <-results:
+			pending--
+			if r.err == nil {
+				cancel()
+				drain(pending)
+				return r.c, nil
+			}
+			var rf errRefused
+			if errors.As(r.err, &rf) {
+				cancel()
+				drain(pending)
+				return nil, rf
+			}
+			last = errRefused{reason: reasonUnreachable, detail: "the destination did not accept the connection"}
+			if next < len(addrs) {
+				start()
+			}
+		case <-stagger:
+			start()
+		}
+	}
+}
+
+// dialStagger is how long dial waits on one address before it also tries
+// the next (RFC 8305 suggests 250 ms).
+const dialStagger = 250 * time.Millisecond
+
+// interleave orders addresses for dial: IPv6 and IPv4 alternate, starting
+// with the family of the first answer, each family in the order resolved.
+// A home with no route for one family (IPv4-only, which is common) then
+// loses a quarter second to it, not a dial timeout for every address of it.
+func interleave(addrs []netip.AddrPort) []netip.AddrPort {
+	var v4, v6 []netip.AddrPort
+	for _, a := range addrs {
+		if a.Addr().Is4() {
+			v4 = append(v4, a)
+		} else {
+			v6 = append(v6, a)
+		}
+	}
+	first, second := v6, v4
+	if len(addrs) > 0 && addrs[0].Addr().Is4() {
+		first, second = v4, v6
+	}
+	out := make([]netip.AddrPort, 0, len(addrs))
+	for i := 0; i < len(first) || i < len(second); i++ {
+		if i < len(first) {
+			out = append(out, first[i])
+		}
+		if i < len(second) {
+			out = append(out, second[i])
+		}
+	}
+	return out
 }
