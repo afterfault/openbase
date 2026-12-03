@@ -152,7 +152,7 @@ func LoadClient() (Client, error) {
 			return c, err
 		}
 		if !ok {
-			return c, errors.New("OPENBASE_API_KEY is required (or run openbase up, which saves a key for this machine)")
+			return c, errors.New("OPENBASE_API_KEY is not set here, and openbase up has saved no key on this machine. MCP clients pass the key in the MCP server's settings (env), which a shell does not have: to run openbase by hand, set OPENBASE_URL and OPENBASE_API_KEY, or run openbase up")
 		}
 		return Client{URL: s.URL, APIKey: secret.New(s.APIKey)}, nil
 	}
