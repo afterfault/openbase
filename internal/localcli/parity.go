@@ -42,17 +42,24 @@ func restore(ctx context.Context, b *browser.Browser, st browser.State) error {
 }
 
 // save writes what changed in the session's cookies and storage to its
-// login profile. A failure is logged: the command it follows succeeded.
-func (s *session) save(ctx context.Context) {
+// login profile. A failure is logged: the command it follows succeeded. It
+// returns a note for the command's output the first time the session
+// writes a login profile unencrypted.
+func (s *session) save(ctx context.Context) (note string) {
 	list, err := s.b.StateCookies(ctx)
 	if err != nil {
 		s.h.logger.Warn("read the session's cookies for its login profile", "session", s.name, "err", err)
-		return
+		return ""
 	}
 	after := browser.State{Cookies: list, Origins: s.b.LocalStorage(ctx)}
-	if _, err := logins.Update(s.h.dir, s.login, s.synced, after); err != nil {
+	changed, err := logins.Update(s.h.dir, s.login, s.synced, after)
+	if err != nil {
 		s.h.logger.Warn("save login profile", "profile", s.login, "err", err)
-		return
+		return ""
+	}
+	if why := logins.Plain(); changed && why != "" && !s.plainNoted {
+		s.plainNoted = true
+		note = "note: login profile " + s.login + " saved unencrypted: " + why
 	}
 	// Origins no tab shows now keep what was synced for them.
 	merged := after.Origins
@@ -66,6 +73,7 @@ func (s *session) save(ctx context.Context) {
 		}
 	}
 	s.synced = browser.State{Cookies: after.Cookies, Origins: merged}
+	return note
 }
 
 // dialogNote says how a dialog was answered.
@@ -385,7 +393,7 @@ func cmdCookiesImport(ctx context.Context, s *session, r *local.RunRequest, args
 		total += st.Cookies
 		unreadable += st.Unreadable
 		if st.Cookies > 0 && len(offer) < 200 {
-			offer = append(offer, onscreen.ConsentDomain{Domain: st.Domain, Cookies: st.Cookies, Unreadable: st.Unreadable, Why: st.Why, Checked: len(domains) > 0})
+			offer = append(offer, onscreen.ConsentDomain{Domain: st.Domain, Cookies: st.Cookies, Unreadable: st.Unreadable, Why: st.Why})
 		}
 		census = append(census, map[string]any{"domain": st.Domain, "cookies": st.Cookies, "unreadable": st.Unreadable, "why": st.Why})
 		line := fmt.Sprintf("  %s: %d cookie(s)", st.Domain, st.Cookies)
@@ -418,7 +426,7 @@ func cmdCookiesImport(ctx context.Context, s *session, r *local.RunRequest, args
 	if unreadable > 0 {
 		notes = append(notes, fmt.Sprintf("%d of these cookies use encryption only %s itself can undo; they stay behind.", unreadable, name))
 	}
-	w, err := onscreen.Open(ctx, s.client, s.profile, r.Browser, s.h.logger)
+	w, err := onscreen.OpenConsent(ctx, s.client, s.profile, r.Browser, s.h.logger)
 	if err != nil {
 		return result{}, err
 	}

@@ -11,7 +11,6 @@ package onscreen
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,10 +32,25 @@ type Window struct {
 // Open leases the profile's on-screen browser from the daemon c talks to
 // and opens a window in a new browser context.
 func Open(ctx context.Context, c *local.Client, profile, browserPath string, logger *slog.Logger) (*Window, error) {
+	return open(ctx, c, profile, browserPath, logger, false)
+}
+
+// OpenConsent opens the window for a consent page: only when no other
+// on-screen window is open, and while it is, no other opens or comes to the
+// front.
+func OpenConsent(ctx context.Context, c *local.Client, profile, browserPath string, logger *slog.Logger) (*Window, error) {
+	return open(ctx, c, profile, browserPath, logger, true)
+}
+
+func open(ctx context.Context, c *local.Client, profile, browserPath string, logger *slog.Logger, consent bool) (*Window, error) {
 	if profile == "" {
 		profile = local.DefaultProfile
 	}
-	rep, err := c.LeaseWindow(ctx, profile, browserPath)
+	lease := c.LeaseWindow
+	if consent {
+		lease = c.LeaseConsentWindow
+	}
+	rep, err := lease(ctx, profile, browserPath)
 	if err != nil {
 		return nil, fmt.Errorf("open a window on the screen: %w", err)
 	}
@@ -218,17 +232,5 @@ func pause(ctx context.Context, d time.Duration) bool {
 // clickDone waits for the Done control and clicks it where it is drawn,
 // through the browser's input pipeline, as a person's click would.
 func (w *Window) clickDone(ctx context.Context) error {
-	for try := 0; try < 100; try++ {
-		raw, err := w.b.Evaluate(ctx, w.tab, `(() => { const h = document.querySelector("openbase-handoff"); if (!h) return null; const r = h.getBoundingClientRect(); return r.width ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null; })()`)
-		var p *struct{ X, Y float64 }
-		if err == nil && json.Unmarshal(raw, &p) == nil && p != nil {
-			return w.b.ClickAt(ctx, w.tab, p.X, p.Y)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	return errors.New("the Done control did not show")
+	return w.ClickElement(ctx, `document.querySelector("openbase-handoff")`)
 }

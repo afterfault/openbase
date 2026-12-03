@@ -19,6 +19,7 @@ import (
 	_ "modernc.org/sqlite" // the fixture Chrome cookie database
 
 	"github.com/afterfault/openbase/internal/cookies"
+	"github.com/afterfault/openbase/internal/logins"
 	"github.com/afterfault/openbase/internal/onscreen"
 )
 
@@ -164,12 +165,21 @@ func TestSnapshotDepthAndCursor(t *testing.T) {
 // browser) restart; a session without one starts empty.
 func TestLoginProfileSurvivesRestart(t *testing.T) {
 	w := newWorld(t)
-	w.ok("a", "--profile", "work", "goto", w.site+"/login.html")
-	w.ok("a", "--profile", "work", "fill", "#user", "ada")
-	w.ok("a", "--profile", "work", "fill", "#pass", "x")
-	w.ok("a", "--profile", "work", "click", "#signin")
+	var said strings.Builder
+	for _, args := range [][]string{{"goto", w.site + "/login.html"}, {"fill", "#user", "ada"}, {"fill", "#pass", "x"}, {"click", "#signin"}, {"goto", w.site + "/account.html"}} {
+		said.WriteString(w.ok("a", append([]string{"--profile", "work"}, args...)...) + "\n")
+	}
 	if got := w.ok("a", "--profile", "work", "text", "#who"); got != "signed in" {
 		t.Fatalf("after signing in: %q", got)
+	}
+	// Saved without a keyring, the profile is plain JSON: the session says
+	// so once.
+	want := 0
+	if logins.Plain() != "" {
+		want = 1
+	}
+	if n := strings.Count(said.String(), "saved unencrypted"); n != want {
+		t.Fatalf("the plain-file note showed %d time(s), want %d:\n%s", n, want, said.String())
 	}
 	fi, err := os.Stat(filepath.Join(w.dir, "logins", "work.json"))
 	if err != nil {

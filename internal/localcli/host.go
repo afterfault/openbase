@@ -309,7 +309,10 @@ type session struct {
 	// from or wrote to it.
 	login  string
 	synced browser.State
-	used   time.Time // guarded by h.mu
+	// plainNoted: the session said once that its login profile is saved
+	// unencrypted.
+	plainNoted bool
+	used       time.Time // guarded by h.mu
 	// handback ends the handoff the session waits on; guarded by h.mu.
 	handback chan struct{}
 
@@ -437,7 +440,9 @@ func (s *session) run(ctx context.Context, r *local.RunRequest) (result, error) 
 			res.notes = append(res.notes, dialogNote(d))
 		}
 		if s.login != "" && s.b.Alive() {
-			s.save(ctx)
+			if n := s.save(ctx); n != "" {
+				res.notes = append(res.notes, n)
+			}
 		}
 	}
 	if err != nil && errors.Is(err, browser.ErrClosed) {

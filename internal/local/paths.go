@@ -75,5 +75,9 @@ func ensureDir(dir string) error {
 	if !fi.IsDir() {
 		return errors.New(dir + " is not a directory")
 	}
+	// MkdirAll leaves a directory that already exists as it was.
+	if fi.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700) //nolint:gosec // a directory: its owner needs x to enter it
+	}
 	return nil
 }

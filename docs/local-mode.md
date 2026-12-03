@@ -32,8 +32,11 @@ or set `OPENBASE_CHROME`.
 
 The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
 window), with its own profile under `~/.openbase/local/<profile>`. It never
-opens or changes your own Chrome profile, and its debugging port listens on
-`127.0.0.1` only.
+opens or changes your own Chrome profile, and it opens no debugging port:
+the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
+agents reach it only through the daemon's socket, which only you can open.
+No other program on the machine, and no other user, can connect to it
+through a port.
 
 ## One browser for many agents
 
@@ -187,8 +190,17 @@ hand with `handoff`, or by import) lasts across sessions, restarts and
 reboots.
 
 - Saved logins live in `~/.openbase/local/logins/<name>.json`, readable
-  only by you (mode 0600; on Windows encrypted for your user with DPAPI).
-  Delete the file to forget one.
+  only by you (mode 0600 in a 0700 folder) and encrypted: on Windows for
+  your user with DPAPI; on macOS and Linux with AES-256-GCM under a random
+  key made once per machine and kept in your login Keychain or desktop
+  keyring (through `security` or `secret-tool`). Delete the file to
+  forget one.
+- Where there is no keyring (a Linux server without a desktop session, CI),
+  saved logins are written as plain JSON, still readable only by you. The
+  first command that saves one in a session says so. A file saved plain is
+  encrypted the next time it is saved on a machine with a keyring; an
+  encrypted file cannot be read on another machine or after the key is
+  removed from the keyring.
 - Two sessions on one saved login each write back only what they changed.
 - A session keeps the saved login it started with; `stop` it to use another.
 
@@ -207,12 +219,26 @@ closing the page, or no answer within the timeout (default 2 minutes) copies
 nothing, and the command says so. No flag or setting skips the page, and
 only a real click on it counts.
 
+- No site starts ticked, also those the agent named with `--domain`: you
+  tick each one.
+- **Allow** stays inactive until the page has been on screen and focused
+  for a second, counted again each time it comes back, so a click meant for
+  another window that appears under the pointer does nothing.
+- While a consent page is open it is the only OpenBase window: no handoff
+  window opens, and no OpenBase browser brings a window to the front. A
+  consent page does not open while a handoff window is open.
+
 - Only the domains you allow are read and decrypted; cookies never leave
   this machine and are written only into the session (and its saved login).
-- Without `--domain` the page lists the sites in the profile, unticked.
-- The consent page guards against an agent importing through OpenBase. It is
-  not a boundary against programs running as your own user, which can read
-  your browser's files directly.
+- Without `--domain` the page lists the sites in the profile.
+- What consent stops: web pages (they cannot reach the page or click it),
+  the agent's `openbase` commands and MCP tools (none of them can answer
+  it), and other users' processes on the same machine (the browsers have no
+  debugging port, and the daemon's socket is yours alone). What it does not
+  stop: a program running as your own user with full shell access. Such a
+  program can read your browser's cookie store directly, without
+  OpenBase, so do not give an agent a shell you would not give your
+  browser's cookies to.
 
 What can be read depends on the system:
 

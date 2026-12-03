@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,8 +23,6 @@ type ConsentDomain struct {
 	Cookies    int    `json:"cookies"`
 	Unreadable int    `json:"unreadable"`
 	Why        string `json:"why,omitempty"`
-	// Checked starts the site ticked: the agent asked for it.
-	Checked bool `json:"-"`
 }
 
 // ConsentRequest is what a consent page asks.
@@ -37,7 +36,8 @@ type ConsentRequest struct {
 	// Notes are said on the page under the list.
 	Notes   []string
 	Timeout time.Duration
-	// TestClick "deny" clicks Deny once the page shows.
+	// TestClick "deny" clicks Deny once the page shows; "allow" (with
+	// TestAllowClick) ticks every site and clicks Allow.
 	TestClick string
 }
 
@@ -49,6 +49,11 @@ type ConsentAnswer struct {
 	// How is "allow", "deny", "timeout" or "closed".
 	How string
 }
+
+// ArmDelay is how long Allow stays inactive after the page is shown and
+// focused, counted again each time it is: a click meant for another window
+// that comes up under the pointer does not land on it.
+const ArmDelay = time.Second
 
 // TestAllowClick lets TestClick "allow" click Allow. Only a test in this
 // process can set it: no flag, setting or request reaches it.
@@ -73,7 +78,7 @@ func (w *Window) Consent(ctx context.Context, req ConsentRequest) (ConsentAnswer
 			if !pause(ctx, delay) {
 				return
 			}
-			if err := w.clickButton(ctx, click); err != nil {
+			if err := w.testClick(ctx, click); err != nil {
 				select {
 				case calls <- "test-click-failed: " + err.Error():
 				default:
@@ -129,10 +134,42 @@ func (w *Window) Consent(ctx context.Context, req ConsentRequest) (ConsentAnswer
 	}
 }
 
-// clickButton clicks one of the page's buttons where it is drawn.
-func (w *Window) clickButton(ctx context.Context, id string) error {
+// testClick answers the page as a test asks: deny clicks Deny; allow ticks
+// every site, waits for Allow to become active, and clicks it.
+func (w *Window) testClick(ctx context.Context, click string) error {
+	if click == "allow" {
+		raw, err := w.b.Evaluate(ctx, w.tab, `document.querySelectorAll("input[type=checkbox]").length`)
+		var n int
+		if err != nil || json.Unmarshal(raw, &n) != nil {
+			return errors.New("the consent page's site list did not show")
+		}
+		for i := range n {
+			if err := w.ClickElement(ctx, fmt.Sprintf(`document.querySelectorAll("input[type=checkbox]")[%d]`, i)); err != nil {
+				return err
+			}
+		}
+		for try := 0; ; try++ {
+			raw, err := w.b.Evaluate(ctx, w.tab, `document.getElementById("allow").disabled`)
+			var off bool
+			if err == nil && json.Unmarshal(raw, &off) == nil && !off {
+				break
+			}
+			if try > 100 {
+				return errors.New("the Allow button did not become active")
+			}
+			if !pause(ctx, 100*time.Millisecond) {
+				return ctx.Err()
+			}
+		}
+	}
+	return w.ClickElement(ctx, `document.getElementById("`+click+`")`)
+}
+
+// ClickElement clicks the element a JavaScript expression finds, where it
+// is drawn, through the browser's input pipeline as a person's click would.
+func (w *Window) ClickElement(ctx context.Context, expr string) error {
 	for try := 0; try < 100; try++ {
-		raw, err := w.b.Evaluate(ctx, w.tab, `(() => { const b = document.getElementById("`+id+`"); if (!b) return null; const r = b.getBoundingClientRect(); return r.width ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null; })()`)
+		raw, err := w.b.Evaluate(ctx, w.tab, `(() => { const b = `+expr+`; if (!b) return null; const r = b.getBoundingClientRect(); return r.width ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null; })()`)
 		var p *struct{ X, Y float64 }
 		if err == nil && json.Unmarshal(raw, &p) == nil && p != nil {
 			return w.b.ClickAt(ctx, w.tab, p.X, p.Y)
@@ -143,24 +180,21 @@ func (w *Window) clickButton(ctx context.Context, id string) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("the %s button did not show", id)
+	return errors.New("the element to click did not show")
 }
 
 // consentPage is the page's HTML. Every value from the person's browser
 // (site names) is escaped.
 func consentPage(req ConsentRequest) string {
+	armMS := strconv.FormatInt(ArmDelay.Milliseconds(), 10)
 	var rows strings.Builder
 	for _, d := range req.Domains {
-		checked := ""
-		if d.Checked {
-			checked = " checked"
-		}
 		count := fmt.Sprintf("%d cookie%s", d.Cookies, map[bool]string{true: "", false: "s"}[d.Cookies == 1])
 		if d.Unreadable > 0 {
 			count += fmt.Sprintf(", %d cannot be read here (%s)", d.Unreadable, html.EscapeString(d.Why))
 		}
-		fmt.Fprintf(&rows, `<label class="row"><input type="checkbox" value="%s"%s><span class="d">%s</span><span class="n">%s</span></label>`,
-			html.EscapeString(d.Domain), checked, html.EscapeString(d.Domain), count)
+		fmt.Fprintf(&rows, `<label class="row"><input type="checkbox" value="%s"><span class="d">%s</span><span class="n">%s</span></label>`,
+			html.EscapeString(d.Domain), html.EscapeString(d.Domain), count)
 	}
 	if len(req.Domains) == 0 {
 		rows.WriteString(`<p class="n">No cookies for these sites in this profile.</p>`)
@@ -188,7 +222,7 @@ button { font: 600 15px system-ui, -apple-system, "Segoe UI", sans-serif; border
 #deny { background: #e6e6e2; color: #1b1b1a; }
 </style></head><body><main>
 <h1>Allow an agent to use your ` + html.EscapeString(req.Browser) + ` sign-ins?</h1>
-<p>An agent asked OpenBase to copy cookies from your browser into its own browser session, so it can use these sites as you. Nothing is copied unless you click Allow, and only for the sites you tick.</p>
+<p>An agent asked OpenBase to copy cookies from your browser into its own browser session, so it can use these sites as you. Nothing is copied unless you tick sites and click Allow, and only for the sites you tick.</p>
 <dl><dt>From</dt><dd>` + html.EscapeString(req.Browser) + `, profile ` + html.EscapeString(req.Source) + `</dd>
 <dt>To</dt><dd>` + html.EscapeString(req.Target) + `</dd></dl>
 <div class="list">` + rows.String() + `</div>` + notes.String() + `
@@ -197,9 +231,19 @@ button { font: 600 15px system-ui, -apple-system, "Segoe UI", sans-serif; border
 </main><script>
 const boxes = () => Array.from(document.querySelectorAll("input[type=checkbox]"));
 const allow = document.getElementById("allow");
-const sync = () => { allow.disabled = !boxes().some(b => b.checked); };
-boxes().forEach(b => b.addEventListener("change", sync)); sync();
-allow.addEventListener("click", e => { if (!e.isTrusted || allow.disabled) return; __openbaseConsent(JSON.stringify({allow: true, domains: boxes().filter(b => b.checked).map(b => b.value)})); document.body.textContent = "Allowed. You can close this window."; });
+// since: when the page last became visible and focused; Allow works only
+// ` + armMS + ` ms after it.
+let since = null;
+const sync = () => {
+  if (document.visibilityState !== "visible" || !document.hasFocus()) since = null;
+  else if (since === null) since = performance.now();
+  allow.disabled = !boxes().some(b => b.checked) || since === null || performance.now() - since < ` + armMS + `;
+};
+boxes().forEach(b => b.addEventListener("change", sync));
+document.addEventListener("visibilitychange", sync);
+window.addEventListener("focus", sync); window.addEventListener("blur", sync);
+setInterval(sync, 100); sync();
+allow.addEventListener("click", e => { sync(); if (!e.isTrusted || allow.disabled) return; __openbaseConsent(JSON.stringify({allow: true, domains: boxes().filter(b => b.checked).map(b => b.value)})); document.body.textContent = "Allowed. You can close this window."; });
 document.getElementById("deny").addEventListener("click", e => { if (!e.isTrusted) return; __openbaseConsent(JSON.stringify({allow: false})); document.body.textContent = "Denied. Nothing was copied."; });
 </script></body></html>`
 }

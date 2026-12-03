@@ -5,18 +5,10 @@ package local
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func writeFile(t *testing.T, p, s string) {
-	t.Helper()
-	if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func fakeSys(goos string, files ...string) sys {
 	have := map[string]bool{}
@@ -104,22 +96,6 @@ func TestFindCustomAndMissing(t *testing.T) {
 		if !errors.As(err, &nf) || len(nf.Tried) < 3 || !strings.Contains(err.Error(), "openbase browser install") {
 			t.Errorf("%s with no browser: %v", goos, err)
 		}
-	}
-}
-
-func TestReadPortFile(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "DevToolsActivePort")
-	if _, ok := readPortFile(p); ok {
-		t.Fatal("no file read as a port")
-	}
-	writeFile(t, p, "9222\n/devtools/browser/abc\n")
-	if ep, ok := readPortFile(p); !ok || ep != "ws://127.0.0.1:9222/devtools/browser/abc" {
-		t.Fatalf("endpoint %q %v", ep, ok)
-	}
-	writeFile(t, p, "9222\n")
-	if _, ok := readPortFile(p); ok {
-		t.Fatal("a half-written file read as a port")
 	}
 }
 

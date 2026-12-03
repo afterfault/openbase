@@ -5,7 +5,9 @@
 // --profile NAME): a profile's cookies and localStorage, in one file under
 // the local state directory, so a session that names the profile starts
 // signed in where an earlier one left off. The file is readable by its
-// owner only, and on Windows also encrypted for the user with DPAPI.
+// owner only, and encrypted: on Windows for the user with DPAPI, on macOS
+// and Linux with a key kept in the system keyring (plain JSON where there
+// is none; Plain says so).
 package logins
 
 import (
@@ -180,6 +182,10 @@ func Update(dir, profile string, before, after browser.State) (bool, error) {
 		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return false, err
+	}
+	// MkdirAll leaves a folder that already exists as it was.
+	if err := os.Chmod(filepath.Dir(p), 0o700); err != nil { //nolint:gosec // a directory: its owner needs x to enter it
 		return false, err
 	}
 	return true, safefile.WriteAtomic(p, b, 0o600)

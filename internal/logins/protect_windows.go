@@ -13,6 +13,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Plain is "": on Windows saved logins are always encrypted (DPAPI).
+func Plain() string { return "" }
+
 // dpapiMagic starts a file protect wrote.
 var dpapiMagic = []byte("OBDPAPI1")
 
@@ -26,8 +29,8 @@ func protect(b []byte) ([]byte, error) {
 	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, errors.New("windows could not protect the login profile (DPAPI)")
 	}
-	defer func() { _, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data))) }() //nolint:gosec // DPAPI-allocated buffer
-	return append(append([]byte(nil), dpapiMagic...), unsafe.Slice(out.Data, out.Size)...), nil
+	defer func() { _, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data))) }()       //nolint:gosec // DPAPI-allocated buffer
+	return append(append([]byte(nil), dpapiMagic...), unsafe.Slice(out.Data, out.Size)...), nil //nolint:gosec // DPAPI-allocated buffer of out.Size bytes
 }
 
 // unprotect reverses protect; a file without the mark is read as it is.
@@ -45,5 +48,5 @@ func unprotect(b []byte) ([]byte, error) {
 		return nil, errors.New("windows could not unprotect it (DPAPI): it was saved by another Windows user")
 	}
 	defer func() { _, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data))) }() //nolint:gosec // DPAPI-allocated buffer
-	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
+	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil                  //nolint:gosec // DPAPI-allocated buffer of out.Size bytes
 }
