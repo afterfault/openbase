@@ -108,7 +108,7 @@ Skills and scripts written for a browse CLI change only the binary name:
 | --- | --- |
 | `$B goto <url>`, `back`, `forward`, `reload`, `url` | Same. |
 | `$B text`, `html [sel]` | Same; `text` and `html` also take a ref. |
-| `$B snapshot -i -c -s <sel> -D -a -o <path>` | Same. `-d N` is not supported (use `-s`); `-C` and `@c` refs are not supported. |
+| `$B snapshot -i -c -C -d N -s <sel> -D -a -o <path>` | Same; `-C` gives `@c` refs that `click` and the other commands take. |
 | `$B click @e3`, `fill @e4 "v"`, `select`, `hover`, `type`, `press` | Same. |
 | `$B scroll [sel]` | Same, plus `up`, `down`, `top`, `bottom`. |
 | `$B wait <sel\|--networkidle\|--load>` | Same, plus `wait <ms>` and `--timeout <ms>`. |
@@ -123,7 +123,15 @@ Skills and scripts written for a browse CLI change only the binary name:
 | `$B links`, `forms`, `attrs`, `css`, `is` | `openbase b js "..."` (for example `js "[...document.links].map(a => a.href)"`). |
 | `$B accessibility` | `openbase b snapshot`. |
 | `$B storage` | `openbase b js "JSON.stringify(localStorage)"`. |
-| `$B upload`, `dialog-accept`, `dialog-dismiss`, `chain`, `diff`, `cookie-import`, `cookie-import-browser`, `header`, `useragent`, `handoff` | Not available yet. |
+| `$B upload <sel> <file>` | Same; it also takes a ref and several files. |
+| `$B dialog-accept [text]`, `dialog-dismiss` | Same (also `dialog accept [text]`, `dialog dismiss`); the choice holds until changed, and dialogs are accepted by default. |
+| `$B diff <url1> <url2>` | Same. |
+| `$B chain` | Same idea: `openbase b chain 'goto example.com' 'snapshot -i'`, or commands on stdin (lines or JSON). |
+| `$B cookie-import <file>` | `openbase b cookies import <file>`. |
+| `$B cookie-import-browser chrome --domain d` | `openbase b cookies import --from chrome --domain d`; you allow each import on a page on your screen. |
+| `$B handoff [url]` | `openbase b handoff [url]`; it waits until you click Done, and `openbase b handback` ends it from another shell. |
+| A persistent profile | `--profile <name>` on each command. |
+| `$B header`, `useragent` | Not available yet. |
 
 ### The browser-tester agent
 

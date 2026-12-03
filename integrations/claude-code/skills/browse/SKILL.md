@@ -128,14 +128,18 @@ workable; low = cosmetic. Quote the exact console text, request and status.
 
 Never ask for, type or store a password or one-time code yourself.
 
-- If `openbase b help` lists `handoff`: `openbase b --profile <site> handoff <login url>`
-  opens a window on the person's screen and waits until they sign in and
-  click **Done, hand back** (up to 10 minutes; `--timeout 20m` for longer),
-  so give that shell call a long timeout. Keep passing `--profile <site>` on later
-  commands; the login is saved under that name for next time.
-  `openbase b cookies import <file>` loads a cookies export the user gives you.
-- On a build without `handoff`, ask the user to update openbase, or use the
-  login-with-handoff skill with an OpenBase server.
+- `openbase b --profile <site> handoff <login url>` opens a window on the
+  person's screen and waits until they sign in and click **Done, hand back**
+  (up to 10 minutes; `--timeout 20m` for longer), so give that shell call a long
+  timeout. Keep passing `--profile <site>` on later commands; the login is saved
+  under that name for next time.
+- `openbase b --profile <site> cookies import --from chrome --domain <site>` copies
+  the person's existing login from their own Chrome or Edge after they allow it on
+  a page on their screen. If it says the cookies cannot be read on this machine,
+  use `handoff` instead. `openbase b cookies import <file>` loads a cookies export
+  the user gives you.
+- If `openbase b help` does not list `handoff`, the build is too old: ask the user
+  to update openbase, or use the login-with-handoff skill with an OpenBase server.
 
 ## Clean up
 
