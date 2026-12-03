@@ -45,6 +45,7 @@ type keyTransport struct {
 	key   string
 	label func() string // the owner label sent in ClientHeader; nil sends none
 	base  http.RoundTripper
+	exit  string // the home exit sent in ExitHeader; "" sends none
 }
 
 func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -54,6 +55,9 @@ func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if l := t.label(); l != "" {
 			r.Header.Set(ClientHeader, l)
 		}
+	}
+	if t.exit != "" {
+		r.Header.Set(ExitHeader, t.exit)
 	}
 	return t.base.RoundTrip(r)
 }
@@ -342,7 +346,7 @@ func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 	if br.o.Profile != "" {
 		endpoint += "?profile=" + url.QueryEscape(br.o.Profile)
 	}
-	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{br.o.APIKey, br.label, http.DefaultTransport}}}
+	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{key: br.o.APIKey, label: br.label, base: http.DefaultTransport, exit: br.o.Exit}}}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cs, err := br.client.Connect(cctx, t, nil)

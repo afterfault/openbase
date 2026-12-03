@@ -17,6 +17,11 @@ import (
 // labelled with its client name and MCP session id.
 const ClientHeader = "X-OpenBase-Client"
 
+// ExitHeader names the home exit a client wants every session it does not
+// configure itself to use: the sessions navigate and the page tools start on
+// their own. The stdio bridge sends OPENBASE_EXIT (openbase mcp --exit) in it.
+const ExitHeader = "X-OpenBase-Exit"
+
 // clientLabel cleans a label: printable characters only, at most 80.
 func clientLabel(s string) string {
 	s = strings.Map(func(r rune) rune {

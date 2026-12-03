@@ -111,6 +111,9 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (
 	if len(bs) > 0 {
 		body["browserSettings"] = bs
 	}
+	if exit := k.defaultExit(); exit != "" {
+		body["egress"] = map[string]any{"exit": exit}
+	}
 	raw, _ := json.Marshal(body)
 	r, err := createRetrying(ctx, func() (store.Session, error) {
 		return s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label)
@@ -175,4 +178,15 @@ func (k *call) reopen(ctx context.Context, id string, urls []string) string {
 		out += "; could not reopen " + strings.Join(failed, " ")
 	}
 	return out
+}
+
+// defaultExit is the home exit the client asked every session it does not
+// configure itself to use (ExitHeader), or "". A session started in place of
+// one that ended uses it too: a session's own exit is sealed with its egress
+// settings and is not read back here.
+func (k *call) defaultExit() string {
+	if k.req == nil || k.req.Extra == nil || k.req.Extra.Header == nil {
+		return ""
+	}
+	return strings.TrimSpace(k.req.Extra.Header.Get(ExitHeader))
 }
