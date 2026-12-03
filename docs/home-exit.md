@@ -255,3 +255,7 @@ how the bytes leave, and must never fall back to a direct dial: when it
 returns an error, the connection fails. The home exit is one upstream; other
 ways out can implement the same interface.
 <!-- TODO: link docs/stealth.md here once it exists. -->
+
+### Short drops
+
+A home exit on a laptop loses its connection now and then: the machine sleeps, switches network, or answers a ping late under memory pressure. Both sides allow three late pings in a row before they drop the connection (a closed connection still ends it at once), and the exit reconnects within seconds. A page load that starts while an exit that was online in the last two minutes is reconnecting waits up to 10 seconds for it instead of failing with `ERR_TUNNEL_CONNECTION_FAILED`.

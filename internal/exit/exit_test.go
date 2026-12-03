@@ -205,6 +205,7 @@ func newHarness(t testing.TB) *harness {
 		return "", contract.ErrUnauthorized
 	}})
 	h.reg.pingInterval = time.Second
+	h.reg.reconnectGrace = 300 * time.Millisecond
 	mux := http.NewServeMux()
 	mux.Handle("/v1/x/exits", h.reg.Public())
 	mux.Handle("/v1/x/exits/", h.reg.Public())
@@ -723,5 +724,59 @@ func TestPairingCodeShape(t *testing.T) {
 			t.Fatalf("code %q", code)
 		}
 		seen[n] = true
+	}
+}
+
+// A page load that starts while the exit is reconnecting waits for it
+// instead of failing: laptop exits drop their channel now and then.
+func TestExitReconnectDoesNotFailConnections(t *testing.T) {
+	h := newHarness(t)
+	h.reg.reconnectGrace = 10 * time.Second
+	cfg := h.pair("p1", "home", nil)
+	r := h.start(h.options(cfg))
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	r.done <- nil
+	h.waitOnline(cfg.ExitID, false)
+
+	type dialed struct {
+		c   net.Conn
+		err error
+	}
+	got := make(chan dialed, 1)
+	go func() {
+		c, err := h.dial("s1", "tok1", h.fixture)
+		got <- dialed{c, err}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	h.start(h.options(cfg))
+	d := <-got
+	if d.err != nil {
+		t.Fatalf("connection while the exit reconnected: %v", d.err)
+	}
+	defer d.c.Close() //nolint:errcheck // test teardown
+	if body := get(t, d.c, "/"); body == "" {
+		t.Fatal("no answer through the reconnected exit")
+	}
+}
+
+func TestPingMisses(t *testing.T) {
+	n := 0
+	late := context.DeadlineExceeded
+	for i := 1; i < pingMisses; i++ {
+		if missed(late, &n) {
+			t.Fatalf("gave up after %d late pongs, want %d", i, pingMisses)
+		}
+	}
+	if !missed(late, &n) {
+		t.Fatalf("still up after %d late pongs", pingMisses)
+	}
+	n = 0
+	if missed(late, &n); missed(nil, &n) || n != 0 {
+		t.Fatal("a pong did not reset the count")
+	}
+	if !missed(net.ErrClosed, &n) {
+		t.Fatal("a closed channel did not end it at once")
 	}
 }
