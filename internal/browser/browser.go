@@ -596,6 +596,11 @@ func (b *Browser) handle(e event) {
 				if t.TargetID == p.TargetID {
 					t.markCrashed(crashReason(p.Status, p.ErrorCode))
 				}
+				if t.oop != nil {
+					if f := t.oop.byFrameID(p.TargetID); f != nil {
+						frameCrashed(t, f)
+					}
+				}
 			}
 			b.mu.Unlock()
 		}
@@ -624,6 +629,9 @@ func (b *Browser) handle(e event) {
 	defer b.mu.Unlock()
 	tab := b.tabBySession(e.session)
 	if tab == nil {
+		if b.oopif {
+			b.frameEvent(e)
+		}
 		return
 	}
 	if h := tab.hooks[e.method]; h != nil {
@@ -998,6 +1006,7 @@ func (b *Browser) callSession(ctx context.Context, t *Tab, session, method strin
 	answer := method == "Page.handleJavaScriptDialog"
 	b.mu.Lock()
 	dead := t.dead
+	gone, live := frameSignal(t, session)
 	open := t.dialog != nil
 	var opened chan struct{}
 	if !answer {
@@ -1013,6 +1022,26 @@ func (b *Browser) callSession(ctx context.Context, t *Tab, session, method strin
 			return fmt.Errorf("%w: the page in tab %s crashed; the next call reloads it", ErrCrashed, t.ID)
 		default:
 		}
+	}
+	if !live {
+		return fmt.Errorf("%s: %w", method, ErrFrameLost)
+	}
+	abort := dead
+	if gone != nil {
+		// A call on a frame's session also ends when the frame goes.
+		both := make(chan struct{})
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-dead:
+			case <-gone:
+			case <-stop:
+				return
+			}
+			close(both)
+		}()
+		abort = both
 	}
 	var wait <-chan time.Time
 	if open && !answer {
@@ -1035,7 +1064,14 @@ func (b *Browser) callSession(ctx context.Context, t *Tab, session, method strin
 			}
 		}()
 	}
-	err := b.c.callAbort(cctx, dead, session, method, params, out)
+	err := b.c.callAbort(cctx, abort, session, method, params, out)
+	if errors.Is(err, errAborted) && gone != nil {
+		select {
+		case <-gone:
+			return fmt.Errorf("%s: %w", method, ErrFrameLost)
+		default:
+		}
+	}
 	if errors.Is(err, errAborted) {
 		return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
 	}

@@ -26,15 +26,22 @@ after it is set.
   command goes to the frame's session; element boxes are moved into the page's viewport coordinates
   (the iframe element's content box, through every enclosing frame), so mouse input still goes to the
   page, and the browser delivers it to the frame.
-- A frame that closes or navigates to another site is detached. Its refs then answer that the element was
-  in a frame that is no longer on the page, instead of acting on whatever the new process numbered the same.
-  A frame gets a new number each time it attaches.
+- A frame gets a new number each time it attaches and each time it loads a new document. Chromium keeps a
+  frame's target and session when the frame navigates, even to another site, so the frame's
+  `Page.frameNavigated` is what retires its refs. Refs of a frame that closed or navigated then answer that
+  the element is no longer on the page, instead of acting on whatever the new document numbered the same.
+- A command waiting on a frame that is removed, or whose renderer crashes, ends at once with an error
+  (Chromium never answers commands of such a session). Refs of a crashed frame say the frame crashed, and
+  snapshots list it without content until it loads a new document.
 
 ## Limits
 
 - Selectors (`selector:`) still search the page's own document, not frames.
 - Change reports after an action describe the page's tree, not a frame's: take a snapshot (or
-  `find=`) to read what changed inside a frame.
+  `find=`) to read what changed inside a frame. When the page itself did not change and frames are
+  attached, the report says that changes inside cross-site frames are not reported, rather than "no change".
+- An iframe a snapshot waited for and that never attached (past the 64-frame cap, or a browser that does not
+  auto-attach) is listed without content from then on, without waiting again.
 - Frame offsets follow the iframe element's box; CSS transforms on the iframe element are not applied.
 - JavaScript dialogs opened by a cross-site frame are not answered by `handle_dialog`.
 - Console messages and network requests of cross-site frames are not recorded.

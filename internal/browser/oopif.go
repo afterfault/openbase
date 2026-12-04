@@ -60,12 +60,17 @@ func qualify(seq, backend int64) int64 {
 // splitRef is qualify's inverse.
 func splitRef(id int64) (seq, backend int64) { return id >> frameShift, id & backendMask }
 
-// oopFrame is one attached out-of-process iframe.
+// oopFrame is one attached out-of-process iframe. It is never changed once
+// it is in oopState.frames; a new document or a crash replaces it.
 type oopFrame struct {
 	seq     int64
 	frameID string // the frame's ID, which is also its target's
 	session string
 	parent  string // the session it was attached through: the tab's or another frame's
+	// gone is closed when the frame detaches or its renderer crashes, so
+	// calls waiting on its session end: Chromium answers neither.
+	gone    chan struct{}
+	crashed bool
 }
 
 // oopState is a tab's attached frames. b.mu guards it.
@@ -73,6 +78,16 @@ type oopState struct {
 	frames  map[string]*oopFrame // by session
 	next    int64
 	objects map[string]string // remote object ID to the frame session that made it
+	// unattached holds iframes a snapshot waited for in vain, so later
+	// snapshots do not wait for them again.
+	unattached map[string]bool
+}
+
+// maxUnattached bounds oopState.unattached.
+const maxUnattached = 256
+
+func newOOPState() *oopState {
+	return &oopState{frames: map[string]*oopFrame{}, objects: map[string]string{}, unattached: map[string]bool{}}
 }
 
 func (s *oopState) bySeq(seq int64) *oopFrame {
@@ -128,7 +143,7 @@ func (b *Browser) frameAttached(e event) {
 	keep := tab != nil && p.TargetInfo.Type == "iframe"
 	if keep {
 		if tab.oop == nil {
-			tab.oop = &oopState{frames: map[string]*oopFrame{}, objects: map[string]string{}}
+			tab.oop = newOOPState()
 		}
 		keep = len(tab.oop.frames) < maxOOPFrames && tab.oop.next < maxFrameSeq
 	}
@@ -136,18 +151,25 @@ func (b *Browser) frameAttached(e event) {
 		// A new seq on every attach: a frame that navigated to another
 		// site has a new renderer, whose node IDs mean other elements.
 		tab.oop.next++
-		tab.oop.frames[p.SessionID] = &oopFrame{seq: tab.oop.next, frameID: p.TargetInfo.TargetID, session: p.SessionID, parent: e.session}
+		tab.oop.frames[p.SessionID] = &oopFrame{seq: tab.oop.next, frameID: p.TargetInfo.TargetID, session: p.SessionID, parent: e.session, gone: make(chan struct{})}
+		delete(tab.oop.unattached, p.TargetInfo.TargetID)
 	}
 	b.mu.Unlock()
 	if !keep {
 		if p.Waiting {
 			b.c.send(p.SessionID, "Runtime.runIfWaitingForDebugger", nil)
 		}
-		b.c.send("", "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID})
+		// Sent on the root session, this leaves an auto-attached target attached.
+		b.c.send(e.session, "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID})
 		return
 	}
-	// Frames nested in this one attach through its session.
+	// Frames nested in this one attach through its session. A frame that
+	// navigates keeps its target and session, even to another site, so
+	// Page.frameNavigated is what says its document changed;
+	// Inspector.targetCrashed says its renderer died.
 	b.c.send(p.SessionID, "Target.setAutoAttach", autoAttach)
+	b.c.send(p.SessionID, "Page.enable", nil)
+	b.c.send(p.SessionID, "Inspector.enable", nil)
 	if p.Waiting {
 		b.c.send(p.SessionID, "Runtime.runIfWaitingForDebugger", nil)
 	}
@@ -169,6 +191,74 @@ func (b *Browser) frameDetached(params json.RawMessage) {
 		return
 	}
 	delete(tab.oop.frames, f.session)
+	f.end()
+	retireFrame(tab, f)
+}
+
+// end closes gone, unless a crash already did.
+func (f *oopFrame) end() {
+	if f.gone != nil && !f.crashed {
+		close(f.gone)
+	}
+}
+
+// frameEvent handles an event of an attached frame's own session. b.mu is
+// held.
+func (b *Browser) frameEvent(e event) {
+	tab, f := b.frameSession(e.session)
+	if f == nil {
+		return
+	}
+	switch e.method {
+	case "Page.frameNavigated":
+		var p struct {
+			Frame struct{ ID string }
+		}
+		if json.Unmarshal(e.params, &p) == nil && p.Frame.ID == f.frameID {
+			b.frameNewDocument(tab, f)
+		}
+	case "Inspector.targetCrashed":
+		frameCrashed(tab, f)
+	}
+}
+
+// frameNewDocument gives a frame that navigated a new seq: refs into its
+// old document then answer that their frame changed, and cannot alias
+// elements of the new one. b.mu is held.
+func (b *Browser) frameNewDocument(tab *Tab, f *oopFrame) {
+	retireFrame(tab, f)
+	if tab.oop.next >= maxFrameSeq {
+		delete(tab.oop.frames, f.session)
+		f.end()
+		b.c.send(f.parent, "Target.detachFromTarget", map[string]any{"sessionId": f.session})
+		return
+	}
+	tab.oop.next++
+	n := *f
+	n.seq = tab.oop.next
+	if n.crashed {
+		// The frame loaded again after a crash, in a new renderer.
+		n.crashed, n.gone = false, make(chan struct{})
+	}
+	tab.oop.frames[f.session] = &n
+}
+
+// frameCrashed marks a frame whose renderer died. It stays attached, so a
+// later document in it gets a new seq; until then calls on it fail at once.
+// b.mu is held.
+func frameCrashed(tab *Tab, f *oopFrame) {
+	if f.crashed {
+		return
+	}
+	f.end()
+	n := *f
+	n.crashed = true
+	tab.oop.frames[f.session] = &n
+}
+
+// retireFrame moves the refs of a frame's current seq to the tab's earlier
+// ones and forgets the remote objects its session made. b.mu is held.
+func retireFrame(tab *Tab, f *oopFrame) {
 	for id, s := range tab.oop.objects {
 		if s == f.session {
 			delete(tab.oop.objects, id)
@@ -190,6 +280,15 @@ func errFrameGone(id int64) error {
 	return &StaleError{Target: Target{Ref: Ref(id)}, Gone: fmt.Sprintf("element %s was in a frame that is no longer on the page (it closed or navigated); take a new snapshot", Ref(id))}
 }
 
+// errFrameCrashed is a frame-qualified ref whose frame's renderer died.
+func errFrameCrashed(id int64) error {
+	return &StaleError{Target: Target{Ref: Ref(id)}, Gone: fmt.Sprintf("element %s is in a frame whose page crashed; reload the page or take a new snapshot", Ref(id))}
+}
+
+// ErrFrameLost is a command on an out-of-process frame's session that
+// ended because the frame detached or its renderer crashed.
+var ErrFrameLost = errors.New("the frame this command went to closed or crashed; take a new snapshot")
+
 // route picks the session a command goes to: a frame-qualified
 // backendNodeId, or a remote object a frame made, sends it to that frame
 // with the frame's own node ID. f is nil for the tab's own session.
@@ -210,6 +309,9 @@ func (b *Browser) route(t *Tab, params any) (session string, out any, f *oopFram
 		b.mu.Unlock()
 		if f == nil {
 			return "", nil, nil, errFrameGone(v)
+		}
+		if f.crashed {
+			return "", nil, nil, errFrameCrashed(v)
 		}
 		c := make(map[string]any, len(m))
 		for k, v := range m {
@@ -389,7 +491,48 @@ func (b *Browser) refTree(ctx context.Context, t *Tab, id int64) (*axTree, error
 	if f == nil {
 		return nil, errFrameGone(id)
 	}
+	if f.crashed {
+		return nil, errFrameCrashed(id)
+	}
 	return b.frameTree(ctx, t, f, "")
+}
+
+// frameSignal is what abort a call on session must also stop on: nil for
+// the tab's own session, the frame's gone channel for a frame's. ok is
+// false when the session is no frame's any more, or its frame crashed.
+// b.mu is held.
+func frameSignal(t *Tab, session string) (gone <-chan struct{}, ok bool) {
+	if session == t.session {
+		return nil, true
+	}
+	if t.oop == nil {
+		return nil, false
+	}
+	f := t.oop.frames[session]
+	if f == nil || f.crashed {
+		return nil, false
+	}
+	return f.gone, true
+}
+
+// frameUnattached reports whether a snapshot already waited in vain for
+// frame to attach, and with mark records that it did.
+func (b *Browser) frameUnattached(t *Tab, frame string, mark bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if t.oop == nil {
+		if !mark {
+			return false
+		}
+		t.oop = newOOPState()
+	}
+	if mark {
+		if len(t.oop.unattached) >= maxUnattached {
+			t.oop.unattached = map[string]bool{}
+		}
+		t.oop.unattached[frame] = true
+	}
+	return t.oop.unattached[frame]
 }
 
 // frameAttachWait is how long a snapshot waits for an iframe it found to be
@@ -401,6 +544,9 @@ const frameAttachWait = time.Second
 // same process as parent, read through parent's session.
 func (b *Browser) subTree(ctx context.Context, t *Tab, parent *axTree, frame string) (*axTree, error) {
 	if f := b.frameByID(t, frame); f != nil {
+		if f.crashed {
+			return nil, errors.New("the frame's page crashed")
+		}
 		return b.frameTree(ctx, t, f, "")
 	}
 	var sub *axTree
@@ -412,15 +558,20 @@ func (b *Browser) subTree(ctx context.Context, t *Tab, parent *axTree, frame str
 	} else {
 		err = errors.New("the frame is no longer attached")
 	}
-	if err == nil || !b.oopif {
+	if err == nil || !b.oopif || b.frameUnattached(t, frame, false) {
 		return sub, err
 	}
 	// Out of process and not attached yet: the page may have just made it.
+	// One that never attaches (past the frame cap, or a browser that does
+	// not auto-attach) is waited for once.
 	for wait := time.Now().Add(frameAttachWait); time.Now().Before(wait) && ctx.Err() == nil; {
 		time.Sleep(100 * time.Millisecond)
-		if f := b.frameByID(t, frame); f != nil {
+		if f := b.frameByID(t, frame); f != nil && !f.crashed {
 			return b.frameTree(ctx, t, f, "")
 		}
+	}
+	if ctx.Err() == nil {
+		b.frameUnattached(t, frame, true)
 	}
 	return nil, err
 }

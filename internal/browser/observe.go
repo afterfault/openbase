@@ -616,5 +616,13 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 	if old == nil || old.doc != now.doc {
 		return pageOutline(tree, limit), nil
 	}
-	return now.changes(old, limit), nil
+	report := now.changes(old, limit)
+	b.mu.Lock()
+	frames := t.oop != nil && len(t.oop.frames) > 0
+	b.mu.Unlock()
+	if frames && report == "no change on the page" {
+		// The report reads the page's tree; cross-site frames have their own.
+		report = "no change on the page outside its cross-site frames (changes inside them are not reported; take a snapshot to see them)"
+	}
+	return report, nil
 }
