@@ -40,6 +40,7 @@ type createIn struct {
 	Stealth         *bool          `json:"stealth,omitempty" jsonschema:"look like the person's own browser, not a headless default (docs/stealth.md); default: the project's setting, which is on for a personal context or mode personal"`
 	Mode            string         `json:"mode,omitempty" jsonschema:"personal (a person's own browsing: stealth by default) or automation (never stealth by default)"`
 	HumanInput      bool           `json:"humanInput,omitempty" jsonschema:"pace typing, clicks and scrolls like a person's"`
+	Passkeys        bool           `json:"passkeys,omitempty" jsonschema:"relay the pages' passkey requests to a person who takes control (handoff), who answers them with their own authenticator (docs/passkeys.md)"`
 	Audio           bool           `json:"audio,omitempty" jsonschema:"give the browser a virtual speaker and microphone: pages play sound and get the microphone without a prompt; see audio_record and audio_play"`
 	Camera          bool           `json:"camera,omitempty" jsonschema:"give the browser a camera that shows what camera_set sends it; see permissions_grant"`
 	Options         map[string]any `json:"options,omitempty" jsonschema:"any other POST /v1/sessions fields"`
@@ -65,6 +66,9 @@ func (in createIn) stealthSettings(bs map[string]any) {
 	}
 	if in.HumanInput {
 		bs["humanInput"] = true
+	}
+	if in.Passkeys {
+		bs["passkeys"] = true
 	}
 }
 

@@ -48,11 +48,16 @@
   .act details { font-size:12px; }
   .act summary { cursor:pointer; color:var(--muted); }
   .act pre { margin:0; font-size:12px; white-space:pre-wrap; word-break:break-all; }
+  /* Passkey panel (docs/passkeys.md): the same flat cards. */
+  #keys { width:340px; flex:none; overflow-y:auto; background:var(--bar); padding:12px; display:flex; flex-direction:column; gap:10px; }
+  #keys[hidden] { display:none; }
+  #keys h2 { font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.02em; }
+  #keys p { color:var(--muted); font-size:12px; }
 </style>
 </head>
 <body>
 <header id="bar"><div id="tabs" role="tablist"></div><span id="status">Connecting</span></header>
-<div id="row"><main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main><aside id="acts" aria-label="Held actions" hidden></aside></div>
+<div id="row"><main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main><aside id="acts" aria-label="Held actions" hidden></aside><aside id="keys" aria-label="Passkey requests" hidden></aside></div>
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
@@ -205,10 +210,87 @@
     }
     setTimeout(() => poll(25), res && res.ok ? 300 : 3000);
   }
+  // Passkey panel: a page in the session asks for a passkey, and the person
+  // answers it with their own authenticator. Hidden for sessions without the
+  // relay (404) and links that can only watch (403). Requests reach the
+  // person only while they hold control, so the panel offers to take it.
+  const keys = document.getElementById("keys");
+  let keySeen = "";
+  const keyPost = (path, body) => fetch("/live/" + id + path + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  const keyErr = async (res) => { try { return (await res.json()).message || "HTTP " + res.status; } catch { return res ? "HTTP " + res.status : "Network error"; } };
+  async function useKey(r, err, buttons) {
+    buttons.forEach((b) => { b.disabled = true; });
+    err.textContent = "Waiting for your passkey";
+    try {
+      const res = await fetch("/live/" + id + "/passkeys/" + encodeURIComponent(r.requestId) + "?" + auth, { cache: "no-store" });
+      if (!res.ok) throw new Error(await keyErr(res));
+      const req = await res.json(), P = window.PublicKeyCredential;
+      if (!P || !P.parseRequestOptionsFromJSON) throw new Error("This browser cannot answer passkeys for another page; use a current Chrome, Edge, Safari or Firefox.");
+      const ov = (req.options.extensions || {}).remoteDesktopClientOverride;
+      const ask = async (withOverride) => {
+        const o = req.kind === "create" ? P.parseCreationOptionsFromJSON(req.options) : P.parseRequestOptionsFromJSON(req.options);
+        o.extensions = Object.assign({}, o.extensions);
+        if (withOverride && ov) o.extensions.remoteDesktopClientOverride = ov; else delete o.extensions.remoteDesktopClientOverride;
+        const c = req.kind === "create" ? await navigator.credentials.create({ publicKey: o }) : await navigator.credentials.get({ publicKey: o });
+        return c.toJSON();
+      };
+      let response;
+      try { response = await ask(Boolean(ov)); } catch (e) {
+        if (!ov || !/remoteDesktopClientOverride/.test(e.message || "")) throw e;
+        try { response = await ask(false); } catch (e2) {
+          if (e2.name === "SecurityError") throw new Error("Your browser will not answer for " + req.rpId + " from this page. Your administrator can allow it (the WebAuthenticationRemoteDesktopAllowedOrigins policy, for " + location.origin + "), or the site can list this page in its /.well-known/webauthn.");
+          throw e2;
+        }
+      }
+      const sent = await keyPost("/passkeys/" + encodeURIComponent(r.requestId), { response });
+      if (!sent || !sent.ok) throw new Error(sent ? await keyErr(sent) : "Could not send the passkey; try again");
+      keySeen = ""; keyPoll(true);
+    } catch (e) {
+      err.textContent = e.name === "NotAllowedError" ? "The passkey prompt was closed or timed out." : (e.message || String(e));
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  }
+  function keyCard(r) {
+    const c = el("div", "act");
+    c.append(el("div", "sum", r.kind === "create" ? "Create a passkey?" : "Sign in with a passkey?"));
+    const dl = el("dl");
+    dl.append(el("dt", "", "Site"), el("dd", "", r.rpId), el("dt", "", "Page"), el("dd", "", r.origin + (r.crossOrigin ? " (in a frame)" : "")));
+    if (r.userName) dl.append(el("dt", "", "Account"), el("dd", "", r.userName));
+    c.append(dl, el("div", "meta", "Your own passkey answers this request, as if you were on " + r.rpId + ". Answer by " + new Date(r.expiresAt).toLocaleTimeString() + "."));
+    const row = el("div", "row"), ok = el("button", "", r.kind === "create" ? "Create passkey" : "Use my passkey"), no = el("button", "no", "Deny"), err = el("div", "err");
+    ok.onclick = () => useKey(r, err, [ok, no]);
+    no.onclick = async () => { ok.disabled = no.disabled = true; const res = await keyPost("/passkeys/" + encodeURIComponent(r.requestId), { decline: true }); if (!res || (!res.ok && res.status !== 410)) { err.textContent = "Could not send the answer; try again"; ok.disabled = no.disabled = false; return; } keySeen = ""; keyPoll(true); };
+    row.append(ok, no); c.append(row, err);
+    return c;
+  }
+  function keyControl(human) {
+    const c = el("div", "act done");
+    c.append(el("p", "", human ? "You hold control: the agent is paused. Sites in this browser can ask for your passkey." : "Sites in this browser can ask for your passkey while you hold control."));
+    const b = el("button", human ? "no" : "", human ? "Give back" : "Take control");
+    b.onclick = async () => { b.disabled = true; await keyPost("/control", { holder: human ? "agent" : "human" }); keySeen = ""; keyPoll(true); };
+    c.append(b);
+    return c;
+  }
+  async function keyPoll(once) {
+    if (ended) return;
+    const res = await fetch("/live/" + id + "/passkeys?" + auth, { cache: "no-store" }).catch(() => null);
+    if (res && [401, 403, 404].includes(res.status)) { keys.hidden = true; return; }
+    if (res && (res.ok || res.status === 409)) {
+      const list = res.ok ? (await res.json()).requests || [] : null;
+      const key = list ? JSON.stringify(list.map((r) => r.requestId)) : "agent";
+      if (key !== keySeen) {
+        keySeen = key;
+        keys.replaceChildren(el("h2", "", "Passkeys"), keyControl(Boolean(list)), ...(list || []).map(keyCard));
+      }
+      keys.hidden = false;
+    }
+    if (!once) setTimeout(() => keyPoll(false), 1500);
+  }
   if (pageId) connect(pageId);
   refresh();
   setInterval(refresh, 3000);
   poll(0);
+  keyPoll(false);
 })();
 </script>
 </body>

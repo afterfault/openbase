@@ -39,6 +39,24 @@ export interface EventData {
   "account.connected": { connectId: string; contextId: string; domains: string[] };
   "account.failed": { connectId: string; contextId: string; error: string };
   "account.cancelled": { connectId: string; contextId: string };
+  "passkey.requested": {
+    requestId: string;
+    kind: "create" | "get";
+    rpId: string;
+    origin: string;
+    crossOrigin: boolean;
+    pageId?: string;
+    tab?: string;
+    userName?: string;
+    expiresAt: string;
+  };
+  "passkey.ended": {
+    requestId: string;
+    kind?: "create" | "get";
+    rpId?: string;
+    origin?: string;
+    outcome: "completed" | "declined" | "refused" | "expired" | "canceled" | "unanswered" | "failed";
+  };
 }
 
 export type Holder = "agent" | "human";
@@ -60,4 +78,5 @@ export const EVENT_TYPES: readonly EventType[] = [
   "step.started", "step.finished", "pointer", "navigation", "tab.opened", "tab.closed", "tab.activated",
   "dialog.opened", "dialog.closed", "hold.pending", "hold.resolved", "control.changed",
   "session.expiring", "session.ended", "account.connected", "account.failed", "account.cancelled",
+  "passkey.requested", "passkey.ended",
 ];

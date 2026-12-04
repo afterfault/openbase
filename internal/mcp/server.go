@@ -214,6 +214,15 @@ func New(d Deps) *Server {
 			defer cancel()
 			_, _ = s.driver.Get(ctx, id)
 		})
+		// Passkey requests go to a person in control, never to the agent
+		// alone (docs/passkeys.md).
+		if d.DB != nil {
+			s.driver.OnPasskey(func(ctx context.Context, id string) (bool, error) {
+				c, err := d.DB.Control(ctx, id)
+				return c.Holder == store.HolderHuman, err
+			})
+		}
+		d.API.SetPasskeyRelay(passkeyRelay{s.driver})
 	}
 	s.register()
 	if d.API != nil {

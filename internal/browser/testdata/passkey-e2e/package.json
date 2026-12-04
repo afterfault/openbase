@@ -1,0 +1,9 @@
+{
+  "name": "passkey-e2e",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@simplewebauthn/server": "^13.2.2"
+  }
+}

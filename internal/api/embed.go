@@ -70,7 +70,7 @@ const (
 // EventTypes are every activity event type, as spec/events documents them.
 var EventTypes = []string{EventStepStarted, EventStepFinished, EventPointer, EventNavigation, EventTabOpened, EventTabClosed,
 	EventTabActivated, EventDialogOpened, EventDialogClosed, EventHoldPending, EventHoldResolved, EventControlChanged,
-	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel}
+	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel, EventPasskeyRequested, EventPasskeyEnded}
 
 // eventHub orders and stores published events and wakes the streams of
 // their session on this replica.
@@ -203,7 +203,10 @@ func (a *API) embedRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/x/sessions/{id}/events/ws", a.eventsWS)
 	m.HandleFunc("GET /live/{id}/control", a.liveControl)
 	m.HandleFunc("POST /live/{id}/control", a.liveControl)
-	for _, p := range []string{"/v1/x/sessions/{id}/events", "/v1/x/sessions/{id}/events/ws", "/live/{id}/control", "/live/{id}/pages"} {
+	m.HandleFunc("GET /live/{id}/passkeys", a.livePasskeys)
+	m.HandleFunc("GET /live/{id}/passkeys/{req}", a.livePasskeys)
+	m.HandleFunc("POST /live/{id}/passkeys/{req}", a.livePasskeys)
+	for _, p := range []string{"/v1/x/sessions/{id}/events", "/v1/x/sessions/{id}/events/ws", "/live/{id}/control", "/live/{id}/pages", "/live/{id}/passkeys", "/live/{id}/passkeys/{req}"} {
 		m.HandleFunc("OPTIONS "+p, a.preflight)
 	}
 }
@@ -312,6 +315,19 @@ func (a *API) SetControl(ctx context.Context, rec store.Session, holder, by stri
 	}
 	if changed {
 		a.Publish(rec.ID, EventControlChanged, map[string]any{"holder": cur.Holder, "by": cur.By, "previous": prev.Holder})
+	}
+	if cur.Holder == store.HolderHuman && rec.Observe.Passkeys && a.watch != nil {
+		// The person may need the passkey relay: keep the browser watched
+		// so its requests reach them.
+		go a.watch(context.WithoutCancel(ctx), rec.ID)
+	}
+	if changed && cur.Holder == store.HolderAgent && prev.Holder == store.HolderHuman && rec.Observe.Passkeys && a.passkeys != nil {
+		// Requests are answered only while a person holds control.
+		go func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = a.passkeys.RefusePasskeys(rctx, rec.ID)
+		}()
 	}
 	return cur, nil
 }

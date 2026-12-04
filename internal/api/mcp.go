@@ -193,6 +193,13 @@ func (a *API) handoffDone(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	// A person who took control from the handoff page (to answer passkey
+	// requests, docs/passkeys.md) gives it back when they are done.
+	if c, err := a.db.Control(r.Context(), h.SessionID); err == nil && c.Holder == store.HolderHuman && c.By == "handoff" {
+		if rec, err := a.db.Lookup(r.Context(), h.SessionID); err == nil {
+			_, _ = a.SetControl(r.Context(), rec, store.HolderAgent, "handoff")
+		}
+	}
 	write(w, 200, map[string]any{"done": true, "doneAt": h.DoneAt})
 }
 

@@ -34,6 +34,9 @@ type ObserveOptions struct {
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
 	// person's (browserSettings.humanInput).
 	HumanInput bool `json:"humanInput,omitempty"`
+	// Passkeys runs the passkey relay (browserSettings.passkeys,
+	// docs/passkeys.md).
+	Passkeys bool `json:"passkeys,omitempty"`
 	// Privacy is the session's privacy setting, the stricter of the
 	// project's and browserSettings.privacy (package privacy).
 	Privacy string `json:"privacy,omitempty"`

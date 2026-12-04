@@ -27,6 +27,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/passkey"
 	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/coder/websocket"
 )
@@ -330,6 +331,18 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		dir, err := writeBlocker(work, cfg.Browser.BlockResources)
 		if err != nil {
 			logger.Error("resource blocking could not be set up")
+			return contract.AgentExitConfigInvalid
+		}
+		ext = append(ext, dir)
+	}
+	if cfg.Browser.Passkeys {
+		if err := passkey.Conflicts(ext); err != nil {
+			logger.Error("passkey relay refused: " + err.Error())
+			return contract.AgentExitConfigInvalid
+		}
+		dir, err := passkey.Write(work)
+		if err != nil {
+			logger.Error("passkey relay could not be set up")
 			return contract.AgentExitConfigInvalid
 		}
 		ext = append(ext, dir)

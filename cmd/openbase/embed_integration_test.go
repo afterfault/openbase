@@ -434,6 +434,45 @@ func TestEmbed(t *testing.T) {
 		f.json(t.Context(), "POST", path, f.key, `{}`).expect(t, 409, nil)
 	})
 
+	t.Run("passkey relay", func(t *testing.T) {
+		// A session without the relay has no passkey endpoints.
+		plain := f.create(t, f.key, `{}`)
+		defer f.release(t, f.key, plain.ID)
+		var pl embedLinks
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/embed-tokens", f.key, `{"scope":"control"}`).expect(t, 201, &pl)
+		hdr := func(l embedLinks) map[string]string { return map[string]string{"X-OpenBase-Embed-Token": l.Token} }
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/control", f.key, `{"holder":"human"}`).expect(t, 200, nil)
+		f.call(t.Context(), "GET", "/live/"+plain.ID+"/passkeys", "", nil, hdr(pl)).expect(t, 404, nil)
+
+		b := f.create(t, f.key, `{"browserSettings":{"passkeys":true}}`)
+		defer f.release(t, f.key, b.ID)
+		path := "/v1/x/sessions/" + b.ID + "/embed-tokens"
+		var view, ctl embedLinks
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"view"}`).expect(t, 201, &view)
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"control"}`).expect(t, 201, &ctl)
+		list := "/live/" + b.ID + "/passkeys"
+		// Only a control link, and only while a person holds control.
+		f.call(t.Context(), "GET", list, "", nil, hdr(view)).expect(t, 403, nil)
+		f.call(t.Context(), "GET", list, "", nil, hdr(ctl)).expect(t, 409, nil)
+		f.call(t.Context(), "GET", list, "", nil, nil).expect(t, 401, nil)
+		f.call(t.Context(), "GET", "/live/"+plain.ID+"/passkeys", "", nil, hdr(ctl)).expect(t, 401, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 409, nil)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"human"}`).expect(t, 200, nil)
+		// The session's browser runs the relay: nothing waits yet.
+		var got struct{ Requests []map[string]any }
+		f.call(t.Context(), "GET", list, "", nil, hdr(ctl)).expect(t, 200, &got)
+		if got.Requests == nil || len(got.Requests) != 0 {
+			t.Fatalf("requests %v", got.Requests)
+		}
+		f.call(t.Context(), "GET", list+"/5", "", nil, hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "POST", list+"/x", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 404, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true,"response":{}}`), hdr(ctl)).expect(t, 400, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"response":{"id":"a"}}`), hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "OPTIONS", list+"/5", "", nil, map[string]string{"Origin": liveEmbedOrigin}).expect(t, 204, nil)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"agent"}`).expect(t, 200, nil)
+	})
+
 	t.Run("hand-over limits", func(t *testing.T) {
 		b := f.create(t, f.key, `{}`)
 		defer f.release(t, f.key, b.ID)

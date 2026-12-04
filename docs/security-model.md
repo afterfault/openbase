@@ -156,6 +156,13 @@ filesystem and a seccomp profile, with limits on memory and CPU.
 Containers on a shared kernel are a strong boundary against a page or a
 browser bug, and a weak one against a kernel exploit.
 
+## Passkeys
+
+A session created with `browserSettings.passkeys` relays its pages' passkey
+requests to the person holding control, one approval per request, and
+refuses them while the agent holds control. The limits, including what a
+CDP client of the session can still do, are in [passkeys](passkeys.md#security).
+
 ## What is outside this model
 
 - What the agent does with what it sees: the browser shows the agent the

@@ -74,6 +74,10 @@ type settings struct {
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
 	// person's. Off by default.
 	HumanInput bool
+	// Passkeys is an OpenBase extension: relay the pages' passkey requests
+	// to the person in control, who answers them with their own
+	// authenticator (docs/passkeys.md). Off by default.
+	Passkeys bool
 	// Privacy is an OpenBase extension: "standard" (the default) or
 	// "strict". It can raise the project's setting, not lower it.
 	Privacy string

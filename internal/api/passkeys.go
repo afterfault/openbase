@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/passkey"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+// Passkey event types (docs/passkeys.md).
+const (
+	EventPasskeyRequested = browser.EventPasskeyRequested
+	EventPasskeyEnded     = browser.EventPasskeyEnded
+)
+
+// PasskeyRelay reaches the passkey relay of sessions' browsers.
+type PasskeyRelay interface {
+	Passkeys(ctx context.Context, session string) ([]passkey.Request, error)
+	AnswerPasskey(ctx context.Context, session string, id int64, response []byte) error
+	DeclinePasskey(ctx context.Context, session string, id int64) error
+	// RefusePasskeys refuses the requests waiting, when the person gives
+	// control back.
+	RefusePasskeys(ctx context.Context, session string) error
+}
+
+// SetPasskeyRelay sets how the passkey endpoints reach sessions' browsers.
+func (a *API) SetPasskeyRelay(r PasskeyRelay) { a.passkeys = r }
+
+// passkeyResponseLimit bounds a passkey answer: a credential's JSON is a
+// few kilobytes, more with a large attestation.
+const passkeyResponseLimit = 64 << 10
+
+// livePasskeys lists the passkey requests waiting for the person (GET
+// /live/{id}/passkeys), reads one with its options (GET
+// /live/{id}/passkeys/{req}) or answers it (POST): {"response": the
+// credential's toJSON()} or {"decline": true}. Every call needs a control
+// link and a person holding control; the agent alone never reaches them.
+func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
+	if !a.cors(w, r) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	rec, access, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !access.input {
+		fail(w, problem{http.StatusForbidden, "this link can only watch; passkey requests need a control link"})
+		return
+	}
+	if a.passkeys == nil || !rec.Observe.Passkeys {
+		fail(w, problem{http.StatusNotFound, "this session has no passkey relay; create it with browserSettings.passkeys"})
+		return
+	}
+	c, err := a.db.Control(r.Context(), rec.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if c.Holder != store.HolderHuman {
+		fail(w, problem{http.StatusConflict, "passkey requests are answered only while a person holds control; take control first"})
+		return
+	}
+	ctx := r.Context()
+	raw := r.PathValue("req")
+	if raw == "" {
+		list, err := a.passkeys.Passkeys(ctx, rec.ID)
+		if err != nil {
+			fail(w, passkeyProblem(err))
+			return
+		}
+		out := make([]passkey.Request, len(list))
+		for i, p := range list {
+			p.Options = nil
+			out[i] = p
+		}
+		write(w, http.StatusOK, map[string]any{"requests": out})
+		return
+	}
+	id, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil {
+		fail(w, contract.ErrNotFound)
+		return
+	}
+	if r.Method == http.MethodGet {
+		list, err := a.passkeys.Passkeys(ctx, rec.ID)
+		if err != nil {
+			fail(w, passkeyProblem(err))
+			return
+		}
+		for _, p := range list {
+			if p.ID == id {
+				write(w, http.StatusOK, p)
+				return
+			}
+		}
+		fail(w, passkeyProblem(browser.ErrPasskeyGone))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, passkeyResponseLimit+1))
+	if err != nil || len(body) > passkeyResponseLimit {
+		fail(w, bad("the answer must be a JSON object of at most 64 KiB"))
+		return
+	}
+	var v struct {
+		Response json.RawMessage `json:"response"`
+		Decline  bool            `json:"decline"`
+	}
+	if json.Unmarshal(body, &v) != nil || (v.Decline == (len(v.Response) > 0)) {
+		fail(w, bad("send {\"response\": the credential's toJSON()} or {\"decline\": true}"))
+		return
+	}
+	if v.Decline {
+		err = a.passkeys.DeclinePasskey(ctx, rec.ID, id)
+	} else {
+		err = a.passkeys.AnswerPasskey(ctx, rec.ID, id, v.Response)
+	}
+	if err != nil {
+		fail(w, passkeyProblem(err))
+		return
+	}
+	outcome := "completed"
+	if v.Decline {
+		outcome = "declined"
+	}
+	write(w, http.StatusOK, map[string]any{"requestId": raw, "outcome": outcome})
+}
+
+func passkeyProblem(err error) error {
+	var re *browser.PasskeyResponseError
+	switch {
+	case errors.As(err, &re):
+		return bad(re.Error())
+	case errors.Is(err, browser.ErrPasskeyGone):
+		return problem{http.StatusGone, "the passkey request has ended: it was answered, cancelled by the page or timed out"}
+	case errors.Is(err, browser.ErrNoRelay):
+		return problem{http.StatusServiceUnavailable, "the session's passkey relay is not reachable now; retry shortly"}
+	case errors.Is(err, contract.ErrNotRunning), errors.Is(err, contract.ErrNotFound):
+		return err
+	}
+	if strings.Contains(err.Error(), "context") {
+		return problem{http.StatusServiceUnavailable, "the session's browser did not answer; retry shortly"}
+	}
+	return problem{http.StatusBadGateway, "the session's browser refused the passkey answer"}
+}

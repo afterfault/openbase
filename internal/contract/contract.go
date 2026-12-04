@@ -201,7 +201,10 @@ const AgentCapabilityExit = "exit"
 const AgentCapabilitySafeMinimum = "safe-minimum"
 
 // AgentCapabilities is what this version of the agent supports.
-var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera, AgentCapabilitySafeMinimum}
+var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera, AgentCapabilitySafeMinimum, AgentCapabilityPasskeys}
+
+// AgentCapabilityPasskeys is the capability of running SessionConfig.Passkeys.
+const AgentCapabilityPasskeys = "passkeys"
 
 // HasCapability reports whether an agent response lists capability c.
 func HasCapability(h http.Header, c string) bool {
@@ -327,6 +330,10 @@ type SessionConfig struct {
 	// Camera gives Chromium a camera the agent feeds (browserSettings.camera,
 	// docs/camera.md). Off, Chromium has no camera.
 	Camera bool `json:"camera,omitempty"`
+	// Passkeys loads the passkey relay extension (browserSettings.passkeys,
+	// docs/passkeys.md), which holds the browser's WebAuthn requests for
+	// the person in control to answer. Off, no extension proxies them.
+	Passkeys bool `json:"passkeys,omitempty"`
 }
 
 // ClaimRequest hands a pooled agent to a session: its identity, the agent

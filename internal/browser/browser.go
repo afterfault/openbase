@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/afterfault/openbase/internal/passkey"
 )
 
 // Dialer resolves a running session to its agent's browser CDP endpoint
@@ -32,6 +34,8 @@ type Driver struct {
 	shim ShimMode
 	// activity receives what happens in sessions' browsers (OnActivity).
 	activity func(session string, a Activity)
+	// passkeyGate decides who answers passkey requests (OnPasskey).
+	passkeyGate PasskeyGate
 }
 
 // Activity is something that happened in a session's browser, for its
@@ -69,7 +73,7 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 	if fn := d.activity; fn != nil {
 		emit = func(a Activity) { fn(sessionID, a) }
 	}
-	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim)
+	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim, func(b *Browser) { b.gate = d.passkeyGate })
 	if err != nil {
 		return nil, err
 	}
@@ -295,6 +299,14 @@ type Browser struct {
 
 	// shim is when the connection installs the WebMCP polyfill.
 	shim ShimMode
+	// The passkey relay (passkey.go): the CDP session of its service
+	// worker and that worker's target, closed relayUp when first attached,
+	// the requests this connection claimed, and who may answer them.
+	relay   string
+	relayID string
+	relayUp chan struct{}
+	claims  map[int64]passkey.Request
+	gate    PasskeyGate
 }
 
 // note reports activity; it never blocks.
@@ -315,8 +327,8 @@ func (b *Browser) activate(t *Tab) {
 	}
 }
 
-func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff)
+func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), setup ...func(*Browser)) (*Browser, error) {
+	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff, setup...)
 }
 
 // ConnectContext connects to a browser's CDP endpoint (ws://.../devtools/
@@ -337,11 +349,14 @@ func (b *Browser) mine(t targetInfo) bool {
 	return b.browserContext == "" || t.BrowserContext == b.browserContext
 }
 
-func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode) (*Browser, error) {
+func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode, setup ...func(*Browser)) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(), shim: shim}
+	for _, fn := range setup {
+		fn(b)
+	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -370,6 +385,8 @@ func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *s
 			if err := b.attach(ctx, t); err != nil {
 				b.logger.Debug("attach page", "err", err)
 			}
+		} else if b.relayTarget(t) {
+			b.work.Go(func() { b.attachRelay(t) })
 		}
 	}
 	if err := c.call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
@@ -579,8 +596,17 @@ func (b *Browser) addLog(e LogEntry) {
 // handle runs on the connection's reader goroutine.
 func (b *Browser) handle(e event) {
 	switch e.method {
+	case "Runtime.bindingCalled":
+		if b.relayEvent(e) {
+			return
+		}
 	case "Target.targetCreated":
 		var p struct{ TargetInfo targetInfo }
+		if json.Unmarshal(e.params, &p) == nil && b.relayTarget(p.TargetInfo) {
+			t := p.TargetInfo
+			b.work.Go(func() { b.attachRelay(t) })
+			return
+		}
 		if json.Unmarshal(e.params, &p) == nil && p.TargetInfo.Type == "page" && b.mine(p.TargetInfo) {
 			b.mu.Lock()
 			known := b.attached[p.TargetInfo.TargetID]
@@ -605,6 +631,7 @@ func (b *Browser) handle(e event) {
 	case "Target.targetDestroyed":
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
+			b.relayGone(p.TargetID)
 			b.mu.Lock()
 			b.removeTab(p.TargetID)
 			b.mu.Unlock()
@@ -617,6 +644,7 @@ func (b *Browser) handle(e event) {
 		b.frameDetached(e.params)
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
+			b.relayGone(p.TargetID)
 			b.mu.Lock()
 			b.removeTab(p.TargetID)
 			b.mu.Unlock()
