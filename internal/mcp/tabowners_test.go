@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+func TestHasTabArg(t *testing.T) {
+	type embedded struct{ clickIn }
+	for typ, want := range map[reflect.Type]bool{
+		reflect.TypeFor[clickIn]():            true,
+		reflect.TypeFor[tabsIn]():             true,
+		reflect.TypeFor[*fillIn]():            true,
+		reflect.TypeFor[embedded]():           true,
+		reflect.TypeFor[annotationsIn]():      false,
+		reflect.TypeFor[string]():             false,
+		reflect.TypeFor[struct{ X string }](): false,
+	} {
+		if got := hasTabArg(typ); got != want {
+			t.Errorf("%v: %v, want %v", typ, got, want)
+		}
+	}
+}
+
+// TestTabRequired: while tabs are owned, a call that names no tab would
+// resolve the shared active tab again at each action, and could go on in a
+// tab another client opened or switched to mid-call.
+func TestTabRequired(t *testing.T) {
+	b := new(browser.Browser)
+	owned := []store.TabOwner{{PageID: "P1", Owner: "human"}}
+	private := []store.TabOwner{{PageID: "P1", Owner: "agent:b", Private: true}}
+	mine := []store.TabOwner{{PageID: "P1", Owner: "agent:a", Private: true}}
+	for _, c := range []struct {
+		name            string
+		driving, tabArg bool
+		tab             string
+		owners          []store.TabOwner
+		want            bool
+	}{
+		{"driving, no tab", true, true, "", owned, true},
+		{"driving, a tab", true, true, "t2", owned, false},
+		{"driving tool without a tab argument", true, false, "", owned, false},
+		{"reading, no tab", false, true, "", owned, false},
+		{"reading, no tab, another's private tab", false, true, "", private, true},
+		{"reading, no tab, own private tab", false, true, "", mine, false},
+		{"reading, a tab, another's private tab", false, true, "t1", private, false},
+	} {
+		k := &call{c: &conn{label: "a"}, driving: c.driving, tabArg: c.tabArg}
+		err := k.tabRequired(c.owners, b, c.tab, "P9")
+		var e *tabOwned
+		if got := errors.As(err, &e) && e.code() == "tab_required"; got != c.want {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}

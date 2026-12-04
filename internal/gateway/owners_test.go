@@ -267,13 +267,13 @@ func TestOwnerGatePageConnection(t *testing.T) {
 	o := &owners{}
 	o.set("P1", TabOwner{Owner: "human"})
 	g := newOwnerGate("s", "agent:a", "P1", o.load)
-	if g.tap() != nil {
-		t.Fatal("a page connection needs no session map")
+	if c := code(t, g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", "", nil))); c != "tab_owned_by_other" {
+		t.Errorf("input on the human's page connection: %q", c)
 	}
-	for _, s := range []string{"", "frame-session"} {
-		if c := code(t, g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", s, nil))); c != "tab_owned_by_other" {
-			t.Errorf("input on the human's page connection (session %q): %q", s, c)
-		}
+	// A session the gate never saw attach is no known tab
+	// (TestOwnerGatePageConnectionAttach maps attached ones).
+	if c := code(t, g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", "frame-session", nil))); c != "tab_owner_unknown_target" {
+		t.Errorf("input on an unmapped session of a page connection: %q", c)
 	}
 	if c := code(t, g.refuse(t.Context(), cdp(1, "DOM.getDocument", "", nil))); c != "" {
 		t.Errorf("read: %q", c)

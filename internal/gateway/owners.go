@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/navpolicy"
 )
 
 // TabOwner is who may drive one tab (CDP page target) of a session: Owner
@@ -27,6 +29,12 @@ type TabOwner struct {
 // before it reads them again. A transfer that waits this long after it is
 // stored is enforced on every gateway connection.
 const OwnerCacheFor = 300 * time.Millisecond
+
+// OwnerReadMax is the longest a read of the owners may take and still be
+// used: a slower read may predate a transfer that has already returned, so
+// it counts as failed. A transfer waits longer than this and OwnerCacheFor
+// before it returns.
+const OwnerReadMax = time.Second
 
 // ClientHeader and ClientParam name a CDP client: a connection that sends
 // one acts as "agent:<name>" and may drive the tabs that name owns.
@@ -92,7 +100,10 @@ const (
 // ownerGate enforces tab ownership on one CDP connection. It learns which
 // CDP session leads to which page from the browser's replies and
 // Target.attachedToTarget events (tap), and decides each client message
-// (refuse). A session with no owned tabs is not restricted at all.
+// (refuse). A session with no owned tabs is not restricted at all. On a
+// page connection, messages without a sessionId go to its page; sessions
+// it attaches (to other targets, or to the browser) are mapped like on a
+// browser connection.
 type ownerGate struct {
 	session   string
 	principal string
@@ -105,7 +116,7 @@ type ownerGate struct {
 	loaded   bool              // owners came from a successful read
 	unknown  bool              // the last read failed
 	sessions map[string]string // CDP session id: page target id, browserLevel or unknownTarget
-	pending  map[string]string // attach command id: the target it attaches to (browserLevel for attachToBrowserTarget)
+	pending  map[string]string // pendingKey of an attach command: the target it attaches to (browserLevel for attachToBrowserTarget)
 }
 
 func newOwnerGate(session, principal, page string, load func(ctx context.Context, session string) (map[string]TabOwner, error)) *ownerGate {
@@ -115,14 +126,62 @@ func newOwnerGate(session, principal, page string, load func(ctx context.Context
 	return &ownerGate{session: session, principal: principal, page: page, load: load, sessions: map[string]string{}, pending: map[string]string{}}
 }
 
+// cdpMessage is what the gate reads of a client message.
 type cdpMessage struct {
-	ID        json.RawMessage `json:"id"`
-	Method    string          `json:"method"`
-	SessionID string          `json:"sessionId"`
+	ID        json.RawMessage
+	Method    string
+	SessionID string
 	Params    struct {
-		TargetID  string `json:"targetId"`
-		SessionID string `json:"sessionId"`
-	} `json:"params"`
+		TargetID  string
+		SessionID string
+	}
+}
+
+// parseCDP reads a client message the way Chromium does: exact, unique keys
+// (navpolicy.Object), and method, sessionId, params.targetId and
+// params.sessionId only as strings. encoding/json would match keys without
+// regard to case, keep the last duplicate, and stop at an ill-typed field
+// that Chromium ignores. ok is false for a message it cannot read that way.
+func parseCDP(msg []byte) (m cdpMessage, ok bool) {
+	if !utf8.Valid(msg) {
+		return m, false
+	}
+	top, err := navpolicy.Object(msg)
+	if err != nil {
+		return m, false
+	}
+	m.ID = top["id"]
+	if !stringField(top, "method", &m.Method) || !stringField(top, "sessionId", &m.SessionID) {
+		return m, false
+	}
+	raw, has := top["params"]
+	if !has || string(raw) == "null" {
+		return m, true
+	}
+	params, err := navpolicy.Object(raw)
+	if err != nil {
+		return m, false
+	}
+	return m, stringField(params, "targetId", &m.Params.TargetID) && stringField(params, "sessionId", &m.Params.SessionID)
+}
+
+// stringField sets *dst to the string at key; false when key holds anything
+// but a string.
+func stringField(m map[string]json.RawMessage, key string, dst *string) bool {
+	raw, ok := m[key]
+	if !ok {
+		return true
+	}
+	if len(raw) == 0 || raw[0] != '"' {
+		return false
+	}
+	return json.Unmarshal(raw, dst) == nil
+}
+
+// pendingKey names an attach command by the session it was sent on and its
+// id: replies carry both, and ids repeat across sessions.
+func pendingKey(session string, id json.RawMessage) string {
+	return session + "\x00" + string(id)
 }
 
 // current returns the session's tab owners, read at most every
@@ -131,10 +190,13 @@ type cdpMessage struct {
 func (g *ownerGate) current(ctx context.Context) (map[string]TabOwner, bool, bool) {
 	if time.Since(g.read) >= OwnerCacheFor {
 		at := time.Now()
-		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		rctx, cancel := context.WithTimeout(ctx, OwnerReadMax)
 		owners, err := g.load(rctx, g.session)
 		cancel()
 		g.read = at
+		if err == nil && time.Since(at) >= OwnerReadMax {
+			err = context.DeadlineExceeded
+		}
 		if err != nil {
 			g.unknown = true
 		} else {
@@ -150,23 +212,30 @@ func (g *ownerGate) refuse(ctx context.Context, msg []byte) []byte {
 	if g == nil {
 		return nil
 	}
-	var m cdpMessage
-	if json.Unmarshal(msg, &m) != nil {
-		return nil
-	}
+	m, ok := parseCDP(msg)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// Attach commands are remembered whatever the owners are: ownership can
 	// start while the connection is open.
-	if g.page == "" && len(m.ID) > 0 {
+	if ok && len(m.ID) > 0 {
 		switch m.Method {
 		case "Target.attachToTarget":
-			g.pending[string(m.ID)] = m.Params.TargetID
+			g.pending[pendingKey(m.SessionID, m.ID)] = m.Params.TargetID
 		case "Target.attachToBrowserTarget":
-			g.pending[string(m.ID)] = browserLevel
+			g.pending[pendingKey(m.SessionID, m.ID)] = browserLevel
 		}
 	}
 	owners, loaded, unknown := g.current(ctx)
+	if !ok {
+		// Read differently by Chromium than by this gate, or not at all:
+		// refused unless the session surely has no owned tabs (then the
+		// navigation filter refuses what Chromium would not read).
+		if loaded && !unknown && len(owners) == 0 {
+			return nil
+		}
+		return ownerError(m, "tab_owner_malformed: tabs of this session are owned, and this message is not a JSON object with unique, exact keys "+
+			"whose method, sessionId, params.targetId and params.sessionId are strings", false)
+	}
 	if unknown && !loaded {
 		// Nothing is known yet: acting commands wait for a good read.
 		if drivesTab(m.Method) || sessionWide[m.Method] {
@@ -181,6 +250,9 @@ func (g *ownerGate) refuse(ctx context.Context, msg []byte) []byte {
 		return nil
 	}
 	if sessionWide[m.Method] {
+		if unknown {
+			return ownerError(m, "tab_owner_unknown: could not check who owns the tabs of this session; retry "+m.Method+" shortly", true)
+		}
 		for page, o := range owners {
 			if o.Owner != g.principal {
 				return ownerError(m, "tab_owned_by_other: "+m.Method+" changes every tab, and tab "+page+" is owned by "+o.Owner, false)
@@ -222,12 +294,8 @@ func (g *ownerGate) refuse(ctx context.Context, msg []byte) []byte {
 
 // targetOf is the page target a message acts on: "" when it names none.
 func (g *ownerGate) targetOf(m cdpMessage, owners map[string]TabOwner) string {
-	if g.page != "" {
-		// Every session of a page connection (its own and its frames') is
-		// that page's; a command naming another target acts on that one.
-		if m.Params.TargetID != "" && m.Params.TargetID != g.page {
-			return m.Params.TargetID
-		}
+	if g.page != "" && m.SessionID == "" && m.Params.TargetID == "" && m.Params.SessionID == "" {
+		// A page connection's own traffic goes to its page.
 		return g.page
 	}
 	if m.SessionID != "" {
@@ -266,7 +334,7 @@ func (g *ownerGate) targetOf(m cdpMessage, owners map[string]TabOwner) string {
 // tap returns the observer of browser-to-client messages that maps CDP
 // sessions to pages.
 func (g *ownerGate) tap() func() *ownerTap {
-	if g == nil || g.page != "" {
+	if g == nil {
 		return nil
 	}
 	return func() *ownerTap { return &ownerTap{g: g} }
@@ -340,12 +408,16 @@ func (g *ownerGate) observe(data []byte) {
 		info := m.Params.TargetInfo
 		to := unknownTarget
 		parent, hasParent := g.sessions[m.SessionID]
+		if m.SessionID == "" && g.page != "" {
+			// Auto-attached from a page connection's own session.
+			parent, hasParent = g.page, true
+		}
 		switch {
 		case info.Type == "page":
 			to = info.TargetID
 		case info.Type == "browser":
 			to = browserLevel
-		case m.SessionID != "" && hasParent && parent != browserLevel && parent != unknownTarget:
+		case hasParent && parent != browserLevel && parent != unknownTarget:
 			// A frame, worker or other child of a page is that page's.
 			to = parent
 		}
@@ -363,11 +435,12 @@ func (g *ownerGate) observe(data []byte) {
 	if len(m.ID) == 0 || m.Result.SessionID == "" {
 		return
 	}
-	target, ok := g.pending[string(m.ID)]
+	key := pendingKey(m.SessionID, m.ID)
+	target, ok := g.pending[key]
 	if !ok {
 		return
 	}
-	delete(g.pending, string(m.ID))
+	delete(g.pending, key)
 	if _, known := g.sessions[m.Result.SessionID]; known {
 		return // the attachedToTarget event came first and knows the target type
 	}

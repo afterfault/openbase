@@ -375,6 +375,10 @@ func remarshal(m, params map[string]json.RawMessage) ([]byte, *Refusal, error) {
 	return b, nil, err
 }
 
+// Object is object for other readers of client CDP messages, so they read
+// a message exactly as this filter and Chromium do.
+func Object(b []byte) (map[string]json.RawMessage, error) { return object(b) }
+
 // object reads one JSON object with exact, unique keys. encoding/json
 // matches struct fields without regard to case and keeps the last duplicate;
 // Chromium does neither, so commands are read this way instead.

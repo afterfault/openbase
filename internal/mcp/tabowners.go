@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -28,9 +29,14 @@ type tabOwned struct {
 	tab, page, owner string
 	private          bool
 	mine             []string // the caller's own tabs
+	// required: the call named no tab while tabs are owned (tabRequired).
+	required bool
 }
 
 func (e *tabOwned) code() string {
+	if e.required {
+		return "tab_required"
+	}
 	if e.private {
 		return "tab_private"
 	}
@@ -38,6 +44,14 @@ func (e *tabOwned) code() string {
 }
 
 func (e *tabOwned) Error() string {
+	if e.required {
+		next := "open one with tabs action=open"
+		if len(e.mine) > 0 {
+			next = "your tabs: " + strings.Join(e.mine, ", ")
+		}
+		return fmt.Sprintf("tab_required: tabs of this session are owned, so pass tab: the active tab (now %s) can change to another owner's tab while this call runs. "+
+			"List them with tabs action=list; %s.", e.tab, next)
+	}
 	what := "is owned by " + e.owner + ", so this agent cannot drive it"
 	if e.private {
 		what = "is private to " + e.owner + ", so this agent cannot use it"
@@ -93,8 +107,46 @@ func (k *call) tabGate(ctx context.Context, r store.Session, b *browser.Browser)
 	if err != nil {
 		return nil //nolint:nilerr // the tool reports the unknown tab itself
 	}
+	if e := k.tabRequired(owners, b, tab, page); e != nil {
+		return e
+	}
 	k.watched.Store(&tabWatch{session: r.ID, page: page, tab: tab, b: b})
 	return k.ownedError(owners, b, tab, page)
+}
+
+// tabRequired refuses a call that names no tab while tabs are owned, when
+// the tool would resolve the active tab again at each action: the active
+// tab is shared by every client and changes when another one opens or
+// switches tabs, so a call checked on one tab could go on in another
+// owner's. Driving calls need a tab; so do reading calls while another
+// principal keeps a tab private.
+func (k *call) tabRequired(owners []store.TabOwner, b *browser.Browser, tab, page string) error {
+	if tab != "" || !k.tabArg {
+		return nil
+	}
+	me := k.principal()
+	if !k.driving && !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.Private && o.Owner != me }) {
+		return nil
+	}
+	return &tabOwned{tab: shortTab(b, page), page: page, required: true, mine: myTabs(owners, b, me)}
+}
+
+// hasTabArg reports whether a tool's input struct has a "tab" field.
+func hasTabArg(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "tab" || f.Anonymous && name == "" && hasTabArg(f.Type) {
+			return true
+		}
+	}
+	return false
 }
 
 type tabWatch struct {
@@ -287,8 +339,19 @@ func (s *Server) addAnnotations() {
 				if err != nil {
 					return result{}, err
 				}
-				if len(list) > 0 || !time.Now().Before(deadline) {
-					return s.annotationResult(ctx, k, r.ID, list), nil
+				shown, err := s.visibleAnnotations(ctx, k, r.ID, list)
+				if err != nil {
+					return result{}, err
+				}
+				if len(list) > 0 {
+					after = list[len(list)-1].ID
+					k.c.annotationSeen(r.ID, after)
+				}
+				if len(shown) > 0 || !time.Now().Before(deadline) {
+					return s.annotationResult(ctx, k, shown), nil
+				}
+				if len(list) > 0 {
+					continue // all private to someone else: look further
 				}
 				select {
 				case <-ctx.Done():
@@ -354,7 +417,24 @@ func annotationText(n store.Annotation) (string, string) {
 	return sb.String(), d.Crop
 }
 
-func (s *Server) annotationResult(ctx context.Context, k *call, session string, list []store.Annotation) result {
+// visibleAnnotations drops the annotations made on tabs private to a
+// principal other than the caller: a private tab hides its reads, and an
+// annotation is one (the page's URL, title, element and a crop).
+func (s *Server) visibleAnnotations(ctx context.Context, k *call, session string, list []store.Annotation) ([]store.Annotation, error) {
+	if len(list) == 0 {
+		return list, nil
+	}
+	owners, err := s.d.DB.TabOwners(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	me := k.principal()
+	return slices.DeleteFunc(slices.Clone(list), func(n store.Annotation) bool {
+		return slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.PageID == n.PageID && o.Private && o.Owner != me })
+	}), nil
+}
+
+func (s *Server) annotationResult(ctx context.Context, k *call, list []store.Annotation) result {
 	if len(list) == 0 {
 		return result{text: "no new annotations; a person adds one by pointing at an element in the live view"}
 	}
@@ -373,7 +453,6 @@ func (s *Server) annotationResult(ctx context.Context, k *call, session string, 
 		}
 		parts = append(parts, text)
 	}
-	k.c.annotationSeen(session, list[len(list)-1].ID)
 	res.text = strings.Join(parts, "\n\n")
 	return res
 }
@@ -395,7 +474,17 @@ func (s *Server) annotationNote(ctx context.Context, k *call) string {
 		k.c.annotationSeen(k.session, latest)
 		return ""
 	}
-	if latest <= seen || k.tool == "annotations" || !k.c.annotationNoted(k.session, latest) {
+	if latest <= seen || k.tool == "annotations" {
+		return ""
+	}
+	list, err := s.d.DB.Annotations(ctx, k.session, seen, 20)
+	if err != nil {
+		return ""
+	}
+	if shown, err := s.visibleAnnotations(ctx, k, k.session, list); err != nil || len(shown) == 0 {
+		return ""
+	}
+	if !k.c.annotationNoted(k.session, latest) {
 		return ""
 	}
 	return "A person pointed at an element in the live view: call annotations to see it."

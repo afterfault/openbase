@@ -702,6 +702,9 @@ type call struct {
 	halt context.CancelCauseFunc
 	// watched is the owned tab a driving call acts on (tabGate).
 	watched atomic.Pointer[tabWatch]
+	// tabArg: the tool takes a tab argument (tabGate asks for one while
+	// tabs are owned).
+	tabArg bool
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -736,6 +739,7 @@ var unrecorded = map[string]bool{"run_start": true, "run_end": true, "run_info":
 // add registers a tool whose calls are recorded as run steps.
 func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in In) (result, error)) {
 	hint(t)
+	tabArg := hasTabArg(reflect.TypeFor[In]())
 	if s.local != nil {
 		schema, err := jsonschema.ForType(reflect.TypeFor[In](), &jsonschema.ForOptions{})
 		if err != nil {
@@ -748,6 +752,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 					return result{}, fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
+			k.tabArg = tabArg
 			return h(ctx, k, in)
 		})
 		return
@@ -757,7 +762,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if err != nil {
 			return nil, nil, err
 		}
-		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
+		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments), tabArg: tabArg}
 		start := time.Now()
 		run := ctx
 		if k.driving {
