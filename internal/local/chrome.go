@@ -37,6 +37,14 @@ var startWait = 30 * time.Second
 // data directory, and none of the first-run and background work a person's
 // browser does. Debugging goes over a pipe (debugPipe adds its flags): the
 // browser opens no debugging port.
+//
+// A local browser acts for the person running it, so sites see it as they
+// see that person's Chrome: no navigator.webdriver (the AutomationControlled
+// Blink feature sets it for a browser under remote debugging), and a
+// headless one has a desktop-sized window and screen in place of headless
+// Chrome's 800x600 (presentAsChrome does the user agent). Its scrollbars
+// stay hidden, as overlay scrollbars are on a Mac, so screenshots of a
+// page are as wide as its viewport.
 func chromeArgs(profileDir string, headed bool) []string {
 	args := []string{
 		"--user-data-dir=" + profileDir,
@@ -47,11 +55,13 @@ func chromeArgs(profileDir string, headed bool) []string {
 		"--disable-default-apps",
 		"--disable-sync",
 		"--disable-features=Translate,MediaRouter,OptimizationHints",
+		"--disable-blink-features=AutomationControlled",
 		"--password-store=basic",
 		"--use-mock-keychain",
 	}
 	if !headed {
-		args = append(args, "--headless=new", "--hide-scrollbars", "--mute-audio")
+		args = append(args, "--headless=new", "--hide-scrollbars", "--mute-audio",
+			"--window-size="+headlessScreen.w+","+headlessScreen.h, "--screen-info={"+headlessScreen.w+"x"+headlessScreen.h+"}")
 	}
 	// Chrome refuses to run as root with its sandbox (containers, CI).
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
@@ -59,6 +69,10 @@ func chromeArgs(profileDir string, headed bool) []string {
 	}
 	return append(args, "about:blank")
 }
+
+// headlessScreen is a headless browser's screen and window: the most common
+// desktop screen, with the window maximized on it.
+var headlessScreen = struct{ w, h string }{"1920", "1080"}
 
 // Launch starts a browser on profileDir and waits until it answers on its
 // debugging pipe.
@@ -107,6 +121,12 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 	select {
 	case err := <-ready:
 		if err == nil {
+			if !headed {
+				// Without it the browser still works; it says HeadlessChrome.
+				if err := presentAsChrome(wctx, c.mux); err != nil {
+					_, _ = fmt.Fprintf(log, "openbase: the headless browser keeps its own user agent: %v\n", err)
+				}
+			}
 			return c, nil
 		}
 		select {
