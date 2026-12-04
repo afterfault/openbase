@@ -159,9 +159,10 @@ func TestDaemonShortLivedConnsDoNotLeakGoroutines(t *testing.T) {
 	dir := t.TempDir()
 	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- RunDaemon(ctx, DaemonOptions{
+		defer close(done)
+		_ = RunDaemon(ctx, DaemonOptions{
 			Dir:   dir,
 			Grace: time.Second,
 			Idle:  time.Minute,
@@ -174,7 +175,7 @@ func TestDaemonShortLivedConnsDoNotLeakGoroutines(t *testing.T) {
 	<-ready
 	defer func() {
 		cancel()
-		_ = <-done
+		<-done
 	}()
 
 	// Warm up one call so daemon/runtime goroutines stabilize.
