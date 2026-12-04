@@ -60,6 +60,10 @@ type api struct {
 	inflight sync.Map
 	// audio is the session's audio server, nil unless it has audio.
 	audio atomic.Pointer[audioServer]
+	// camera is the session's camera, nil unless it has one.
+	camera atomic.Pointer[cameraDevice]
+	// grants holds the connection the session's permission grants live on.
+	grants grants
 }
 
 func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
@@ -165,6 +169,18 @@ func (s *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			wsrelay.HTTPError(w, http.StatusNotFound, errAudioOff.Error())
 		}
+		return
+	}
+	if p := r.URL.EscapedPath(); p == contract.AgentPathCamera || strings.HasPrefix(p, contract.AgentPathCamera+"/") {
+		if c := s.camera.Load(); c != nil {
+			c.serve(w, r, p)
+		} else {
+			wsrelay.HTTPError(w, http.StatusNotFound, errCameraOff.Error())
+		}
+		return
+	}
+	if r.URL.EscapedPath() == contract.AgentPathPermissions {
+		s.permissions(w, r)
 		return
 	}
 	if p := r.URL.EscapedPath(); p == contract.AgentPathActions || p == contract.AgentPathSeal || strings.HasPrefix(p, contract.AgentPathActions+"/") {

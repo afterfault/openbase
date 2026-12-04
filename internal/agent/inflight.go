@@ -157,7 +157,7 @@ const holdAwakeLimit = safeaction.MaxTimeout + 5*time.Minute
 // the decision or run its timeout); else the time since a client last
 // connected or sent one.
 func (s *api) idleMS() int64 {
-	if s.awaited() || s.audio.Load().streaming() {
+	if s.awaited() || s.audio.Load().streaming() || s.camera.Load().streaming() {
 		// An open audio stream is a session in use, as a meeting is.
 		return 0
 	}

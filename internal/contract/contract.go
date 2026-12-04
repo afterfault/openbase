@@ -195,7 +195,7 @@ const AgentCapabilitiesHeader = "OpenBase-Agent-Capabilities"
 const AgentCapabilityExit = "exit"
 
 // AgentCapabilities is what this version of the agent supports.
-var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio}
+var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera}
 
 // HasCapability reports whether an agent response lists capability c.
 func HasCapability(h http.Header, c string) bool {
@@ -313,6 +313,9 @@ type SessionConfig struct {
 	// (browserSettings.audio, docs/audio.md). Off, Chromium has no audio
 	// device and no audio process runs.
 	Audio bool `json:"audio,omitempty"`
+	// Camera gives Chromium a camera the agent feeds (browserSettings.camera,
+	// docs/camera.md). Off, Chromium has no camera.
+	Camera bool `json:"camera,omitempty"`
 }
 
 // ClaimRequest hands a pooled agent to a session: its identity, the agent
