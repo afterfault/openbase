@@ -460,6 +460,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	input := access.input
 	target := r.URL.Query().Get("pageId")
+	owned := &humanInput{a: a, session: record.ID, page: target}
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
 		return
@@ -531,8 +532,15 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if gate != nil && !watchMethods[msg.Method] {
-			if reply := gate.RefuseCommand(ctx, json.RawMessage(strconv.FormatInt(msg.ID, 10)), "", msg.Method); reply != nil {
+		if !watchMethods[msg.Method] {
+			// A link minted for the agent waits for the agent's turn, and
+			// an agent's tab takes a person's input only once they take
+			// the tab, or control of the whole session.
+			reply := gate.RefuseCommand(ctx, json.RawMessage(strconv.FormatInt(msg.ID, 10)), "", msg.Method)
+			if why := owned.refusal(ctx); reply == nil && why != "" {
+				reply, _ = json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32000, "message": why}})
+			}
+			if reply != nil {
 				if client.Write(ctx, websocket.MessageText, reply) != nil {
 					break
 				}

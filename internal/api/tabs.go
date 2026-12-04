@@ -1,0 +1,546 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway"
+	"github.com/afterfault/openbase/internal/gateway/wsrelay"
+	"github.com/afterfault/openbase/internal/keys"
+	"github.com/afterfault/openbase/internal/store"
+)
+
+// Activity events of tab ownership and annotations.
+const (
+	EventTabOwner   = "tab.owner"
+	EventAnnotation = "annotation.created"
+)
+
+// TabOwnerSettle is how long a transfer waits after it is stored before it
+// returns: by then every gateway connection and running MCP call has seen
+// it, so the previous owner's next command is refused.
+const TabOwnerSettle = gateway.OwnerCacheFor + 50*time.Millisecond
+
+// Tab is an open tab of a session and its owner ("" for unowned).
+type Tab struct {
+	PageID  string     `json:"pageId"`
+	URL     string     `json:"url"`
+	Title   string     `json:"title"`
+	Owner   string     `json:"owner,omitempty"`
+	Private bool       `json:"private,omitempty"`
+	By      string     `json:"by,omitempty"`
+	Since   *time.Time `json:"since,omitempty"`
+}
+
+// ValidOwner reports whether owner names a principal: "human" or
+// "agent:<label>" with a clean label.
+func ValidOwner(owner string) bool {
+	if owner == store.OwnerHuman {
+		return true
+	}
+	label, ok := strings.CutPrefix(owner, "agent:")
+	return ok && label != "" && gateway.Principal(label) == owner
+}
+
+// Tabs lists a running session's open tabs with their owners, and releases
+// the ownership of tabs that have closed.
+func (a *API) Tabs(ctx context.Context, rec store.Session) ([]Tab, error) {
+	if rec.Status != store.Running {
+		return nil, contract.ErrNotRunning
+	}
+	info, err := a.service.Info(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
+	live := make([]string, 0, len(info.Pages))
+	for _, p := range info.Pages {
+		live = append(live, p.ID)
+	}
+	owners, err := a.pruneTabs(ctx, rec.ID, live)
+	if err != nil {
+		return nil, err
+	}
+	tabs := make([]Tab, 0, len(info.Pages))
+	for _, p := range info.Pages {
+		t := Tab{PageID: p.ID, URL: p.URL, Title: p.Title}
+		if i := slices.IndexFunc(owners, func(o store.TabOwner) bool { return o.PageID == p.ID }); i >= 0 {
+			o := owners[i]
+			t.Owner, t.Private, t.By, t.Since = o.Owner, o.Private, o.By, &o.Since
+		}
+		tabs = append(tabs, t)
+	}
+	return tabs, nil
+}
+
+// pruneTabs releases the owned tabs not in live, announcing each, and
+// returns the owned tabs left.
+func (a *API) pruneTabs(ctx context.Context, session string, live []string) ([]store.TabOwner, error) {
+	owners, err := a.db.TabOwners(ctx, session)
+	if err != nil || !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return !slices.Contains(live, o.PageID) }) {
+		return owners, err
+	}
+	gone, err := a.db.PruneTabOwners(ctx, session, live)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range gone {
+		a.Publish(session, EventTabOwner, map[string]any{"pageId": o.PageID, "owner": "", "previous": o.Owner, "via": "closed"})
+	}
+	return a.db.TabOwners(ctx, session)
+}
+
+// releaseClosed releases the owner of a tab a tab.closed event names, so
+// ownership of a closed tab ends as it closes rather than at the next
+// listing. Tabs closed where no event is seen are released by Tabs and
+// TransferTab.
+func (a *API) releaseClosed(session string, data []byte) {
+	var v struct {
+		PageID string `json:"pageId"`
+	}
+	if json.Unmarshal(data, &v) != nil || !wsrelay.TargetID(v.PageID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	owners, err := a.db.TabOwners(ctx, session)
+	if err != nil || !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.PageID == v.PageID }) {
+		return
+	}
+	prev, _, changed, err := a.db.SetTabOwner(ctx, session, &store.TabTransfer{PageID: v.PageID, Via: "closed"}, nil)
+	if err != nil {
+		a.logger().Warn("closed tab's owner not released", "error", err.Error())
+		return
+	}
+	if changed && prev != nil {
+		a.Publish(session, EventTabOwner, map[string]any{"pageId": v.PageID, "owner": "", "previous": prev.Owner, "via": "closed"})
+	}
+}
+
+// ErrTabNotOpen is a transfer of a tab the session does not have open.
+var ErrTabNotOpen = problem{http.StatusNotFound, "no open tab of this session has that pageId; list them with GET /v1/x/sessions/{id}/tabs"}
+
+// TransferTab gives a running session's tab to t.Owner ("" releases it).
+// allow, when set, decides under the transfer's lock whether the caller may
+// take the tab from its current owner, and mark the transfer Forced. A change is announced with tab.owner
+// and returns once it is enforced everywhere (TabOwnerSettle).
+func (a *API) TransferTab(ctx context.Context, rec store.Session, t store.TabTransfer, allow func(cur *store.TabOwner, t *store.TabTransfer) error) (*store.TabOwner, error) {
+	if rec.Status != store.Running {
+		return nil, contract.ErrNotRunning
+	}
+	if !wsrelay.TargetID(t.PageID) {
+		return nil, bad("pageId is not a tab id")
+	}
+	if t.Owner != "" && !ValidOwner(t.Owner) {
+		return nil, bad(`owner must be "human", "agent:<client name>", or "" to release the tab`)
+	}
+	if t.Owner == "" {
+		t.Private = false
+	}
+	if t.Owner != "" {
+		info, err := a.service.Info(ctx, rec)
+		if err != nil {
+			return nil, err
+		}
+		live := make([]string, 0, len(info.Pages))
+		for _, p := range info.Pages {
+			live = append(live, p.ID)
+		}
+		if _, err := a.pruneTabs(ctx, rec.ID, live); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(live, t.PageID) {
+			return nil, ErrTabNotOpen
+		}
+	}
+	prev, cur, changed, err := a.db.SetTabOwner(ctx, rec.ID, &t, allow)
+	if errors.Is(err, store.ErrTabOwnerChanged) {
+		now := "unowned"
+		if cur != nil {
+			now = "owned by " + cur.Owner
+		}
+		return cur, problem{http.StatusConflict, "tab_owner_changed: tab " + t.PageID + " is " + now + ", not what expect says; read the owners again"}
+	}
+	if err != nil {
+		return cur, err
+	}
+	if changed {
+		previous, owner := "", ""
+		if prev != nil {
+			previous = prev.Owner
+		}
+		if cur != nil {
+			owner = cur.Owner
+		}
+		a.Publish(rec.ID, EventTabOwner, map[string]any{"pageId": t.PageID, "owner": owner, "previous": previous, "private": t.Private,
+			"by": t.By, "via": t.Via, "forced": t.Forced})
+		select {
+		case <-ctx.Done():
+		case <-time.After(TabOwnerSettle):
+		}
+	}
+	return cur, nil
+}
+
+type ownerBody struct {
+	Owner   string  `json:"owner"`
+	Private bool    `json:"private"`
+	Expect  *string `json:"expect"`
+	By      string  `json:"by"`
+}
+
+func readOwner(r *http.Request) (ownerBody, error) {
+	var v ownerBody
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err != nil {
+		return v, bad("could not read the request")
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 || json.Unmarshal(raw, &v) != nil {
+		return v, bad(`expected a JSON object with owner: "human", "agent:<client name>" or ""`)
+	}
+	if v.Owner != "" && !ValidOwner(v.Owner) {
+		return v, bad(`owner must be "human", "agent:<client name>", or "" to release the tab`)
+	}
+	if v.Expect != nil && *v.Expect != "" && !ValidOwner(*v.Expect) {
+		return v, bad(`expect must be an owner, or "" for an unowned tab`)
+	}
+	v.By = strings.TrimSpace(v.By)
+	if utf8.RuneCountInString(v.By) > 64 || strings.ContainsAny(v.By, "\x00\r\n") {
+		return v, bad("by must be at most 64 characters on one line")
+	}
+	return v, nil
+}
+
+func (a *API) keySession(r *http.Request, p store.Project) (store.Session, error) {
+	id := r.PathValue("id")
+	if uuid.Validate(id) != nil {
+		return store.Session{}, contract.ErrNotFound
+	}
+	return a.db.Get(r.Context(), p.ID, id)
+}
+
+// keyTabs lists the tabs and their owners: GET /v1/x/sessions/{id}/tabs.
+func (a *API) keyTabs(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	rec, err := a.keySession(r, p)
+	if err != nil {
+		return err
+	}
+	tabs, err := a.Tabs(r.Context(), rec)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"tabs": tabs})
+	return nil
+}
+
+// keyTabLog lists ownership changes: GET /v1/x/sessions/{id}/tabs/log.
+func (a *API) keyTabLog(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	rec, err := a.keySession(r, p)
+	if err != nil {
+		return err
+	}
+	list, err := a.db.TabOwnerLog(r.Context(), rec.ID, 500)
+	if err != nil {
+		return err
+	}
+	if list == nil {
+		list = []store.TabOwnerChange{}
+	}
+	write(w, 200, map[string]any{"changes": list})
+	return nil
+}
+
+// keyTabOwner sets a tab's owner: POST /v1/x/sessions/{id}/tabs/{pageId}/owner.
+// The API key holder may give any tab to anyone.
+func (a *API) keyTabOwner(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	rec, err := a.keySession(r, p)
+	if err != nil {
+		return err
+	}
+	v, err := readOwner(r)
+	if err != nil {
+		return err
+	}
+	cur, err := a.TransferTab(r.Context(), rec, store.TabTransfer{PageID: r.PathValue("pageId"), Owner: v.Owner, Private: v.Private,
+		Expect: v.Expect, By: orDefault(v.By, "api"), Via: "api"}, nil)
+	if err != nil {
+		return err
+	}
+	write(w, 200, ownerReply(r.PathValue("pageId"), cur))
+	return nil
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func ownerReply(page string, cur *store.TabOwner) map[string]any {
+	if cur == nil {
+		return map[string]any{"pageId": page, "owner": ""}
+	}
+	return map[string]any{"pageId": page, "owner": cur.Owner, "private": cur.Private, "by": cur.By, "since": cur.Since}
+}
+
+// liveTabs lists the tabs and their owners for a viewer: GET /live/{id}/tabs.
+// Tabs private to an agent are listed: the person watching sees every tab.
+func (a *API) liveTabs(w http.ResponseWriter, r *http.Request) {
+	if !a.cors(w, r) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
+	rec, _, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	tabs, err := a.Tabs(r.Context(), rec)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"tabs": tabs})
+}
+
+// liveTabOwner lets a person with a control link take a tab, release it or
+// give it to an agent: POST /live/{id}/tabs/{pageId}/owner. A person may
+// take any tab.
+func (a *API) liveTabOwner(w http.ResponseWriter, r *http.Request) {
+	if !a.cors(w, r) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
+	rec, access, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !access.input {
+		fail(w, problem{http.StatusForbidden, "this link can only watch; a control link can take a tab"})
+		return
+	}
+	v, err := readOwner(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	by := orDefault(v.By, "viewer")
+	if access.hand != nil && v.By == "" {
+		by = "handoff"
+	}
+	page := r.PathValue("pageId")
+	cur, err := a.TransferTab(r.Context(), rec, store.TabTransfer{PageID: page, Owner: v.Owner, Private: v.Private, Expect: v.Expect, By: by, Via: "live"}, nil)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	write(w, 200, ownerReply(page, cur))
+}
+
+// humanInput decides whether a person's live-view input may reach a tab:
+// not while an agent owns the tab, unless the person holds control of the
+// whole session. It reads the owner at most every OwnerCacheFor.
+type humanInput struct {
+	a       *API
+	session string
+	page    string
+	mu      sync.Mutex
+	read    time.Time
+	refused string
+}
+
+func (h *humanInput) refusal(ctx context.Context) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if time.Since(h.read) < gateway.OwnerCacheFor {
+		return h.refused
+	}
+	at := time.Now()
+	h.refused = ""
+	owners, err := h.a.db.TabOwners(ctx, h.session)
+	switch {
+	case err != nil:
+		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
+	default:
+		for _, o := range owners {
+			if o.PageID != h.page || o.Owner == store.OwnerHuman {
+				continue
+			}
+			c, err := h.a.db.Control(ctx, h.session)
+			if err != nil {
+				h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
+			} else if c.Holder != store.HolderHuman {
+				h.refused = "tab_owned_by_other: " + o.Owner + " owns this tab; take it first"
+			}
+		}
+	}
+	h.read = at
+	return h.refused
+}
+
+type annotateBody struct {
+	PageID string  `json:"pageId"`
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+	Note   string  `json:"note"`
+	By     string  `json:"by"`
+}
+
+// AnnotationOut is an annotation as the API returns it.
+type AnnotationOut struct {
+	store.Annotation
+	CropURL string `json:"cropUrl,omitempty"`
+}
+
+// AnnotationsOut adds crop links to stored annotations.
+func (a *API) AnnotationsOut(list []store.Annotation) []AnnotationOut {
+	out := make([]AnnotationOut, 0, len(list))
+	for _, n := range list {
+		var d struct {
+			Crop string `json:"crop"`
+		}
+		_ = json.Unmarshal(n.Data, &d)
+		o := AnnotationOut{Annotation: n}
+		if d.Crop != "" {
+			o.CropURL = a.ArtifactURL(d.Crop)
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// liveAnnotate inspects what a person pointed at in a tab and keeps it for
+// the agent: POST /live/{id}/annotations with pageId, x and y (a point) or
+// also width and height (a box), in the page's CSS pixels, and a note.
+func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
+	if !a.cors(w, r) {
+		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
+		return
+	}
+	rec, access, err := a.live(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !access.input {
+		fail(w, problem{http.StatusForbidden, "this link can only watch; a control link can point things out"})
+		return
+	}
+	var v annotateBody
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 16<<10))
+	if err != nil || json.Unmarshal(raw, &v) != nil {
+		fail(w, bad("expected a JSON object with pageId, x, y and an optional width, height and note"))
+		return
+	}
+	if !wsrelay.TargetID(v.PageID) {
+		fail(w, bad("pageId is required"))
+		return
+	}
+	if (v.Width > 0) != (v.Height > 0) {
+		fail(w, bad("a box needs both width and height"))
+		return
+	}
+	note := browser.CleanText(v.Note, 2000, true)
+	by := browser.CleanText(v.By, 64, false)
+	if by == "" {
+		by = "viewer"
+	}
+	if rec.Status != store.Running {
+		fail(w, contract.ErrNotRunning)
+		return
+	}
+	endpoint, err := url.Parse(rec.AgentURL)
+	if err != nil || endpoint.Host == "" {
+		fail(w, contract.ErrNotRunning)
+		return
+	}
+	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + contract.AgentPathPageCDP + v.PageID
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	insp, png, err := browser.Inspect(ctx, endpoint.String(), a.signer.AgentToken(rec.ID), browser.InspectRequest{X: v.X, Y: v.Y, W: v.Width, H: v.Height})
+	if err != nil {
+		fail(w, problem{http.StatusUnprocessableEntity, "could not inspect that point: " + err.Error()})
+		return
+	}
+	data := map[string]any{"note": note, "element": insp}
+	if png != nil {
+		id := uuid.NewString()
+		if err := a.blobs.Put(keys.ForProject(ctx, rec.ProjectID), id, bytes.NewReader(png)); err == nil {
+			if _, err := a.db.CreateArtifact(ctx, store.Artifact{ID: id, ProjectID: rec.ProjectID, SessionID: rec.ID, Kind: "screenshot",
+				Name: "annotation.png", ContentType: "image/png", Size: int64(len(png))}); err == nil {
+				data["crop"] = id
+			} else {
+				_ = a.blobs.Remove(context.WithoutCancel(ctx), id)
+			}
+		}
+	}
+	rawData, _ := json.Marshal(data)
+	ann, err := a.db.AddAnnotation(ctx, rec.ID, store.Annotation{PageID: v.PageID, By: by, Data: rawData})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	a.Publish(rec.ID, EventAnnotation, map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": note,
+		"ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path})
+	write(w, 201, a.AnnotationsOut([]store.Annotation{ann})[0])
+}
+
+// keyAnnotations lists annotations after a cursor:
+// GET /v1/x/sessions/{id}/annotations?after=<id>.
+func (a *API) keyAnnotations(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	rec, err := a.keySession(r, p)
+	if err != nil {
+		return err
+	}
+	var after int64
+	if s := r.URL.Query().Get("after"); s != "" {
+		if after, err = strconv.ParseInt(s, 10, 64); err != nil || after < 0 {
+			return bad("after must be an annotation id")
+		}
+	}
+	list, err := a.db.Annotations(r.Context(), rec.ID, after, 100)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"annotations": a.AnnotationsOut(list)})
+	return nil
+}
+
+func (a *API) tabRoutes(m *http.ServeMux) {
+	for pattern, fn := range map[string]endpoint{
+		"GET /v1/x/sessions/{id}/tabs":                 a.keyTabs,
+		"GET /v1/x/sessions/{id}/tabs/log":             a.keyTabLog,
+		"POST /v1/x/sessions/{id}/tabs/{pageId}/owner": a.keyTabOwner,
+		"GET /v1/x/sessions/{id}/annotations":          a.keyAnnotations,
+	} {
+		m.HandleFunc(pattern, a.secured(fn))
+	}
+	m.HandleFunc("GET /live/{id}/tabs", a.liveTabs)
+	m.HandleFunc("POST /live/{id}/tabs/{pageId}/owner", a.liveTabOwner)
+	m.HandleFunc("POST /live/{id}/annotations", a.liveAnnotate)
+	for _, p := range []string{"/live/{id}/tabs", "/live/{id}/tabs/{pageId}/owner", "/live/{id}/annotations"} {
+		m.HandleFunc("OPTIONS "+p, a.preflight)
+	}
+}

@@ -1003,6 +1003,16 @@ func (b *Browser) RefreshTabs(ctx context.Context) {
 // ErrNoTab means the tab ID is unknown.
 var ErrNoTab = errors.New("no such tab")
 
+// TargetOf returns the page target id of a tab (t1, t2... or a target id;
+// "" for the active tab).
+func (b *Browser) TargetOf(id string) (string, error) {
+	t, err := b.tab(id)
+	if err != nil {
+		return "", err
+	}
+	return t.TargetID, nil
+}
+
 // tab returns the tab with id, or the active tab when id is empty.
 func (b *Browser) tab(id string) (*Tab, error) {
 	b.mu.Lock()

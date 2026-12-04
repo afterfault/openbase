@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -136,6 +137,9 @@ type conn struct {
 	// rec keeps, per session, what recording for compile needs between
 	// calls (capture.go). Memory only: typed values are never stored.
 	rec map[string]*compile.Recorder
+	// annSeen and annNoted are, per session, the newest annotation the
+	// client has read and been told about (tabowners.go).
+	annSeen, annNoted map[string]int64
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -280,6 +284,7 @@ func (s *Server) registerTools() {
 	s.observeTools()
 	s.verifyTools()
 	s.embedTools()
+	s.addAnnotations()
 	s.audioTools()
 	s.cameraTools()
 	s.compileTools()
@@ -754,7 +759,8 @@ type call struct {
 	b       *browser.Browser
 	notes   []string // crash notes to put at the top of the response
 	// halt stops a driving call, with a *humanInControl cause, when a
-	// person takes control while it runs.
+	// person takes control while it runs, or a *tabOwned one when its tab is
+	// given to someone else.
 	halt context.CancelCauseFunc
 	// arm starts the call's page deadline (watch) once it has its browser.
 	arm func()
@@ -764,6 +770,8 @@ type call struct {
 	targets   []compile.Target
 	navved    bool
 	capturing *bool
+	// watched is the owned tab a driving call acts on (tabGate).
+	watched atomic.Pointer[tabWatch]
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -852,8 +860,11 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		defer done()
 		res, err := h(run, k, in)
 		var hic *humanInControl
+		var owned *tabOwned
 		if cause := context.Cause(run); err != nil && errors.As(cause, &hic) {
 			err = hic
+		} else if err != nil && errors.As(cause, &owned) {
+			err = owned
 		}
 		err = stuck(run, err)
 		if res.verdict.has {
@@ -876,14 +887,18 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		notes := withHoldNotes(s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
 		if k.session != "" {
 			notes = withHoldNotes(k.c.takeNotes(k.session), notes)
+			notes = withHoldNotes(s.annotationNote(context.WithoutCancel(ctx), k), notes)
 		}
 		out := &sdk.CallToolResult{}
 		if err != nil {
 			out.IsError = true
 			out.Content = []sdk.Content{&sdk.TextContent{Text: withHoldNotes(notes, describe(err))}}
 			var hic *humanInControl
+			var owned *tabOwned
 			if errors.As(err, &hic) {
 				out.StructuredContent = hic.structured()
+			} else if errors.As(err, &owned) {
+				out.StructuredContent = owned.structured()
 			}
 			out.Meta = exitMeta(err)
 		} else {

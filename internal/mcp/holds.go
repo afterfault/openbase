@@ -109,6 +109,9 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 	if err != nil {
 		return r, nil, nil, err
 	}
+	if err := k.tabGate(ctx, r, b); err != nil {
+		return r, nil, nil, err
+	}
 	b.SetHuman(r.Observe.HumanInput)
 	// A crashed page is reloaded before the call uses it, and the response
 	// says so; not the page the call replaces.

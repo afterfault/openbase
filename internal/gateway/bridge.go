@@ -15,7 +15,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseState, session, path string, client, up *websocket.Conn, secrets []string, filter wsrelay.Filter, oversize wsrelay.Oversize) {
+func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseState, session, path string, client, up *websocket.Conn, secrets []string, filter wsrelay.Filter, oversize wsrelay.Oversize, owners func() *ownerTap) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var workers sync.WaitGroup
@@ -25,6 +25,15 @@ func (g *Gateway) bridge(parent context.Context, c *connection, pause *pauseStat
 		logs := newJournal(session, path, &g.logs, secrets, g.sessionCookies(session))
 		fromClient, fromBrowser = logs.tap(true), logs.tap(false)
 		defer logs.flush()
+	}
+	if owners != nil {
+		journal := fromBrowser
+		fromBrowser = func() wsrelay.Tap {
+			if journal == nil {
+				return owners()
+			}
+			return bothTaps{journal(), owners()}
+		}
 	}
 	// A client message to a paused session is written to the frozen
 	// agent's socket, where it waits, and wakes the session.
