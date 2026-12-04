@@ -68,6 +68,7 @@ both long-lived service processes.
 | `--disable-sync --disable-background-networking` | Limit browser-initiated background traffic. |
 | `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Limit WebRTC UDP to proxied connections. |
 | `--enable-unsafe-swiftshader` | Allow Chromium's SwiftShader software renderer, so pages get WebGL and WebGL2 in a container without a GPU. On by default; `browserSettings.softwareWebGL: false` (or `OPENBASE_BROWSER_SOFTWARE_WEBGL=false` for every session) leaves it out, and pages then get no WebGL context. See [Software WebGL](#software-webgl). |
+| `--enable-features=WebMCP` | Give every page `document.modelContext`, so it can declare tools for agents. Only with `OPENBASE_BROWSER_WEBMCP=true`, never for stealth sessions. See [webmcp.md](webmcp.md). |
 | `--lang`, profile language preferences, `TZ`, `--user-agent` | Apply the session's locale, timezone and requested user agent. |
 | `--load-extension` and `--disable-extensions-except` | Load the session's unpacked extensions. |
 

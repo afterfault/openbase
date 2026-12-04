@@ -54,6 +54,8 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		return "headless"
 	case launch.DisableSoftwareWebGL != cfg.DisableSoftwareWebGL:
 		return "software_webgl"
+	case launch.WebMCP != cfg.WebMCP:
+		return "webmcp"
 	case (launch.Egress == nil) != (cfg.Egress == nil),
 		cfg.Egress != nil && (cfg.Egress.IgnoreCertificateErrors != launch.Egress.IgnoreCertificateErrors || !slices.Equal(cfg.Egress.Allow, launch.Egress.Allow)):
 		return "egress_settings"

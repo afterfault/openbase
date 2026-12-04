@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/afterfault/openbase/internal/safeexec"
@@ -29,6 +30,9 @@ type Chrome struct {
 	done chan struct{} // closed when the process exits
 	err  error         // its exit status, once done
 }
+
+// getenv reads the environment; tests replace it.
+var getenv = os.Getenv
 
 // startWait bounds how long a browser has to answer on its debugging pipe.
 var startWait = 30 * time.Second
@@ -62,6 +66,11 @@ func chromeArgs(profileDir string, headed bool) []string {
 	if !headed {
 		args = append(args, "--headless=new", "--hide-scrollbars", "--mute-audio",
 			"--window-size="+headlessScreen.w+","+headlessScreen.h, "--screen-info={"+headlessScreen.w+"x"+headlessScreen.h+"}")
+	}
+	// OPENBASE_BROWSER_WEBMCP gives every page document.modelContext, as
+	// it does for server sessions (docs/webmcp.md).
+	if on, _ := strconv.ParseBool(getenv("OPENBASE_BROWSER_WEBMCP")); on {
+		args = append(args, "--enable-features=WebMCP")
 	}
 	// Chrome refuses to run as root with its sandbox (containers, CI).
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {

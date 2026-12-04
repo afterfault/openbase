@@ -69,11 +69,18 @@ func snapped(p string) bool {
 // HTML), and returns a Browser on it and the server's base URL.
 func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 	t.Helper()
-	return realBrowserArgs(t, pages)
+	return realBrowserWith(t, pages, nil, ShimOff)
 }
 
 // realBrowserArgs is realBrowser with extra Chromium flags.
 func realBrowserArgs(t *testing.T, pages map[string]string, flags ...string) (*Browser, string) {
+	t.Helper()
+	return realBrowserWith(t, pages, flags, ShimOff)
+}
+
+// realBrowserWith is realBrowser with extra Chromium flags and a WebMCP
+// shim mode.
+func realBrowserWith(t *testing.T, pages map[string]string, flags []string, shim ShimMode) (*Browser, string) {
 	t.Helper()
 	bin, required := testChrome(t)
 	dir, err := os.MkdirTemp("", "openbase-chrome-")
@@ -112,6 +119,7 @@ func realBrowserArgs(t *testing.T, pages map[string]string, flags ...string) (*B
 	}))
 	t.Cleanup(srv.Close)
 	d := NewDriver(func(context.Context, string) (string, string, error) { return ws, "", nil }, slog.New(slog.DiscardHandler))
+	d.SetWebMCPShim(shim)
 	t.Cleanup(d.Close)
 	// The driver bounds each CDP handshake at wsrelay.LocalHandshake (5 s). A
 	// loaded CI host (go test -race runs packages in parallel) can take longer

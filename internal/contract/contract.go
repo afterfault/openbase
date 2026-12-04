@@ -271,6 +271,11 @@ type SessionConfig struct {
 	// DisableSoftwareWebGL drops Chromium's SwiftShader WebGL fallback
 	// (browserSettings.softwareWebGL false), so pages get no WebGL context.
 	DisableSoftwareWebGL bool `json:"disableSoftwareWebGL,omitempty"`
+	// WebMCP runs Chromium with its WebMCP feature (OPENBASE_BROWSER_WEBMCP),
+	// so pages can declare tools through document.modelContext. A stealth
+	// session leaves it off: Chrome exposes the API only to origins in its
+	// origin trial.
+	WebMCP bool `json:"webmcp,omitempty"`
 	// BlockResources lists resource types (image, font, media, stylesheet)
 	// Chromium must not load (browserSettings.blockResources). Empty blocks nothing.
 	BlockResources []string `json:"blockResources,omitempty"`

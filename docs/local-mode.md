@@ -146,6 +146,8 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |
 | `handle_dialog` | yes | same arguments and output as server mode |
+| `site_tools` | yes | same as server mode; set `OPENBASE_BROWSER_WEBMCP=true` for the daemon to give every page WebMCP ([webmcp.md](webmcp.md)) |
+| `site_tool_call` | yes | same arguments and output as server mode |
 | `console_logs` | yes | same arguments and output as server mode |
 | `network_requests` | yes | same arguments and output as server mode |
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |

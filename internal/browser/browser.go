@@ -28,6 +28,8 @@ type Driver struct {
 	logger *slog.Logger
 	mu     sync.Mutex
 	open   map[string]*Browser
+	// shim is when connections install the WebMCP polyfill (webmcp.go).
+	shim ShimMode
 	// activity receives what happens in sessions' browsers (OnActivity).
 	activity func(session string, a Activity)
 }
@@ -67,7 +69,7 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 	if fn := d.activity; fn != nil {
 		emit = func(a Activity) { fn(sessionID, a) }
 	}
-	b, err = connect(ctx, sessionID, endpoint, token, d.logger, emit)
+	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +186,8 @@ type Tab struct {
 	seen *pageState
 	// oop holds the out-of-process iframes attached to the tab (oopif.go).
 	oop *oopState
+	// wm is the tools the page declares through WebMCP (webmcp.go).
+	wm webmcpState
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -288,6 +292,9 @@ type Browser struct {
 	// oopif attaches tabs' out-of-process iframes (oopif.go); off unless
 	// OPENBASE_OOPIF is set when the connection opens.
 	oopif bool
+
+	// shim is when the connection installs the WebMCP polyfill.
+	shim ShimMode
 }
 
 // note reports activity; it never blocks.
@@ -309,7 +316,7 @@ func (b *Browser) activate(t *Tab) {
 }
 
 func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false)
+	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff)
 }
 
 // ConnectContext connects to a browser's CDP endpoint (ws://.../devtools/
@@ -318,7 +325,7 @@ func connect(ctx context.Context, sessionID, endpoint, token string, logger *slo
 // browser are not affected by it, and the browser disposes of the context,
 // with its tabs, cookies and storage, when the connection closes.
 func ConnectContext(ctx context.Context, sessionID, endpoint string, logger *slog.Logger) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true)
+	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true, ShimOff)
 }
 
 // BrowserContext is the browser context the connection created, or "" for
@@ -330,11 +337,11 @@ func (b *Browser) mine(t targetInfo) bool {
 	return b.browserContext == "" || t.BrowserContext == b.browserContext
 }
 
-func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool) (*Browser, error) {
+func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv()}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(), shim: shim}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -518,6 +525,8 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		}
 		cancel()
 	}
+	// WebMCP is best effort: a browser without the domain still works.
+	b.enableWebMCP(ctx, tab, step)
 	b.mu.Lock()
 	tab.unenabled = false
 	b.mu.Unlock()
@@ -669,6 +678,8 @@ func (b *Browser) handle(e event) {
 	switch {
 	case strings.HasPrefix(e.method, "Network."):
 		b.network(tab, e.method, e.params)
+	case strings.HasPrefix(e.method, "WebMCP."):
+		b.webmcpEvent(tab, e.method, e.params)
 	case e.method == "Page.screencastFrame":
 		var p struct {
 			Data      []byte    `json:"data"`
@@ -693,6 +704,9 @@ func (b *Browser) handle(e event) {
 			Frame struct {
 				ID, ParentID, URL string
 			}
+		}
+		if json.Unmarshal(e.params, &p) == nil {
+			tab.webmcpNavigated(p.Frame.ID)
 		}
 		if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
 			tab.URL = p.Frame.URL

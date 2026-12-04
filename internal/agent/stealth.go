@@ -144,6 +144,10 @@ func scrubSourceURL(msg []byte) []byte {
 	return out
 }
 
+// webmcpFlag turns on Chromium's WebMCP feature (document.modelContext and
+// the WebMCP CDP domain) for every page, origin trial or not.
+const webmcpFlag = "--enable-features=WebMCP"
+
 // xvfbArgs is the virtual display's command line. An automation browser's
 // display is its viewport; a stealth session's is a desktop-sized screen
 // the whole window fits on, so screen, window and viewport agree.

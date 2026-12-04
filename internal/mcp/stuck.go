@@ -25,6 +25,7 @@ var stuckAfter = map[string]time.Duration{
 	"wait_for": time.Minute, "handle_dialog": time.Minute,
 	"click": time.Minute, "type": time.Minute, "fill": time.Minute, "select_option": time.Minute,
 	"hover": time.Minute, "drag": time.Minute, "press": time.Minute, "scroll": time.Minute,
+	"site_tools": time.Minute, "site_tool_call": time.Minute,
 	"navigate": 90 * time.Second,
 }
 

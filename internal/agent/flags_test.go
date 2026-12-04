@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
 )
 
 func TestFlagsEnableSoftwareWebGL(t *testing.T) {
@@ -23,6 +24,22 @@ func TestFlagsEnableSoftwareWebGL(t *testing.T) {
 	cfg.Browser.DisableSoftwareWebGL = true
 	if args := flags(cfg, "/tmp/p", nil); slices.Contains(args, "--enable-unsafe-swiftshader") {
 		t.Fatalf("browserSettings.softwareWebGL false still enables SwiftShader: %v", args)
+	}
+}
+
+func TestFlagsWebMCP(t *testing.T) {
+	var cfg config.Agent
+	cfg.Browser.Viewport.Width, cfg.Browser.Viewport.Height = 1280, 720
+	if slices.Contains(flags(cfg, "/tmp/p", nil), webmcpFlag) {
+		t.Fatal("WebMCP is on by default")
+	}
+	cfg.Browser.WebMCP = true
+	if args := flags(cfg, "/tmp/p", nil); !slices.Contains(args, webmcpFlag) || args[len(args)-1] != "about:blank" {
+		t.Fatalf("WebMCP session: %v", args)
+	}
+	cfg.Browser.Stealth = &contract.Stealth{}
+	if slices.Contains(flags(cfg, "/tmp/p", nil), webmcpFlag) {
+		t.Fatal("a stealth session runs with WebMCP on every page")
 	}
 }
 
