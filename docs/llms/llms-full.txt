@@ -1223,6 +1223,14 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `handback` | Ends a waiting `handoff` of this session from another shell. |
 | `tabs`, `tab <n>`, `newtab [url]`, `closetab [n]` | List the session's tabs (`*` marks the active one), switch, open and close. |
 | `viewport <WxH\|mobile\|tablet\|desktop\|reset>` | Sets the size of every tab in the session, now and for new tabs. |
+| `header <name>:<value>` | Adds a request header to everything the session's tabs load, now and in tabs opened later (popups too). `header <name>:` removes one, `header --clear` all; `header` lists their names, `header --values` their values too. Other sessions are not affected. |
+| `useragent [<ua>\|reset]` | Sends another user agent from the session's tabs, now and in tabs opened later: the `User-Agent` header, `navigator.userAgent` and `navigator.platform` follow it, and for a Chrome, Edge or Opera user agent so do the client hints (`Sec-CH-UA` headers, `navigator.userAgentData`); any other user agent sends none, as those browsers do not. `useragent` alone prints the one in use, `reset` goes back to the browser's own. |
+| `links` | Every link of the page: its text and URL. |
+| `forms` | The page's forms and their fields: type, name, id, label, value, checked, required and disabled. Password values are never shown. |
+| `attrs <@eN\|sel>` | An element's attributes. |
+| `css <@eN\|sel> <property>...` | Computed CSS values of an element (`css @e3 color font-size`). |
+| `is <state> <@eN\|sel>` | Prints `true` or `false`: `visible`, `hidden`, `enabled`, `disabled`, `checked`, `editable` or `focused`, as the page is now. |
+| `storage [--values]` | The current site's `localStorage` and `sessionStorage` keys; values are hidden unless `--values`. `storage set <key> <value>`, `storage remove <key>` and `storage clear` change them. |
 | `status` | The session and why it was chosen, the browser, the session's tabs and the daemon. |
 | `stop` | Ends the session and closes its tabs. The browser closes 20 s after the last session or MCP client leaves, and the daemon a minute after that. |
 | `chain '<command>' '<command>'...` | Runs several commands in one call, in order, and stops at the first that fails. Each argument is one command line (quote it as in a shell); with no arguments it reads one command per line from stdin, or a JSON array of argument arrays. Text output puts `> command` before each result; `--json` prints one JSON line per command. |
@@ -1252,7 +1260,8 @@ says so: that session's tabs, cookies and refs are gone.
 - Screenshots (`screenshot`, `responsive`, `snapshot -a`) are written with
   every text field, password field and text area painted over.
 - `network` hides credentials in URLs (passwords, tokens and keys in query
-  strings), and `cookies` hides values unless asked with `--values`.
+  strings), and `cookies`, `header` and `storage` hide values unless asked
+  with `--values`. `forms` never shows a password field's value.
 - There are no safe-action holds: commands act at once, in a browser with your
   network access.
 
@@ -1277,9 +1286,9 @@ change only the binary name:
 | `$B pdf [path]`, `responsive [prefix]` | Same. |
 | `$B tabs`, `tab <id>`, `newtab [url]`, `closetab [id]` | Same. |
 | `$B status`, `stop` | Same; `stop` ends this caller's session only. |
-| `$B links`, `forms`, `attrs`, `css`, `is` | `openbase b js "..."` (for example `js "[...document.links].map(a => a.href)"`). |
+| `$B links`, `forms`, `attrs`, `css`, `is` | Same; `forms` never shows password values. |
 | `$B accessibility` | `openbase b snapshot`. |
-| `$B storage` | `openbase b js "JSON.stringify(localStorage)"`. |
+| `$B storage`, `storage set <key> <value>` | Same, plus `remove` and `clear`; values need `--values`. |
 | `$B upload <sel> <file>` | Same; it also takes a ref and several files. |
 | `$B dialog-accept [text]`, `dialog-dismiss` | Same (also `dialog accept [text]`, `dialog dismiss`); the choice holds until changed, and dialogs are accepted by default. |
 | `$B diff <url1> <url2>` | Same. |
@@ -1288,7 +1297,7 @@ change only the binary name:
 | `$B cookie-import-browser chrome --domain d` | `openbase b cookies import --from chrome --domain d`; you allow each import on a page on your screen. |
 | `$B handoff [url]` | `openbase b handoff [url]`; it waits until you click Done, and `openbase b handback` ends it from another shell. |
 | A persistent profile | `--profile <name>` on each command. |
-| `$B header`, `useragent` | Not available yet. |
+| `$B header <name>:<value>`, `useragent <ua>` | Same, for this caller's session only; `header --clear` and `useragent reset` undo them. |
 
 In a skill, replace the binary (for example `B=openbase` with `$B b goto ...`,
 or an alias `b() { openbase b "$@"; }`).
