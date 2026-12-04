@@ -200,6 +200,7 @@ Over 100 pending actions in one session, new ones are rejected at once
 - **Events**: webhooks `session.action.held` and `session.action.decided` carry the record (no screenshot). See [webhooks](webhooks.md).
 - **MCP**: `list_pending_actions`, `decide_action` (`decision=approve|reject`; approving only with `mcpApprove: true`), and the older `approve_action` and `reject_action`. An action whose request is held does not wait for the decision: `click`, `press`, `navigate` and the other page tools return within about a second with `request held: <action id> (<method> <url>), awaiting a decision; ...` and when it will time out. `record_flow` stops at the first step whose page load is held and returns the held line, `recorded N of M steps` and the recording up to that step. While a held page load is pending, page tools on that session refuse and name the action. The connection remembers what it was told is held, and the next call to the session reports what became of it: a timeout (`... timed out with no decision and was rejected: nothing was sent`) or a decision made elsewhere.
 - **CLI**: `openbase actions list|show|approve|reject`.
+- **Local mode**: the local browser daemon holds every tab it runs as the person's own policy file (`~/.openbase/local/safe-actions.json`, the same object; without it `{"mode": "hold"}`) says, `openbase b` sessions included. A local session's `safeActions` can only make that stricter: its `mcpApprove` and `onTimeout: "approve"` apply only when the person's file allows them. `openbase b pending [--all]` lists the holds; `openbase b approve <id>` and `reject <id>`, and `approve_action` when allowed, open a confirmation page on the machine's screen, where the person decides. The agent can always reject. Local records are kept in memory only, with no screenshots, element labels, webhooks or receipts. See [local mode](local-mode.md#safe-actions).
 - **Receipts**: when the project has a Web Bot Auth key, each approval a person
   makes (API, live view or handoff link) gets a signed [receipt](receipts.md)
   once the site answers, with the order ID when one can be found:
@@ -468,3 +469,5 @@ it is rejected when `timeoutMs` runs out; a rule
 `{"action": "allow", "url": "*://shop.test/analytics*"}` would let it through
 without asking.
 
+
+[persisted C:\Users\gamin\.claude\projects\C--Users-gamin\7dbe2c4b-9751-4772-b762-bc8724f5cc28\tool-results\begc5joot.txt]

@@ -19,7 +19,6 @@ import (
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/resmap"
-	"github.com/afterfault/openbase/internal/safeaction"
 )
 
 // navHooks connects applyNavigation to the session: where to report refused
@@ -227,11 +226,9 @@ func (n *navigator) patterns() []map[string]string {
 		// pauses every request.
 		switch {
 		case n.safe != nil && n.safe.policy.HoldsSafeMethods():
-			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+			patterns = append(patterns, n.safe.policy.FetchPatterns()...)
 		case n.safe != nil:
-			for _, typ := range safeaction.PausedTypes {
-				patterns = append(patterns, map[string]string{"urlPattern": "*", "resourceType": typ, "requestStage": "Request"})
-			}
+			patterns = append(patterns, n.safe.policy.FetchPatterns()...)
 			patterns = append(patterns, n.sign.patterns()...)
 		default:
 			patterns = append(patterns, n.sign.patterns()...)

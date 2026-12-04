@@ -18,6 +18,7 @@ import (
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/local"
 	"github.com/afterfault/openbase/internal/localcli"
+	"github.com/afterfault/openbase/internal/localsafe"
 	"github.com/afterfault/openbase/internal/mcp"
 )
 
@@ -44,7 +45,13 @@ func browserCommand(ctx context.Context, args []string, out io.Writer) error {
 		// session of its own.
 		host := localcli.NewHost(dir, logger)
 		defer host.Close()
-		err = local.RunDaemon(ctx, local.DaemonOptions{Dir: dir, Logger: logger, Log: os.Stderr, Run: host.Run})
+		// It holds the state-changing requests of every browser context
+		// as the person's policy says (docs/local-mode.md); openbase b
+		// pending lists them, and a person decides them on the screen.
+		holds := localsafe.NewRegistry(dir)
+		defer holds.Close()
+		host.SetHolds(holds)
+		err = local.RunDaemon(ctx, local.DaemonOptions{Dir: dir, Logger: logger, Log: os.Stderr, Run: host.Run, Safe: holds.Serve, Left: holds.Left, Guard: holds.Guard})
 		if errors.Is(err, local.ErrDaemonRunning) {
 			return nil
 		}

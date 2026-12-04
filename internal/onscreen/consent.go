@@ -55,7 +55,8 @@ type ConsentAnswer struct {
 // that comes up under the pointer does not land on it.
 const ArmDelay = time.Second
 
-// TestAllowClick lets TestClick "allow" click Allow. Only a test in this
+// TestAllowClick lets TestClick "allow" click Allow on a consent page, and
+// "approve" click Send it on a confirmation page. Only a test in this
 // process can set it: no flag, setting or request reaches it.
 var TestAllowClick bool
 

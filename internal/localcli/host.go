@@ -17,6 +17,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/localsafe"
 	"github.com/afterfault/openbase/internal/logins"
 )
 
@@ -33,7 +34,13 @@ type Host struct {
 	sessions map[string]*session
 	done     chan struct{}
 	stopOnce sync.Once
+	// holds are the daemon's safe-action holds, for pending, approve and
+	// reject; nil: none are kept.
+	holds *localsafe.Registry
 }
+
+// SetHolds gives the host the daemon's safe-action holds.
+func (h *Host) SetHolds(r *localsafe.Registry) { h.holds = r }
 
 // SessionIdle is how long a session lasts with no command before it ends.
 const SessionIdle = 30 * time.Minute
@@ -107,6 +114,8 @@ func (h *Host) Run(ctx context.Context, r *local.RunRequest) *local.RunReply {
 		return &local.RunReply{Error: fmt.Sprintf("unknown command %q; run `openbase b help` for the list", cmd)}
 	}
 	switch cmd {
+	case "pending", "approve", "reject":
+		return h.safeCommand(ctx, r)
 	case "stop":
 		return h.stop(r)
 	case "handback":
@@ -205,7 +214,12 @@ func (h *Host) session(r *local.RunRequest) (*session, error) {
 }
 
 // hostCommand reports the commands the host answers itself.
-func hostCommand(cmd string) bool { return cmd == "stop" || cmd == "status" || cmd == "handback" }
+func hostCommand(cmd string) bool {
+	return cmd == "stop" || cmd == "status" || cmd == "handback" || safeCommands[cmd]
+}
+
+// safeCommands decide safe-action holds; they need no session.
+var safeCommands = map[string]bool{"pending": true, "approve": true, "reject": true}
 
 // handback ends the handoff the caller's session waits on, from the
 // agent's side. It does not wait for the session's lock: the handoff

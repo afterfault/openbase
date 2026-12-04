@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,6 +249,21 @@ func (c *Client) Run(ctx context.Context, r *RunRequest) (*RunReply, error) {
 		return nil, errors.New("the local browser daemon sent no result")
 	}
 	return rep.Run, nil
+}
+
+// Safe sends a safe-action request to the daemon (see SafeRequest).
+func (c *Client) Safe(ctx context.Context, r *SafeRequest) (*SafeReply, error) {
+	rep, err := c.do(ctx, Request{Op: "safe", Safe: r})
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown op") || strings.Contains(err.Error(), "does not hold safe actions") {
+			return nil, errors.New("the local browser daemon running now is from an older openbase and cannot hold safe actions: end it (it exits by itself a minute after its last client leaves) and start the session again")
+		}
+		return nil, err
+	}
+	if rep.Safe == nil {
+		return nil, errors.New("the local browser daemon sent no safe-action answer")
+	}
+	return rep.Safe, nil
 }
 
 // Close ends the connection and with it the client's leases.
