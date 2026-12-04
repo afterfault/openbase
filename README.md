@@ -145,7 +145,8 @@ the [changelog](CHANGELOG.md).
 ## Quickstart
 
 You need Docker (Docker Desktop, OrbStack or colima on macOS; Docker Engine with
-Compose v2 on Linux).
+Compose v2 on Linux, which `curl -fsSL https://get.docker.com | sh` installs on
+Ubuntu and Debian).
 
 ```sh
 # 1. Install the CLI (macOS, Linux; checksum-verified, no sudo)

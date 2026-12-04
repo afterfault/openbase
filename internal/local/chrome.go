@@ -131,7 +131,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		}
 		select {
 		case <-c.done:
-			return nil, fmt.Errorf("%s exited as it started (%w); a profile in use by another browser, or missing system libraries, can cause this: see the daemon log", path, c.err)
+			return nil, startFailure(ctx, path, c.err)
 		case <-time.After(time.Second):
 		}
 		c.kill()
@@ -140,7 +140,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		}
 		return nil, fmt.Errorf("%s did not answer on its debugging pipe within %s (%w)", path, startWait, err)
 	case <-c.done:
-		return nil, fmt.Errorf("%s exited as it started (%w); a profile in use by another browser, or missing system libraries, can cause this: see the daemon log", path, c.err)
+		return nil, startFailure(ctx, path, c.err)
 	}
 }
 
