@@ -28,6 +28,8 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob/fs"
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/exit"
 	"github.com/afterfault/openbase/internal/gateway"
@@ -69,7 +71,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -130,6 +132,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return exitCommand(ctx, args[1:], out)
 	case "embed":
 		return embedCommand(ctx, args[1:], out)
+	case "compile":
+		return compileCommand(ctx, args[1:], out)
+	case "compiled":
+		return compiledCommand(ctx, args[1:], out)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -286,7 +292,15 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer platform.Wait()
-	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Logger: logger})
+	driver := browser.NewDriver(svc.BrowserEndpoint, logger)
+	compiler, err := compileService(cfg, db, driver, a, svc, logger)
+	if err != nil {
+		return err
+	}
+	for _, route := range compile.Routes {
+		public.Handle(route, compiler.Handler(a.Authenticate))
+	}
+	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Compile: compiler, Driver: driver, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/llms.txt", llmsHandler(llms.Index))

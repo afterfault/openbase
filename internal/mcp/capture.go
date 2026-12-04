@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/compile"
+)
+
+// Recording for compile (docs/compile.md): a browser step's stored output
+// gets a "capture" with the elements it acted on, described so they can be
+// found without refs, and the XHR and fetch calls the page made, as
+// templates. Typed values stay in the connection's memory; what is stored
+// names them t1, t2... Nothing is captured under the strict privacy level.
+
+// describeTarget notes the element a step is about to act on. value is
+// what will be typed or chosen into it, nil for none.
+func (k *call) describeTarget(ctx context.Context, b *browser.Browser, tab string, t browser.Target, value *string) {
+	if k.s.local != nil || (t.Ref == "" && t.Selector == "") {
+		return
+	}
+	if k.capturing == nil {
+		on := !k.strict(ctx)
+		k.capturing = &on
+	}
+	if !*k.capturing {
+		return
+	}
+	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	e, err := b.Describe(dctx, tab, t)
+	if err != nil {
+		return
+	}
+	tg := compile.Target{Element: e}
+	if value != nil {
+		secret := slices.Contains(k.secrets, *value)
+		tg.Secret = secret
+		tg.Kind = compile.KindOf(*value)
+		if secret {
+			tg.Kind = "secret"
+		}
+		k.c.mu.Lock()
+		tg.Typed = k.c.recorder(k.recSession()).Note(*value, secret)
+		k.c.mu.Unlock()
+	}
+	k.targets = append(k.targets, tg)
+}
+
+// sessionFor is the session a browser belongs to, for the recorder.
+func (k *call) recSession() string {
+	if k.session != "" {
+		return k.session
+	}
+	return "-"
+}
+
+// recorder is a session's recorder for compile; c.mu is held.
+func (c *conn) recorder(session string) *compile.Recorder {
+	if c.rec == nil {
+		c.rec = map[string]*compile.Recorder{}
+	}
+	r := c.rec[session]
+	if r == nil {
+		r = &compile.Recorder{}
+		c.rec[session] = r
+	}
+	return r
+}
+
+// capture is what the step's record keeps for compiling, or nil.
+func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Capture {
+	if k.b == nil || k.session == "" || s.local != nil {
+		return nil
+	}
+	if k.capturing == nil {
+		on := !k.strict(ctx)
+		k.capturing = &on
+	}
+	if !*k.capturing {
+		return nil
+	}
+	k.c.mu.Lock()
+	rec := k.c.recorder(k.session)
+	if k.c.rec["-"] != nil && k.c.rec["-"] != rec {
+		// Values noted before the call knew its session.
+		for _, t := range k.c.rec["-"].Typed {
+			rec.Typed = append(rec.Typed, t)
+		}
+		delete(k.c.rec, "-")
+	}
+	typed := slices.Clone(rec.Typed)
+	after := rec.Cursor
+	k.c.mu.Unlock()
+	reqs, cursor := k.b.Calls(after)
+	k.c.mu.Lock()
+	rec.Cursor = max(rec.Cursor, cursor)
+	k.c.mu.Unlock()
+	capt := &compile.Capture{Targets: k.targets, Nav: k.navved || name == "navigate", URL: k.b.URL("")}
+	var keep []browser.Request
+	for _, r := range reqs {
+		if compile.Relevant(r) {
+			keep = append(keep, r)
+		}
+	}
+	if len(keep) > compile.MaxCalls {
+		keep = keep[len(keep)-compile.MaxCalls:]
+	}
+	if len(keep) == 0 && len(capt.Targets) == 0 && !capt.Nav {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var page []browser.PageValue
+	if len(keep) > 0 {
+		page, _ = k.b.PageValues(cctx, "")
+	}
+	bodies := 0
+	for _, r := range keep {
+		var body []byte
+		if compile.JSONResponse(r) && r.Status < 400 && bodies < 8 {
+			body, _ = k.b.ResponseBodyOf(cctx, r, 2<<20)
+			bodies++
+		}
+		capt.Calls = append(capt.Calls, compile.TemplateCall(r, typed, page, body))
+	}
+	// A step's record is at most 64 KiB: shapes go first, then calls.
+	for len(capt.Calls) > 0 {
+		raw, _ := json.Marshal(capt)
+		if len(raw) < 48<<10 {
+			break
+		}
+		trimmed := false
+		for i := range capt.Calls[:len(capt.Calls)-1] {
+			if capt.Calls[i].Response != nil {
+				capt.Calls[i].Response, trimmed = nil, true
+				break
+			}
+		}
+		if !trimmed {
+			capt.Calls = capt.Calls[1:]
+		}
+	}
+	return capt
+}
