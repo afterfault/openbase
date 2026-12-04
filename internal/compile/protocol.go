@@ -28,7 +28,7 @@ func (c Call) ok() bool { return c.Status >= 200 && c.Status < 300 }
 // call can be repeated from its template, replaces the page steps that
 // led to it with that call (a protocol step), keeping them as its
 // fallback. Steps whose calls change data are marked mutating.
-func (c *compiler) protocol(warn *[]string) {
+func (c *compiler) protocol() {
 	for i, calls := range c.calls {
 		for _, call := range calls {
 			if call.Mutating() {

@@ -70,12 +70,12 @@ func compileCommand(ctx context.Context, args []string, out io.Writer) error {
 		Warnings []string
 	}
 	_ = json.Unmarshal(res, &v)
-	fmt.Fprintf(out, "Compiled %s (id %s, version %d) for %s\ninputs: %s\n", v.Name, v.ID, v.Manifest.Version, v.Origin, v.Manifest.Inputs)
+	_, _ = fmt.Fprintf(out, "Compiled %s (id %s, version %d) for %s\ninputs: %s\n", v.Name, v.ID, v.Manifest.Version, v.Origin, v.Manifest.Inputs)
 	for _, s := range v.Manifest.Steps {
-		fmt.Fprintf(out, "  %s %-8s %s\n", s.ID, s.Mode, s.Intent)
+		_, _ = fmt.Fprintf(out, "  %s %-8s %s\n", s.ID, s.Mode, s.Intent)
 	}
 	for _, w := range v.Warnings {
-		fmt.Fprintf(out, "note: %s\n", w)
+		_, _ = fmt.Fprintf(out, "note: %s\n", w)
 	}
 	return nil
 }
@@ -219,12 +219,12 @@ func compiledCommand(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func sendText(ctx context.Context, base, key, path string, dst *string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil) // #nosec G704 -- base is the user's configured OpenBase server
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-BB-API-Key", key)
-	res, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req) // #nosec G704 -- base is the user's configured OpenBase server
 	if err != nil {
 		return err
 	}

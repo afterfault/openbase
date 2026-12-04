@@ -167,6 +167,8 @@ func (b *Browser) Describe(ctx context.Context, tabID string, t Target) (Element
 // soleRoles are the landmark roles a page usually has one of each of.
 var soleRoles = map[string]bool{"main": true, "banner": true, "contentinfo": true, "navigation": true, "complementary": true, "search": true}
 
+// ElementCandidates are the selectors that could find an element again,
+// most durable first: role and name, label, test id, id, then text.
 func ElementCandidates(e Element) []Candidate {
 	var out []Candidate
 	add := func(kind, sel string) {
@@ -249,7 +251,7 @@ func (b *Browser) Calls(after int64) ([]Request, int64) {
 	defer b.mu.Unlock()
 	var out []Request
 	for _, r := range b.requests {
-		if r.Seq <= after || !(strings.EqualFold(r.Type, "XHR") || strings.EqualFold(r.Type, "Fetch")) {
+		if r.Seq <= after || (!strings.EqualFold(r.Type, "XHR") && !strings.EqualFold(r.Type, "Fetch")) {
 			continue
 		}
 		out = append(out, *r)

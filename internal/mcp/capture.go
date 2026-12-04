@@ -105,9 +105,7 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 	rec := k.c.recorder(k.session)
 	if k.c.rec["-"] != nil && k.c.rec["-"] != rec {
 		// Values noted before the call knew its session.
-		for _, t := range k.c.rec["-"].Typed {
-			rec.Typed = append(rec.Typed, t)
-		}
+		rec.Typed = append(rec.Typed, k.c.rec["-"].Typed...)
 		delete(k.c.rec, "-")
 	}
 	typed := slices.Clone(rec.Typed)

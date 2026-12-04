@@ -92,7 +92,7 @@ func Compile(run store.Run, steps []store.Step, name string) (Manifest, []string
 	if len(c.inputs.Properties) > MaxParams {
 		return Manifest{}, warn, fmt.Errorf("the run has %d inputs, more than %d", len(c.inputs.Properties), MaxParams)
 	}
-	c.protocol(&warn)
+	c.protocol()
 	m := Manifest{Format: Format, Name: name, Version: 1, Origin: c.origin, SourceRun: run.ID, Task: run.Task, Inputs: c.inputs, Steps: c.steps}
 	m.Output = c.output()
 	for i := range m.Steps {

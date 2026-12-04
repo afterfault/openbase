@@ -188,7 +188,7 @@ func (p *fakePage) Goto(_ context.Context, u string) error {
 	p.acts = append(p.acts, "goto "+u)
 	return nil
 }
-func (p *fakePage) Act(_ context.Context, s Step, sel, value string, values []string) error {
+func (p *fakePage) Act(_ context.Context, s Step, sel, value string, _ []string) error {
 	if sel != "" && p.elems[sel] == 0 {
 		return errors.New("no element matches")
 	}
@@ -257,7 +257,7 @@ const okBody = `{"total":1,"items":[{"name":"Laptop","price":999.5}]}`
 
 func TestRunProtocolStep(t *testing.T) {
 	m := compiled(t)
-	p := &fakePage{fetch: func(method, u, _ string) (int, string) { return 200, okBody }}
+	p := &fakePage{fetch: func(string, string, string) (int, string) { return 200, okBody }}
 	out := (&Runner{Page: p}).Run(context.Background(), m, map[string]any{"searchProducts": "laptop bag & case"})
 	if out.Err != nil {
 		t.Fatal(out.Err)

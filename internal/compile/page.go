@@ -23,11 +23,13 @@ type BrowserPage struct {
 // maxAnswer bounds a call's answer a compiled function reads.
 const maxAnswer = 4 << 20
 
+// Goto implements Page.
 func (p BrowserPage) Goto(ctx context.Context, url string) error {
 	_, err := p.B.Navigate(ctx, p.Tab, url, 30*time.Second)
 	return err
 }
 
+// target implements Page.
 func (p BrowserPage) target(ctx context.Context, sel string) browser.Target {
 	t := browser.Target{Selector: sel, Wait: 5 * time.Second}
 	if d, ok := ctx.Deadline(); ok {
@@ -36,6 +38,7 @@ func (p BrowserPage) target(ctx context.Context, sel string) browser.Target {
 	return t
 }
 
+// Act implements Page.
 func (p BrowserPage) Act(ctx context.Context, s Step, sel, value string, values []string) error {
 	navs := p.B.Navs(p.Tab)
 	var err error
@@ -66,11 +69,13 @@ func (p BrowserPage) Act(ctx context.Context, s Step, sel, value string, values 
 	return nil
 }
 
+// Count implements Page.
 func (p BrowserPage) Count(ctx context.Context, sel string) (int, error) {
 	r, err := p.B.Query(ctx, p.Tab, sel, nil, 1, 1)
 	return r.Count, err
 }
 
+// Extract implements Page.
 func (p BrowserPage) Extract(ctx context.Context, sel, format, scope string) (string, error) {
 	text, _, err := p.B.Extract(ctx, p.Tab, browser.Target{Selector: sel, Wait: 5 * time.Second}, format != "text", sel == "" && scope != "full", 20000)
 	if err == nil && strings.TrimSpace(text) == "" {
@@ -79,6 +84,7 @@ func (p BrowserPage) Extract(ctx context.Context, sel, format, scope string) (st
 	return text, err
 }
 
+// Query implements Page.
 func (p BrowserPage) Query(ctx context.Context, sel string, attrs []string, limit int) (any, error) {
 	if limit <= 0 {
 		limit = 50
@@ -108,6 +114,7 @@ func (p BrowserPage) Query(ctx context.Context, sel string, attrs []string, limi
 	return out, nil
 }
 
+// Wait implements Page.
 func (p BrowserPage) Wait(ctx context.Context, sel, text string) error {
 	for {
 		if sel != "" {
@@ -140,6 +147,7 @@ const fetchJS = `(async (m, u, h, b, max) => {
   return t.length > max ? {status: r.status, big: true} : {status: r.status, body: t};
 })`
 
+// Fetch implements Page.
 func (p BrowserPage) Fetch(ctx context.Context, method, url string, headers map[string]string, body string) (int, []byte, error) {
 	args, _ := json.Marshal([]any{method, url, headers, body, maxAnswer})
 	expr := fetchJS + "(..." + string(args) + ")"
@@ -161,24 +169,30 @@ func (p BrowserPage) Fetch(ctx context.Context, method, url string, headers map[
 	return res.Status, []byte(res.Body), nil
 }
 
+// PageValues implements Page.
 func (p BrowserPage) PageValues(ctx context.Context) ([]browser.PageValue, error) {
 	return p.B.PageValues(ctx, p.Tab)
 }
 
+// Mark implements Page.
 func (p BrowserPage) Mark() int64 { return p.B.CallSeq() }
 
+// Calls implements Page.
 func (p BrowserPage) Calls(after int64) []browser.Request {
 	r, _ := p.B.Calls(after)
 	return r
 }
 
+// Body implements Page.
 func (p BrowserPage) Body(ctx context.Context, r browser.Request) ([]byte, error) {
 	return p.B.ResponseBodyOf(ctx, r, maxAnswer)
 }
 
+// Snapshot implements Page.
 func (p BrowserPage) Snapshot(ctx context.Context) (string, error) {
 	text, _, err := p.B.Snapshot(ctx, p.Tab, browser.SnapshotOptions{Interactive: true, MaxChars: 12000})
 	return text, err
 }
 
+// URL implements Page.
 func (p BrowserPage) URL() string { return p.B.URL(p.Tab) }

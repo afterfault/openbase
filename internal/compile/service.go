@@ -40,8 +40,11 @@ type Registry interface {
 // NopRegistry registers nothing.
 type NopRegistry struct{}
 
+// Register does nothing.
 func (NopRegistry) Register(context.Context, string, string, Skill, string) error { return nil }
-func (NopRegistry) Verify(context.Context, string, string, string, bool) error    { return nil }
+
+// Verify does nothing.
+func (NopRegistry) Verify(context.Context, string, string, string, bool) error { return nil }
 
 // Service compiles runs and runs compiled functions.
 type Service struct {
@@ -98,7 +101,7 @@ func (s *Service) Compile(ctx context.Context, p store.Project, runID, name stri
 	}
 	m, warn, err := Compile(run, steps, name)
 	if err != nil {
-		return Compiled{}, fmt.Errorf("%w: %v", ErrBad, err)
+		return Compiled{}, fmt.Errorf("%w: %w", ErrBad, err)
 	}
 	raw, hash := Hash(m)
 	f, err := s.DB.CreateCompiled(ctx, store.CompiledFunction{ProjectID: p.ID, Name: m.Name, Origin: m.Origin, SourceRun: run.ID}, raw, hash)
@@ -174,7 +177,7 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 	}
 	vals, err := Inputs(c.Manifest.Inputs, o.Params)
 	if err != nil {
-		return store.CompiledRun{}, fmt.Errorf("%w: %v", ErrBad, err)
+		return store.CompiledRun{}, fmt.Errorf("%w: %w", ErrBad, err)
 	}
 	_ = vals
 	var sess store.Session
@@ -311,7 +314,7 @@ func (s *Service) Answer(ctx context.Context, p store.Project, id string, f Fix,
 	}
 	if f.Selector != "" {
 		if err := ValidSelector(f.Selector); err != nil {
-			return store.CompiledRun{}, fmt.Errorf("%w: selector: %v", ErrBad, err)
+			return store.CompiledRun{}, fmt.Errorf("%w: selector: %w", ErrBad, err)
 		}
 	}
 	r, err := s.DB.CompiledRun(ctx, p.ID, id)

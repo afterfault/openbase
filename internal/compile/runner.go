@@ -315,14 +315,14 @@ func (r *Runner) step(ctx context.Context, m *Manifest, s *Step, vals map[string
 				fb := &s.Fallback[i]
 				d, g, _, ferr := r.step(ctx, m, fb, vals, repairs, out)
 				if ferr != nil {
-					return nil, false, "", fmt.Errorf("%v; through the page: %w", err, ferr)
+					return nil, false, "", fmt.Errorf("%w; through the page: %w", err, ferr)
 				}
 				if g {
 					data, got = d, true
 				}
 			}
 			if !got {
-				return nil, false, "", fmt.Errorf("%v; through the page the call was not made", err)
+				return nil, false, "", fmt.Errorf("%w; through the page the call was not made", err)
 			}
 			return data, true, "through the page: " + err.Error(), nil
 		}
@@ -408,17 +408,17 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 	// Ask for this one step to be repaired.
 	fix, err := r.ask(ctx, m, s, Need{Kind: "locator", Problem: first.Error(), Selector: s.Locator.Selector, Tried: tried, Answer: locatorAnswer}, vals, repairs)
 	if err != nil {
-		return nil, false, "", fmt.Errorf("%v; %w", first, err)
+		return nil, false, "", fmt.Errorf("%w; %w", first, err)
 	}
 	if err := ValidSelector(fix.Selector); err != nil {
-		return nil, false, "", fmt.Errorf("%v; the repair's selector: %w", first, err)
+		return nil, false, "", fmt.Errorf("%w; the repair's selector: %w", first, err)
 	}
 	if n, err := r.Page.Count(ctx, fix.Selector); err != nil || n == 0 {
-		return nil, false, "", fmt.Errorf("%v; the repair's selector %q matches nothing", first, fix.Selector)
+		return nil, false, "", fmt.Errorf("%w; the repair's selector %q matches nothing", first, fix.Selector)
 	}
 	data, got, err = do(fix.Selector)
 	if err != nil {
-		return nil, false, "", fmt.Errorf("%v; with the repair's selector %q: %w", first, fix.Selector, err)
+		return nil, false, "", fmt.Errorf("%w; with the repair's selector %q: %w", first, fix.Selector, err)
 	}
 	old := s.Locator.Selector
 	s.Locator.Was = append([]string{old}, s.Locator.Was...)
@@ -469,7 +469,7 @@ func (r *Runner) ask(ctx context.Context, m *Manifest, s *Step, n Need, vals map
 	}
 	fix, err := r.Repair.Repair(ctx, n)
 	if err != nil {
-		return Fix{}, fmt.Errorf("%w: %v", errNoRepair, err)
+		return Fix{}, fmt.Errorf("%w: %w", errNoRepair, err)
 	}
 	if fix.Abort {
 		return Fix{}, fmt.Errorf("%w: the repair was declined", errNoRepair)

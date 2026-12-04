@@ -33,6 +33,7 @@ type CallerRepairer struct {
 // ErrNoAnswer is returned when no repair came in time.
 var ErrNoAnswer = errors.New("no repair came in time")
 
+// Repair stores the need on the paused run and waits for the caller's answer.
 func (c CallerRepairer) Repair(ctx context.Context, n Need) (Fix, error) {
 	need, _ := json.Marshal(n)
 	if err := c.DB.PauseCompiledRun(ctx, c.Project, c.Run, n.Step, need); err != nil {
@@ -107,6 +108,7 @@ func commandEnv(extra []string) []string {
 // maxRepairOutput bounds what a repair command may print.
 const maxRepairOutput = 1 << 20
 
+// Repair runs the command with the problem on its standard input.
 func (c CommandRepairer) Repair(ctx context.Context, n Need) (Fix, error) {
 	timeout := c.Timeout
 	if timeout <= 0 {

@@ -55,14 +55,14 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		w.WriteHeader(http.StatusCreated)
 		return c, nil
 	})
-	h("GET /v1/x/compiled", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		fs, err := s.DB.CompiledFns(r.Context(), p.ID)
 		if fs == nil {
 			fs = []store.CompiledFunction{}
 		}
 		return map[string]any{"functions": fs}, err
 	})
-	h("GET /v1/x/compiled/{id}", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled/{id}", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		return s.Get(r.Context(), p, r.PathValue("id"), 0)
 	})
 	h("DELETE /v1/x/compiled/{id}", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
@@ -76,7 +76,7 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		w.WriteHeader(http.StatusNoContent)
 		return nil, nil
 	})
-	h("GET /v1/x/compiled/{id}/versions", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled/{id}/versions", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		f, err := s.DB.CompiledFn(r.Context(), p.ID, r.PathValue("id"))
 		if err != nil {
 			return nil, err
@@ -91,7 +91,7 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		}
 		return v, nil
 	}
-	h("GET /v1/x/compiled/{id}/versions/{v}", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled/{id}/versions/{v}", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		v, err := version(r)
 		if err != nil {
 			return nil, err
@@ -111,14 +111,14 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		_, _ = io.WriteString(w, Playwright(c.Manifest))
 		return nil, nil
 	})
-	h("POST /v1/x/compiled/{id}/run", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("POST /v1/x/compiled/{id}/run", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		var o RunOptions
 		if err := decode(r, &o); err != nil {
 			return nil, err
 		}
 		return s.Run(r.Context(), p, r.PathValue("id"), o)
 	})
-	h("GET /v1/x/compiled/{id}/runs", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled/{id}/runs", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		f, err := s.DB.CompiledFn(r.Context(), p.ID, r.PathValue("id"))
 		if err != nil {
 			return nil, err
@@ -129,14 +129,14 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		}
 		return map[string]any{"runs": runs}, err
 	})
-	h("GET /v1/x/compiled-runs/{id}", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("GET /v1/x/compiled-runs/{id}", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		wait := 0
 		if q := r.URL.Query().Get("waitMs"); q != "" {
 			wait, _ = strconv.Atoi(q)
 		}
 		return s.Wait(r.Context(), p, r.PathValue("id"), min(time.Duration(max(wait, 0))*time.Millisecond, 5*time.Minute))
 	})
-	h("POST /v1/x/compiled-runs/{id}/repair", func(w http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+	h("POST /v1/x/compiled-runs/{id}/repair", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		var in struct {
 			Fix
 			WaitMs int `json:"waitMs"`
@@ -164,7 +164,7 @@ func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return fmt.Errorf("%w: %v", ErrBad, err)
+		return fmt.Errorf("%w: %w", ErrBad, err)
 	}
 	return nil
 }
