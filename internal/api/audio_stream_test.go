@@ -94,14 +94,78 @@ func TestRelayAudioStreamDropsForASlowClient(t *testing.T) {
 		}
 	}
 	t.Logf("%d of the %d frames sent while the client paused for a second were delivered; %d of %d in all", stale, resumed+1, got, total)
-	// Text messages may overtake frames still queued.
-	if texts != 2 || last < total-15 {
+	// Text messages may overtake the frames still waiting: the queue and a
+	// window, as below.
+	if texts != 2 || last < total-30 {
 		t.Fatalf("texts %d, last frame %d", texts, last)
 	}
 	// At most the queue (10 frames) and a window (200 ms + round trip +
 	// 100 ms: about 15) may wait for the client.
 	if stale > 30 || resumed < 100 {
 		t.Fatalf("%d of %d frames from the pause delivered", stale, resumed+1)
+	}
+}
+
+// The agent plays out what a client sent only when the client closed the
+// stream: a client that vanished must not leave its audio playing.
+func TestRelayAudioStreamClose(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(*websocket.Conn)
+		want  websocket.StatusCode
+	}{
+		{"closed", func(c *websocket.Conn) { _ = c.Close(websocket.StatusNormalClosure, "") }, websocket.StatusNormalClosure},
+		{"closed going away", func(c *websocket.Conn) { _ = c.Close(websocket.StatusGoingAway, "") }, websocket.StatusNormalClosure},
+		{"dropped", func(c *websocket.Conn) { _ = c.CloseNow() }, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ended := make(chan websocket.StatusCode, 1)
+			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer c.CloseNow() //nolint:errcheck // teardown
+				for {
+					if _, _, err := c.Read(r.Context()); err != nil {
+						ended <- websocket.CloseStatus(err)
+						return
+					}
+				}
+			}))
+			defer agent.Close()
+			relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				up, _, err := websocket.Dial(r.Context(), "ws"+strings.TrimPrefix(agent.URL, "http"), nil) //nolint:bodyclose // Dial owns the response body.
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer up.CloseNow() //nolint:errcheck // teardown
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer c.CloseNow() //nolint:errcheck // teardown
+				relayAudioStream(r.Context(), c, up, contract.AudioStreamParams{Rate: 16000, FrameMS: 20, QueueMS: 200})
+			}))
+			defer relay.Close()
+			c, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(relay.URL, "http"), nil) //nolint:bodyclose // Dial owns the response body.
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Write(t.Context(), websocket.MessageBinary, make([]byte, 640)); err != nil {
+				t.Fatal(err)
+			}
+			tc.close(c)
+			select {
+			case got := <-ended:
+				if got != tc.want {
+					t.Fatalf("the agent saw close status %d, want %d", got, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the agent's socket stayed open")
+			}
+		})
 	}
 }
 

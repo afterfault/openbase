@@ -108,8 +108,11 @@ Ignore types you do not know; later versions may add some.
   most 64 KiB each. A message may end in the middle of a sample. Audio
   plays in order, at real time, as soon as it arrives; you may send faster
   than real time (a whole text-to-speech reply at once) and the server
-  queues it. Past 30 seconds queued, the server stops reading the socket
-  until there is room.
+  queues it. The server reads up to two minutes of queued audio at once,
+  so a `clear` or `ping` you send behind a whole reply is acted on at
+  once. Past two minutes queued, it stops reading the socket until there is
+  room (TCP backpressure): a `clear` or `ping` sent then waits behind that
+  audio, and the stream stays open.
 - `{"type":"clear"}` drops the microphone audio queued and not yet played,
   for when the person talks over the agent. What is already in the
   browser's input buffer (about 30 ms) still plays.
@@ -124,7 +127,10 @@ Other text messages are ignored.
 
 When you close the socket, the microphone audio you already sent finishes
 playing (send `clear` first to stop it), and the stream's slots stay taken
-until it has.
+until it has. If the connection drops instead (the socket ends with no
+close message, or the client answers no ping for 10 seconds), the queued
+audio stops at once, as if you had sent `clear`, and the slots are free
+for your reconnect.
 
 #### Slow clients
 
@@ -139,7 +145,9 @@ frames, never the newest:
   socket buffers along the way never fill with seconds of old audio.
 - `sequence` gaps and `dropped` show what was dropped.
 - A client that answers no ping, or takes no message, for 10 seconds is
-  disconnected.
+  disconnected. A client whose microphone audio the server is not reading
+  yet (past two minutes queued) cannot answer pings, so it is not
+  disconnected while it is still sending.
 
 Every common WebSocket library, and every browser, answers pings by
 itself; nothing is needed in your code.
@@ -161,20 +169,31 @@ client and the server adds to it.
 
 | Direction | 10 ms frames | 20 ms frames |
 |---|---|---|
-| Page tone to client (speaker) | 47 ms (51 ms); 41 ms (49 ms) | 51 ms (53 ms); 46 ms (52 ms) |
-| Client audio to the page's `getUserMedia`, a live stream (audio sent all the time) | | 145 ms (148 ms); 341 ms (349 ms) |
-| Client audio to the page's `getUserMedia`, bursts (audio sent only while speaking) | | 191 ms (196 ms); 298 ms (329 ms) |
-| `clear` to silence in the page | | 193 ms; 196 ms |
+| Page tone to client (speaker) | 46 ms (47 ms); 45 ms (52 ms) | 54 ms (54 ms); 53 ms (59 ms) |
+| Client audio to the page's `getUserMedia`, a live stream (audio sent all the time) | | 111 ms (124 ms); 102 ms (107 ms) |
+| Client audio to the page's `getUserMedia`, bursts (audio sent only while speaking) | | 98 ms (109 ms); 93 ms (100 ms) |
+| `clear` to silence in the page | | 156 ms; 143 ms |
+| `clear` behind 90 seconds of queued audio to silence in the page | | 159 ms; 130 ms |
 
-The microphone figure held steady within each run but differed between
-the two, so plan for 150 to 350 ms on a loaded host.
+Within a stream the microphone figure holds steady: over a 60-second
+stream with a trial every 2 seconds, the median of the first six trials
+and of the last six differed by under 10 ms (live stream: 193 and 201 ms;
+bursts: 197 and 191 ms). It differs between runs with the host's load: earlier
+runs on the same host measured 145 to 340 ms, and the 60-second stream
+about 190 ms, so plan for 100 to 350 ms on a loaded host. When the host starves the session
+of CPU, the microphone falls behind; the server then skips quiet audio to
+catch up instead of keeping the backlog. In a test that held the session
+to a third of a CPU for 15 seconds, a live stream's latency rose from
+about 110 ms to about 225 ms and stayed there, and bursts barely moved
+(about 190 to 200 ms), where before this fix both kept climbing (to 456
+and 624 ms).
 
 The speaker figure runs from the moment a page starts a Web Audio tone to
 the moment the client has the frame holding its start. The microphone
 figure runs from the moment the client writes the first frame of a tone to
 the moment an AudioWorklet on the page sees it in its `getUserMedia`
 input. Almost all of it is buffering inside the session: the server keeps
-20 ms of microphone audio ahead of real time and the audio server about
+about 20 ms of microphone audio ahead of what the audio server has played and the audio server about
 30 ms, so a busy host never runs dry, and Chromium adds its own capture
 buffering and input processing. The WebSocket itself adds little: a ping
 on the same host comes back in about 3 ms. 20 ms frames are the safer

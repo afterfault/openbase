@@ -289,6 +289,8 @@ type micPlayer struct {
 	cancel context.CancelFunc
 	exited chan struct{}
 	odd    []byte // a sample split across writes
+	// written counts the bytes written to pacat.
+	written int
 }
 
 // micReady is what pacat --verbose prints once its stream is playing into
@@ -370,7 +372,8 @@ func (p *micPlayer) write(data []byte) error {
 		p.odd = []byte{data[len(data)-1]}
 		data = data[:len(data)-1]
 	}
-	_, err := p.in.Write(data)
+	n, err := p.in.Write(data)
+	p.written += n
 	return err
 }
 
@@ -492,26 +495,36 @@ func (a *audioServer) stream(w http.ResponseWriter, r *http.Request, p contract.
 		defer cancel()
 		a.streamOut(ctx, c, p, frames, replies)
 	}()
+	var ended error
 	for {
 		typ, data, err := c.Read(ctx)
-		if err != nil {
-			break
+		if err == nil {
+			if typ == websocket.MessageBinary {
+				err = feed.push(ctx, data)
+			} else {
+				streamControl(feed, data, replies)
+			}
 		}
-		if typ == websocket.MessageBinary {
-			err = feed.push(ctx, data)
-		} else {
-			streamControl(feed, data, replies)
-		}
 		if err != nil {
+			ended = err
 			break
 		}
 	}
 	cancel()
 	<-wrote
-	// What was sent still plays out.
 	feed.close()
+	if websocket.CloseStatus(ended) == websocket.StatusNormalClosure {
+		// The client closed the stream: what it sent still plays out.
+		<-fed
+		player.finish()
+		return
+	}
+	// The client vanished (a dropped call): its audio stops at once, as if
+	// it had sent clear, and its slots are free for its reconnect.
+	feed.clear()
 	<-fed
-	player.finish()
+	player.cancel()
+	<-player.exited
 }
 
 // streamOut writes the duplex stream's format message, then each speaker
@@ -582,8 +595,10 @@ const (
 	micFeedChunk = 10 * time.Millisecond
 	micFeedLead  = 20 * time.Millisecond
 	// micFeedLimit is how much audio a client may send ahead of real time
-	// before the stream stops reading from it.
-	micFeedLimit = 30 * time.Second
+	// before the stream stops reading from it. Below it the stream reads at
+	// once whatever the client sends, so a clear or a ping sent behind a
+	// whole text-to-speech reply takes effect at once.
+	micFeedLimit = 2 * time.Minute
 	// micQuiet is the peak below which a chunk counts as quiet.
 	micQuiet = 328 // -40 dBFS
 )
@@ -711,24 +726,30 @@ func (f *micFeed) close() {
 	f.mu.Unlock()
 }
 
-// run writes the queue to player at real time until ctx ends, a write
-// fails, or the feed is closed and empty. It keeps micFeedLead ahead of the
-// clock. When it falls behind (the host was busy), the audio server played
-// silence meanwhile and it skips ahead to the clock: that time is owed like
-// silence it wrote.
+// run writes the queue to player until ctx ends, a write fails, or the feed
+// is closed and empty. It keeps micFeedLead written ahead of playback, not
+// of the clock: when the host is busy, the audio server may play silence
+// for a while (pacat or this loop was late), and audio written on the
+// clock would then wait in pacat's pipe for good, so the delay would grow
+// with every stall. The time playback lost behind the clock is owed like
+// silence written, and repaid from quiet audio.
 func (f *micFeed) run(ctx context.Context, player *micPlayer) {
-	chunk := f.bytes(micFeedChunk)
+	chunk, lead := f.bytes(micFeedChunk), f.bytes(micFeedLead)
 	silence := make([]byte, chunk)
 	tick := time.NewTicker(micFeedChunk / 2)
 	defer tick.Stop()
-	pos := time.Now()
+	start := time.Now()
+	var behind time.Duration // the most playback has lagged the clock
 	for {
-		now := time.Now()
-		if pos.Before(now) {
-			f.owe(now.Sub(pos))
-			pos = now
+		unread, err := player.unread()
+		if err != nil { // pace on the clock instead
+			unread = max(0, player.written-f.bytes(time.Since(start)))
 		}
-		for pos.Before(now.Add(micFeedLead)) {
+		if lag := time.Since(start) - f.duration(player.written-unread); lag > behind {
+			f.owe(lag - behind)
+			behind = lag
+		}
+		for unread < lead {
 			data := f.take(chunk)
 			if len(data) == 0 {
 				f.mu.Lock()
@@ -744,7 +765,7 @@ func (f *micFeed) run(ctx context.Context, player *micPlayer) {
 				f.closeWith()
 				return
 			}
-			pos = pos.Add(f.duration(len(data)))
+			unread += len(data)
 		}
 		select {
 		case <-ctx.Done():

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"math"
+	"os"
 	"testing"
 	"time"
 )
@@ -95,5 +96,67 @@ func TestMicFeedLimit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a push did not resume when the queue shrank")
+	}
+}
+
+// When playback stalls (a busy host: the audio server played silence while
+// pacat was late), the feed must not keep writing on the clock: that audio
+// would wait in pacat's pipe for good and the delay would grow with every
+// stall. It writes only micFeedLead ahead of what pacat read, and owes the
+// lost time, so quiet audio repays it.
+func TestMicFeedPacesOnPlayback(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close() //nolint:errcheck // teardown
+	player := &micPlayer{in: pw}
+	f := newMicFeed(16000)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.run(ctx, player)
+	}()
+	defer func() { cancel(); <-done; _ = pw.Close() }()
+	// The client streams in real time throughout.
+	pushing, stopPush := context.WithCancel(t.Context())
+	defer stopPush()
+	go func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for pushing.Err() == nil {
+			_ = f.push(pushing, make([]byte, 640))
+			select {
+			case <-pushing.Done():
+			case <-tick.C:
+			}
+		}
+	}()
+	buf := make([]byte, 320)
+	play := func(d time.Duration) {
+		for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			_, _ = pr.Read(buf)
+		}
+	}
+	play(300 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond) // playback stalls
+	unread, err := (&micPlayer{in: pr}).unread()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := f.bytes(micFeedLead + 2*micFeedChunk); unread > limit {
+		t.Fatalf("%d bytes waited in the pipe after a stall; at most %d may", unread, limit)
+	}
+	f.mu.Lock()
+	debt := f.debt
+	f.mu.Unlock()
+	if debt < 300*time.Millisecond {
+		t.Fatalf("a 400 ms playback stall left %v owed", debt)
+	}
+	// The client's audio is quiet, so the debt is repaid at once.
+	play(100 * time.Millisecond)
+	if q := f.queuedMS(); q > 100 {
+		t.Fatalf("%d ms still queued after the stall was repaid", q)
 	}
 }

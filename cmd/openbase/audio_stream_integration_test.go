@@ -378,7 +378,15 @@ func TestSessionAudioStream(t *testing.T) {
 			wg.Wait()
 			t.Logf("trials: %v", took)
 			p50, p90, worst := percentiles(took)
-			t.Logf("client audio to page getUserMedia, 16000 Hz, 20 ms frames, continuous %v, %d trials: median %v, p90 %v, max %v", continuous, len(took), p50, p90, worst)
+			early, _, _ := percentiles(took[:4])
+			late, _, _ := percentiles(took[len(took)-4:])
+			t.Logf("client audio to page getUserMedia, 16000 Hz, 20 ms frames, continuous %v, %d trials: median %v, p90 %v, max %v; first 4 %v, last 4 %v", continuous, len(took), p50, p90, worst, early, late)
+			// A backlog that builds within a stream (every stall on a busy
+			// host adding to the delay for good) makes the last trials slower
+			// than the first.
+			if late-early > 150*time.Millisecond {
+				t.Errorf("microphone latency drifted within one stream: median %v in the first 4 trials, %v in the last 4", early, late)
+			}
 			// Measured medians of 145 to 340 ms on a busy shared host, steady
 			// within a run; most of it is buffering in the session. The bound
 			// catches a backlog: one that builds up reaches a second.
@@ -510,6 +518,71 @@ func TestSessionAudioStream(t *testing.T) {
 		waitHeard(t, c, &id, s, n, true)
 		if !strings.Contains(string(log), "format: 16000 Hz") || !strings.Contains(string(log), "sent 1.0 s into the microphone") {
 			t.Fatal("the example did not report its format and what it sent")
+		}
+	})
+
+	// These run last: a long reply into the microphone can leave the next
+	// speaker stream slow to deliver its first frame.
+	t.Run("a whole reply sent at once leaves ping and clear working", func(t *testing.T) {
+		d := f.openDuplex(t, b.ID, "rate=16000")
+		n := len(heard(t, c, &id, s))
+		// 90 s of speech in 64000-byte messages, as fast as the socket takes
+		// them.
+		chunk := tone(1000, 16000, 2)
+		for range 45 {
+			if err := d.c.Write(t.Context(), websocket.MessageBinary, chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitHeard(t, c, &id, s, n, true)
+		// The server read it all at once, so a ping behind it is answered
+		// at once, and the stream stays up past its 10 s ping timeout.
+		for i := range 12 {
+			if err := d.c.Write(t.Context(), websocket.MessageText, []byte(`{"type":"ping","id":1}`)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case m := <-d.pongs:
+				if m.MicQueuedMS < 70000 {
+					t.Fatalf("pong %+v: the reply was not all queued", m)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("no pong to ping %d within 2 s, with 90 s of audio sent: %v", i, d.err.Load())
+			}
+			time.Sleep(time.Second)
+		}
+		cleared := time.Now()
+		if err := d.c.Write(t.Context(), websocket.MessageText, []byte(`{"type":"clear"}`)); err != nil {
+			t.Fatal(err)
+		}
+		quiet := waitHeard(t, c, &id, s, n+1, false)
+		t.Logf("clear behind 90 s of audio to silence in the page: %v", quiet.Sub(cleared))
+		if quiet.Sub(cleared) > 500*time.Millisecond {
+			t.Fatalf("the page heard the tone for %v after clear", quiet.Sub(cleared))
+		}
+		_ = d.c.Close(websocket.StatusNormalClosure, "")
+	})
+
+	t.Run("a dropped client's audio stops and its slots are free", func(t *testing.T) {
+		d := f.openDuplex(t, b.ID, "rate=16000")
+		n := len(heard(t, c, &id, s))
+		for range 5 { // 10 s queued
+			if err := d.c.Write(t.Context(), websocket.MessageBinary, tone(1000, 16000, 2)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitHeard(t, c, &id, s, n, true)
+		_ = d.c.CloseNow() // the connection drops: no close message
+		dropped := time.Now()
+		quiet := waitHeard(t, c, &id, s, n+1, false)
+		// Both microphone slots: the dropped stream's and the other one.
+		one, two := f.openDuplex(t, b.ID, "rate=16000"), f.openDuplex(t, b.ID, "rate=16000")
+		reopened := time.Since(dropped)
+		_ = one.c.Close(websocket.StatusNormalClosure, "")
+		_ = two.c.Close(websocket.StatusNormalClosure, "")
+		t.Logf("after a drop with 9 s queued: page silent %v after it, both slots open again %v after it", quiet.Sub(dropped), reopened)
+		if quiet.Sub(dropped) > time.Second || reopened > 3*time.Second {
+			t.Fatalf("silent after %v, slots open after %v", quiet.Sub(dropped), reopened)
 		}
 	})
 }
