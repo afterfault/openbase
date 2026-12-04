@@ -319,6 +319,7 @@ func (a *API) Public() http.Handler {
 	a.runRoutes(m)
 	a.mcpRoutes(m)
 	a.embedRoutes(m)
+	a.tabRoutes(m)
 	a.accountRoutes(m)
 	a.navigationRoutes(m)
 	a.privacyRoutes(m)

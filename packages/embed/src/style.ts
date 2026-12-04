@@ -74,6 +74,9 @@ export const css = `
 .tabs { display: flex; gap: 2px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
 .tab { all: unset; cursor: default; max-width: 160px; padding: 3px 8px; border-radius: 6px; color: var(--ob-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab[aria-selected="true"] { background: var(--ob-raised); color: var(--ob-text); }
+.tab .owner { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--ob-raised); color: var(--ob-muted); font-size: 11px; }
+.tab[aria-selected="true"] .owner { background: var(--ob-surface); }
+.tab .owner[data-owner="human"] { background: var(--ob-human); color: var(--ob-text); }
 .where { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; align-items: baseline; }
 .url { font-family: var(--ob-mono); font-size: 12px; color: var(--ob-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .title { color: var(--ob-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -88,6 +91,13 @@ button.act[disabled] { opacity: 0.5; cursor: default; }
 .stage { position: relative; flex: 1 1 auto; min-width: 0; background: var(--ob-bg); outline: none; }
 .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .stage[data-input="true"] { cursor: default; background: var(--ob-human); }
+.stage[data-pointing="true"] { cursor: crosshair; }
+.pick { position: absolute; background: var(--ob-cursor); opacity: 0.22; border-radius: 2px; }
+.pick[data-kind="point"] { width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; opacity: 0.45; }
+.note { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 6px; padding: 6px; border-radius: 6px; background: var(--ob-surface); }
+.note input { all: unset; flex: 1 1 auto; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--ob-raised); color: var(--ob-text); font: inherit; }
+.note input::placeholder { color: var(--ob-muted); font: inherit; }
+.note input:focus { background: var(--ob-bg); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ob-muted); }
 .overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .cursor { position: absolute; left: 0; top: 0; width: 18px; height: 18px; transform: translate(-2px, -2px); transition: left 140ms ease-out, top 140ms ease-out; color: var(--ob-cursor); }

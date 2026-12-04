@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tab.owner",
+  "description": "A tab's owner changed: it was taken, given, released, or released because it closed.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "tab.owner"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string",
+          "description": "human, agent:<client name>, or empty when the tab is now unowned"
+        },
+        "previous": {
+          "type": "string",
+          "description": "the owner before, empty when the tab was unowned"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "by": {
+          "type": "string"
+        },
+        "via": {
+          "type": "string",
+          "enum": [
+            "api",
+            "live",
+            "mcp",
+            "closed"
+          ]
+        },
+        "forced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pageId",
+        "owner",
+        "previous",
+        "via"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

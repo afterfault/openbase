@@ -237,6 +237,16 @@ func serve(ctx context.Context) error {
 	g := gateway.New(gateway.Options{Directory: svc, Observer: svc, Logs: svc, Logger: logger, HumanControl: func(ctx context.Context, session string) (bool, error) {
 		c, err := db.Control(ctx, session)
 		return c.Holder == store.HolderHuman, err
+	}, TabOwners: func(ctx context.Context, session string) (map[string]gateway.TabOwner, error) {
+		list, err := db.TabOwners(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+		m := make(map[string]gateway.TabOwner, len(list))
+		for _, o := range list {
+			m[o.PageID] = gateway.TabOwner{Owner: o.Owner, Private: o.Private}
+		}
+		return m, nil
 	}})
 	if err = svc.Start(start, g); err != nil {
 		svc.Close()

@@ -158,9 +158,12 @@ type evaluateIn struct {
 }
 
 type tabsIn struct {
-	Action    string `json:"action,omitempty" jsonschema:"list (default), open, switch or close"`
-	Tab       string `json:"tab,omitempty" jsonschema:"tab id for switch and close"`
+	Action    string `json:"action,omitempty" jsonschema:"list (default), open, switch, close, claim, release or give"`
+	Tab       string `json:"tab,omitempty" jsonschema:"tab id for switch, close, claim, release and give (default: the active tab)"`
 	URL       string `json:"url,omitempty" jsonschema:"URL for open"`
+	Owner     string `json:"owner,omitempty" jsonschema:"for give: human or agent:<client name>"`
+	Private   bool   `json:"private,omitempty" jsonschema:"for claim: hide the tab from other agents too, not just their input"`
+	Force     bool   `json:"force,omitempty" jsonschema:"for claim: take a tab another agent owns (logged)"`
 	SessionID string `json:"sessionId,omitempty"`
 }
 
@@ -619,15 +622,22 @@ func (s *Server) pageTools() {
 
 	s.addEvaluate()
 
-	add(s, &sdk.Tool{Name: "tabs", Description: "List, open, switch to or close tabs. The active tab is the default for every page tool."},
+	add(s, &sdk.Tool{Name: "tabs", Description: "List, open, switch to or close tabs. The active tab is the default for every page tool. " +
+		"In a session shared with people or other agents, tabs can be owned: only a tab's owner drives it. claim takes an unowned tab, " +
+		"release and give hand yours on; the list shows each tab's owner."},
 		func(ctx context.Context, k *call, in tabsIn) (result, error) {
-			b, err := k.browser(ctx, in.SessionID)
+			r, b, _, err := k.browserSession(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
 			switch in.Action {
 			case "", "list":
-				return result{text: tabList(ctx, b)}, nil
+				return result{text: k.ownedTabList(ctx, r.ID, b)}, nil
+			case "claim", "release", "give":
+				if s.local != nil {
+					return result{}, errors.New("tab ownership needs an OpenBase server session")
+				}
+				return s.transferTab(ctx, k, r, b, in)
 			case "open":
 				if err := s.openable(ctx, k, in.URL); err != nil {
 					return result{}, err
@@ -636,12 +646,17 @@ func (s *Server) pageTools() {
 				if err != nil {
 					return result{}, err
 				}
+				if s.local == nil {
+					if err := s.claimOpened(ctx, k, r, b, id); err != nil {
+						return result{}, err
+					}
+				}
 				if in.URL != "" {
 					if _, err := b.Navigate(ctx, id, "reload", 30*time.Second); err != nil {
 						return result{}, err
 					}
 				}
-				return result{text: "opened " + id + "\n" + tabList(ctx, b), step: true}, nil
+				return result{text: "opened " + id + "\n" + k.ownedTabList(ctx, r.ID, b), step: true}, nil
 			case "switch":
 				if err := b.SwitchTab(ctx, in.Tab); err != nil {
 					return result{}, err
@@ -656,7 +671,7 @@ func (s *Server) pageTools() {
 				}
 				return result{text: tabList(ctx, b)}, nil
 			}
-			return result{}, errors.New("action must be list, open, switch or close")
+			return result{}, errors.New("action must be list, open, switch, close, claim, release or give")
 		})
 
 	add(s, &sdk.Tool{Name: "wait_for", Description: "Wait until an element appears or disappears, text appears or disappears, the URL changes, the network is idle, or a fixed time passes."},

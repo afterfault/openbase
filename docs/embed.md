@@ -78,6 +78,8 @@ use the page and give it back. The pieces are:
 | `GET /v1/x/sessions/{id}/events/ws` | key or token | The same events over WebSocket, one JSON envelope per message |
 | `GET`/`POST /v1/x/sessions/{id}/control` `{holder, by}` | API key | Reads or sets who controls the browser |
 | `GET`/`POST /live/{id}/control?live=TOKEN` `{holder, by}` | token | The same for the embedded page; `POST` needs a control token |
+| `GET /live/{id}/tabs`, `POST /live/{id}/tabs/{pageId}/owner` `{owner}` | token | Who owns each tab; take, release or give one ([tab ownership](tab-ownership.md)); `POST` needs a control token |
+| `POST /live/{id}/annotations` `{pageId, x, y, width?, height?, note?}` | control token | Sends what a person pointed at to the agents ([pointing things out](tab-ownership.md#pointing-things-out)) |
 | `POST /v1/x/sessions/{id}/links/revoke` | API key | Ends every live and embed link of the session, open streams included |
 | `POST /v1/x/accounts/connect` `{url, name?, contextId?}` | API key | Starts a sign-in a person finishes in an embedded browser |
 | `GET /v1/x/accounts/connect/{id}?live=TOKEN` | key or token | The sign-in's state |
@@ -128,6 +130,8 @@ know. The JSON Schemas are in [spec/events/](../spec/events/).
 | `dialog.opened`, `dialog.closed` | `tab`, `pageId`, `kind`, `message`; `accepted` |
 | `hold.pending`, `hold.resolved` | a [safe action](safe-actions.md) waiting for a person, and its outcome: `actionId`, `status`, `method`, `host`, `summary` |
 | `control.changed` | `holder` (`agent` or `human`), `previous`, `by` |
+| `tab.owner` | `pageId`, `owner` (`human`, `agent:<name>` or `""`), `previous`, `private`, `by`, `via`, `forced` |
+| `annotation.created` | `id`, `pageId`, `by`, `note`, `ref`, `role`, `name`, `path` |
 | `session.expiring` | `expiresInMs`, `expiresAt`: about a minute before the session's timeout |
 | `session.ended` | `reason`, `status` |
 | `account.connected`, `account.failed`, `account.cancelled` | `connectId`, `contextId`, `domains`; `error` |
@@ -255,14 +259,17 @@ ended, a person in control), and with `steps` a list of the agent's steps.
 | Attribute | |
 |---|---|
 | `viewer-url`, `events-url` | from the token response or `_meta` |
-| `control` | show **Take control** / **Give back** (needs a control token) |
+| `control` | show **Take control** / **Give back**, **Take tab** / **Release tab** when tabs are owned, and **Point** (needs a control token) |
 | `steps` | show the step list |
 | `person` | the name sent as `by` when taking control |
 | `theme` | `light` (default), `dark` or `auto` |
 
 It fires `openbase-event` (each activity event), `openbase-state`
-(connection state) and `openbase-control` (holder changes), and has
-`setControl(holder)` and `toggleControl()`. Style it with CSS custom
+(connection state), `openbase-control` (holder changes) and
+`openbase-annotation` (an annotation it sent), and has `setControl(holder)`,
+`toggleControl()`, `setTabOwner(pageId, owner)`, `toggleTab()`,
+`setPointing(on)` and `annotate({x, y, width?, height?}, note)`. Each tab
+shows its owner when tabs are owned. Style it with CSS custom
 properties such as `--ob-bg`, `--ob-surface`, `--ob-text`, `--ob-muted`,
 `--ob-accent` and `--ob-font`; it loads no fonts. The headless client:
 

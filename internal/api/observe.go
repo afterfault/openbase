@@ -425,6 +425,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	input := access.input
 	target := r.URL.Query().Get("pageId")
+	owned := &humanInput{a: a, session: record.ID, page: target}
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
 		return
@@ -488,6 +489,17 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			continue
+		}
+		if !watchMethods[msg.Method] {
+			// An agent's tab takes a person's input only once they take
+			// the tab, or control of the whole session.
+			if why := owned.refusal(ctx); why != "" {
+				reply, _ := json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32000, "message": why}})
+				if client.Write(ctx, websocket.MessageText, reply) != nil {
+					break
+				}
+				continue
+			}
 		}
 		if len(msg.Params) == 0 {
 			msg.Params = json.RawMessage("{}")

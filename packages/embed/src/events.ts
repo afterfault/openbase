@@ -34,6 +34,10 @@ export interface EventData {
   "hold.pending": { actionId: string; status: string; method: string; host: string; summary: string; rule?: string; expiresAt?: string };
   "hold.resolved": { actionId: string; status: string; method: string; host: string; summary: string; rule?: string; decidedBy?: string };
   "control.changed": { holder: Holder; previous: Holder; by?: string };
+  /** A tab's owner changed. owner "" is unowned; "human" or "agent:<name>" otherwise. */
+  "tab.owner": { pageId: string; owner: string; previous: string; private?: boolean; by?: string; via: string; forced?: boolean };
+  /** A person pointed at an element and sent it to the agents. */
+  "annotation.created": { id: number; pageId: string; by?: string; note?: string; ref?: string; role?: string; name?: string; path?: string };
   "session.expiring": { expiresInMs: number; expiresAt: string };
   "session.ended": { reason: string; status: string };
   "account.connected": { connectId: string; contextId: string; domains: string[] };
@@ -59,5 +63,6 @@ export type OpenBaseEvent = { [K in EventType]: Envelope<K> }[EventType];
 export const EVENT_TYPES: readonly EventType[] = [
   "step.started", "step.finished", "pointer", "navigation", "tab.opened", "tab.closed", "tab.activated",
   "dialog.opened", "dialog.closed", "hold.pending", "hold.resolved", "control.changed",
-  "session.expiring", "session.ended", "account.connected", "account.failed", "account.cancelled",
+  "session.expiring", "session.ended", "account.connected", "account.failed", "account.cancelled", "tab.owner",
+  "annotation.created",
 ];

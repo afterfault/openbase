@@ -24,6 +24,24 @@ interface Tab {
   id: string;
   url: string;
   title: string;
+  /** "human", "agent:<name>", or undefined for an unowned tab. */
+  owner?: string;
+  private?: boolean;
+}
+
+/** What a person pointed at: a point, or a box when width and height are set, in page CSS pixels. */
+export interface PointedRegion {
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+}
+
+/** Who owns a tab, for people: "You" for the person, the agent's name otherwise. */
+export function ownerLabel(owner: string | undefined): string {
+  if (!owner) return "";
+  if (owner === "human") return "You";
+  return owner.startsWith("agent:") ? owner.slice(6) : owner;
 }
 
 interface Meta {
@@ -61,7 +79,13 @@ function argText(args: Record<string, unknown>): string {
  * attribute) the person can take control, use the page, and give it back.
  *
  * Events: "openbase-event" (detail: the activity event), "openbase-state"
- * (detail: {state}), "openbase-control" (detail: {holder, by}).
+ * (detail: {state}), "openbase-control" (detail: {holder, by}), "openbase-annotation"
+ * (detail: the stored annotation).
+ *
+ * Tabs can be owned (docs/tab-ownership.md): each tab shows its owner, the
+ * person can take a tab or release it, and types into a tab they own without
+ * pausing the agents in other tabs. Point mode lets the person click an
+ * element or drag a box, add a note, and send it to the agents.
  */
 export class OpenBaseBrowser extends HTMLElement {
   static observedAttributes = ["viewer-url", "events-url", "steps", "control", "theme"];
@@ -91,6 +115,17 @@ export class OpenBaseBrowser extends HTMLElement {
   private readonly titleEl: HTMLElement;
   private readonly chip: HTMLElement;
   private readonly button: HTMLButtonElement;
+  private readonly tabButton: HTMLButtonElement;
+  private readonly pointButton: HTMLButtonElement;
+  private readonly box: HTMLElement;
+  private readonly noteForm: HTMLFormElement;
+  private readonly noteInput: HTMLInputElement;
+  /** Point mode: the stage takes clicks and drags as annotations. */
+  pointing = false;
+  private dragFrom?: { x: number; y: number };
+  /** The server has tab ownership (its /tabs answered). */
+  private ownership = false;
+  private region?: PointedRegion;
   readonly stage: HTMLElement;
   private readonly img: HTMLImageElement;
   private readonly empty: HTMLElement;
@@ -118,7 +153,19 @@ export class OpenBaseBrowser extends HTMLElement {
     this.button.type = "button";
     this.button.hidden = true;
     this.button.addEventListener("click", () => void this.toggleControl());
-    bar.append(this.tabsEl, where, this.chip, this.button);
+    this.tabButton = el("button", "act quiet", "Take tab");
+    this.tabButton.type = "button";
+    this.tabButton.hidden = true;
+    this.tabButton.addEventListener("click", () => void this.toggleTab());
+    this.pointButton = el("button", "act quiet", "Point");
+    this.pointButton.type = "button";
+    this.pointButton.hidden = true;
+    this.pointButton.title = "Click an element or drag a box to show it to the agent";
+    this.pointButton.setAttribute("aria-pressed", "false");
+    this.pointButton.addEventListener("click", () => this.setPointing(!this.pointing));
+    this.tabButton.classList.add("own");
+    this.pointButton.classList.add("point");
+    bar.append(this.tabsEl, where, this.chip, this.button, this.tabButton, this.pointButton);
     const main = el("div", "main");
     this.stage = el("div", "stage");
     this.stage.tabIndex = 0;
@@ -130,10 +177,31 @@ export class OpenBaseBrowser extends HTMLElement {
     this.cursor = el("div", "cursor");
     this.cursor.innerHTML = CURSOR_SVG;
     this.cursor.hidden = true;
-    this.overlay.append(this.cursor);
+    this.box = el("div", "pick");
+    this.box.hidden = true;
+    this.overlay.append(this.cursor, this.box);
+    this.noteForm = el("form", "note");
+    this.noteForm.hidden = true;
+    this.noteInput = el("input");
+    this.noteInput.type = "text";
+    this.noteInput.maxLength = 2000;
+    this.noteInput.placeholder = "Add a note for the agent (optional)";
+    this.noteInput.setAttribute("aria-label", "Note for the agent");
+    const send = el("button", "act", "Send");
+    send.type = "submit";
+    const cancel = el("button", "act quiet", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => this.clearRegion());
+    this.noteForm.append(this.noteInput, send, cancel);
+    this.noteForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const region = this.region;
+      if (region) void this.annotate(region, this.noteInput.value);
+      this.clearRegion();
+    });
     this.bannerBox = el("div", "banners");
     this.bannerBox.setAttribute("role", "status");
-    this.stage.append(this.img, this.empty, this.overlay, this.bannerBox);
+    this.stage.append(this.img, this.empty, this.overlay, this.bannerBox, this.noteForm);
     this.stepList = el("ol", "steps");
     this.stepList.hidden = true;
     this.stepList.setAttribute("aria-label", "Agent steps");
@@ -172,7 +240,8 @@ export class OpenBaseBrowser extends HTMLElement {
 
   /** Whether the person's input goes to the page now. */
   get inputOn(): boolean {
-    return this.canControl && this.holder === "human" && !this.ended;
+    if (!this.canControl || this.ended || this.pointing) return false;
+    return this.holder === "human" || this.tabs.get(this.activeTab)?.owner === "human";
   }
 
   private start(): void {
@@ -236,15 +305,134 @@ export class OpenBaseBrowser extends HTMLElement {
       const seen = new Set<string>();
       for (const p of pages) {
         seen.add(p.id);
-        this.tabs.set(p.id, { id: p.id, url: p.url, title: p.title });
+        this.tabs.set(p.id, { ...this.tabs.get(p.id), id: p.id, url: p.url, title: p.title });
       }
       for (const id of [...this.tabs.keys()]) if (!seen.has(id)) this.tabs.delete(id);
       if (!this.tabs.has(this.activeTab) && pages[0]) this.activeTab = pages[0].id;
       this.renderTabs();
       this.watchTab();
+      void this.refreshOwners();
     } catch {
       // The next poll tries again.
     }
+  }
+
+  /** Reads who owns each tab. A server without tab ownership answers 404, and nothing changes. */
+  private async refreshOwners(): Promise<void> {
+    if (!this.viewer || this.ended) return;
+    try {
+      const res = await fetch(this.url("/tabs"), { headers: this.auth(), cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as { tabs?: { pageId: string; owner?: string; private?: boolean }[] };
+      this.ownership = true;
+      for (const o of body.tabs ?? []) {
+        const t = this.tabs.get(o.pageId);
+        if (!t) continue;
+        t.owner = o.owner || undefined;
+        t.private = o.private || undefined;
+      }
+      this.renderTabs();
+    } catch {
+      // The next poll tries again.
+    }
+  }
+
+  /** Takes the active tab for the person, or releases it when they own it. */
+  async toggleTab(): Promise<boolean> {
+    const t = this.tabs.get(this.activeTab);
+    if (!t) return false;
+    return this.setTabOwner(t.id, t.owner === "human" ? "" : "human");
+  }
+
+  /**
+   * Sets a tab's owner: "human" takes it for the person, "" releases it, and
+   * "agent:<name>" gives it to an agent. The person can always take a tab.
+   */
+  async setTabOwner(pageId: string, owner: string): Promise<boolean> {
+    if (!this.viewer || !this.canControl) return false;
+    this.tabButton.disabled = true;
+    try {
+      const res = await fetch(this.url("/tabs/" + encodeURIComponent(pageId) + "/owner"), {
+        method: "POST",
+        headers: { ...this.auth(), "Content-Type": "application/json" },
+        body: JSON.stringify({ owner, by: this.getAttribute("person") ?? undefined }),
+      });
+      if (!res.ok) return false;
+      const o = (await res.json()) as { owner?: string; private?: boolean };
+      const t = this.tabs.get(pageId);
+      if (t) {
+        t.owner = o.owner || undefined;
+        t.private = o.private || undefined;
+      }
+      this.ownership = true;
+      this.renderTabs();
+      if (t?.owner === "human" && pageId === this.activeTab) this.stage.focus();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.tabButton.disabled = false;
+    }
+  }
+
+  /** Turns point mode on or off. */
+  setPointing(on: boolean): void {
+    this.pointing = on && this.canControl && !this.ended;
+    if (!this.pointing) this.clearRegion();
+    this.renderControl();
+  }
+
+  private clearRegion(): void {
+    this.region = undefined;
+    this.dragFrom = undefined;
+    this.box.hidden = true;
+    this.noteForm.hidden = true;
+    this.noteInput.value = "";
+  }
+
+  /** Draws the pointed region over the screencast. */
+  private drawRegion(r: PointedRegion): void {
+    const a = this.pagePoint(r.x, r.y);
+    const b = this.pagePoint(r.x + (r.width ?? 0), r.y + (r.height ?? 0));
+    if (!a || !b) return;
+    const point = !r.width || !r.height;
+    this.box.hidden = false;
+    this.box.dataset.kind = point ? "point" : "box";
+    this.box.style.left = a.left + "px";
+    this.box.style.top = a.top + "px";
+    this.box.style.width = point ? "" : b.left - a.left + "px";
+    this.box.style.height = point ? "" : b.top - a.top + "px";
+  }
+
+  /**
+   * Sends what the person pointed at in the active tab to the agents, with
+   * an optional note. Resolves the stored annotation, or undefined.
+   */
+  async annotate(region: PointedRegion, note = ""): Promise<Record<string, unknown> | undefined> {
+    if (!this.viewer || !this.canControl || !this.activeTab) return undefined;
+    try {
+      const res = await fetch(this.url("/annotations"), {
+        method: "POST",
+        headers: { ...this.auth(), "Content-Type": "application/json" },
+        body: JSON.stringify({ pageId: this.activeTab, ...region, note, by: this.getAttribute("person") ?? undefined }),
+      });
+      if (!res.ok) {
+        this.flash("annotate", "failed", "Could not send that to the agent");
+        return undefined;
+      }
+      const a = (await res.json()) as Record<string, unknown>;
+      this.flash("annotate", "control", "Sent to the agent");
+      this.dispatchEvent(new CustomEvent("openbase-annotation", { detail: a }));
+      return a;
+    } catch {
+      this.flash("annotate", "failed", "Could not send that to the agent");
+      return undefined;
+    }
+  }
+
+  private flash(key: string, kind: string, text: string): void {
+    this.banner(key, kind, text);
+    setTimeout(() => this.clearBanner(key), 2500);
   }
 
   private async readControl(): Promise<void> {
@@ -300,7 +488,15 @@ export class OpenBaseBrowser extends HTMLElement {
     this.button.hidden = !this.canControl || this.ended;
     this.button.textContent = human ? "Give back" : "Take control";
     this.button.classList.toggle("quiet", human);
+    const tab = this.tabs.get(this.activeTab);
+    const owned = [...this.tabs.values()].some((t) => t.owner);
+    this.tabButton.hidden = !this.canControl || this.ended || !tab || (!owned && !this.ownership);
+    this.tabButton.textContent = tab?.owner === "human" ? "Release tab" : "Take tab";
+    this.pointButton.hidden = !this.canControl || this.ended;
+    this.pointButton.setAttribute("aria-pressed", String(this.pointing));
+    this.pointButton.classList.toggle("quiet", !this.pointing);
     this.stage.dataset.input = String(this.inputOn);
+    this.stage.dataset.pointing = String(this.pointing);
     if (human && !this.ended) this.banner("control", "control", "The agent is paused while you are in control. Give back when you are done.");
     else this.clearBanner("control");
   }
@@ -315,12 +511,12 @@ export class OpenBaseBrowser extends HTMLElement {
         break;
       case "navigation":
       case "tab.opened":
-        this.tabs.set(page, { id: page, url: e.data.url, title: e.data.title });
+        this.tabs.set(page, { ...this.tabs.get(page), id: page, url: e.data.url, title: e.data.title });
         if (!this.activeTab) this.activeTab = page;
         this.renderTabs();
         break;
       case "tab.activated":
-        this.tabs.set(page, { id: page, url: e.data.url, title: e.data.title });
+        this.tabs.set(page, { ...this.tabs.get(page), id: page, url: e.data.url, title: e.data.title });
         this.activeTab = page;
         this.renderTabs();
         this.watchTab();
@@ -346,6 +542,16 @@ export class OpenBaseBrowser extends HTMLElement {
       case "control.changed":
         this.setHolder(e.data.holder, e.data.by ?? "");
         break;
+      case "tab.owner": {
+        const t = this.tabs.get(e.data.pageId);
+        if (t) {
+          t.owner = e.data.owner || undefined;
+          t.private = e.data.private || undefined;
+        }
+        this.ownership = true;
+        this.renderTabs();
+        break;
+      }
       case "session.expiring":
         this.expiresAt = Date.now() + e.data.expiresInMs;
         this.renderExpiry();
@@ -425,11 +631,19 @@ export class OpenBaseBrowser extends HTMLElement {
   private renderTabs(): void {
     this.tabsEl.replaceChildren();
     for (const t of this.tabs.values()) {
-      const b = el("button", "tab", t.title || t.url || "New tab");
+      const b = el("button", "tab");
       b.type = "button";
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", String(t.id === this.activeTab));
       b.title = t.url;
+      const name = el("span", "name", t.title || t.url || "New tab");
+      b.append(name);
+      if (t.owner) {
+        const who = el("span", "owner", ownerLabel(t.owner));
+        who.dataset.owner = t.owner === "human" ? "human" : "agent";
+        b.append(who);
+        b.title = t.url + " (" + (t.owner === "human" ? "your tab" : "owned by " + ownerLabel(t.owner)) + (t.private ? ", private" : "") + ")";
+      }
       b.addEventListener("click", () => {
         this.activeTab = t.id;
         this.renderTabs();
@@ -440,6 +654,7 @@ export class OpenBaseBrowser extends HTMLElement {
     const t = this.tabs.get(this.activeTab);
     this.urlEl.textContent = t?.url ?? "";
     this.titleEl.textContent = t?.title ?? "";
+    this.renderControl();
   }
 
   /** Maps a point in page CSS pixels to the element, as the screencast is drawn. */
@@ -542,6 +757,42 @@ export class OpenBaseBrowser extends HTMLElement {
 
   private bindInput(): void {
     const s = this.stage;
+    // Point mode: a click points at an element, a drag draws a box; then
+    // the note form asks for an optional note.
+    s.addEventListener("mousedown", (e) => {
+      if (!this.pointing || this.noteForm.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const p = this.toPage(e);
+      if (!p) return;
+      this.dragFrom = p;
+      this.region = { x: p.x, y: p.y };
+      this.noteForm.hidden = true;
+      this.drawRegion(this.region);
+    });
+    s.addEventListener("mousemove", (e) => {
+      if (!this.pointing || !this.dragFrom) return;
+      e.stopImmediatePropagation();
+      const p = this.toPage(e);
+      if (!p) return;
+      const f = this.dragFrom;
+      const w = Math.abs(p.x - f.x);
+      const h = Math.abs(p.y - f.y);
+      this.region = w < 4 && h < 4 ? { x: f.x, y: f.y } : { x: Math.min(p.x, f.x), y: Math.min(p.y, f.y), width: w, height: h };
+      this.drawRegion(this.region);
+    });
+    s.addEventListener("mouseup", (e) => {
+      if (!this.pointing || !this.dragFrom) return;
+      e.stopImmediatePropagation();
+      this.dragFrom = undefined;
+      this.noteForm.hidden = false;
+      this.noteInput.focus();
+    });
+    s.addEventListener("keydown", (e) => {
+      if (!this.pointing || e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      this.setPointing(false);
+    });
     const mouse = (type: string, e: MouseEvent, extra: Record<string, unknown> = {}) => {
       if (!this.inputOn) return;
       const p = this.toPage(e);

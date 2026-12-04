@@ -16,6 +16,9 @@ export class Server {
   requests: { method: string; url: string; body?: string; token?: string }[] = [];
   pages = [{ id: "T1", url: "https://site.test/", title: "Site" }];
   control = { holder: "agent", by: "" };
+  /** Tab owners; null is a server without tab ownership (404). */
+  owners: { pageId: string; owner?: string; private?: boolean }[] | null = null;
+  annotations: Record<string, unknown>[] = [];
   eventsStatus = 200;
   private waiters: (() => void)[] = [];
 
@@ -62,6 +65,23 @@ export class Server {
         this.control = { holder: v.holder, by: v.by ?? "viewer" };
       }
       return Response.json(this.control);
+    }
+    if (path.endsWith("/tabs")) {
+      if (!this.owners) return new Response("{}", { status: 404 });
+      return Response.json({ tabs: this.owners });
+    }
+    if (path.endsWith("/owner") && method === "POST") {
+      if (!this.owners) return new Response("{}", { status: 404 });
+      const pageId = decodeURIComponent(path.split("/").at(-2) ?? "");
+      const v = JSON.parse(String(init.body));
+      this.owners = this.owners.filter((o) => o.pageId !== pageId);
+      if (v.owner) this.owners.push({ pageId, owner: v.owner });
+      return Response.json({ pageId, owner: v.owner });
+    }
+    if (path.endsWith("/annotations") && method === "POST") {
+      const a = { id: this.annotations.length + 1, ...JSON.parse(String(init.body)) };
+      this.annotations.push(a);
+      return Response.json(a, { status: 201 });
     }
     if (path.endsWith("/done")) return Response.json({ status: "saving" });
     if (path.endsWith("/cancel")) return Response.json({ status: "cancelled" });
