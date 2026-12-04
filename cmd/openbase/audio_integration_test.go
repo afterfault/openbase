@@ -243,13 +243,17 @@ func TestSessionAudio(t *testing.T) {
 			if err != nil {
 				t.Fatalf("speaker at %d Hz: HTTP %d %v", rate, status, err)
 			}
+			// A failure must not hold the stream: the next subtests need
+			// the session's speaker slots.
+			defer ws.CloseNow() //nolint:errcheck // teardown
 			pcm := listenSpeaker(t, ws, rate, 0.3, 1)
-			hz, rms := dominantHz(pcm, rate)
-			t.Logf("speaker at %d Hz sample rate: dominant %d Hz, RMS %.0f", rate, hz, rms)
-			if hz < 437 || hz > 443 || rms < 300 {
-				t.Fatalf("speaker: dominant %d Hz, RMS %.0f; want 440 Hz", hz, rms)
-			}
 			_ = ws.Close(websocket.StatusNormalClosure, "")
+			hz, periods := toneHz(pcm, rate)
+			rms := level(pcm)
+			t.Logf("speaker at %d Hz sample rate: %.1f Hz over %d periods, RMS %.0f", rate, hz, periods, rms)
+			if hz < 437 || hz > 443 || periods < 100 || rms < 300 {
+				t.Fatalf("speaker: %.1f Hz over %d periods, RMS %.0f; want 440 Hz", hz, periods, rms)
+			}
 		}
 		id++
 		_, _ = cdpTry(t, c, id, "Page.navigate", map[string]any{"url": "about:blank"}, s)
