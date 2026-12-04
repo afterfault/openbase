@@ -112,7 +112,7 @@ func pendingSoon(t *testing.T, r *Registry, n int) []Listed {
 // URL: the browser session's interception pauses it before auto-attach
 // reaches the new tab.
 func TestGuardHoldsEveryContext(t *testing.T) {
-	r, c, chrome, site, got := guardedDaemon(t, "")
+	r, c, chrome, site, got := guardedDaemon(t, `{"mode":"hold"}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	rep, err := c.Lease(ctx, local.DefaultProfile, false, chrome)
@@ -178,7 +178,7 @@ func TestGuardHoldsEveryContext(t *testing.T) {
 // daemon kills the browser before the interceptor detaches: the held POST
 // is never sent, and its record is closed as failed.
 func TestGuardDropKillsTheBrowser(t *testing.T) {
-	r, c, chrome, site, got := guardedDaemon(t, "")
+	r, c, chrome, site, got := guardedDaemon(t, `{"mode":"hold"}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	rep, err := c.Lease(ctx, local.DefaultProfile, false, chrome)

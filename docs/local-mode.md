@@ -288,16 +288,18 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   `snapshot` reads, is unmasked, as on a server.
 - **Privacy levels.** `strict` is a setting of a server project, so it does
   not apply locally; nothing is stored that it would remove.
-- **Safe-action holds.** The local browser holds state-changing requests
-  (form posts, purchases, sends, deletes) until you decide them: see
-  [safe actions](#safe-actions).
+- **Safe-action holds.** Turned on in your policy file, the local browser
+  holds state-changing requests (form posts, purchases, sends, deletes)
+  until you decide them: see [safe actions](#safe-actions).
 
 ## Safe actions
 
-The local browser daemon holds the state-changing requests of every tab
-it runs (form posts, purchases, sends, deletes: every method but `GET`,
-`HEAD` and `OPTIONS`, as a server's [safe-action mode](safe-actions.md)
-does) before they leave the browser, until you decide them. This covers
+Holds are off until you turn them on, as on a server. With your policy
+file set to hold, the local browser daemon holds the state-changing
+requests of every tab it runs (form posts, purchases, sends, deletes: every
+method but `GET`, `HEAD` and `OPTIONS`, as a server's
+[safe-action mode](safe-actions.md) does) before they leave the browser,
+until you decide them. This covers
 every browser context of the browser: an MCP client's session, every
 `openbase b` session, and any other client of the daemon. Only the
 on-screen window you use for [handoff](#handoff) and consent pages is not
@@ -331,11 +333,12 @@ What is held is set by **you**, in `~/.openbase/local/safe-actions.json`
 | `mcpApprove` | `false` | Lets an MCP session ask for a decision with `approve_action`: it still only opens the confirmation page. |
 | `screenshots` | | Not used locally: local holds keep no screenshots. |
 
-Without the file the daemon holds as `{"mode": "hold"}` does: what a
-server session in safe-action mode holds, rejected after two minutes. The
-daemon reads the file when it starts a browser and whenever a session
-starts; a file it cannot read stops the browser from starting, so a typo
-never turns holds off.
+Without the file nothing is held, though a session can still ask for
+holds of its own (they only tighten, see below). To hold what a server
+session in safe-action mode holds, rejected after two minutes, write
+`{"mode": "hold"}`. The daemon reads the file when it starts a browser and
+whenever a session starts; a file it cannot read stops the browser from
+starting, so a typo never turns holds off.
 
 ### What a session can change
 

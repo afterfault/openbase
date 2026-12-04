@@ -60,7 +60,11 @@ func fakeBrowser(t *testing.T) (net.Conn, *atomic.Int32) {
 // the confirmation page answering what answer says.
 func testRegistry(t *testing.T) (*Registry, *atomic.Int32, *string) {
 	t.Helper()
-	r := NewRegistry(t.TempDir())
+	dir := t.TempDir()
+	if err := writePolicy(dir, `{"mode":"hold"}`); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry(dir)
 	answer := "reject"
 	r.Confirm = func(_ context.Context, _ string, req onscreen.ConfirmRequest) (onscreen.ConfirmAnswer, error) {
 		if req.Timeout <= 0 || req.Action.ID == "" || req.Asked == "" {
