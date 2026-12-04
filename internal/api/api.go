@@ -221,13 +221,27 @@ type endpoint func(http.ResponseWriter, *http.Request, store.Project) error
 
 func (a *API) secured(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), beganKey{}, time.Now()))
 		p, err := a.Authenticate(r)
 		if err == nil {
 			err = fn(w, r, p)
 		}
 		if err != nil {
+			serverTiming(w, r)
 			fail(w, err)
 		}
+	}
+}
+
+type beganKey struct{}
+
+// serverTiming reports the server's own time on an API request, from its
+// arrival to its answer, as Server-Timing "app;dur=" in milliseconds, so a
+// client can tell it from the network's time and its own. Error answers
+// carry it, and so does a created session.
+func serverTiming(w http.ResponseWriter, r *http.Request) {
+	if began, ok := r.Context().Value(beganKey{}).(time.Time); ok {
+		w.Header().Set("Server-Timing", fmt.Sprintf("app;dur=%.1f", float64(time.Since(began).Microseconds())/1000))
 	}
 }
 

@@ -314,6 +314,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, p store.Project) er
 	if err != nil {
 		return err
 	}
+	serverTiming(w, r)
 	write(w, 201, a.response(record, true))
 	return nil
 }

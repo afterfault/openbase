@@ -15,6 +15,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Session statuses in the Browserbase API.
@@ -209,10 +210,99 @@ func (s *Store) Retry(ctx context.Context, project, key string) (Session, error)
 	return session(s.db.QueryRow(ctx, retryQuery, project, retryDigest(key)))
 }
 
+// admitLockWait is how long one admission attempt waits for the project row
+// or the deployment admission lock. Every create of a project takes its row
+// in turn, so on a busy host a create queued behind others would learn that
+// the server is full only after all of them had their turn. An attempt that
+// waits this long checks the committed sessions without a lock instead.
+const admitLockWait = 100 * time.Millisecond
+
+// admitBegin starts an admission with admitLockWait as its lock timeout, in
+// the same round trip as BEGIN; admitWait starts one that waits its turn.
+var (
+	admitBegin = pgx.TxOptions{BeginQuery: fmt.Sprintf("BEGIN; SET LOCAL lock_timeout = %d", admitLockWait.Milliseconds())}
+	admitWait  = pgx.TxOptions{BeginQuery: "BEGIN; SET LOCAL lock_timeout = 0"}
+)
+
 // Admit serializes retries and capacity checks on the project row. Both a
-// PENDING sandbox and a healthy one consume one slot.
-func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fresh bool, err error) {
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+// PENDING sandbox and a healthy one consume one slot. A create the
+// committed sessions already refuse is refused before it waits for the
+// locks, and so is one that waits longer than admitLockWait for them while
+// the limits have filled; with room, it then waits for its turn.
+func (s *Store) Admit(ctx context.Context, p CreateParams) (Session, bool, error) {
+	if err := s.refuseFull(ctx, p); err != nil {
+		return Session{}, false, err
+	}
+	record, fresh, err := s.admit(ctx, p, admitBegin)
+	if !lockTimedOut(err) {
+		return record, fresh, err
+	}
+	if err := s.refuseFull(ctx, p); err != nil {
+		return Session{}, false, err
+	}
+	return s.admit(ctx, p, admitWait)
+}
+
+func lockTimedOut(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55P03"
+}
+
+// refuseFull is the refusal the committed sessions decide for a create,
+// read without a lock, or nil when the create must take its turn: its
+// project and the deployment have room, or it retries a create that was
+// admitted (its turn replays it). A refusal holds for the moment it was
+// read, like one from the locked path: a session ending later frees a slot
+// for the create's retry after Retry-After.
+func (s *Store) refuseFull(ctx context.Context, p CreateParams) error {
+	var (
+		limit, count, starting, live int
+		deleting, admitted           bool
+	)
+	err := s.db.QueryRow(ctx, `WITH live AS (SELECT count(*) FILTER (WHERE status='PENDING') AS starting, count(*) AS n FROM sessions WHERE status IN ('PENDING','RUNNING'))
+		SELECT p.concurrency,(SELECT count(*) FROM sessions WHERE project_id=p.id AND status IN ('PENDING','RUNNING')),live.starting,live.n,
+			EXISTS (SELECT FROM project_deletions WHERE project_id=p.id),
+			EXISTS (SELECT FROM sessions WHERE project_id=p.id AND idempotency_key=$2 AND created_at>clock_timestamp()-interval '24 hours')
+		FROM projects p, live WHERE p.id=$1`, p.ProjectID, retryDigest(p.IdempotencyKey)).Scan(&limit, &count, &starting, &live, &deleting, &admitted)
+	switch {
+	case err != nil:
+		return missing(err)
+	case deleting:
+		return contract.ErrNotFound
+	case admitted:
+		return nil
+	}
+	if err := projectBusy(p, limit, count); err != nil {
+		return err
+	}
+	return deploymentBusy(p, starting, live)
+}
+
+// projectBusy refuses a create when the project's live sessions fill its
+// concurrency.
+func projectBusy(p CreateParams, limit, live int) error {
+	if live >= limit {
+		return &Busy{Err: ErrCapacity, RetryAfter: p.RetryAfter, Limit: limit}
+	}
+	return nil
+}
+
+// deploymentBusy refuses a create when the deployment's live or starting
+// sessions fill its caps.
+func deploymentBusy(p CreateParams, starting, live int) error {
+	if p.MaxSessions > 0 && live >= p.MaxSessions {
+		return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
+	}
+	if p.MaxStarting > 0 && starting >= p.MaxStarting {
+		return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
+	}
+	return nil
+}
+
+// admit is one admission attempt; begun with admitBegin, it fails with a
+// lock timeout (55P03) when it waited admitLockWait for a lock.
+func (s *Store) admit(ctx context.Context, p CreateParams, begin pgx.TxOptions) (record Session, fresh bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.db, begin, func(tx pgx.Tx) error {
 		var limit, timeout int
 		if err := tx.QueryRow(ctx, "SELECT concurrency,default_timeout FROM projects WHERE id=$1 FOR UPDATE", p.ProjectID).Scan(&limit, &timeout); err != nil {
 			return missing(err)
@@ -258,8 +348,8 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE project_id=$1 AND status IN ('PENDING','RUNNING')", p.ProjectID).Scan(&count); err != nil {
 			return err
 		}
-		if count >= limit {
-			return &Busy{Err: ErrCapacity, RetryAfter: p.RetryAfter, Limit: limit}
+		if err := projectBusy(p, limit, count); err != nil {
+			return err
 		}
 		if p.MaxSessions > 0 || p.MaxStarting > 0 {
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
@@ -269,11 +359,8 @@ func (s *Store) Admit(ctx context.Context, p CreateParams) (record Session, fres
 			if err := tx.QueryRow(ctx, "SELECT count(*) FILTER (WHERE status='PENDING'), count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&starting, &count); err != nil {
 				return err
 			}
-			if p.MaxSessions > 0 && count >= p.MaxSessions {
-				return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
-			}
-			if p.MaxStarting > 0 && starting >= p.MaxStarting {
-				return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
+			if err := deploymentBusy(p, starting, count); err != nil {
+				return err
 			}
 		}
 		if p.Timeout != 0 {

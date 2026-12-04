@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"regexp"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -104,6 +105,12 @@ func TestAdmissionOverCapacity(t *testing.T) {
 // create answers at once: it is admitted and runs, or it is refused with 429
 // saying how many sessions are starting and how long to wait, never a start
 // timeout. Retrying the refused ones after Retry-After runs all ten.
+//
+// "At once" is the server's own time, from its Server-Timing: the creates
+// of one project take their turns at admission, and a refusal must not wait
+// for the turns of those queued ahead of it. The time the test's client
+// sees adds the host's scheduling of a burst under the race detector, which
+// on a loaded CI runner alone can reach a second.
 func TestAdmissionBurstOverWarmPool(t *testing.T) {
 	const burst = 10
 	t.Setenv("OPENBASE_MAX_SESSIONS", "auto")
@@ -162,8 +169,10 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 				if refused++; refused == 1 {
 					t.Logf("refused: %s", r.data)
 				}
-				if took[i] >= time.Second {
-					t.Errorf("a refused create took %s to answer, want under 1s", took[i])
+				d := serverTime(t, r)
+				t.Logf("refused in %s at the server, %s at the client", d.Round(time.Millisecond), took[i].Round(time.Millisecond))
+				if d >= time.Second {
+					t.Errorf("a refused create took the server %s to answer (%s at the client), want under 1s", d, took[i])
 				}
 				if m := starting.FindSubmatch(r.data); m == nil && !bytes.Contains(r.data, []byte("sessions in use, retry in")) {
 					t.Errorf("refusal %s does not say what is full and when to retry", r.data)
@@ -187,4 +196,22 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 	for _, b := range running {
 		f.release(t, f.key, b.ID)
 	}
+}
+
+var serverTimingApp = regexp.MustCompile(`(?:^|,)\s*app;dur=([0-9.]+)`)
+
+// serverTime is the time the server says it spent on a request
+// (Server-Timing app;dur).
+func serverTime(t *testing.T, r result) time.Duration {
+	t.Helper()
+	header := r.header.Get("Server-Timing")
+	m := serverTimingApp.FindStringSubmatch(header)
+	if m == nil {
+		t.Fatalf("no Server-Timing app;dur in %q", header)
+	}
+	ms, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(ms * float64(time.Millisecond))
 }
