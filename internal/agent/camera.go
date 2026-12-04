@@ -49,6 +49,12 @@ const (
 	cameraFrameSize = contract.CameraWidth * contract.CameraHeight * 3 / 2
 	// cameraMaxPixels caps a picture's decoded size: 4K.
 	cameraMaxPixels = 3840 * 2160
+	// cameraMaxSide caps a video's width and height, read before they are
+	// multiplied so the product cannot overflow.
+	cameraMaxSide = 7680
+	// cameraGIFPixels caps the pixels of all of a GIF's frames together,
+	// which decoding holds at once: a loop of camera-sized frames.
+	cameraGIFPixels = contract.CameraLoopFrames * contract.CameraWidth * contract.CameraHeight
 	// cameraMessage caps one frame sent over AgentPathCameraFrames.
 	cameraMessage = 8 << 20
 	// The black of a letterbox, in limited-range BT.601.
@@ -77,7 +83,9 @@ type cameraDevice struct {
 	stop func()
 	// streams counts open frame streams (at most one).
 	streams atomic.Int32
-	ctx     context.Context
+	// decoding is held while a put reads and decodes its file: one at a time.
+	decoding sync.Mutex
+	ctx      context.Context
 }
 
 // startCamera writes the camera file, showing a dark frame, and the
@@ -195,6 +203,11 @@ func (c *cameraDevice) serve(w http.ResponseWriter, r *http.Request, path string
 
 // put shows the image or video file in the request body.
 func (c *cameraDevice) put(w http.ResponseWriter, r *http.Request) {
+	if !c.decoding.TryLock() {
+		wsrelay.HTTPError(w, http.StatusTooManyRequests, "another file is being shown on this session's camera; send the next one when it answers")
+		return
+	}
+	defer c.decoding.Unlock()
 	data, err := io.ReadAll(io.LimitReader(r.Body, contract.CameraFileLimit+1))
 	if err != nil {
 		wsrelay.HTTPError(w, 400, "could not read the file")
@@ -402,12 +415,15 @@ func decodeGIF(data []byte) ([]cameraFrame, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > cameraMaxPixels {
 		return nil, fmt.Errorf("the GIF is %dx%d; at most %d pixels are shown", cfg.Width, cfg.Height, cameraMaxPixels)
 	}
-	n, err := gifFrames(data)
+	n, pixels, err := gifFrames(data, cfg.Width, cfg.Height)
 	if err != nil {
 		return nil, err
 	}
 	if n > contract.CameraLoopFrames {
 		return nil, loopTooLong(n)
+	}
+	if pixels > cameraGIFPixels {
+		return nil, fmt.Errorf("the GIF's frames hold %d pixels; at most %d (%d frames of %dx%d) are decoded", pixels, cameraGIFPixels, contract.CameraLoopFrames, contract.CameraWidth, contract.CameraHeight)
 	}
 	g, err := gif.DecodeAll(bytes.NewReader(data))
 	if err != nil || len(g.Image) == 0 {
@@ -440,13 +456,16 @@ func decodeGIF(data []byte) ([]cameraFrame, error) {
 	return frames, nil
 }
 
-// gifFrames counts a GIF's images by walking its blocks, before any is
-// decoded: a small file can hold very many.
-func gifFrames(data []byte) (int, error) {
+// gifFrames counts a GIF's images and adds up their pixels by walking its
+// blocks, before any is decoded: a small file can hold very many large
+// frames, and decoding keeps each one. A frame outside the w x h canvas
+// is refused.
+func gifFrames(data []byte, w, h int) (int, int64, error) {
 	bad := errors.New("the GIF cannot be read")
 	if len(data) < 13 {
-		return 0, bad
+		return 0, 0, bad
 	}
+	var pixels int64
 	i := 13
 	if data[10]&0x80 != 0 {
 		i += 3 << (data[10]&7 + 1)
@@ -465,16 +484,22 @@ func gifFrames(data []byte) (int, error) {
 	for i < len(data) {
 		switch data[i] {
 		case 0x3b:
-			return n, nil
+			return n, pixels, nil
 		case 0x21:
 			i += 2
 			if !skipBlocks() {
-				return n, nil
+				return n, pixels, nil
 			}
 		case 0x2c:
 			if i+10 > len(data) {
-				return n, nil
+				return n, pixels, nil
 			}
+			left, top := int(data[i+1])|int(data[i+2])<<8, int(data[i+3])|int(data[i+4])<<8
+			fw, fh := int(data[i+5])|int(data[i+6])<<8, int(data[i+7])|int(data[i+8])<<8
+			if left+fw > w || top+fh > h {
+				return 0, 0, bad
+			}
+			pixels += int64(fw) * int64(fh)
 			flags := data[i+9]
 			i += 10
 			if flags&0x80 != 0 {
@@ -483,13 +508,13 @@ func gifFrames(data []byte) (int, error) {
 			i++ // LZW minimum code size
 			n++
 			if !skipBlocks() {
-				return n, nil
+				return n, pixels, nil
 			}
 		default:
-			return n, nil
+			return n, pixels, nil
 		}
 	}
-	return n, nil
+	return n, pixels, nil
 }
 
 // decodeY4M reads a YUV4MPEG2 video in 4:2:0 and returns its frames at the
@@ -499,14 +524,15 @@ func decodeY4M(data []byte) ([]cameraFrame, float64, error) {
 	if end < 0 || end > 256 {
 		return nil, 0, errors.New("the YUV4MPEG2 header cannot be read")
 	}
-	w, h, fps := 0, 0, 25.0
+	var w, h int64
+	fps := 25.0
 	for _, field := range strings.Fields(string(data[len("YUV4MPEG2 "):end])) {
 		v := field[1:]
 		switch field[0] {
 		case 'W':
-			w, _ = strconv.Atoi(v)
+			w, _ = strconv.ParseInt(v, 10, 64)
 		case 'H':
-			h, _ = strconv.Atoi(v)
+			h, _ = strconv.ParseInt(v, 10, 64)
 		case 'F':
 			num, den, ok := strings.Cut(v, ":")
 			n, err1 := strconv.Atoi(num)
@@ -521,14 +547,19 @@ func decodeY4M(data []byte) ([]cameraFrame, float64, error) {
 			}
 		}
 	}
-	if w <= 0 || h <= 0 || w%2 != 0 || h%2 != 0 || w*h > cameraMaxPixels {
+	// Each side is checked before the product, which cannot then overflow.
+	if w <= 0 || h <= 0 || w > cameraMaxSide || h > cameraMaxSide || w%2 != 0 || h%2 != 0 || w*h > cameraMaxPixels {
 		return nil, 0, errors.New("the YUV4MPEG2 video must have an even width and height of at most 4K")
 	}
 	if fps < 1 || fps > 60 {
 		return nil, 0, errors.New("the YUV4MPEG2 frame rate must be from 1 to 60")
 	}
+	return y4mFrames(data[end+1:], int(w), int(h), fps) // #nosec G115 -- at most cameraMaxSide
+}
+
+// y4mFrames reads the frames of a w x h YUV4MPEG2 video after its header.
+func y4mFrames(rest []byte, w, h int, fps float64) ([]cameraFrame, float64, error) {
 	size := w * h * 3 / 2
-	rest := data[end+1:]
 	var frames []cameraFrame
 	for len(rest) > 0 {
 		line := bytes.IndexByte(rest, '\n')

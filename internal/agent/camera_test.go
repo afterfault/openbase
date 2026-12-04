@@ -5,15 +5,22 @@ package agent
 
 import (
 	"bytes"
+	"compress/lzw"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/color/palette"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,7 +115,7 @@ func TestCameraVideos(t *testing.T) {
 	if err := gif.EncodeAll(&b, g); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := gifFrames(b.Bytes()); err != nil || n != 2 {
+	if n, px, err := gifFrames(b.Bytes(), 160, 90); err != nil || n != 2 || px != 2*160*90 {
 		t.Fatalf("gifFrames: %d %v", n, err)
 	}
 	frames, shown, err := decodeCamera(b.Bytes(), 0)
@@ -208,4 +215,164 @@ func TestCameraDevice(t *testing.T) {
 	if info, _ := os.Stat(c.file); info.Size() != cameraFrameAt+cameraFrameSize {
 		t.Fatalf("the camera file changed size: %d", info.Size())
 	}
+}
+
+// bombGIF is a GIF of n blank w x h frames, written by hand so the test
+// never holds them decoded: a few KiB a frame.
+func bombGIF(t *testing.T, w, h, n int) []byte {
+	t.Helper()
+	var lz bytes.Buffer
+	zw := lzw.NewWriter(&lz, lzw.LSB, 2)
+	zeros := make([]byte, 64<<10)
+	for left := w * h; left > 0; left -= len(zeros) {
+		if _, err := zw.Write(zeros[:min(left, len(zeros))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	le := func(v int) { _ = binary.Write(&b, binary.LittleEndian, uint16(v)) } // #nosec G115 -- test sizes
+	b.WriteString("GIF89a")
+	le(w)
+	le(h)
+	b.Write([]byte{0x80, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff}) // a 2-colour global table
+	for range n {
+		b.WriteByte(0x2c)
+		le(0)
+		le(0)
+		le(w)
+		le(h)
+		b.Write([]byte{0, 2})
+		for data := lz.Bytes(); len(data) > 0; {
+			k := min(len(data), 255)
+			b.WriteByte(byte(k))
+			b.Write(data[:k])
+			data = data[k:]
+		}
+		b.WriteByte(0)
+	}
+	b.WriteByte(0x3b)
+	return b.Bytes()
+}
+
+func TestCameraGIFBomb(t *testing.T) {
+	bomb := bombGIF(t, 3840, 2160, contract.CameraLoopFrames)
+	if n, px, err := gifFrames(bomb, 3840, 2160); err != nil || n != contract.CameraLoopFrames || px != int64(contract.CameraLoopFrames)*3840*2160 {
+		t.Fatalf("gifFrames: %d %d %v", n, px, err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	_, _, err := decodeCamera(bomb, 0)
+	took := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "pixels") {
+		t.Fatalf("the bomb GIF was not refused: %v", err)
+	}
+	alloc := after.TotalAlloc - before.TotalAlloc
+	peak := "unknown"
+	if status, err := os.ReadFile("/proc/self/status"); err == nil {
+		for line := range strings.Lines(string(status)) {
+			if strings.HasPrefix(line, "VmHWM:") {
+				peak = strings.Join(strings.Fields(line)[1:], " ")
+			}
+		}
+	}
+	t.Logf("%d KiB GIF of %d 3840x2160 frames refused in %v, %d KiB allocated, process peak RSS %s", len(bomb)>>10, contract.CameraLoopFrames, took, alloc>>10, peak)
+	if alloc > 1<<20 || took > time.Second {
+		t.Fatalf("refusing the bomb took %v and %d bytes", took, alloc)
+	}
+	// A loop of camera-sized frames is the most a GIF holds; two rows more is refused.
+	if n, px, err := gifFrames(bombGIF(t, cw, ch, contract.CameraLoopFrames), cw, ch); err != nil || n != contract.CameraLoopFrames || px != cameraGIFPixels {
+		t.Fatalf("gifFrames at the limit: %d %d %v", n, px, err)
+	}
+	if _, _, err := decodeCamera(bombGIF(t, cw, ch+2, contract.CameraLoopFrames), 0); err == nil || !strings.Contains(err.Error(), "pixels") {
+		t.Fatalf("a GIF just over the limit: %v", err)
+	}
+	if frames, _, err := decodeCamera(bombGIF(t, cw, ch, 4), 0); err != nil || len(frames) != 4 {
+		t.Fatalf("a 4-frame %dx%d GIF: %d frames, %v", cw, ch, len(frames), err)
+	}
+	// A frame larger than its canvas is refused.
+	big := bombGIF(t, 64, 64, 1)
+	big[6], big[8] = 32, 32 // the canvas is 32x32; the frame stays 64x64
+	if _, _, err := decodeCamera(big, 0); err == nil {
+		t.Fatal("a frame outside its canvas was decoded")
+	}
+}
+
+func TestCameraY4MHeaders(t *testing.T) {
+	for _, head := range []string{
+		"W4294967296 H4294967296", // the product wraps to 0
+		"W2 H9223372036854775806", // the product overflows
+		"W9223372036854775806 H2",
+		"W7682 H2",
+		"W-2 H-2",
+		"W2 H99999999999999999999", // out of int64
+	} {
+		data := []byte("YUV4MPEG2 " + head + " F30:1 C420jpeg\nFRAME\n" + strings.Repeat("\x00", 6))
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("%s: panic %v", head, p)
+				}
+			}()
+			if _, _, err := decodeCamera(data, 0); err == nil || !strings.Contains(err.Error(), "width and height") {
+				t.Fatalf("%s: %v", head, err)
+			}
+		}()
+	}
+}
+
+func TestCameraPutOneAtATime(t *testing.T) {
+	c, err := startCamera(t.Context(), t.TempDir(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	img := encode(t, solid(64, 36, color.RGBA{255, 0, 0, 255}), "png")
+	put := func(body io.Reader) int {
+		w := httptest.NewRecorder()
+		c.serve(w, httptest.NewRequestWithContext(t.Context(), http.MethodPut, contract.AgentPathCamera, body), contract.AgentPathCamera)
+		return w.Code
+	}
+	// A put whose file is still arriving holds the decoder: the next gets 429.
+	pr, pw := io.Pipe()
+	first := make(chan int)
+	go func() { first <- put(pr) }()
+	if _, err := pw.Write(img[:8]); err != nil { // read inside the first put
+		t.Fatal(err)
+	}
+	if code := put(bytes.NewReader(img)); code != http.StatusTooManyRequests {
+		t.Fatalf("a put during another answered %d", code)
+	}
+	_, _ = pw.Write(img[8:])
+	_ = pw.Close()
+	if code := <-first; code != http.StatusOK {
+		t.Fatalf("the first put answered %d", code)
+	}
+	if code := put(bytes.NewReader(img)); code != http.StatusOK {
+		t.Fatalf("a put after the first answered %d", code)
+	}
+	// Puts at once: each is shown or gets 429, never two decodes together.
+	codes := make([]int, 16)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = put(bytes.NewReader(img))
+		}()
+	}
+	wg.Wait()
+	counts := map[int]int{}
+	for _, code := range codes {
+		counts[code]++
+	}
+	if counts[http.StatusOK] == 0 || counts[http.StatusOK]+counts[http.StatusTooManyRequests] != len(codes) {
+		t.Fatalf("concurrent puts: %v", counts)
+	}
+	t.Logf("16 puts at once: %d shown, %d got 429", counts[http.StatusOK], counts[http.StatusTooManyRequests])
 }

@@ -52,9 +52,15 @@ POST /v1/x/sessions/{id}/permissions
   grants; add `?browserContextId=` to reset another context.
 - Answers `204`.
 
-Grants work in any session, with or without a camera. In an
-[audio](audio.md) session, pages get the camera and the microphone without
-a prompt anyway.
+Grants work in any session, with or without a camera.
+
+A session with [audio](audio.md) on works differently: every page in it
+can use the microphone (and the camera) without a grant and without a
+prompt, because the audio session's browser accepts every media request.
+Grants and `DELETE` change nothing there. To make pages need a grant,
+create the session without audio (`browserSettings.audio` false, the
+default) and grant each origin you trust; the page then gets no microphone
+and, in a camera session, only the camera you granted.
 
 MCP: `permissions_grant origin=https://meet.example.com permissions=["camera","microphone"]`.
 It grants in the browser context the MCP connection drives.
@@ -120,7 +126,7 @@ Both take `sessionId` or use the current session. Sessions from
 | `400` | Bad `fps`, origin or permission name. |
 | `413` | The file is empty or over 64 MiB. |
 | `415` | The file is not one of the formats above, or a loop is too long. |
-| `429` | A frame stream is already open on this session. |
+| `429` | A frame stream is already open on this session, or another file is still being shown (one `PUT` at a time). |
 | `501` | The session's browser image is too old for the camera. |
 
 ## Limits
@@ -130,6 +136,9 @@ Both take `sessionId` or use the current session. Sessions from
 | One file | 64 MiB |
 | Frames in a loop | 64 (about 2 seconds at 30 fps, longer at lower rates) |
 | A picture's size | 3840x2160 pixels (8.3 million), any shape |
+| All of a GIF's frames together | 59 million pixels (64 frames of 1280x720) |
+| A YUV4MPEG2 video's width or height | 7680, and 3840x2160 pixels in all |
+| `PUT`s decoding at once, per session | 1 |
 | One pushed frame | 8 MiB |
 | Frame streams open at once, per session | 1 |
 
