@@ -928,13 +928,14 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		}
 		return k.sessionFor(ctx, started, tool, force)
 	}
-	var r store.Session
-	err := fmt.Errorf("%q is not a session id", id)
-	if uuid.Validate(id) == nil {
-		r, err = k.s.d.DB.Get(ctx, k.c.project.ID, id)
+	if uuid.Validate(id) != nil {
+		// A malformed id is a mistake in the call: report it rather than hide
+		// it behind a new session.
+		return store.Session{}, fmt.Errorf("%q is not a session id", id)
 	}
+	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, id)
 	if err != nil {
-		if !named || !starts || (uuid.Validate(id) == nil && !errors.Is(err, contract.ErrNotFound)) {
+		if !named || !starts || !errors.Is(err, contract.ErrNotFound) {
 			return r, err
 		}
 		// An id this project has no session for: a page call gets a new
