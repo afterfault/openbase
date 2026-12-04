@@ -410,7 +410,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 	c := in.chrome
 	d.mu.Unlock()
 	started := false
-	if c == nil || !c.Alive() {
+	if c == nil || !c.answers() {
 		if req.Browser == "" {
 			d.undo(in, count)
 			return Reply{}, errors.New("no browser to start: the client sends the one it found")
@@ -482,7 +482,7 @@ func (d *daemon) status() *Status {
 	defer d.mu.Unlock()
 	st := &Status{Pid: os.Getpid(), Socket: d.socket, Clients: d.clients, Browsers: []Instance{}}
 	for _, in := range d.browsers {
-		if in.chrome != nil && in.chrome.Alive() {
+		if in.chrome != nil && in.chrome.answers() {
 			st.Browsers = append(st.Browsers, Instance{Profile: in.profile, Browser: in.chrome.Path, Pid: in.chrome.Pid, Headed: in.chrome.Headed, Leases: in.leases, Since: in.chrome.Started})
 		}
 	}
@@ -548,7 +548,7 @@ func (d *daemon) serveCDP(ctx context.Context, c net.Conn, r *bufio.Reader, enc 
 		refuse("a consent page is open on the screen: answer it first")
 		return
 	}
-	if chrome == nil || !chrome.Alive() {
+	if chrome == nil || !chrome.answers() {
 		d.mu.Unlock()
 		refuse("profile " + req.Profile + " has no browser running: lease it first")
 		return

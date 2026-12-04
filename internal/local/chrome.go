@@ -134,6 +134,21 @@ func (c *Chrome) Alive() bool {
 	}
 }
 
+// answers reports whether the browser runs and its debugging pipe is still
+// open. The pipe ends as the browser dies, but Alive can say true for a
+// while after: the exit shows once Wait returns, and Wait also waits for the
+// browser's helper processes to close the log output they share with it.
+// A browser whose pipe closed can serve no one, so the daemon starts a new
+// one instead of handing it out.
+func (c *Chrome) answers() bool {
+	select {
+	case <-c.mux.done:
+		return false
+	default:
+		return c.Alive()
+	}
+}
+
 // Done is closed when the process exits.
 func (c *Chrome) Done() <-chan struct{} { return c.done }
 
