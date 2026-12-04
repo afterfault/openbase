@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Afterfault
 # SPDX-License-Identifier: AGPL-3.0-only
 
-FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+# The Go stages run on the build host's platform and cross-compile for the
+# target (TARGETOS/TARGETARCH, set by BuildKit), so a multi-arch build never
+# runs the Go compiler under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -11,13 +15,16 @@ COPY scripts/notices/ scripts/notices/
 # The notices of the Go modules are generated first and embedded in the agent.
 RUN --mount=type=tmpfs,target=/root/.cache/go-build \
     go run ./scripts/notices -pkgs ./cmd/openbase-agent -goos linux -o internal/agent/third_party_notices.txt && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
 # Chromium pin: the Debian trixie-security package version and an archive
-# snapshot that contains it for amd64 and arm64. Bump both together (see
-# docs/browser-image.md, "Updating Chromium"); scripts/chromium-freshness.sh
-# fails when CHROMIUM is more than one major behind Chrome stable.
+# snapshot that contains it for amd64 and arm64. Both architectures install
+# the same Debian package version from the same snapshot, so the image ships
+# one Chromium build on each. Bump both together (see docs/browser-image.md,
+# "Updating Chromium"; scripts/chromium-bump.sh does it);
+# scripts/chromium-freshness.sh fails when CHROMIUM is more than one major
+# behind Chrome stable.
 ARG SNAPSHOT=20261128T060000Z
 ARG CHROMIUM=156.0.8078.114-1~deb13u1
 RUN rm /etc/apt/sources.list.d/debian.sources \
