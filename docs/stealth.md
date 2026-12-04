@@ -109,8 +109,11 @@ In a stealth session, a page reads a desktop Chrome on Windows:
   Windows Chrome marks a server. A stealth session reports an Intel UHD
   Graphics 620 through ANGLE Direct3D 11 (`WEBGL_debug_renderer_info`), and
   the limits, shader precisions and extensions that GPU reports on Windows,
-  so the string and the parameters agree. Drawing still runs on SwiftShader,
-  so a canvas or WebGL image hash is SwiftShader's.
+  so the string and the parameters agree. A limit is never reported above
+  what the renderer supports: where SwiftShader's is lower (texture,
+  renderbuffer and viewport sizes are 8192), its own value is reported, so
+  a page that allocates up to a reported limit succeeds. Drawing still runs
+  on SwiftShader, so a canvas or WebGL image hash is SwiftShader's.
 - **Speech voices.** Chromium in the image has no speech engine, so a
   stealth session lists the voices Chrome on Windows lists: the Microsoft
   voices Windows installs for the session's language, and Google's network
@@ -123,15 +126,19 @@ In a stealth session, a page reads a desktop Chrome on Windows:
 - **No trace of the DevTools connection.** While a DevTools client listens,
   Chromium formats errors a page logs, which runs the page's
   `Error.prepareStackTrace` and `name` getters; detection scripts count
-  those calls. In a stealth session an error passed to a console method is
-  logged as its name and message, so nothing runs. Scripts that a CDP client
+  those calls. In a stealth session an error passed to a console method
+  (the logging, grouping and timing methods, on `console` and on the
+  consoles `console.context()` returns) is logged as its name and message,
+  so nothing runs. Scripts that a CDP client
   evaluates in a stealth session (`Runtime.evaluate`,
   `Runtime.callFunctionOn`, `Runtime.compileScript`,
   `Page.addScriptToEvaluateOnNewDocument`) lose a trailing
   `//# sourceURL=` comment, which clients such as Puppeteer add and which
   shows in a stack trace the page can read. Functions the identity script
-  replaces show their native source and keep their native name, length and
-  property layout, and errors from them carry no frame of the script.
+  replaces show their native source, also to the
+  `Function.prototype.toString` of another same-origin frame, and keep
+  their native name, length and property layout; errors from them carry no
+  frame of the script.
 
 What stealth does not change:
 
@@ -144,7 +151,11 @@ What stealth does not change:
   error while a DevTools client listens.
 - **JavaScript inspection.** The identity script replaces functions with
   proxies of the native ones. A script that knows how V8 treats proxies can
-  still tell some of them apart from native functions.
+  still tell some of them apart from native functions. In particular, page
+  code that a replaced function calls back while converting an argument
+  (an object passed where a number or string is expected, whose `valueOf`
+  or `toString` then runs) sees two frames of the identity script in a
+  stack trace it takes there.
 - **Scripts that read the page through CDP.** A client such as Playwright or
   Puppeteer enables CDP domains and injects its own helper scripts; how much
   of that a page can see is up to the client. OpenBase's own recorder and
@@ -207,8 +218,9 @@ the person's own connection.
 
 A stealth session whose locale or time zone is still unset after the proxy
 geolocation and the profile asks where its traffic leaves before the
-browser starts: the agent fetches `OPENBASE_STEALTH_GEO_URL` through the
-session's proxy (or directly, with none) and reads the country and, when the
+browser starts: the agent fetches `OPENBASE_STEALTH_GEO_URL` the way the
+session's traffic leaves (its upstream proxy or home exit, or directly) and
+reads the country and, when the
 answer has one, the time zone. The country gives the locale and time zone
 it is best known by (`DE`: `de-DE` and `Europe/Berlin`); a time zone in the
 answer wins over the country's. A field set earlier stays as it is.
@@ -223,6 +235,14 @@ seconds and runs while the agent prepares the profile, before the browser
 starts; when it fails, the session starts
 with the server's defaults and the agent logs a warning. Sessions without
 stealth never make it.
+
+The lookup is the agent's own request: it is never reported as one of the
+session's navigation violations. It is not made, and the server's defaults
+apply, when the session's `allowedDomains` or navigation policy would refuse
+the lookup URL, when a strict resource map keeps the session off the
+network, and when the session's proxies are chosen per domain
+(`domainPattern`), since then no single exit stands for the session. In
+those cases, pass `locale` and `timezone` with the session.
 
 ## CAPTCHAs and bot challenges
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -207,7 +208,7 @@ func TestStealthIdentityInChromium(t *testing.T) {
 				t.Errorf("%s %s: %s", url, kind, f.GLError)
 				continue
 			}
-			if f.Renderer != windowsGPU.Renderer || f.Vendor != windowsGPU.Vendor || f.MaxTexture != 16384 || f.Astc {
+			if f.Renderer != windowsGPU.Renderer || f.Vendor != windowsGPU.Vendor || f.MaxTexture < 4096 || f.MaxTexture > 16384 || f.Astc {
 				t.Errorf("%s %s: GPU %q %q, max texture %d, ASTC %v", url, kind, f.Vendor, f.Renderer, f.MaxTexture, f.Astc)
 			}
 			if !strings.Contains(f.Native, "[native code]") || strings.Contains(f.Native, "cfg") {
@@ -268,5 +269,129 @@ func TestStealthIdentityInChromium(t *testing.T) {
 	}
 	if r.Result.Value != "0 1" {
 		t.Errorf("logging an error with Runtime enabled read it (reads before and after reading the stack): %q", r.Result.Value)
+	}
+}
+
+// reviewProbes are attacks on the identity script: another frame's
+// Function.prototype.toString, page code a wrapped native calls back,
+// console methods outside the first list, WebGL capacities the renderer
+// must honour, and built-ins whose contract the wrappers must keep.
+const reviewProbes = `(async () => {
+  const out = {};
+  const T = (k, f) => { try { out[k] = f(); } catch (e) { out[k] = "THREW " + e.name + ": " + e.message; } };
+  const gl = document.createElement("canvas").getContext("webgl");
+  const gp = WebGLRenderingContext.prototype.getParameter;
+  const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform").get;
+  const f = document.createElement("iframe");
+  document.body.append(f);
+  const w = f.contentWindow;
+  T("frameToStringOfPage", () => w.Function.prototype.toString.call(gp));
+  T("frameToStringOfPageGetter", () => w.Function.prototype.toString.call(platform));
+  T("pageToStringOfFrame", () => Function.prototype.toString.call(w.WebGLRenderingContext.prototype.getParameter));
+  T("frameToStringOfToString", () => w.Function.prototype.toString.call(Function.prototype.toString));
+  T("callbackLimit", () => { let lim; Error.stackTraceLimit = 10; gl.getParameter({ valueOf() { lim = Error.stackTraceLimit; return 0x0D33; } }); return lim; });
+  T("texture", () => { const n = gl.getParameter(gl.MAX_TEXTURE_SIZE); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); while (gl.getError()); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); return n + " " + gl.getError(); });
+  T("renderbuffer", () => { const n = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer()); while (gl.getError()); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, n, 1); return n + " " + gl.getError(); });
+  T("viewport", () => { const d = gl.getParameter(gl.MAX_VIEWPORT_DIMS); return d[0] <= gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) && d[1] <= gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); });
+  function reads(log) {
+    let n = 0; const prev = Error.prepareStackTrace;
+    Error.prepareStackTrace = () => { n++; return "x"; };
+    const e = new Error("probe");
+    Object.defineProperty(e, "name", { get() { n++; return "Error"; } });
+    try { log(e); } catch (x) { Error.prepareStackTrace = prev; return "THREW " + x.message; }
+    Error.prepareStackTrace = prev;
+    return n;
+  }
+  out.contextDebug = reads((e) => console.context("x").debug(e));
+  out.timeLog = reads((e) => { console.time("t"); console.timeLog("t", e); });
+  out.frameDebug = reads((e) => w.console.debug(e));
+  T("logDOMExceptionProto", () => { const e = new Error("x"); Object.setPrototypeOf(e, DOMException.prototype); console.log(e); return "no throw"; });
+  T("reflectCycle", () => Reflect.setPrototypeOf(gp, Object.create(gp)));
+  T("objectCycle", () => Object.setPrototypeOf(gp, Object.create(gp)));
+  return JSON.stringify(out);
+})()`
+
+// The identity script holds up against the attacks in reviewProbes.
+func TestStealthIdentityHoldsUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	endpoint := startTestChromium(t, "--enable-unsafe-swiftshader")
+	base := "http://" + strings.SplitN(strings.TrimPrefix(endpoint, "ws://"), "/", 2)[0]
+	resp, err := http.Get(base + "/json/version") //nolint:gosec,noctx // loopback test browser
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v browserVersion
+	err = json.NewDecoder(resp.Body).Decode(&v)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyChromeBrand(ctx, endpoint, v, identityScript("en-US")); err != nil {
+		t.Fatal(err)
+	}
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<!doctype html><title>t</title><p>page</p>")
+	}))
+	defer page.Close()
+	c := newChallenges(nil, endpoint)
+	m, err := c.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct{ TargetID string }
+	if err := m.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &created); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.session(ctx, m, created.TargetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.call(ctx, s, "Page.navigate", map[string]any{"url": page.URL}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A DevTools client listens, as the console probes need.
+	if err := m.call(ctx, s, "Runtime.enable", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	for range 100 {
+		var r struct{ Result struct{ Value string } }
+		if m.call(ctx, s, "Runtime.evaluate", map[string]any{"expression": "location.origin === " + strconv.Quote(page.URL) + " && document.body ? 'ready' : ''", "returnByValue": true}, &r) == nil && r.Result.Value == "ready" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var r struct{ Result struct{ Value string } }
+	if err := m.call(ctx, s, "Runtime.evaluate", map[string]any{"expression": reviewProbes, "awaitPromise": true, "returnByValue": true}, &r); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(r.Result.Value), &got); err != nil {
+		t.Fatalf("%v: %q", err, r.Result.Value)
+	}
+	want := map[string]any{
+		"frameToStringOfPage":       "function getParameter() { [native code] }",
+		"frameToStringOfPageGetter": "function get platform() { [native code] }",
+		"pageToStringOfFrame":       "function getParameter() { [native code] }",
+		"frameToStringOfToString":   "function toString() { [native code] }",
+		"callbackLimit":             float64(10),
+		"viewport":                  true,
+		"contextDebug":              float64(0),
+		"timeLog":                   float64(0),
+		"frameDebug":                float64(0),
+		"logDOMExceptionProto":      "no throw",
+		"reflectCycle":              false,
+		"objectCycle":               "THREW TypeError: Cyclic __proto__ value",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s: got %v, want %v", k, got[k], w)
+		}
+	}
+	for _, k := range []string{"texture", "renderbuffer"} {
+		if s, _ := got[k].(string); !strings.HasSuffix(s, " 0") {
+			t.Errorf("%s at the reported maximum (size, GL error): %v", k, got[k])
+		}
 	}
 }

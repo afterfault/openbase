@@ -20,9 +20,12 @@
 //     inside a logged object or array is still previewed.
 //
 // Every replaced function is a Proxy of the native one: it keeps the
-// native's name, length, prototype and property layout, Function.prototype
-// .toString shows its native source, and errors it throws carry no frame of
-// this script.
+// native's name, length, prototype and property layout, and
+// Function.prototype.toString shows its native source, also when called
+// from another same-origin frame. Errors it throws carry no frame of this
+// script. A page function the native calls back while converting an
+// argument (valueOf, toString, a getter) runs with this script's two frames
+// below it: a script cannot remove frames from a stack it is in.
 function (cfg) {
   "use strict";
   const G = globalThis;
@@ -32,7 +35,6 @@ function (cfg) {
   const define = Object.defineProperty;
   const getProto = Object.getPrototypeOf;
   const nativeToString = Function.prototype.toString;
-  const sources = new WeakMap();
   const split = String.prototype.split;
   const includes = String.prototype.includes;
   const filter = Array.prototype.filter;
@@ -60,12 +62,37 @@ function (cfg) {
   const drop = (m, k) => apply(wmDelete, m, [k]);
 
   const ErrorC = Error;
+  const capture = Error.captureStackTrace;
+  const reflectDelete = R.deleteProperty;
   const mark = Symbol.for(cfg.tag);
   // Run once per realm: a second copy (a frame or worker the agent reaches
   // twice) finds the first by the session's own tag.
   try {
     if (apply(Function.prototype.toString, mark, []) === cfg.tag) return;
   } catch {}
+
+  // sources holds the native source of every function this script
+  // replaced. Same-origin frames share one map: a frame takes its parent's
+  // (its parent ran first), so any frame's Function.prototype.toString
+  // knows the replacements of all of them. The parent's map is asked for
+  // only when the parent is same-origin (frameElement is null otherwise,
+  // and touching a cross-origin window would throw) and its toString is a
+  // proxy, as this script's is.
+  const shareKey = Symbol.for(cfg.tag + "/sources");
+  let sources = null;
+  try {
+    const owner = G.frameElement;
+    const up = owner ? G.parent : null;
+    const F = up && up !== G ? getDesc(up, "Function") : undefined;
+    const proto = F && typeof F.value === "function" ? getDesc(F.value, "prototype") : undefined;
+    const ts = proto && proto.value ? getDesc(proto.value, "toString") : undefined;
+    if (ts && typeof ts.value === "function" && apply(nativeToString, ts.value, []) === "function () { [native code] }") {
+      const m = apply(ts.value, shareKey, []);
+      apply(wmHas, m, [G]); // throws unless m is a WeakMap
+      sources = m;
+    }
+  } catch {}
+  if (sources === null) sources = new WeakMap();
 
   // ours reports whether a call site is a frame of this script.
   function ours(site) {
@@ -113,10 +140,56 @@ function (cfg) {
     return e;
   }
 
+  // calledFrom reports whether the nearest frame not of this script is the
+  // built-in type.name (Reflect.setPrototypeOf). It reads the call sites
+  // through a prepareStackTrace of its own, set only while no page code
+  // runs; it answers false when it cannot tell.
+  function calledFrom(type, name) {
+    const hook = getDesc(ErrorC, "prepareStackTrace");
+    const limit = getDesc(ErrorC, "stackTraceLimit");
+    if ((hook && !hook.configurable) || !limit || !limit.writable || typeof capture !== "function") return false;
+    let sites = null;
+    try {
+      define(ErrorC, "prepareStackTrace", { value: (e, s) => s, writable: true, configurable: true });
+      ErrorC.stackTraceLimit = 16;
+      const holder = create(null);
+      apply(capture, ErrorC, [holder]);
+      sites = holder.stack;
+    } catch {
+      sites = null;
+    } finally {
+      if (hook) define(ErrorC, "prepareStackTrace", hook);
+      else reflectDelete(ErrorC, "prepareStackTrace");
+      ErrorC.stackTraceLimit = limit.value;
+    }
+    if (!isArray(sites)) return false;
+    for (let i = 0; i < sites.length; i++) {
+      const s = sites[i];
+      if (ours(s)) continue;
+      try {
+        return s.getTypeName() === type && s.getFunctionName() === name;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   // ourFrames is how many frames this script adds below a native it calls
   // (the Proxy trap and the replacement); the stack trace limit is raised
   // by as many while it runs, so a page sees as many of its own frames.
   const ourFrames = 2;
+
+  // calledBack reports whether converting args can run page code: an
+  // object or function argument has its valueOf, toString or getters read.
+  // The stack trace limit is left alone then, since the page would see it.
+  function calledBack(args) {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if ((typeof a === "object" && a !== null) || typeof a === "function") return true;
+    }
+    return false;
+  }
 
   // disguise wraps a native function: run(native, this, args) answers calls.
   function disguise(native, run) {
@@ -124,7 +197,7 @@ function (cfg) {
     const handler = {
       apply(target, that, args) {
         const limit = getDesc(ErrorC, "stackTraceLimit");
-        const raise = limit && limit.writable && typeof limit.value === "number";
+        const raise = limit && limit.writable && typeof limit.value === "number" && !calledBack(args);
         if (raise) ErrorC.stackTraceLimit = limit.value + ourFrames;
         try {
           return run(target, that, args);
@@ -135,10 +208,14 @@ function (cfg) {
         }
       },
       // A native refuses a prototype chain through itself; a Proxy cannot
-      // see the cycle, so it is checked here.
+      // see the cycle, so it is checked here. Reflect.setPrototypeOf then
+      // returns false, Object.setPrototypeOf and __proto__ throw.
       setPrototypeOf(target, proto) {
         for (let o = proto, n = 0; o !== null && n < 10000; o = reflectGetProto(o), n++) {
-          if (o === self) throw clean(new TypeError_("Cyclic __proto__ value"));
+          if (o === self) {
+            if (calledFrom("Reflect", "setPrototypeOf")) return false;
+            throw clean(new TypeError_("Cyclic __proto__ value"));
+          }
         }
         return reflectSetProto(target, proto);
       },
@@ -164,7 +241,7 @@ function (cfg) {
   }
 
   method(Function.prototype, "toString", (native, that, args) =>
-    that === mark ? cfg.tag : has(sources, that) ? get(sources, that) : apply(native, that, args),
+    that === mark ? cfg.tag : that === shareKey ? sources : has(sources, that) ? get(sources, that) : apply(native, that, args),
   );
 
   // WebGL.
@@ -179,6 +256,13 @@ function (cfg) {
     const HIGH_INT = 0x8df5;
     const LOW_FLOAT = 0x8df0;
     const MEDIUM_INT = 0x8df4;
+    // A profile limit is a capacity: a page that allocates up to it must
+    // succeed, so the renderer's own value wins when it is lower. Ranges
+    // (ALIASED_POINT_SIZE_RANGE, ALIASED_LINE_WIDTH_RANGE) narrow to both.
+    const RANGES = new Set([0x846d, 0x846e]);
+    const taLength = getDesc(getProto(I32.prototype), "length").get;
+    const lower = (a, b) => (a < b ? a : b);
+    const higher = (a, b) => (a > b ? a : b);
     for (const [ctor, params] of [
       [G.WebGLRenderingContext, limits(gpu.webgl)],
       [G.WebGL2RenderingContext, limits(gpu.webgl2)],
@@ -195,10 +279,15 @@ function (cfg) {
         }
         const want = typeof p === "number" ? apply(mapGet, params, [p]) : undefined;
         if (want === undefined || v === null) return v;
-        if (typeof want === "number") return typeof v === "number" ? want : v;
-        if (typeof v === "object" && getProto(v) === I32P) return new I32(want);
-        if (typeof v === "object" && getProto(v) === F32P) return new F32(want);
-        return v;
+        if (typeof want === "number") return typeof v === "number" ? lower(v, want) : v;
+        const C = typeof v === "object" ? (getProto(v) === I32P ? I32 : getProto(v) === F32P ? F32 : null) : null;
+        if (C === null) return v;
+        const out = new C(want);
+        const n = apply(taLength, v, []);
+        if (n !== apply(taLength, out, [])) return v;
+        const range = apply(setHas, RANGES, [p]);
+        for (let i = 0; i < n; i++) out[i] = range && i === 0 ? higher(v[i], out[i]) : lower(v[i], out[i]);
+        return out;
       });
       method(proto, "getSupportedExtensions", (native, that, args) => {
         const v = apply(native, that, args);
@@ -288,6 +377,13 @@ function (cfg) {
   const domName = G.DOMException && getDesc(G.DOMException.prototype, "name");
   const domMessage = G.DOMException && getDesc(G.DOMException.prototype, "message");
   function describe(e) {
+    try {
+      return describeError(e);
+    } catch {
+      return "Error";
+    }
+  }
+  function describeError(e) {
     const proto = getProto(e);
     if (domName && proto === G.DOMException.prototype) {
       return apply(domName.get, e, []) + ": " + apply(domMessage.get, e, []);
@@ -296,17 +392,30 @@ function (cfg) {
     const m = getDesc(e, "message");
     return m && typeof m.value === "string" && m.value !== "" ? name + ": " + m.value : name;
   }
-  const console = G.console;
-  if (console) {
-    for (const key of ["assert", "debug", "dir", "dirxml", "error", "info", "log", "table", "trace", "warn", "group", "groupCollapsed"]) {
-      method(console, key, (native, that, args) => {
+  // Every console method that logs its arguments (the Console standard's
+  // logging, grouping and timing methods), on the console and on each one
+  // console.context() returns. timeLog's first argument is its label.
+  const logging = ["assert", "debug", "dir", "dirxml", "error", "info", "log", "table", "trace", "warn", "group", "groupCollapsed", "timeLog"];
+  function patchConsole(c) {
+    for (const key of logging) {
+      const from = key === "timeLog" ? 1 : 0;
+      method(c, key, (native, that, args) => {
         const safe = [];
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
-          safe[i] = a !== null && typeof a === "object" && isError(a) ? describe(a) : a;
+          define(safe, i, { value: i >= from && a !== null && typeof a === "object" && isError(a) ? describe(a) : a, writable: true, enumerable: true, configurable: true });
         }
         return apply(native, that, safe);
       });
     }
+  }
+  const console = G.console;
+  if (console) {
+    patchConsole(console);
+    method(console, "context", (native, that, args) => {
+      const c = apply(native, that, args);
+      if (c !== null && typeof c === "object") patchConsole(c);
+      return c;
+    });
   }
 }

@@ -94,6 +94,9 @@ var windowsGPU = gpuProfile{
 	HideExtensions: []string{"WEBGL_compressed_texture_astc", "WEBGL_compressed_texture_etc", "WEBGL_compressed_texture_etc1"},
 }
 
+// webgl1Limits are the GPU's; the identity script reports the lower of
+// each and the renderer's own, so a page never allocates past what the
+// renderer supports (SwiftShader's sizes are 8192).
 var webgl1Limits = map[int]any{
 	glMaxTextureSize:               16384,
 	glMaxCubeMapTextureSize:        16384,

@@ -287,7 +287,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	env := childEnv(cfg, work)
 	// A stealth session given no locale or time zone takes its exit's,
 	// looked up while the display and the profile come up.
-	exit := startExitLookup(ctx, cfg.Browser, extra, logger.Warn)
+	exit := startExitLookup(ctx, cfg.Browser, api.state.egress, logger.Warn)
 	// The display does not depend on the profile, so it starts first and comes
 	// up while the profile, extensions and certificates are prepared.
 	var displayDone <-chan struct{}

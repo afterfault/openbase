@@ -10,13 +10,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/netguard"
+	updial "github.com/afterfault/openbase/internal/upstream"
 )
 
 // geoTimeout bounds the exit lookup; a session whose lookup fails keeps
@@ -33,19 +39,12 @@ type exitGeo struct {
 	Country, Zone string
 }
 
-// lookupExit asks lookupURL where requests sent through proxy (the
-// session's egress proxy, "http://127.0.0.1:port"; empty: direct) come
-// from. Going through the session's own egress, it sees the address sites
-// see: the session's upstream proxy or exit included.
-func lookupExit(ctx context.Context, lookupURL, proxy string) (exitGeo, error) {
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
-	if proxy != "" {
-		u, err := url.Parse(proxy)
-		if err != nil {
-			return exitGeo{}, err
-		}
-		tr.Proxy = http.ProxyURL(u)
-	}
+// dialFunc opens a connection to addr (host:port).
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// lookupExit asks lookupURL where connections that dial opens come from.
+func lookupExit(ctx context.Context, lookupURL string, dial dialFunc) (exitGeo, error) {
+	tr := &http.Transport{Proxy: nil, DialContext: dial, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, geoTimeout)
 	defer cancel()
@@ -136,26 +135,112 @@ func applyExitGeo(b *contract.SessionConfig, g exitGeo) {
 	}
 }
 
-// startExitLookup looks up the session's exit (lookupExit) in the
-// background when b is a stealth session that needs it, and returns where
-// its answer arrives (nil when there is no lookup). It sends exitGeo{} when
-// the lookup fails.
-func startExitLookup(ctx context.Context, b contract.SessionConfig, extra []string, warn func(string, ...any)) <-chan exitGeo {
+// errLookupSkipped is an exit lookup the agent did not make, and why.
+type errLookupSkipped struct{ why string }
+
+func (e *errLookupSkipped) Error() string { return "exit lookup skipped: " + e.why }
+
+// lookupDialer is how the exit lookup reaches lookupURL: the way the
+// session's own traffic would leave (its upstream proxy or home exit, or
+// directly), so the lookup sees the address sites see. e is the session's
+// egress proxy; nil means the session's traffic leaves directly.
+//
+// The lookup is the agent's request, not the session's: it is not sent
+// through the proxy's listener and nothing it does is reported as the
+// session's navigation violation. It is not made at all (errLookupSkipped)
+// where the session's policy would refuse it (offline, allowedDomains,
+// navigation policy) or where no single exit stands for the session (proxy
+// routes chosen per domain).
+func lookupDialer(e *egress, lookupURL string) (dialFunc, error) {
+	if e == nil {
+		d := &net.Dialer{Timeout: geoTimeout}
+		return d.DialContext, nil
+	}
+	rules := e.rules.Load()
+	if e.offline.Load() {
+		return nil, &errLookupSkipped{"the session does not reach the network"}
+	}
+	u, err := url.Parse(lookupURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, &errLookupSkipped{"invalid lookup URL"}
+	}
+	host, herr := navpolicy.Host(u.Hostname())
+	_, p, serr := net.SplitHostPort(hostPort(u))
+	port, perr := strconv.Atoi(p)
+	if herr != nil || serr != nil || perr != nil {
+		return nil, &errLookupSkipped{"invalid lookup URL"}
+	}
+	if !rules.domainAllowed(host) {
+		return nil, &errLookupSkipped{"the session's allowedDomains do not include the lookup host"}
+	}
+	d := rules.nav.Host(host)
+	if u.Scheme == "https" {
+		d = rules.nav.Tunnel(host, port)
+	} else if rules.nav.URLRules() {
+		if pu, err := navpolicy.ParseURL(u.String()); err != nil {
+			d = navpolicy.Decision{Kind: contract.ViolationURL, Rule: "invalid URL"}
+		} else if ud := rules.nav.URL(pu); !ud.Allowed() {
+			d = ud
+		}
+	}
+	if !d.Allowed() {
+		return nil, &errLookupSkipped{"the session's navigation policy refuses the lookup host"}
+	}
+	if rules.exit == "" {
+		for _, r := range rules.routes {
+			if r.pattern != nil {
+				return nil, &errLookupSkipped{"the session's proxies are chosen per domain, so no one exit stands for it"}
+			}
+		}
+	}
+	return func(ctx context.Context, _, addr string) (net.Conn, error) {
+		h, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if rules.exit != "" {
+			if ip, err := netip.ParseAddr(h); err == nil {
+				for _, p := range netguard.Ranges {
+					if p.Contains(ip.Unmap()) {
+						return nil, errDenied
+					}
+				}
+			}
+			if e.exitUp == nil {
+				return nil, errors.New("home exit " + rules.exit + " is unavailable in this session")
+			}
+			return e.exitUp.Dial(ctx, addr)
+		}
+		r := rules.match(h)
+		if r.server == nil {
+			return e.dialChecked(ctx, addr)
+		}
+		up, err := updial.New(r.server, upstreamNetwork{e: e, trusted: r.trusted})
+		if err != nil {
+			return nil, err
+		}
+		return up.DialContext(ctx, addr)
+	}, nil
+}
+
+// startExitLookup looks up the session's exit (lookupExit, through
+// lookupDialer) in the background when b is a stealth session that needs it,
+// and returns where its answer arrives (nil when there is no lookup). It
+// sends exitGeo{} when the lookup fails or is skipped.
+func startExitLookup(ctx context.Context, b contract.SessionConfig, e *egress, warn func(string, ...any)) <-chan exitGeo {
 	if b.Stealth == nil || b.Stealth.GeoURL == "" || (b.Locale != "" && b.Timezone != "") {
 		return nil
 	}
-	proxy := ""
-	for _, f := range extra {
-		if v, ok := strings.CutPrefix(f, "--proxy-server="); ok {
-			proxy = v
-		}
-	}
 	out := make(chan exitGeo, 1)
 	go func() {
-		g, err := lookupExit(ctx, b.Stealth.GeoURL, proxy)
+		dial, err := lookupDialer(e, b.Stealth.GeoURL)
+		var g exitGeo
+		if err == nil {
+			g, err = lookupExit(ctx, b.Stealth.GeoURL, dial)
+		}
 		if err != nil {
 			// The error can name the lookup host; it holds no secret.
-			warn("stealth exit lookup failed; the session keeps the default locale and time zone", "error", err.Error())
+			warn("stealth exit lookup failed; the session keeps the default locale and time zone (pass locale and timezone to set them)", "error", err.Error())
 		}
 		out <- g
 	}()
