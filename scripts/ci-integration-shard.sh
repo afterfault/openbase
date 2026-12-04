@@ -15,10 +15,17 @@
 #                                                  "other" together run every test
 #                                                  go test -list ./... finds, each once
 #
-# The split is deterministic: the names go test -list prints, sorted bytewise
-# and dealt in turn, so the i-th name (from 0) goes to part i mod TOTAL + 1.
-# A part runs its tests with -run '^(A|B|...)$', which matches whole top-level
-# names, so a test's subtests run with it.
+#   go test -v ... | scripts/ci-integration-shard.sh times
+#                                                  prints "<seconds> <test>" from go test -v
+#                                                  output, for scripts/ci-integration-times.txt
+#
+# The split is deterministic and balanced by time: each test weighs its
+# seconds in scripts/ci-integration-times.txt (a test not in it weighs
+# default_secs below); the tests, heaviest first (ties by name), each go to
+# the part with the least time so far (ties to the lowest part). A part runs
+# its tests with -run '^(A|B|...)$', which matches whole top-level names, so a
+# test's subtests run with it. The times file only balances the parts: a
+# stale or missing entry never drops a test.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -28,6 +35,8 @@ die() {
 	exit 2
 }
 
+times_file=scripts/ci-integration-times.txt
+default_secs=20
 split_pkg="$(go list ./cmd/openbase)"
 
 # list_tests PKG...: one "<import path> <name>" line for each top-level test,
@@ -42,8 +51,26 @@ list_tests() {
 
 # part_tests N TOTAL: the names of the cmd/openbase tests part N of TOTAL runs.
 part_tests() {
-	list_tests ./cmd/openbase | awk '{ print $2 }' | LC_ALL=C sort |
-		awk -v n="$1" -v total="$2" '(NR - 1) % total == n - 1'
+	list_tests ./cmd/openbase | awk '{ print $2 }' | LC_ALL=C sort -u |
+		LC_ALL=C awk -v n="$1" -v total="$2" -v dflt="$default_secs" '
+			FNR == NR { if ($0 !~ /^#/ && NF == 2) secs[$2] = $1 + 0; next }
+			{ name[++count] = $1; w[count] = ($1 in secs) ? secs[$1] : dflt }
+			END {
+				for (p = 1; p <= total; p++) load[p] = 0
+				for (k = 1; k <= count; k++) {
+					best = 0
+					for (i = 1; i <= count; i++) {
+						if (done[i]) continue
+						if (!best || w[i] > w[best] || (w[i] == w[best] && name[i] < name[best])) best = i
+					}
+					done[best] = 1
+					to = 1
+					for (p = 2; p <= total; p++) if (load[p] < load[to]) to = p
+					load[to] += w[best]
+					if (to == n) print name[best]
+				}
+			}
+		' "$times_file" - | LC_ALL=C sort
 }
 
 # other_pkgs: every package of the module but cmd/openbase. With the tag, so a
@@ -104,7 +131,12 @@ check)
 	((ok)) || exit 1
 	echo "ci-integration-shard: every test runs in exactly one part"
 	;;
+times)
+	# "--- PASS: TestName (12.34s)" lines, top-level tests only.
+	LC_ALL=C awk '/^--- (PASS|FAIL|SKIP): Test[A-Za-z0-9_]* \(/ { gsub(/[()s]/, "", $4); print $4, $3 }' |
+		LC_ALL=C sort -k1,1nr -k2,2
+	;;
 *)
-	die "usage: $0 list N TOTAL | run N TOTAL | run other | check TOTAL"
+	die "usage: $0 list N TOTAL | run N TOTAL | run other | check TOTAL | times"
 	;;
 esac
