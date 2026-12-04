@@ -74,6 +74,6 @@ func forkParams(src store.Session, in store.CreateParams) store.CreateParams {
 	in.Timeout = int(src.ExpiresAt.Sub(src.CreatedAt).Seconds())
 	in.Egress, in.BlockResources, in.CACertificates, in.ExtensionID = src.Egress, src.BlockResources, src.CACertificates, src.ExtensionID
 	in.RecordSession, in.ContextID, in.ContextPersist = false, "", false
-	in.Audio = src.Audio
+	in.Audio, in.Camera = src.Audio, src.Camera
 	return in
 }

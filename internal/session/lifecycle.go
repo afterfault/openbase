@@ -57,7 +57,7 @@ func exitEnding(i runtime.Instance) ending {
 // launch is the sandbox launch of a session whose start may take timeout.
 func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Duration) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: timeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources, Audio: r.Audio,
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: timeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources, Audio: r.Audio, Camera: r.Camera,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
@@ -159,6 +159,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if r.Audio {
 			needs = append(needs, contract.AgentCapabilityAudio)
+		}
+		if r.Camera {
+			needs = append(needs, contract.AgentCapabilityCamera)
 		}
 	}
 	nextInspect := time.Now()

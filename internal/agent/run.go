@@ -336,6 +336,16 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		chromeEnv = sound.env
 		extra = append(slices.Clone(extra), audioFlags...)
 	}
+	if cfg.Browser.Camera {
+		cam, err := startCamera(ctx, work, logger)
+		if err != nil {
+			logger.Error("camera failed to start", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+		defer cam.close()
+		api.camera.Store(cam)
+		extra = append(slices.Clone(extra), cam.flags()...)
+	}
 	if cfg.Browser.Stealth != nil && displayDone != nil {
 		if err := waitWorkArea(startup, cfg.Browser); err != nil {
 			// The session still runs; only screen.availHeight reads as the screen's.
@@ -526,6 +536,9 @@ func browserBinary(flavor string, b *contract.SessionConfig) (string, error) {
 	}
 	if b.Audio {
 		return "", errors.New("browserSettings.audio needs the default browser image; the headless-shell image has no audio server")
+	}
+	if b.Camera {
+		return "", errors.New("browserSettings.camera needs the default browser image")
 	}
 	if len(b.BlockResources) > 0 {
 		return "", errors.New("browserSettings.blockResources is not supported by the headless-shell browser image (it loads no extensions); use the default image")

@@ -28,7 +28,7 @@ const embedMetaTTL = 15 * time.Minute
 var drivingTools = map[string]bool{
 	"navigate": true, "click": true, "hover": true, "type": true, "fill": true, "select_option": true, "press": true,
 	"scroll": true, "drag": true, "evaluate": true, "handle_dialog": true, "upload_file": true, "record_flow": true, "check_page": true,
-	"visual_baseline_save": true, "visual_compare": true, "perf_trace": true, "verify_run": true, "audio_play": true,
+	"visual_baseline_save": true, "visual_compare": true, "perf_trace": true, "verify_run": true, "audio_play": true, "camera_set": true, "permissions_grant": true,
 }
 
 // drives reports whether a call to the tool with these arguments drives the

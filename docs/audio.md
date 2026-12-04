@@ -151,7 +151,7 @@ service's TCP or TLS relays.
 
 ## Not included
 
-- A camera: pages that ask for video get no camera.
+- A camera: add `"camera": true` for one ([camera.md](camera.md)).
 - Separate tracks per speaker: the speaker stream is everything the browser
   plays, mixed.
 - Audio in session recordings: recordings and `record_flow` videos are

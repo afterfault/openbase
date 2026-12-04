@@ -102,6 +102,7 @@ var localTools = map[string]bool{
 	"navigate": true, "snapshot": true, "click": true, "drag": true, "hover": true, "type": true, "fill": true,
 	"select_option": true, "press": true, "scroll": true, "screenshot": true, "extract": true, "query": true,
 	"evaluate": true, "tabs": true, "wait_for": true, "handle_dialog": true, "console_logs": true, "network_requests": true,
+	"permissions_grant": true,
 }
 
 // localOwn are session tools with a local meaning of their own.
@@ -119,6 +120,7 @@ var RemoteOnly = map[string]string{
 	"recording":            "session recordings are made and stored by the server",
 	"audio_record":         "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
 	"audio_play":           "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
+	"camera_set":           "the session camera runs in the server's session sandbox",
 	"record_flow":          "MP4 and GIF recordings are encoded and stored by the server",
 	"verify_run":           "proof bundles (video, HAR, trace, digests) are recorded and stored by the server",
 	"check_page":           "page audits store their screenshots as server artifacts",

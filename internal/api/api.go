@@ -315,6 +315,7 @@ func (a *API) Public() http.Handler {
 	m.Handle("GET /dashboard", http.RedirectHandler("/dashboard/", http.StatusMovedPermanently))
 	a.observeRoutes(m)
 	a.audioRoutes(m)
+	a.cameraRoutes(m)
 	a.replayRoutes(m)
 	a.runRoutes(m)
 	a.mcpRoutes(m)

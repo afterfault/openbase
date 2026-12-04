@@ -35,6 +35,10 @@ type settings struct {
 	// (docs/audio.md). Off by default.
 	Audio bool
 
+	// Camera is an OpenBase extension: a camera the session is fed images,
+	// looping videos or streamed frames for (docs/camera.md). Off by default.
+	Camera bool
+
 	// Diet is an OpenBase extension: "off" (default), "agent" or "strict".
 	// It lets the egress proxy refuse and cut bytes an agent does not need
 	// (fonts, media, ads, large images), which needs TLS interception.
@@ -197,6 +201,7 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 		return in, err
 	}
 	in.Audio = b.Audio
+	in.Camera = b.Camera
 	if in.Observe, err = observeParams(b); err != nil {
 		return in, err
 	}
@@ -473,6 +478,9 @@ func (a *API) extra(w http.ResponseWriter, r *http.Request, p store.Project) err
 	}
 	if v.Audio {
 		out["audio"] = true
+	}
+	if v.Camera {
+		out["camera"] = true
 	}
 	write(w, 200, out)
 	return nil

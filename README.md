@@ -295,7 +295,9 @@ you proof, while you watch the same browser live.
   ([home exit](docs/home-exit.md)).
 - **Hear and speak.** Audio sessions have a virtual speaker and microphone:
   stream what pages play as raw PCM, or send audio into the microphone so a
-  web call or voice app hears the agent ([audio](docs/audio.md)).
+  web call or voice app hears the agent ([audio](docs/audio.md)). A virtual
+  camera shows an image, a looping video or frames you push, and pages get
+  the camera and microphone without prompts ([camera](docs/camera.md)).
 - **Say who the agent is.** Sessions can sign their requests with Web Bot Auth,
   so sites and CDNs such as Cloudflare can check which agent is visiting
   ([Web Bot Auth](docs/web-bot-auth.md)).
@@ -338,7 +340,7 @@ automation code, run next to the browser), [webhooks](docs/webhooks.md),
 | **Start** | [Quickstart](docs/quickstart.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
 | **Coding agents** | [MCP server and tools](docs/mcp.md) · [Browse commands](docs/cli-browse.md) · [Claude Code plugin](docs/claude-code.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
 | **Agent apps** | [Embed a live browser](docs/embed.md) · [Embed example](examples/embed-ade) · [Connected accounts](docs/embed.md#connected-accounts) |
-| **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) · [Audio](docs/audio.md) |
+| **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) · [Audio](docs/audio.md) · [Camera](docs/camera.md) |
 | **Network** | [Home exit](docs/home-exit.md) · [Navigation policies](docs/navigation-policies.md) · [Deterministic runs](docs/deterministic-runs.md) |
 | **APIs** | [Compatibility](docs/compatibility.md) · [Fetch](docs/fetch.md) · [Search](docs/search.md) · [Functions](docs/functions.md) · [Webhooks](docs/webhooks.md) · [Admin API](docs/admin-api.md) |
 | **Running it** | [Choosing a runtime](docs/choosing-a-runtime.md) · [Kubernetes](docs/kubernetes.md) · [Modal](docs/runtimes/modal.md) · [Configuration](docs/configuration.md) · [Browser image](docs/browser-image.md) |
