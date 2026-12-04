@@ -30,6 +30,12 @@
       "sensitive": true,
       "default": ""
     },
+    "tool_profile": {
+      "type": "string",
+      "title": "Tool list",
+      "description": "Leave empty (or full) to list every tool, which the plugin's skills use: page checks, console and network, dev-server tunnels, visual comparisons and recordings. browse lists only the tools for using websites, about half the size on every turn.",
+      "default": ""
+    },
     "requireBrowserCheck": {
       "type": "boolean",
       "title": "Require a browser check",

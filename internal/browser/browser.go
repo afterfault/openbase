@@ -149,6 +149,8 @@ type Tab struct {
 	old map[int64]bool
 	// busy holds one token while a call acts on the tab (see acquire).
 	busy chan struct{}
+	// heldSince is when the call holding busy took it.
+	heldSince time.Time
 	// hooks get the events of local mode's own calls (see hook).
 	hooks map[string]func(json.RawMessage)
 	// opened is closed when a JavaScript dialog opens; nil until a call
