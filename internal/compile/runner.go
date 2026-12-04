@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/redact"
 )
 
 // Page is what a compiled function drives: a browser tab (BrowserPage)
@@ -302,6 +303,9 @@ func (r *Runner) step(ctx context.Context, m *Manifest, s *Step, vals map[string
 		return nil, false, "", nil
 	case ActFetch:
 		data, note, err := r.fetch(ctx, m, s, vals, repairs, out)
+		if err != nil && s.Mutating && wasSent(err) {
+			return nil, false, "", fmt.Errorf("%w; the step changes data and the call may have reached the site, so it is not tried again", err)
+		}
 		if err != nil && len(s.Fallback) > 0 && !errors.Is(err, errShape) && !errors.Is(err, errNoRepair) {
 			// The call needs page state the template does not carry (a
 			// session the page sets up, a token): do it through the page.
@@ -333,6 +337,18 @@ var (
 	errShape    = errors.New("the answer changed shape")
 	errNoRepair = errors.New("no repair")
 )
+
+// sent marks a failure after a step's request may have reached the site
+// (an action done, a call sent): a step that changes data is not tried
+// again, by a fallback or through the page, or it could act twice.
+type sent struct{ error }
+
+func (e sent) Unwrap() error { return e.error }
+
+func wasSent(err error) bool {
+	var x sent
+	return errors.As(err, &x)
+}
 
 func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]any, repairs *int, out *Outcome) (any, bool, string, error) {
 	value := ""
@@ -370,7 +386,7 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 		return data, got, "", err
 	}
 	data, got, err := do(s.Locator.Selector)
-	if err == nil || errors.Is(err, errShape) || ctx.Err() != nil {
+	if err == nil || errors.Is(err, errShape) || ctx.Err() != nil || (s.Mutating && wasSent(err)) {
 		return data, got, "", err
 	}
 	first := err
@@ -390,7 +406,7 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 		return nil, false, "", first
 	}
 	// Ask for this one step to be repaired.
-	fix, err := r.ask(ctx, m, s, Need{Kind: "locator", Problem: first.Error(), Selector: s.Locator.Selector, Tried: tried, Answer: locatorAnswer}, repairs)
+	fix, err := r.ask(ctx, m, s, Need{Kind: "locator", Problem: first.Error(), Selector: s.Locator.Selector, Tried: tried, Answer: locatorAnswer}, vals, repairs)
 	if err != nil {
 		return nil, false, "", fmt.Errorf("%v; %w", first, err)
 	}
@@ -432,7 +448,7 @@ func queryCount(q any) (int, bool) {
 }
 
 // ask pauses at a step for a repair.
-func (r *Runner) ask(ctx context.Context, m *Manifest, s *Step, n Need, repairs *int) (Fix, error) {
+func (r *Runner) ask(ctx context.Context, m *Manifest, s *Step, n Need, vals map[string]any, repairs *int) (Fix, error) {
 	if r.Repair == nil {
 		return Fix{}, fmt.Errorf("%w: the run was started without repairs", errNoRepair)
 	}
@@ -443,10 +459,13 @@ func (r *Runner) ask(ctx context.Context, m *Manifest, s *Step, n Need, repairs 
 		return Fix{}, fmt.Errorf("%w: the run already made %d repairs", errNoRepair, maxRepairs)
 	}
 	*repairs++
-	n.Function, n.Version, n.Step, n.Action, n.Intent, n.URL = m.Name, m.Version, s.ID, s.Action, s.Intent, r.Page.URL()
+	n.Function, n.Version, n.Step, n.Action, n.Intent = m.Name, m.Version, s.ID, s.Action, s.Intent
+	// What the repair gets is stored and sent to a program: the run's
+	// inputs (filled into fields, put in the address) are left out.
+	n.URL = hideInputs(redact.URL(r.Page.URL()), vals)
 	if n.Kind == "locator" {
 		snap, _ := r.Page.Snapshot(ctx)
-		n.Snapshot = snap
+		n.Snapshot = hideInputs(snap, vals)
 	}
 	fix, err := r.Repair.Repair(ctx, n)
 	if err != nil {
@@ -516,16 +535,20 @@ func (r *Runner) fetch(ctx context.Context, m *Manifest, s *Step, vals map[strin
 	}
 	status, raw, err := r.Page.Fetch(ctx, req.Method, u, headers, body)
 	if err != nil {
-		return nil, "", err
+		return nil, "", sent{err}
+	}
+	if status >= 400 && status < 500 {
+		// Refused: nothing was done, so the page may try it.
+		return nil, "", fmt.Errorf("the call answered %d", status)
 	}
 	if status < 200 || status >= 300 {
-		return nil, "", fmt.Errorf("the call answered %d", status)
+		return nil, "", sent{fmt.Errorf("the call answered %d", status)}
 	}
 	var data any
 	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, "", errors.New("the call's answer is not JSON")
+		return nil, "", sent{errors.New("the call's answer is not JSON")}
 	}
-	return r.shape(ctx, m, s, data, repairs, out)
+	return r.shape(ctx, m, s, data, vals, repairs, out)
 }
 
 // watch waits for the call a step's action makes and reads its answer.
@@ -562,7 +585,7 @@ func (r *Runner) watch(ctx context.Context, s *Step, mark int64) (any, error) {
 
 // shape checks an answer against the step's expected shape, asking for a
 // field map when it changed.
-func (r *Runner) shape(ctx context.Context, m *Manifest, s *Step, data any, repairs *int, out *Outcome) (any, string, error) {
+func (r *Runner) shape(ctx context.Context, m *Manifest, s *Step, data any, vals map[string]any, repairs *int, out *Outcome) (any, string, error) {
 	if s.Expect == nil || s.Expect.Schema == nil {
 		return data, "", nil
 	}
@@ -571,7 +594,7 @@ func (r *Runner) shape(ctx context.Context, m *Manifest, s *Step, data any, repa
 	if len(problems) == 0 {
 		return data, "", nil
 	}
-	fix, err := r.ask(ctx, m, s, Need{Kind: "shape", Problem: strings.Join(problems, "; "), Expected: Paths(s.Expect.Schema), Got: Paths(Infer(data)), Answer: shapeAnswer}, repairs)
+	fix, err := r.ask(ctx, m, s, Need{Kind: "shape", Problem: strings.Join(problems, "; "), Expected: Paths(s.Expect.Schema), Got: Paths(Infer(data)), Answer: shapeAnswer}, vals, repairs)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s; %w", errShape, strings.Join(problems, "; "), err)
 	}
@@ -640,9 +663,42 @@ func (r *Runner) attempt(ctx context.Context, s *Step, sel, value string, values
 	if s.Expect != nil {
 		d, err := r.watch(ctx, s, mark)
 		if err != nil {
-			return nil, false, err
+			return nil, false, sent{err}
 		}
 		data, got = d, true
 	}
 	return data, got, nil
+}
+
+// hideInputs replaces a run's input values in text with their names.
+func hideInputs(text string, vals map[string]any) string {
+	type pair struct{ name, value string }
+	var ps []pair
+	for k, v := range vals {
+		var vs []string
+		switch x := v.(type) {
+		case nil:
+		case string:
+			vs = []string{x}
+		case []any:
+			for _, e := range x {
+				vs = append(vs, fmt.Sprint(e))
+			}
+		case []string:
+			vs = x
+		default:
+			vs = []string{fmt.Sprint(x)}
+		}
+		for _, s := range vs {
+			if len(s) >= 3 {
+				ps = append(ps, pair{k, s}, pair{k, url.QueryEscape(s)}, pair{k, url.PathEscape(s)})
+			}
+		}
+	}
+	// Longest first, so a value inside another is not left in part.
+	slices.SortFunc(ps, func(a, b pair) int { return len(b.value) - len(a.value) })
+	for _, p := range ps {
+		text = strings.ReplaceAll(text, p.value, "[input "+p.name+"]")
+	}
+	return text
 }

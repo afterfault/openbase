@@ -135,6 +135,9 @@ type Capture struct {
 	// after the step.
 	Nav bool   `json:"nav,omitempty"`
 	URL string `json:"url,omitempty"`
+	// NavMethod is the method of the document the step loaded when it was
+	// not GET (a form post): the step changes data.
+	NavMethod string `json:"navMethod,omitempty"`
 }
 
 // Target is an element a step acted on.

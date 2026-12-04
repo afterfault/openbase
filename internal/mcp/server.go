@@ -1103,7 +1103,11 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 	} else {
 		out := map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)}
 		if c := s.capture(ctx, k, name); c != nil {
-			out["capture"] = c
+			if raw, err := json.Marshal(c); err == nil {
+				if hid, ok := hideSecrets(raw, k.secrets); ok {
+					out["capture"] = json.RawMessage(hid)
+				}
+			}
 		}
 		st.Output, _ = json.Marshal(out)
 	}

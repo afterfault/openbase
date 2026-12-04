@@ -889,12 +889,14 @@ func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab 
 			return err
 		}
 		k.typed(ctx, b, tab, t, st.Value)
+		k.describeTarget(ctx, b, tab, t, &st.Value)
 		return b.Fill(ctx, tab, t, st.Value)
 	case "type":
 		if err := need(); err != nil {
 			return err
 		}
 		k.typed(ctx, b, tab, t, st.Text)
+		k.describeTarget(ctx, b, tab, t, &st.Text)
 		return b.Type(ctx, tab, t, st.Text, false)
 	case "press":
 		if st.Key == "" {

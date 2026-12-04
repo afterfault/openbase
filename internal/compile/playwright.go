@@ -97,7 +97,7 @@ func tsTemplate(t, how string) string {
 func Playwright(m Manifest) string {
 	var sb strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&sb, format, a...) }
-	w("// %s version %d, compiled from run %s by OpenBase. Origin: %s\n", m.Name, m.Version, m.SourceRun, m.Origin)
+	w("// %s version %d, compiled from run %s by OpenBase. Origin: %s\n", comment(m.Name), m.Version, comment(m.SourceRun), comment(m.Origin))
 	w("import { defineFn } from \"@browserbasehq/sdk-functions\";\nimport { chromium } from \"playwright-core\";\nimport { z } from \"zod\";\n\n")
 	w("const freshJS = () => {\n  const out: Record<string, string> = {};\n")
 	w("  for (const m of document.querySelectorAll(\"meta[name][content]\")) out[\"meta:\" + (m as HTMLMetaElement).name] = (m as HTMLMetaElement).content;\n")
@@ -115,12 +115,16 @@ func Playwright(m Manifest) string {
 	w("defineFn(%s, async (ctx: any, params: any) => {\n", js(m.Name))
 	w("  const browser = await chromium.connectOverCDP(ctx.session.connectUrl);\n  const page = browser.contexts()[0].pages()[0];\n  let result: any = null;\n")
 	for _, s := range m.Steps {
-		w("  // %s: %s (%s)\n", s.ID, s.Intent, s.Mode)
+		w("  // %s: %s (%s)\n", comment(s.ID), comment(s.Intent), comment(s.Mode))
 		writeStep(&sb, s, "  ")
 	}
 	w("  return result;\n}, {\n  parametersSchema: %s,\n});\n", zodOf(m.Inputs))
 	return sb.String()
 }
+
+// comment makes text safe in a line comment: a line break in an intent
+// (a page path, a selector) would end the comment and start code.
+var comment = strings.NewReplacer("\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ").Replace
 
 func writeStep(sb *strings.Builder, s Step, in string) {
 	w := func(format string, a ...any) { sb.WriteString(in); fmt.Fprintf(sb, format, a...); sb.WriteString("\n") }

@@ -72,7 +72,11 @@ out. Tools that cannot be repeated without a person (`handoff`, `evaluate`, file
 uploads) are left out with a warning; the result lists the warnings.
 
 A step whose calls change data (`POST`, `PUT`, `PATCH`, `DELETE`, a GraphQL
-mutation) is marked mutating.
+mutation), or that loaded a page by a form post, is marked mutating. A mutating
+step is never done twice in a run: once its action was done or its call sent,
+a failure (no answer, a `5xx`, an answer that is not JSON) fails the run
+instead of trying a fallback locator or the page. A call the site refused
+(`4xx`) is still tried through the page.
 
 ## Run
 
@@ -135,8 +139,10 @@ and the result says `repaired; promoted version N`; later runs use it.
 
 Repairs are checked before use:
 
-- A selector that uses a CSS class, a generated id or test id, or that matches
-  nothing on the page, is refused, and the run stays paused for another answer.
+- A selector that uses a CSS class, a generated id or test id is refused when
+  it is given (`repair_step` and the API answer `400`), and the run stays
+  paused for another answer. A selector from the repair command that is
+  refused, or any selector that matches nothing on the page, fails the run.
 - A field map may only name output paths the step expects and paths present
   in the new answer.
 - A step marked mutating is repaired only when the run's session holds
@@ -195,7 +201,17 @@ after `OPENBASE_RETENTION_DAYS`; compiled functions stay until deleted.
 | --- | --- | --- |
 | `OPENBASE_COMPILE_REPAIR_COMMAND` | unset | Program that answers `repair=command` runs, as an absolute path or a name on `PATH`, e.g. `claude`. Unset: `repair=command` answers `400`. |
 | `OPENBASE_COMPILE_REPAIR_ARGS` | none | Its arguments, split on spaces, e.g. `-p --model opus --output-format text`. |
+| `OPENBASE_COMPILE_REPAIR_ENV` | none | Names of server environment variables the repair command also gets, separated by commas or spaces. |
 
 The repair command gets the problem (the step's intent and action, the old
-selector or the expected and present answer fields, and a snapshot of the page)
-on standard input; it never gets inputs, cookies or keys.
+selector or the expected and present answer fields, the page's address and a
+snapshot of the page) on standard input. The run's input values of 3 or more
+characters are replaced with `[input NAME]` in the address and the snapshot,
+and secret query values are removed from the address; cookies and keys are never
+in it. The same text is what a paused run shows its caller.
+
+The command's environment has only what a program needs to run (`PATH`,
+`HOME`, the user, locale and temporary-directory variables) and the variables
+named in `OPENBASE_COMPILE_REPAIR_ENV`, never the server's keys or database
+address. It is stopped after 3 minutes; the server waits at most 5 seconds more
+for programs it started to let go of its output.

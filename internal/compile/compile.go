@@ -178,6 +178,9 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 				}
 				c.navs[len(c.steps)] = true
 			}
+			if m := r.capture.NavMethod; m != "" && m != "GET" && m != "HEAD" {
+				s.Mutating = true
+			}
 		}
 		c.steps = append(c.steps, s)
 	}

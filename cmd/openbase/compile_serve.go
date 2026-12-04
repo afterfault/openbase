@@ -42,7 +42,7 @@ func compileService(cfg config.Config, db *store.Store, a *api.API, svc *session
 		if err != nil {
 			return nil, nil, err
 		}
-		s.Command = &compile.CommandRepairer{Program: prog, Args: cfg.CompileRepairArgs}
+		s.Command = &compile.CommandRepairer{Program: prog, Args: cfg.CompileRepairArgs, Env: cfg.CompileRepairEnv}
 	}
 	return s, driver, nil
 }

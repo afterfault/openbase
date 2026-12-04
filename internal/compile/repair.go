@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +78,30 @@ type CommandRepairer struct {
 	Program safeexec.Program
 	Args    []string
 	Timeout time.Duration
+	// Env names server environment variables the command also gets; it
+	// otherwise gets only those a program needs to run (repairEnv).
+	Env []string
+}
+
+// repairEnv are the variables a repair command gets: page text goes into
+// its prompt, so it never sees the server's keys or database address.
+var repairEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TERM",
+	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH"}
+
+func commandEnv(extra []string) []string {
+	seen := map[string]bool{}
+	var env []string
+	for _, n := range append(slices.Clone(repairEnv), extra...) {
+		if n == "" || seen[strings.ToUpper(n)] {
+			continue
+		}
+		seen[strings.ToUpper(n)] = true
+		if v, ok := os.LookupEnv(n); ok {
+			env = append(env, n+"="+v)
+		}
+	}
+	return env
 }
 
 // maxRepairOutput bounds what a repair command may print.
@@ -94,6 +120,10 @@ func (c CommandRepairer) Repair(ctx context.Context, n Need) (Fix, error) {
 	out.max = maxRepairOutput
 	cmd.Stdout = &out
 	cmd.Stderr = nil
+	cmd.Env = commandEnv(c.Env)
+	// A child the command started can hold its output open after the
+	// timeout kills it: stop waiting for it.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		return Fix{}, fmt.Errorf("the repair command failed: %w", err)
 	}

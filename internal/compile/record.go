@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -90,6 +91,16 @@ func TemplateCall(r browser.Request, typed []Typed, page []browser.PageValue, re
 		if u.User != nil {
 			t.note("the URL carries a user name")
 			u.User = nil
+		}
+		// A secret in the path (an OTP or a PIN in a route) is never kept.
+		for _, ty := range t.typed {
+			if !ty.Secret || ty.Value == "" {
+				continue
+			}
+			if slices.Contains(strings.Split(u.Path, "/"), ty.Value) || (len(ty.Value) >= 4 && strings.Contains(u.Path, ty.Value)) {
+				t.note("the URL path carries a value typed into a secret field")
+				u.Path, u.RawPath = strings.ReplaceAll(u.Path, ty.Value, redact.Mask), ""
+			}
 		}
 		if u.RawQuery != "" {
 			parts := strings.Split(u.RawQuery, "&")
@@ -286,6 +297,16 @@ func (t *templater) walk(name string, v any) any {
 		}
 		return x
 	case json.Number:
+		for _, ty := range t.typed {
+			if ty.Secret && ty.Value != "" && (ty.Value == x.String() || (len(ty.Value) >= 4 && strings.Contains(x.String(), ty.Value))) {
+				t.note(fmt.Sprintf("%s carries a value typed into a secret field", name))
+				return redact.Mask
+			}
+		}
+		if name != "" && redact.Field.MatchString(name) {
+			t.note(fmt.Sprintf("%s carries a credential the page does not show", name))
+			return redact.Mask
+		}
 		for _, ty := range t.typed {
 			if !ty.Secret && ty.Value != "" && ty.Value == x.String() && len(ty.Value) >= 2 {
 				return numMark + ty.ID + "@@"

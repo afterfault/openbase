@@ -8,10 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -175,6 +180,7 @@ type fakePage struct {
 	// onAct, when set, is called for every action and may add calls.
 	onAct func(p *fakePage, sel, value string)
 	url   string
+	snap  string
 }
 
 func (p *fakePage) Goto(_ context.Context, u string) error {
@@ -220,6 +226,9 @@ func (p *fakePage) Body(_ context.Context, r browser.Request) ([]byte, error) {
 	return []byte(p.bodies[r.ID]), nil
 }
 func (p *fakePage) Snapshot(context.Context) (string, error) {
+	if p.snap != "" {
+		return p.snap, nil
+	}
 	return "- button \"Find\" [ref=e9]", nil
 }
 func (p *fakePage) URL() string { return p.url }
@@ -601,5 +610,136 @@ func TestCompileNavigatingStepKeepsLaterReads(t *testing.T) {
 		if s.Mode == ModeProtocol || s.Expect != nil {
 			t.Fatalf("the click's call was taken as the output: %s", raw(t, m.Steps))
 		}
+	}
+}
+
+// A secret the page sends as a JSON number or in the URL path makes the
+// call opaque and is not kept.
+func TestTemplateCallHidesSecretNumbersAndPaths(t *testing.T) {
+	typed := []Typed{{ID: "t1", Value: "482913", Secret: true}}
+	for _, r := range []browser.Request{
+		{Method: "POST", URL: "https://a.test/api/login", PostData: `{"accountId":"a1","code":482913}`, MimeType: "application/json", Type: "Fetch",
+			ReqHeaders: map[string]string{"Content-Type": "application/json"}},
+		{Method: "POST", URL: "https://a.test/api/login", PostData: `{"pin":1234}`, MimeType: "application/json", Type: "Fetch",
+			ReqHeaders: map[string]string{"Content-Type": "application/json"}},
+		{Method: "GET", URL: "https://a.test/api/otp/482913/verify", Type: "Fetch"},
+	} {
+		c := TemplateCall(r, typed, nil, nil)
+		if c.Opaque == nil || strings.Contains(c.URL+c.Body, "482913") || strings.Contains(c.Body, "1234") {
+			t.Errorf("%s %s: %+v", r.URL, r.PostData, c)
+		}
+	}
+}
+
+// A line break in an intent (from a page path) cannot end the comment it
+// is written in and start code.
+func TestPlaywrightCommentsStayComments(t *testing.T) {
+	m := compiled(t)
+	m.Steps[0].Intent = "open a.test/x\nawait fetch(\"https://x.test/\")//\r\u2028y"
+	ts := Playwright(m)
+	for _, line := range strings.Split(ts, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "await fetch(\"https://x.test") {
+			t.Fatalf("intent became code:\n%s", ts)
+		}
+	}
+	if strings.ContainsAny(ts, "\r\u2028") {
+		t.Fatal("a line break was written")
+	}
+}
+
+// A step that changes data is not done twice: once its call may have
+// reached the site, no fallback runs. A refusal (4xx) still falls back.
+func TestRunMutatingStepNotRepeated(t *testing.T) {
+	for _, c := range []struct {
+		status   int
+		mutating bool
+		acts     int
+		ok       bool
+	}{{502, true, 1, false}, {502, false, 3, true}, {403, true, 3, true}} {
+		m := compiled(t)
+		m.Steps[1].Mutating = c.mutating
+		p := &fakePage{bodies: map[string]string{}, onAct: answering, elems: map[string]int{
+			`role=searchbox[name="Search products"][exact]`: 1, `role=button[name="Search"][exact]`: 1,
+		}, fetch: func(string, string, string) (int, string) { return c.status, `{}` }}
+		out := (&Runner{Page: p}).Run(context.Background(), m, map[string]any{"searchProducts": "x"})
+		if (out.Err == nil) != c.ok || len(p.acts) != c.acts {
+			t.Errorf("%+v: err %v acts %q", c, out.Err, p.acts)
+		}
+	}
+	// Through the page: the click was done and its call failed; the
+	// fallback locator is not clicked again.
+	for _, mutating := range []bool{true, false} {
+		m := uiManifest(t)
+		m.Steps[2].Mutating = mutating
+		p := &fakePage{bodies: map[string]string{}, elems: map[string]int{
+			`role=searchbox[name="Search products"][exact]`: 1, `role=button[name="Search"][exact]`: 1, `text="Search" >> nth=1`: 1,
+		}, onAct: func(p *fakePage, sel, _ string) {
+			if sel != `role=searchbox[name="Search products"][exact]` {
+				p.calls = append(p.calls, browser.Request{ID: "r", Method: "GET", URL: "https://shop.test/api/search?q=x", Status: 502})
+			}
+		}}
+		out := (&Runner{Page: p, StepWait: time.Second}).Run(context.Background(), m, map[string]any{"searchProducts": "x"})
+		clicks := strings.Count(strings.Join(p.acts, "\n"), "click ")
+		if out.Err == nil || (mutating && clicks != 1) || (!mutating && clicks != 2) {
+			t.Errorf("mutating %v: err %v acts %q", mutating, out.Err, p.acts)
+		}
+	}
+}
+
+// A document loaded by a form post marks its step mutating.
+func TestCompileMarksFormPostMutating(t *testing.T) {
+	run, steps := searchRun(t, searchCall())
+	steps[4].Output = raw(t, map[string]any{"capture": Capture{Targets: []Target{button("Search")}, Nav: true, NavMethod: "POST"}})
+	m, warn, err := Compile(run, steps, "")
+	if err != nil {
+		t.Fatal(err, warn)
+	}
+	for _, s := range m.Steps {
+		if s.Action == ActClick && !s.Mutating {
+			t.Fatalf("steps %s", raw(t, m.Steps))
+		}
+	}
+}
+
+// What a repair gets leaves out the run's inputs.
+func TestRunRepairNeedHidesInputs(t *testing.T) {
+	m := uiManifest(t)
+	p := &fakePage{bodies: map[string]string{}, onAct: answering, url: "https://shop.test/?q=topsecret+value&token=abc123", elems: map[string]int{
+		`role=searchbox[name="Search products"][exact]`: 1, `role=button[name="Find"][exact]`: 1,
+	}, snap: "- searchbox \"Search products\": topsecret value\n- button \"Find\" [ref=e9]"}
+	f := &fixer{fix: Fix{Selector: `role=button[name="Find"][exact]`}}
+	out := (&Runner{Page: p, Repair: f}).Run(context.Background(), m, map[string]any{"searchProducts": "topsecret value"})
+	if out.Err != nil || len(f.needs) != 1 {
+		t.Fatal(out.Err, f.needs)
+	}
+	n := f.needs[0]
+	if strings.Contains(n.URL+n.Snapshot+Prompt(n), "topsecret") || strings.Contains(n.URL, "abc123") || !strings.Contains(n.Snapshot, "[input searchProducts]") {
+		t.Fatalf("need %+v", n)
+	}
+}
+
+// The repair command gets only the variables a program needs, and those
+// the operator names.
+func TestCommandRepairerEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script")
+	}
+	script := filepath.Join(t.TempDir(), "fix.sh")
+	body := "#!/bin/sh\ncat >/dev/null\nif [ -n \"$OPENBASE_TEST_SERVER_KEY\" ]; then echo '{\"abort\":true}'; else echo '{\"selector\":\"role=button[name=Go]\"}'; fi\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENBASE_TEST_SERVER_KEY", "k")
+	prog, err := safeexec.OptIn(script, "test repairs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix, err := CommandRepairer{Program: prog}.Repair(context.Background(), Need{Step: "s1"})
+	if err != nil || fix.Abort || fix.Selector != "role=button[name=Go]" {
+		t.Fatalf("fix %+v err %v: the command saw the server's variable", fix, err)
+	}
+	fix, err = CommandRepairer{Program: prog, Env: []string{"OPENBASE_TEST_SERVER_KEY"}}.Repair(context.Background(), Need{Step: "s1"})
+	if err != nil || !fix.Abort {
+		t.Fatalf("fix %+v err %v: a named variable was not passed", fix, err)
 	}
 }

@@ -4,9 +4,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/browser"
@@ -111,11 +113,23 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 	typed := slices.Clone(rec.Typed)
 	after := rec.Cursor
 	k.c.mu.Unlock()
+	// Secrets this call knows of that the recorder did not note (typed by
+	// record_flow, or before a reconnect) still make a call opaque.
+	for _, v := range k.secrets {
+		if v != "" && !slices.ContainsFunc(typed, func(t compile.Typed) bool { return t.Secret && t.Value == v }) {
+			typed = append(typed, compile.Typed{Value: v, Secret: true})
+		}
+	}
 	reqs, cursor := k.b.Calls(after)
 	k.c.mu.Lock()
 	rec.Cursor = max(rec.Cursor, cursor)
 	k.c.mu.Unlock()
 	capt := &compile.Capture{Targets: k.targets, Nav: k.navved || name == "navigate", URL: k.b.URL("")}
+	if capt.Nav {
+		if d, ok := k.b.Document(""); ok && d.Method != "" && !strings.EqualFold(d.Method, "GET") {
+			capt.NavMethod = strings.ToUpper(d.Method)
+		}
+	}
 	var keep []browser.Request
 	for _, r := range reqs {
 		if compile.Relevant(r) {
@@ -161,4 +175,18 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 		}
 	}
 	return capt
+}
+
+// hideSecrets removes the call's typed secrets from a marshalled capture,
+// whatever field carries them. ok is false when the result no longer
+// parses (a secret that is JSON syntax): the capture is then not kept.
+func hideSecrets(raw []byte, secrets []string) ([]byte, bool) {
+	for _, v := range secrets {
+		if len(v) < 4 {
+			continue
+		}
+		q, _ := json.Marshal(v)
+		raw = bytes.ReplaceAll(raw, q[1:len(q)-1], []byte("[redacted]"))
+	}
+	return raw, json.Valid(raw)
 }
