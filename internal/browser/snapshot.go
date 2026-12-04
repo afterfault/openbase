@@ -154,9 +154,16 @@ type axTree struct {
 	nodes map[string]*axNode
 	root  *axNode
 	order []*axNode // as the browser listed them (document order)
+	seq   int64     // the out-of-process frame it was read from; 0 for the page
 }
 
 func (b *Browser) axTree(ctx context.Context, t *Tab, frame string) (*axTree, error) {
+	return b.axTreeIn(ctx, t, t.session, 0, frame)
+}
+
+// axTreeIn reads a tree on a session: the tab's (seq 0) or an attached
+// frame's, whose node IDs become frame-qualified refs.
+func (b *Browser) axTreeIn(ctx context.Context, t *Tab, session string, seq int64, frame string) (*axTree, error) {
 	var r struct {
 		Nodes []*axNode `json:"nodes"`
 	}
@@ -164,34 +171,54 @@ func (b *Browser) axTree(ctx context.Context, t *Tab, frame string) (*axTree, er
 	if frame != "" {
 		params["frameId"] = frame
 	}
-	if err := b.call(ctx, t, "Accessibility.getFullAXTree", params, &r); err != nil {
+	if err := b.callSession(ctx, t, session, "Accessibility.getFullAXTree", params, &r); err != nil {
 		return nil, err
 	}
 	if len(r.Nodes) == 0 {
 		return nil, errors.New("the page has no accessibility tree yet")
 	}
-	tree := &axTree{nodes: make(map[string]*axNode, len(r.Nodes)), root: r.Nodes[0], order: r.Nodes}
+	tree := &axTree{nodes: make(map[string]*axNode, len(r.Nodes)), root: r.Nodes[0], order: r.Nodes, seq: seq}
 	for _, n := range r.Nodes {
+		if n.Backend > backendMask {
+			n.Backend = 0
+		}
+		n.Backend = qualify(seq, n.Backend)
 		tree.nodes[n.NodeID] = n
 	}
 	return tree, nil
 }
 
-// Ref formats a backend node ID as an element ref.
-func Ref(backend int64) string { return "e" + strconv.FormatInt(backend, 10) }
+// Ref formats a backend node ID as an element ref: e42, or f2e42 for an
+// element of an out-of-process frame (see oopif.go).
+func Ref(backend int64) string {
+	if seq, id := splitRef(backend); seq > 0 {
+		return "f" + strconv.FormatInt(seq, 10) + "e" + strconv.FormatInt(id, 10)
+	}
+	return "e" + strconv.FormatInt(backend, 10)
+}
 
 // ParseRef turns an element ref back into a backend node ID.
 // It accepts the forms agents copy out of a snapshot: e42, [ref=e42],
-// ref=e42 and a bare 42.
+// ref=e42 and a bare 42, and frame refs such as f2e42.
 func ParseRef(ref string) (int64, error) {
 	s := strings.TrimSpace(ref)
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
 	s = strings.Trim(strings.TrimPrefix(s, "ref="), "\"' ")
-	n, err := strconv.ParseInt(strings.TrimPrefix(s, "e"), 10, 64)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("invalid ref %q: refs look like e42 and come from snapshot; pass selector instead for CSS or text= selectors", ref)
+	bad := fmt.Errorf("invalid ref %q: refs look like e42 and come from snapshot; pass selector instead for CSS or text= selectors", ref)
+	var seq int64
+	if rest, ok := strings.CutPrefix(s, "f"); ok {
+		fs, es, found := strings.Cut(rest, "e")
+		n, err := strconv.ParseInt(fs, 10, 64)
+		if !found || err != nil || n <= 0 || n > maxFrameSeq {
+			return 0, bad
+		}
+		seq, s = n, "e"+es
 	}
-	return n, nil
+	n, err := strconv.ParseInt(strings.TrimPrefix(s, "e"), 10, 64)
+	if err != nil || n <= 0 || n > backendMask {
+		return 0, bad
+	}
+	return qualify(seq, n), nil
 }
 
 type renderer struct {
@@ -300,7 +327,7 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 			return
 		}
 	case "Iframe":
-		r.iframe(n, depth)
+		r.iframe(t, n, depth)
 		return
 	}
 	if structuralRoles[role] && name == "" {
@@ -368,9 +395,10 @@ func (r *renderer) audit(n *axNode, role, name string) {
 	r.issues = append(r.issues, AXIssue{Ref: Ref(n.Backend), Role: role, Problem: problem})
 }
 
-// iframe inlines a same-process frame's tree; cross-origin frames run in
-// their own process and are listed without content.
-func (r *renderer) iframe(n *axNode, depth int) {
+// iframe inlines a frame's tree: a same-process frame's, or, with frames
+// on, an out-of-process frame's from its own session. Other cross-origin
+// frames are listed without content.
+func (r *renderer) iframe(t *axTree, n *axNode, depth int) {
 	r.line(depth, "- iframe [ref="+Ref(n.Backend)+"]")
 	r.frames++
 	if r.frames > 10 || n.Backend == 0 {
@@ -384,7 +412,7 @@ func (r *renderer) iframe(n *axNode, depth int) {
 	if err := r.b.call(r.ctx, r.tab, "DOM.describeNode", map[string]any{"backendNodeId": n.Backend}, &d); err != nil || d.Node.FrameID == "" {
 		return
 	}
-	sub, err := r.b.axTree(r.ctx, r.tab, d.Node.FrameID)
+	sub, err := r.b.subTree(r.ctx, r.tab, t, d.Node.FrameID)
 	if err != nil {
 		r.line(depth+1, "- (cross-origin frame: content not inspected)")
 		return
@@ -431,6 +459,15 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 				return "", nil, err
 			}
 			id = sid
+		}
+		if seq, _ := splitRef(id); seq != 0 {
+			// An element of an out-of-process frame: its tree is the frame's.
+			ft, ferr := b.refTree(ctx, t, id)
+			if ferr != nil {
+				return "", nil, ferr
+			}
+			b.remember(t, treeRefs(ft))
+			tree = ft
 		}
 		start = nil
 		for _, n := range tree.nodes {
@@ -540,7 +577,7 @@ func overBudget(tree *axTree, start *axNode, budget int, render func(size int, k
 }
 
 // unsearched is what find leaves out of a line: refs and link targets.
-var unsearched = regexp.MustCompile(` \[ref=e\d+\]|^\[e\d+\] | -> \S+$`)
+var unsearched = regexp.MustCompile(` \[ref=(?:f\d+)?e\d+\]|^\[(?:f\d+)?e\d+\] | -> \S+$`)
 
 // findContext is how many lines find shows after a match (deeper or level
 // with it), like grep -A.

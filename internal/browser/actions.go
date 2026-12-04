@@ -163,6 +163,9 @@ func (b *Browser) nodeBy(ctx context.Context, tab *Tab, t Target, deadline time.
 		_, known := tab.refs[id]
 		earlier := tab.old[id]
 		b.mu.Unlock()
+		if seq, _ := splitRef(id); earlier && !known && seq != 0 {
+			return 0, errFrameGone(id)
+		}
 		if earlier && !known {
 			return 0, &StaleError{Target: t, Gone: fmt.Sprintf("element %s was on an earlier page: the tab has navigated since the snapshot that showed it; take a new snapshot and use its refs", t.Ref)}
 		}
@@ -222,7 +225,7 @@ func (b *Browser) find(ctx context.Context, tab *Tab, t Target, deadline time.Ti
 		_ = b.eval(ctx, tab, crossFramesJS, &ne.Frames)
 		return 0, ne
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	defer b.releaseObject(tab, r.Result.ObjectID)
 	var d struct {
 		Node struct {
 			BackendNodeID int64 `json:"backendNodeId"`
@@ -242,7 +245,7 @@ func (b *Browser) callOn(ctx context.Context, tab *Tab, backend int64, fn string
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	callArgs := make([]map[string]any, len(args))
 	for i, a := range args {
 		callArgs[i] = map[string]any{"value": a}
@@ -748,7 +751,7 @@ func (b *Browser) Drag(ctx context.Context, tabID string, source Target, o DragO
 		if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": targetID}, &res); err != nil {
 			return "", staleError(o.Target, err)
 		}
-		defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+		defer b.releaseObject(tab, res.Object.ObjectID)
 		target = res.Object.ObjectID
 	}
 	var problem string
@@ -770,7 +773,7 @@ func (b *Browser) callOnObjects(ctx context.Context, tab *Tab, backend int64, fn
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	first := map[string]any{"value": nil}
 	if id, ok := object.(string); ok && id != "" {
 		first = map[string]any{"objectId": id}
