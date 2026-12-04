@@ -267,6 +267,10 @@ type Browser struct {
 	autoDialog *DialogAnswer
 	dialogs    []DialogRecord
 	dialogSeq  int64
+
+	// overrides are the headers and user agent the connection's tabs use
+	// (SetOverrides).
+	overrides Overrides
 }
 
 // note reports activity; it never blocks.
@@ -462,6 +466,14 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		cancel()
 		if err != nil {
 			return fmt.Errorf("%s: %w", m.method, err)
+		}
+	}
+	if o, ok := b.overridesFor(); ok {
+		cctx, cancel := context.WithTimeout(ctx, step)
+		err := b.applyOverrides(cctx, tab, o)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("apply the session's headers and user agent: %w", err)
 		}
 	}
 	b.mu.Lock()

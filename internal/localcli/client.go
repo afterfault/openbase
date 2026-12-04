@@ -34,12 +34,15 @@ Script     js "<expression>" | eval <file.js>
 Capture    screenshot [path] [--full] [--viewport WxH] [--el @eN|selector]
            responsive [dir|prefix] | pdf [path]
 Inspect    console [--errors] [--warnings] [--clear] | network [--failed] [--clear]
-           perf | cookies [--values]
+           perf | cookies [--values] | storage [--values] | links | forms
+           attrs <@eN|selector> | css <@eN|selector> <property>...
+           is <visible|hidden|enabled|disabled|checked|editable|focused> <@eN|selector>
 Logins     cookies import <file> [--domain d]  (JSON or Netscape cookies.txt)
            cookies import --from chrome|edge [--domain d]  (asks the person first)
            handoff [url] [--timeout 10m] | handback
 Tabs       tabs | tab <n> | newtab [url] | closetab [n]
-Session    viewport <WxH|reset> | status | stop
+Session    viewport <WxH|reset> | header <name>:<value> | header --clear
+           useragent [<ua>|reset] | status | stop
 Several    chain '<command>' '<command>'...  (or one command per line on stdin)
 
 Flags      --session <name> (or OPENBASE_SESSION) picks the session; --json prints JSON;

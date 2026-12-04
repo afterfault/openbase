@@ -327,6 +327,10 @@ type session struct {
 	logMark  int64
 	netMark  int64
 	viewport *browser.Viewport
+	// headers and userAgent are what the session's tabs send in place of
+	// the browser's own (header, useragent).
+	headers   map[string]string
+	userAgent string
 	// dialog is how the session answers JavaScript dialogs.
 	dialog browser.DialogAnswer
 }
@@ -416,6 +420,11 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 	s.b, s.lease = b, rep
 	if s.viewport != nil {
 		_ = b.SetViewport(ctx, "", s.viewport)
+	}
+	if len(s.headers) > 0 || s.userAgent != "" {
+		if err := b.SetOverrides(ctx, s.overrides()); err != nil {
+			notes = append(notes, "note: the session's headers and user agent could not be set again: "+err.Error())
+		}
 	}
 	if rep.Note != "" {
 		notes = append(notes, "note: "+rep.Note)
