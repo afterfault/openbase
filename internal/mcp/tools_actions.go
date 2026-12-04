@@ -13,7 +13,9 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/session"
+	"github.com/afterfault/openbase/internal/store"
 )
 
 type actionsIn struct {
@@ -40,7 +42,7 @@ type decideIn struct {
 func (s *Server) actionTools() {
 	add(s, &sdk.Tool{Name: "list_pending_actions", Description: "List the state-changing requests (form posts, purchases, sends, deletes) a safe-action session is holding for a decision, with what each would do and a screenshot of the page when it was held.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in actionsIn) (result, error) {
-			r, err := k.sessionID(ctx, in.SessionID)
+			r, err := k.actionSession(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
@@ -48,7 +50,7 @@ func (s *Server) actionTools() {
 			if in.All {
 				status = ""
 			}
-			list, err := s.d.Sessions.Actions(ctx, r, status, 0)
+			list, err := s.sessionActions(ctx, r, status)
 			if errors.Is(err, session.ErrSafeActionsOff) {
 				return result{}, fmt.Errorf("session %s was not created with safe-action mode (session_create safeActions={\"mode\":\"hold\"})", r.ID)
 			}
@@ -65,15 +67,18 @@ func (s *Server) actionTools() {
 			var out result
 			for _, a := range list {
 				b.WriteString(actionText(a, time.Now()))
-				if a.HasScreenshot && a.Status == contract.ActionPending && len(out.images) < 3 {
+				if s.local == nil && a.HasScreenshot && a.Status == contract.ActionPending && len(out.images) < 3 {
 					if shot, err := s.d.DB.SafeActionScreenshot(ctx, r.ID, a.ID); err == nil {
 						out.images = append(out.images, image{data: shot, mime: "image/jpeg"})
 					}
 				}
 			}
-			if r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove {
+			switch {
+			case r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove:
 				b.WriteString("decide with decide_action actionId=... decision=approve or reject")
-			} else {
+			case s.local != nil:
+				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for the person at this machine: openbase b approve <id> in a shell")
+			default:
 				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for a person (live view, API or CLI) in this session")
 			}
 			out.text = b.String()
@@ -82,7 +87,7 @@ func (s *Server) actionTools() {
 
 	decide := func(decision string) func(context.Context, *call, decideIn) (result, error) {
 		return func(ctx context.Context, k *call, in decideIn) (result, error) {
-			r, err := k.sessionID(ctx, in.SessionID)
+			r, err := k.actionSession(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
@@ -90,9 +95,12 @@ func (s *Server) actionTools() {
 				return result{}, errors.New("reason accepts at most 500 bytes")
 			}
 			if decision == "approve" && r.Observe.SafeActions != nil && !r.Observe.SafeActions.MCPApprove {
+				if s.local != nil {
+					return result{}, errLocalApproveOff
+				}
 				return result{}, errMCPApproveOff
 			}
-			a, err := s.d.Sessions.DecideAction(ctx, r, in.ActionID, contract.ActionDecision{Decision: decision, Reason: in.Reason, By: "mcp"})
+			a, err := s.decideAction(ctx, r, in.ActionID, contract.ActionDecision{Decision: decision, Reason: in.Reason, By: "mcp"})
 			if err == nil || errors.Is(err, session.ErrActionDecided) {
 				k.c.untrack(r.ID, in.ActionID)
 			}
@@ -104,8 +112,10 @@ func (s *Server) actionTools() {
 			case err != nil:
 				return result{}, err
 			}
-			if _, after, err := s.d.DB.PutSafeAction(ctx, r.ID, a, nil, 1000); err == nil {
-				s.d.Sessions.ActionStored(r.ProjectID, contract.ActionPending, after, a)
+			if s.local == nil {
+				if _, after, err := s.d.DB.PutSafeAction(ctx, r.ID, a, nil, 1000); err == nil {
+					s.d.Sessions.ActionStored(r.ProjectID, contract.ActionPending, after, a)
+				}
 			}
 			if a.Outcome == "gone" {
 				return textf("action %s %s, but the page had already closed, so nothing was sent", a.ID, a.Status), nil
@@ -132,55 +142,40 @@ func (s *Server) actionTools() {
 	add(s, &sdk.Tool{Name: "reject_action", Description: "Refuse one held request: it is never sent and the page sees a blocked-request error.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(false)}}, decide("reject"))
 }
 
+// actionSession is the session a safe-action tool acts on: the named or
+// current server session, or in local mode the local one.
+func (k *call) actionSession(ctx context.Context, id string) (store.Session, error) {
+	if k.s.local == nil {
+		return k.sessionID(ctx, id)
+	}
+	if id != "" && id != localSessionID {
+		return store.Session{}, fmt.Errorf("local mode has one session per connection, %q: leave out sessionId", localSessionID)
+	}
+	r := k.s.local.localRecord()
+	if r.Observe.SafeActions == nil {
+		return r, errLocalSafeOff
+	}
+	k.session = r.ID
+	return r, nil
+}
+
+// decideAction decides a held request: on the server, or in local mode by
+// the local browser daemon.
+func (s *Server) decideAction(ctx context.Context, r store.Session, id string, d contract.ActionDecision) (contract.Action, error) {
+	if s.local != nil {
+		return s.local.decide(ctx, id, d)
+	}
+	return s.d.Sessions.DecideAction(ctx, r, id, d)
+}
+
 // errMCPApproveOff refuses approve_action: the MCP client is usually the
 // agent the hold guards against, and a page can write text it reads.
 var errMCPApproveOff = errors.New("approve_action is off for this session, so the agent cannot approve its own actions: ask a person to approve it in the live view, the API or the CLI (or create the session with browserSettings.safeActions.mcpApprove)")
 
-// actionText is one action as list_pending_actions shows it: everything the
-// approver approves, headers (secrets masked) and body fields included, and
-// what happens at the timeout.
-func actionText(a contract.Action, now time.Time) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s %s %s\n  %s\n", a.ID, a.Status, a.Method, a.URL, a.Summary)
-	for _, w := range a.Warnings {
-		fmt.Fprintf(&b, "  WARNING: it %s\n", w)
-	}
-	if a.Status == contract.ActionPending {
-		for _, h := range a.Headers {
-			fmt.Fprintf(&b, "  header %s: %s\n", h.Name, h.Value)
-		}
-		if a.HeadersOmitted > 0 {
-			fmt.Fprintf(&b, "  %d more headers not shown\n", a.HeadersOmitted)
-		}
-		if x := a.Body; x != nil {
-			fmt.Fprintf(&b, "  body: %s, %d bytes\n", x.Kind, x.Bytes)
-			for _, f := range x.Fields {
-				fmt.Fprintf(&b, "  field %s = %s\n", f.Name, f.Value)
-			}
-			if x.Text != "" {
-				fmt.Fprintf(&b, "  text %q\n", x.Text)
-			}
-			if x.FieldsOmitted > 0 {
-				fmt.Fprintf(&b, "  %d more fields not shown (preview limit)\n", x.FieldsOmitted)
-			}
-			if x.TrailingData {
-				b.WriteString("  WARNING: the body has data the preview did not decode; the site may read more than shown\n")
-			}
-		}
-	}
-	if a.ExpiresAt != nil && a.Status == contract.ActionPending {
-		what := "rejected"
-		if a.OnTimeout == "approve" {
-			what = "APPROVED and sent"
-		}
-		fmt.Fprintf(&b, "  %s automatically in %s unless decided\n", what, a.ExpiresAt.Sub(now).Round(time.Second))
-	}
-	if a.Status != contract.ActionPending && a.DecidedBy != "" {
-		fmt.Fprintf(&b, "  decided by %s%s\n", a.DecidedBy, reasonText(a.Reason))
-	}
-	return b.String()
-}
+// actionText is one action as list_pending_actions shows it (safeaction.Text).
+func actionText(a contract.Action, now time.Time) string { return safeaction.Text(a, now) }
 
+// reasonText is ": reason", or "" without one.
 func reasonText(r string) string {
 	if r == "" {
 		return ""

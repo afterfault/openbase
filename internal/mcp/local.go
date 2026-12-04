@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/local"
 	"github.com/afterfault/openbase/internal/onscreen"
 	"github.com/afterfault/openbase/internal/safefile"
@@ -103,6 +105,9 @@ var localTools = map[string]bool{
 	"select_option": true, "press": true, "scroll": true, "screenshot": true, "extract": true, "query": true,
 	"evaluate": true, "tabs": true, "wait_for": true, "handle_dialog": true, "console_logs": true, "network_requests": true,
 	"permissions_grant": true,
+	// Safe-action holds: the local browser daemon holds the requests
+	// (internal/localsafe), and the person decides with openbase b too.
+	"list_pending_actions": true, "approve_action": true, "reject_action": true, "decide_action": true,
 }
 
 // localOwn are session tools with a local meaning of their own.
@@ -139,10 +144,6 @@ var RemoteOnly = map[string]string{
 	"account_wait":         "connected accounts are saved logins kept by the server",
 	"account_delete":       "connected accounts are saved logins kept by the server",
 	"accounts_list":        "connected accounts are saved logins kept by the server",
-	"list_pending_actions": "safe-action holds are enforced by the server's sandbox",
-	"approve_action":       "safe-action holds are enforced by the server's sandbox",
-	"reject_action":        "safe-action holds are enforced by the server's sandbox",
-	"decide_action":        "safe-action holds are enforced by the server's sandbox",
 	"list_challenges":      "bot challenges are tracked by the server's sandbox",
 	"explain_slow":         "timing records are kept by the server",
 	"perf_trace":           "traces are stored as server artifacts",
@@ -202,6 +203,11 @@ type localSide struct {
 	// onRemote is set after session_create where:"remote": the page tools
 	// go to the server's session until session_release.
 	onRemote bool
+	// safe is the session's safe-action settings (session_create
+	// safeActions), nil when off; hold is the daemon's hold of the
+	// session's browser context, "" before the browser starts.
+	safe *contract.SafeActions
+	hold string
 }
 
 type localTool struct {
@@ -458,7 +464,9 @@ func (l *localSide) handler(name string) sdk.ToolHandler {
 func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
 	k := &call{s: l.s, c: l.conn, req: req, tool: name, driving: drives(name, args)}
 	res, err := l.tools[name].run(ctx, k, args)
-	notes := strings.Join(k.notes, "\n")
+	// What became of requests held earlier (decided by the person, or
+	// timed out) comes first.
+	notes := withHoldNotes(l.s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
 	out := &sdk.CallToolResult{}
 	if err != nil {
 		out.IsError = true
@@ -543,6 +551,17 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}
+	l.dropHold(ctx)
+	if l.safe != nil {
+		// The hold is in place before the first page call: nothing the
+		// session does runs unguarded.
+		sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
+		if err != nil {
+			b.Close()
+			return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
+		}
+		l.hold = sr.Hold
+	}
 	if rep.Note != "" {
 		notes = append(notes, rep.Note)
 	}
@@ -555,6 +574,7 @@ func (l *localSide) endLocal(ctx context.Context) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	had := l.b != nil
+	l.dropHold(ctx)
 	if l.b != nil {
 		l.b.Close()
 		l.b = nil
@@ -689,10 +709,18 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		default:
 			return stamp(toolText(true, "where must be local or remote"), ModeLocal, localModeLine)
 		}
+		safe, err := localSafe(in["safeActions"])
+		if err != nil {
+			return stamp(toolText(true, err.Error()), ModeLocal, localModeLine)
+		}
+		delete(in, "safeActions")
 		l.mu.Lock()
 		l.onRemote = false
 		l.mu.Unlock()
 		replaced := l.endLocal(ctx)
+		l.mu.Lock()
+		l.safe = safe
+		l.mu.Unlock()
 		b, notes, err := l.browser(ctx, "")
 		if err != nil {
 			return stamp(toolText(true, joinLines(note, l.describe(err))), ModeLocal, localModeLine)
@@ -707,6 +735,9 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		if replaced {
 			text += "\nthe previous local session ended: its tabs, cookies and storage are gone"
 		}
+		if safe != nil {
+			text += "\n" + safeLine(safe)
+		}
 		if len(ignored) > 0 {
 			text += "\nnot applied locally (server settings; pass where: \"remote\" to use them): " + strings.Join(ignored, ", ")
 		}
@@ -719,7 +750,11 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 			l.mu.Unlock()
 			return res
 		}
-		if !l.endLocal(ctx) {
+		had := l.endLocal(ctx)
+		l.mu.Lock()
+		l.safe = nil
+		l.mu.Unlock()
+		if !had {
 			return l.localResult("no local session is open; the next page call starts one")
 		}
 		return l.localResult("session local released: its tabs, cookies and storage are gone; the next page call starts a new one")

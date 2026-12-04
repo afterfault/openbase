@@ -6,14 +6,12 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -209,21 +207,9 @@ func (r *cdpRelease) Fail() error {
 	return n.mux.call(ctx, r.session, "Fetch.failRequest", map[string]any{"requestId": r.v.RequestID, "errorReason": "BlockedByClient"}, nil)
 }
 
-// blockedTitle is the title of the page a refused page load shows.
-const blockedTitle = "Request blocked"
-
-// blockedPage answers a refused page or frame load, in place of the site,
-// with a page that says it was blocked. It runs no script and loads
-// nothing.
+// blockedPage answers a refused page or frame load (safeaction.BlockedPage).
 func blockedPage(v pausedRequest) map[string]any {
-	page := "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>" + blockedTitle + "</title>" +
-		"<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:48px auto;padding:0 24px;color:#111;background:#fff}code{word-break:break-all}</style></head><body>" +
-		"<h1>" + blockedTitle + "</h1><p>Safe-action mode stopped this <code>" + html.EscapeString(strings.ToUpper(v.Request.Method)) + "</code> to <code>" + html.EscapeString(safeaction.URL(v.Request.URL)) +
-		"</code>: it was rejected or timed out without a decision. Nothing was sent to the site.</p></body></html>"
-	return map[string]any{"requestId": v.RequestID, "responseCode": 403, "responsePhrase": "Forbidden",
-		"responseHeaders": []map[string]string{{"name": "Content-Type", "value": "text/html; charset=utf-8"}, {"name": "Cache-Control", "value": "no-store"},
-			{"name": "Content-Security-Policy", "value": "default-src 'none'; style-src 'unsafe-inline'"}},
-		"body": base64.StdEncoding.EncodeToString([]byte(page))}
+	return safeaction.BlockedPage(v.RequestID, v.Request.Method, v.Request.URL)
 }
 
 // ticketKey identifies one request across its target-stage and
@@ -399,14 +385,8 @@ func (h *safeHold) intercept(session string, v pausedRequest) bool {
 			return true
 		}
 	}
-	headers, omitted := safeaction.Headers(v.Request.Headers)
-	salt := make([]byte, receipt.SaltBytes)
-	_, _ = rand.Read(salt)
-	method, raw := strings.ToUpper(v.Request.Method), requestBody(v)
-	rec := h.book.Hold(contract.Action{SessionID: h.st.who().ID, Method: method,
-		URL: safeaction.URL(v.Request.URL), Host: safeaction.Host(v.Request.URL), ResourceType: v.ResourceType,
-		Headers: headers, HeadersOmitted: omitted, Body: safeaction.Body(v.Request.Headers, v.Request.HasPostData, raw),
-		Rule: rule, Warnings: warnings, RequestDigest: receipt.RequestDigest(salt, method, v.Request.URL, raw), RequestSalt: salt},
+	rec := h.book.Hold(safeaction.Record(safeaction.Request{SessionID: h.st.who().ID, Method: v.Request.Method, URL: v.Request.URL, ResourceType: v.ResourceType,
+		Headers: v.Request.Headers, HasPostData: v.Request.HasPostData, Body: requestBody(v)}, rule, warnings),
 		verdict, session, &cdpRelease{h: h, session: session, v: v, key: key})
 	if rec.Status == contract.ActionPending {
 		go h.details(rec.ID, session, v.FrameID)

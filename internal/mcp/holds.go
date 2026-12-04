@@ -84,26 +84,24 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 			return store.Session{}, nil, nil, err
 		}
 		k.notes = append(k.notes, notes...)
+		r := k.s.local.localRecord()
+		k.session = r.ID
+		pending, err := k.s.pendingHolds(ctx, k, r)
+		if err != nil {
+			return r, nil, nil, err
+		}
 		k.notes = append(k.notes, b.Recover(ctx)...)
 		k.b = b
 		k.armWatch()
-		return store.Session{ID: localSessionID}, b, nil, nil
+		return r, b, pending, nil
 	}
 	r, err := k.sessionID(ctx, id)
 	if err != nil {
 		return r, nil, nil, err
 	}
-	var pending []contract.Action
-	if r.Observe.SafeActions != nil {
-		if pending, err = k.s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0); err != nil {
-			return r, nil, nil, err
-		}
-		for _, a := range pending {
-			if blocksPage(a) {
-				k.c.track(r.ID, a)
-				return r, nil, nil, errPageHeld{a}
-			}
-		}
+	pending, err := k.s.pendingHolds(ctx, k, r)
+	if err != nil {
+		return r, nil, nil, err
 	}
 	b, err := k.s.driver.Get(ctx, r.ID)
 	if err != nil {
@@ -119,6 +117,35 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 		k.armWatch()
 	}
 	return r, b, pending, nil
+}
+
+// pendingHolds is what a safe-action session holds now, and errPageHeld
+// while one of them holds a page load; nil for a session without holds.
+func (s *Server) pendingHolds(ctx context.Context, k *call, r store.Session) ([]contract.Action, error) {
+	if r.Observe.SafeActions == nil {
+		return nil, nil
+	}
+	pending, err := s.sessionActions(ctx, r, contract.ActionPending)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range pending {
+		if blocksPage(a) {
+			k.c.track(r.ID, a)
+			return nil, errPageHeld{a}
+		}
+	}
+	return pending, nil
+}
+
+// sessionActions lists a session's held requests, only those with status
+// when it is not "": the server's, or in local mode the local browser
+// daemon's.
+func (s *Server) sessionActions(ctx context.Context, r store.Session, status string) ([]contract.Action, error) {
+	if s.local != nil {
+		return s.local.actions(ctx, status)
+	}
+	return s.d.Sessions.Actions(ctx, r, status, 0)
 }
 
 // actHeld is act in a safe-action session. before is what was pending
@@ -185,7 +212,7 @@ func (s *Server) watchHolds(ctx context.Context, r store.Session, known map[stri
 
 // heldSince lists the session's pending actions not in known.
 func (s *Server) heldSince(ctx context.Context, r store.Session, known map[string]bool) []contract.Action {
-	list, err := s.d.Sessions.Actions(ctx, r, contract.ActionPending, 0)
+	list, err := s.sessionActions(ctx, r, contract.ActionPending)
 	if err != nil {
 		return nil
 	}
@@ -273,11 +300,18 @@ func (s *Server) holdNotes(ctx context.Context, k *call) string {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	var list []contract.Action
+	if s.local != nil {
+		var err error
+		if list, err = s.local.actions(ctx, ""); err != nil {
+			return ""
+		}
+		return s.outcomes(k, tracked, list)
+	}
 	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
 	if err != nil {
 		return ""
 	}
-	var list []contract.Action
 	if r.Status == store.Running {
 		if list, err = s.d.Sessions.Actions(ctx, r, "", 0); err != nil {
 			return ""
@@ -290,6 +324,12 @@ func (s *Server) holdNotes(ctx context.Context, k *call) string {
 			}
 		}
 	}
+	return s.outcomes(k, tracked, list)
+}
+
+// outcomes reports the tracked actions list has decided, and stops
+// tracking them; pending ones stay tracked.
+func (s *Server) outcomes(k *call, tracked, list []contract.Action) string {
 	byID := make(map[string]contract.Action, len(list))
 	for _, a := range list {
 		byID[a.ID] = a

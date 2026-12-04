@@ -162,10 +162,10 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `account_wait` | server only | connected accounts are saved logins kept by the server |
 | `account_delete` | server only | connected accounts are saved logins kept by the server |
 | `accounts_list` | server only | connected accounts are saved logins kept by the server |
-| `list_pending_actions` | server only | safe-action holds are enforced by the server's sandbox |
-| `approve_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `reject_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `decide_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `list_pending_actions` | yes | in a session created with `safeActions`; lists what this machine's browser daemon holds (see [safe actions](#privacy-and-safe-actions)) |
+| `approve_action` | yes | only with `safeActions.mcpApprove: true`; otherwise the person approves with `openbase b approve <id>` |
+| `reject_action` | yes | same arguments and output as server mode |
+| `decide_action` | yes | `decision=approve` only with `safeActions.mcpApprove: true`, as in server mode |
 | `list_challenges` | server only | bot challenges are tracked by the server's sandbox |
 | `explain_slow` | server only | timing records are kept by the server |
 | `perf_trace` | server only | traces are stored as server artifacts |
@@ -283,12 +283,32 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   `snapshot` reads, is unmasked, as on a server.
 - **Privacy levels.** `strict` is a setting of a server project, so it does
   not apply locally; nothing is stored that it would remove.
-- **Safe-action holds do not apply locally.** On a server the session's
-  sandbox holds sensitive actions (payments, sends, deletes) for approval;
-  there is no sandbox in local mode, so the agent's actions run as it makes
-  them, in a browser with your network access. Use a server session
-  (`OPENBASE_MODE=remote`, or `session_create where: "remote"`) for work
-  that needs holds, an audit trail or isolation from your network.
+- **Safe-action holds.** `session_create` with `safeActions` (the same
+  object as on a server: `{"mode": "hold"}`, rules, `timeoutMs`,
+  `onTimeout`, `mcpApprove`) holds the session's state-changing requests
+  (form posts, purchases, sends, deletes) with the server's policy, before
+  they leave the browser. The local browser daemon keeps the holds, so the
+  person at this machine sees and decides them in a shell:
+
+  ```console
+  $ openbase b pending
+  act_c17cc10401e2 pending POST http://127.0.0.1:33171/buy
+    Submits a form to 127.0.0.1:33171/buy with item.
+    ...
+  $ openbase b approve act_c17cc10401e2
+  Approved act_c17cc10401e2: the POST to http://127.0.0.1:33171/buy was sent unchanged.
+  ```
+
+  `openbase b reject <id> [--reason text]` refuses one: nothing is sent, and
+  a held page load shows a blocked-request page. The agent sees the same
+  records with `list_pending_actions`, can reject, and can approve only with
+  `mcpApprove: true`; its next call reports what became of each hold, as on
+  a server. A hold lasts as long as its MCP connection: when the connection
+  or the session ends, what it holds is rejected. Records live in the
+  daemon's memory and are not stored; local holds have no screenshots,
+  element labels or receipts. See [safe-action mode](safe-actions.md).
+  Use a server session (`OPENBASE_MODE=remote`, or `session_create where:
+  "remote"`) for an audit trail or isolation from your network.
 
 ## Settings
 

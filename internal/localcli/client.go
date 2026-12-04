@@ -40,6 +40,8 @@ Inspect    console [--errors] [--warnings] [--clear] | network [--failed] [--cle
 Logins     cookies import <file> [--domain d]  (JSON or Netscape cookies.txt)
            cookies import --from chrome|edge [--domain d]  (asks the person first)
            handoff [url] [--timeout 10m] | handback
+Approve    pending [--all] | approve <id> [--reason text] | reject <id> [--reason text]
+           (requests a safe-action session holds for a person's decision)
 Tabs       tabs | tab <n> | newtab [url] | closetab [n]
 Session    viewport <WxH|reset> | header <name>:<value> | header --clear
            useragent [<ua>|reset] | status | stop
@@ -131,7 +133,7 @@ func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []st
 	if err != nil {
 		return fail(1, "%v", err)
 	}
-	inspect := cmd == "stop" || cmd == "status" || cmd == "handback"
+	inspect := cmd == "stop" || cmd == "status" || cmd == "handback" || safeCommands[cmd]
 	if !inspect {
 		if f, ferr := local.Find(); ferr != nil {
 			req.BrowserError = ferr.Error()
@@ -149,6 +151,13 @@ func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []st
 	if err != nil {
 		if cmd == "handback" {
 			return fail(1, "no handoff is waiting: the local browser daemon is not running")
+		}
+		if cmd == "approve" || cmd == "reject" {
+			return fail(1, "no request is held: the local browser daemon is not running")
+		}
+		if cmd == "pending" {
+			_, _ = fmt.Fprintln(stdout, "Nothing is waiting for a decision: the local browser daemon is not running.")
+			return 0
 		}
 		if inspect {
 			return notRunning(cmd, caller, stdout)

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
 )
 
 // The daemon owns the local browsers: one per profile, started on the first
@@ -52,6 +54,37 @@ type Request struct {
 	Browser string `json:"browser,omitempty"`
 	// Run is a browse command (openbase b) for op run.
 	Run *RunRequest `json:"run,omitempty"`
+	// Safe is a safe-action request for op safe.
+	Safe *SafeRequest `json:"safe,omitempty"`
+}
+
+// SafeRequest is about the safe-action holds of a browser context
+// (docs/safe-actions.md): Do is enable (start holding the requests of
+// Context in Profile's browser, as Settings say; the hold lasts until
+// disable or until the connection closes), list (Hold's records, only
+// those with Status when set), decide (Action, as Decision says) or
+// disable.
+type SafeRequest struct {
+	Do       string                   `json:"do"`
+	Profile  string                   `json:"profile,omitempty"`
+	Context  string                   `json:"context,omitempty"`
+	Session  string                   `json:"session,omitempty"`
+	Owner    string                   `json:"owner,omitempty"`
+	Settings *contract.SafeActions    `json:"settings,omitempty"`
+	Hold     string                   `json:"hold,omitempty"`
+	Status   string                   `json:"status,omitempty"`
+	Action   string                   `json:"action,omitempty"`
+	Decision *contract.ActionDecision `json:"decision,omitempty"`
+}
+
+// SafeReply answers a SafeRequest: the hold enable started, the records
+// list found, or the action decide decided. Decided says the action had
+// been decided already; Action is its record as it stands.
+type SafeReply struct {
+	Hold    string            `json:"hold,omitempty"`
+	Actions []contract.Action `json:"actions,omitempty"`
+	Action  *contract.Action  `json:"action,omitempty"`
+	Decided bool              `json:"decided,omitempty"`
 }
 
 // RunRequest is a browse command (openbase b) for the daemon to run in the
@@ -115,6 +148,8 @@ type Reply struct {
 	Status *Status `json:"status,omitempty"`
 	// Run: a browse command's result.
 	Run *RunReply `json:"run,omitempty"`
+	// Safe: a safe-action request's answer.
+	Safe *SafeReply `json:"safe,omitempty"`
 }
 
 // Status describes the daemon.
@@ -152,6 +187,11 @@ type DaemonOptions struct {
 	Ready func()
 	// Run serves browse commands (op run); nil: the daemon refuses them.
 	Run func(ctx context.Context, r *RunRequest) *RunReply
+	// Safe serves safe-action requests (op safe) of connection conn;
+	// endpoint reaches the request's profile's browser. Left is called when
+	// a connection closes, to end its holds. nil: the daemon refuses them.
+	Safe func(ctx context.Context, conn int, endpoint string, r *SafeRequest) (*SafeReply, error)
+	Left func(conn int)
 }
 
 // ErrDaemonRunning means another daemon already serves the socket.
@@ -294,6 +334,9 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 	leased := map[string]bool{}
 	defer func() {
 		_ = c.Close()
+		if d.o.Left != nil {
+			d.o.Left(conn)
+		}
 		for p := range leased {
 			d.release(p)
 		}
@@ -338,6 +381,22 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 	switch req.Op {
 	case "status":
 		return Reply{Status: d.status()}
+	case "safe":
+		if d.o.Safe == nil || req.Safe == nil {
+			return Reply{Error: "this daemon does not hold safe actions"}
+		}
+		p := req.Safe.Profile
+		if p == "" {
+			p = DefaultProfile
+		}
+		if err := ValidProfile(p); err != nil {
+			return Reply{Error: err.Error()}
+		}
+		rep, err := d.o.Safe(ctx, conn, CDPEndpoint(d.socket, p, ""), req.Safe)
+		if err != nil {
+			return Reply{Error: err.Error()}
+		}
+		return Reply{Safe: rep}
 	case "run":
 		if d.o.Run == nil || req.Run == nil {
 			return Reply{Error: "this daemon does not run browse commands"}
