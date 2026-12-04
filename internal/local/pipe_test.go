@@ -112,7 +112,7 @@ func TestBrowsersOpenNoDebuggingPort(t *testing.T) {
 	for _, p := range profiles {
 		pdir := ProfileDir(dir, p)
 		// Drive it, through the daemon, so the browser is surely up.
-		b, err := browser.ConnectContext(ctx, "t", CDPEndpoint(SocketPath(dir), p, ""), nil)
+		b, err := browser.ConnectContext(ctx, "t", CDPEndpoint(mustSocket(t, dir), p, ""), nil)
 		if err != nil {
 			t.Fatalf("%s: connect through the daemon: %v", p, err)
 		}
@@ -253,9 +253,9 @@ func TestConsentWindowIsAlone(t *testing.T) {
 	wantErr("handoff while a consent page is open", err, "consent page is open")
 	_, err = handoff.LeaseConsentWindow(ctx, DefaultProfile, chrome)
 	wantErr("a second consent page", err, "consent page is open")
-	_, err = DialCDP(ctx, CDPEndpoint(SocketPath(dir), DefaultProfile+windowSuffix, ""))
+	_, err = DialCDP(ctx, CDPEndpoint(mustSocket(t, dir), DefaultProfile+windowSuffix, ""))
 	wantErr("the on-screen browser without the consent token", err, "consent page is open")
-	_, err = DialCDP(ctx, CDPEndpoint(SocketPath(dir), DefaultProfile+windowSuffix, "00"))
+	_, err = DialCDP(ctx, CDPEndpoint(mustSocket(t, dir), DefaultProfile+windowSuffix, "00"))
 	wantErr("the on-screen browser with a wrong token", err, "consent page is open")
 	cb, err := browser.ConnectContext(ctx, "consent", crep.Endpoint, nil)
 	if err != nil {

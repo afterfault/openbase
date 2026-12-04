@@ -42,8 +42,11 @@ var spawnWait = 10 * time.Second
 
 // Dial connects to the daemon, starting it when none runs.
 func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
-	socket := SocketPath(o.Dir)
-	if c, err := dialSocket(ctx, socket); err == nil {
+	sockets, err := socketPaths(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if c, err := dialAny(ctx, sockets); err == nil {
 		return c, nil
 	}
 	if o.NoSpawn {
@@ -58,7 +61,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	// others wait for its socket.
 	if release, ok := spawnLock(o.Dir); ok {
 		defer release()
-		if c, err := dialSocket(ctx, socket); err == nil {
+		if c, err := dialAny(ctx, sockets); err == nil {
 			return c, nil // started while this client took the lock
 		}
 		if err := spawn(o.Dir); err != nil {
@@ -68,7 +71,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	deadline := time.Now().Add(spawnWait)
 	var last error
 	for time.Now().Before(deadline) {
-		c, err := dialSocket(ctx, socket)
+		c, err := dialAny(ctx, sockets)
 		if err == nil {
 			return c, nil
 		}
@@ -79,7 +82,22 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", socket, spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+}
+
+// dialAny connects to the daemon on the first of sockets that answers.
+func dialAny(ctx context.Context, sockets []string) (*Client, error) {
+	var first error
+	for _, s := range sockets {
+		c, err := dialSocket(ctx, s)
+		if err == nil {
+			return c, nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return nil, first
 }
 
 func dialSocket(ctx context.Context, socket string) (*Client, error) {

@@ -27,7 +27,7 @@ func TestDialStartsOneDaemon(t *testing.T) {
 	spawn := func(dir string) error {
 		spawns.Add(1)
 		time.Sleep(200 * time.Millisecond) // a daemon takes a moment to listen
-		l, err := net.Listen("unix", SocketPath(dir))
+		l, err := net.Listen("unix", mustSocket(t, dir))
 		if err != nil {
 			return err
 		}

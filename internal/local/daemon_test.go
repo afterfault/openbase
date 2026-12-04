@@ -264,7 +264,7 @@ func TestDaemonSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.RemoveAll(stale) }()
-	writeFile(t, SocketPath(stale), "")
+	writeFile(t, mustSocket(t, stale), "")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	ready := make(chan struct{})
@@ -294,6 +294,75 @@ func TestDaemonSocket(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(idleDir, "openbase.sock")); err == nil {
 		t.Fatal("the socket file outlived the daemon")
+	}
+}
+
+// A local directory too long for a socket path (a long home in CI or a
+// sandbox) still works end to end: the daemon listens on a short socket,
+// Dial finds it, and a real browser loads a page through it.
+func TestDaemonLongDir(t *testing.T) {
+	chrome := testChrome(t)
+	pages := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<title>long dir</title><h1>ok</h1>")
+	}))
+	defer pages.Close()
+	base, err := os.MkdirTemp("", "obl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(base) }()
+	dir := filepath.Join(base, strings.Repeat("a-long-directory-name/", 7), "local")
+	if len(dir) < 150 {
+		t.Fatalf("test dir is %d bytes", len(dir))
+	}
+	socket := mustSocket(t, dir)
+	if strings.HasPrefix(socket, dir) {
+		t.Fatalf("socket %s is in the long directory", socket)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	dctx, stop := context.WithCancel(ctx)
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- RunDaemon(dctx, DaemonOptions{Dir: dir, Grace: time.Second, Idle: time.Minute, Ready: func() { close(ready) }})
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("daemon: %v", err)
+	}
+	c, err := Dial(ctx, ClientOptions{Dir: dir, Spawn: noSpawn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := c.Status(ctx)
+	if err != nil || st.Socket != socket {
+		t.Fatalf("status: %+v %v, want socket %s", st, err, socket)
+	}
+	rep, err := c.Lease(ctx, DefaultProfile, false, chrome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := browser.ConnectContext(ctx, "t", rep.Endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Navigate(ctx, "", pages.URL+"/", 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, title, _, _ := b.Page(ctx, ""); title != "long dir" {
+		t.Fatalf("page title %q", title)
+	}
+	b.Close()
+	c.Close()
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Fatalf("the socket outlived the daemon: %v", err)
 	}
 }
 

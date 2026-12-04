@@ -10,11 +10,15 @@
 package local
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 )
 
 // DefaultProfile is the profile clients use unless they name one.
@@ -44,10 +48,51 @@ func BrowsersDir() (string, error) {
 	return filepath.Join(home, ".openbase", "browsers"), nil
 }
 
-// SocketPath is the daemon's socket in dir. Windows 10 and later have Unix
-// domain sockets too, so every platform uses one; the directory is the
-// user's own.
-func SocketPath(dir string) string { return filepath.Join(dir, "openbase.sock") }
+// maxSocketPath is the longest path a Unix domain socket may have: its
+// address holds 108 bytes on Linux and Windows and 104 on macOS and the
+// BSDs, ending in a NUL.
+var maxSocketPath = map[bool]int{true: 107, false: 103}[runtime.GOOS == "linux" || runtime.GOOS == "windows"]
+
+// SocketPath is where the daemon for dir listens: dir/openbase.sock. Windows
+// 10 and later have Unix domain sockets too, so every platform uses one; the
+// directory is the user's own. When that path is longer than a socket path
+// may be (a long home directory in CI, a container or a sandbox), the
+// socket goes to a short place of the user's own instead, named by a hash
+// of dir, so the daemon and its clients find the same one and two
+// directories never share one.
+func SocketPath(dir string) (string, error) {
+	paths, err := socketPaths(dir)
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// socketPaths lists where the daemon for dir may listen, the one it listens
+// on first. A daemon started from another environment (XDG_RUNTIME_DIR set
+// or not) may have taken a later one, so clients try each.
+func socketPaths(dir string) ([]string, error) {
+	dir = filepath.Clean(dir)
+	long := filepath.Join(dir, "openbase.sock")
+	if len(long) <= maxSocketPath {
+		return []string{long}, nil
+	}
+	sum := sha256.Sum256([]byte(dir))
+	candidates, problems := shortSockets(hex.EncodeToString(sum[:16]))
+	var paths []string
+	for _, p := range candidates {
+		if len(p) <= maxSocketPath {
+			paths = append(paths, p)
+		} else {
+			problems = append(problems, fmt.Sprintf("%s is too long as well", p))
+		}
+	}
+	if len(paths) > 0 {
+		return paths, nil
+	}
+	return nil, fmt.Errorf("the local browser daemon's socket path %s is %d bytes, longer than the %d this system allows, and no shorter place could be used (%s): set OPENBASE_LOCAL_DIR to a shorter directory%s",
+		long, len(long), maxSocketPath, strings.Join(problems, "; "), shortSocketHint)
+}
 
 var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
