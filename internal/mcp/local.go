@@ -203,11 +203,15 @@ type localSide struct {
 	// onRemote is set after session_create where:"remote": the page tools
 	// go to the server's session until session_release.
 	onRemote bool
-	// safe is the session's safe-action settings (session_create
-	// safeActions), nil when off; hold is the daemon's hold of the
-	// session's browser context, "" before the browser starts.
-	safe *contract.SafeActions
-	hold string
+	// safe is the session's safe-action settings as session_create
+	// asked (nil: none); hold is the daemon's hold of the session's
+	// browser context, "" before the browser starts; eff the settings in
+	// force there (the person's policy made stricter by safe; nil: nothing
+	// is held), and safeNotes what of safe was not applied.
+	safe      *contract.SafeActions
+	hold      string
+	eff       *contract.SafeActions
+	safeNotes []string
 }
 
 type localTool struct {
@@ -552,16 +556,15 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}
 	l.dropHold(ctx)
-	if l.safe != nil {
-		// The hold is in place before the first page call: nothing the
-		// session does runs unguarded.
-		sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
-		if err != nil {
-			b.Close()
-			return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
-		}
-		l.hold = sr.Hold
+	// The daemon holds every browser context as the person's policy says;
+	// the session claims its own, made stricter by its safeActions, before
+	// the first page call.
+	sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
+	if err != nil {
+		b.Close()
+		return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
 	}
+	l.hold, l.eff, l.safeNotes = sr.Hold, sr.Settings, sr.Notes
 	if rep.Note != "" {
 		notes = append(notes, rep.Note)
 	}
@@ -735,8 +738,14 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		if replaced {
 			text += "\nthe previous local session ended: its tabs, cookies and storage are gone"
 		}
-		if safe != nil {
-			text += "\n" + safeLine(safe)
+		l.mu.Lock()
+		eff, safeNotes := l.eff, l.safeNotes
+		l.mu.Unlock()
+		if eff != nil {
+			text += "\n" + safeLine(eff)
+		}
+		for _, n := range safeNotes {
+			text += "\nnot applied: " + n
 		}
 		if len(ignored) > 0 {
 			text += "\nnot applied locally (server settings; pass where: \"remote\" to use them): " + strings.Join(ignored, ", ")

@@ -115,7 +115,7 @@ func (h *Host) Run(ctx context.Context, r *local.RunRequest) *local.RunReply {
 	}
 	switch cmd {
 	case "pending", "approve", "reject":
-		return h.safeCommand(r)
+		return h.safeCommand(ctx, r)
 	case "stop":
 		return h.stop(r)
 	case "handback":

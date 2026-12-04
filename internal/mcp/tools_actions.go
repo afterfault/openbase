@@ -74,10 +74,12 @@ func (s *Server) actionTools() {
 				}
 			}
 			switch {
+			case r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove && s.local != nil:
+				b.WriteString("refuse with decide_action actionId=... decision=reject; decision=approve opens a confirmation page on this machine's screen, where the person decides")
 			case r.Observe.SafeActions != nil && r.Observe.SafeActions.MCPApprove:
 				b.WriteString("decide with decide_action actionId=... decision=approve or reject")
 			case s.local != nil:
-				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for the person at this machine: openbase b approve <id> in a shell")
+				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for the person at this machine, on the confirmation page openbase b approve <id> opens on its screen")
 			default:
 				b.WriteString("refuse with decide_action actionId=... decision=reject; approving is for a person (live view, API or CLI) in this session")
 			}
@@ -120,16 +122,22 @@ func (s *Server) actionTools() {
 			if a.Outcome == "gone" {
 				return textf("action %s %s, but the page had already closed, so nothing was sent", a.ID, a.Status), nil
 			}
-			if decision == "approve" {
-				return textf("approved %s: the %s to %s was sent unchanged", a.ID, a.Method, a.URL), nil
+			// In local mode the person decides an approve on the screen,
+			// and may reject it.
+			by := ""
+			if a.DecidedBy != "mcp" && a.DecidedBy != "" && s.local != nil {
+				by = " by " + a.DecidedBy
+			}
+			if a.Status == contract.ActionApproved {
+				return textf("approved %s%s: the %s to %s was sent unchanged", a.ID, by, a.Method, a.URL), nil
 			}
 			if a.ResourceType == "Document" {
-				return textf("rejected %s: nothing was sent, and the page shows that the request was blocked", a.ID), nil
+				return textf("rejected %s%s: nothing was sent, and the page shows that the request was blocked", a.ID, by), nil
 			}
-			return textf("rejected %s: the page got a blocked-request error and nothing was sent", a.ID), nil
+			return textf("rejected %s%s: the page got a blocked-request error and nothing was sent", a.ID, by), nil
 		}
 	}
-	add(s, &sdk.Tool{Name: "approve_action", Description: "Release one held request exactly as the page made it. Off unless the session was created with safeActions.mcpApprove; ask the user first even then.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}}, decide("approve"))
+	add(s, &sdk.Tool{Name: "approve_action", Description: "Release one held request exactly as the page made it. Off unless the session was created with safeActions.mcpApprove; ask the user first even then. In local mode only the person's policy can allow it, and it opens a confirmation page on the machine's screen where the person decides.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}}, decide("approve"))
 	add(s, &sdk.Tool{Name: "decide_action", Description: "Approve or reject one held request (decision approve or reject). Approving is off unless the session was created with safeActions.mcpApprove; ask the user first even then. Rejecting means it is never sent.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
 		func(ctx context.Context, k *call, in decideActionIn) (result, error) {
 			switch in.Decision {

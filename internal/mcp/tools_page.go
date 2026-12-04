@@ -646,16 +646,28 @@ func (s *Server) pageTools() {
 				if err := s.openable(ctx, k, in.URL); err != nil {
 					return result{}, err
 				}
-				id, err := b.NewTab(ctx, in.URL)
+				r, _, pending, err := k.browserSession(ctx, in.SessionID)
 				if err != nil {
 					return result{}, err
 				}
-				if in.URL != "" {
-					if _, err := b.Navigate(ctx, id, "reload", 30*time.Second); err != nil {
+				// The tab opens blank and then loads the URL, so a page load
+				// a safe-action session holds is reported like navigate's.
+				run := func(ctx context.Context) (result, error) {
+					id, err := b.NewTab(ctx, "")
+					if err != nil {
 						return result{}, err
 					}
+					if in.URL != "" {
+						if _, err := b.Navigate(ctx, id, in.URL, 30*time.Second); err != nil {
+							return result{}, err
+						}
+					}
+					return result{text: "opened " + id + "\n" + tabList(ctx, b), step: true}, nil
 				}
-				return result{text: "opened " + id + "\n" + tabList(ctx, b), step: true}, nil
+				if r.Observe.SafeActions == nil {
+					return run(ctx)
+				}
+				return s.actHeld(ctx, k, r, pending, run)
 			case "switch":
 				if err := b.SwitchTab(ctx, in.Tab); err != nil {
 					return result{}, err

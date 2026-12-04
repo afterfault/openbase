@@ -12,13 +12,14 @@ import (
 )
 
 func TestSafeCommandsWithNothingHeld(t *testing.T) {
-	h := &Host{holds: localsafe.NewRegistry()}
+	h := &Host{holds: localsafe.NewRegistry(t.TempDir())}
 	now := time.Now()
-	res, err := h.safe([]string{"pending"}, now)
+	ctx := t.Context()
+	res, err := h.safe(ctx, []string{"pending"}, "", now)
 	if err != nil || !strings.Contains(res.text, "Nothing is waiting") {
 		t.Fatalf("pending: %q %v", res.text, err)
 	}
-	if res, err = h.safe([]string{"pending", "--all"}, now); err != nil || !strings.Contains(res.text, "No requests held") {
+	if res, err = h.safe(ctx, []string{"pending", "--all"}, "", now); err != nil || !strings.Contains(res.text, "No requests held") {
 		t.Fatalf("pending --all: %q %v", res.text, err)
 	}
 	for _, c := range []struct {
@@ -31,7 +32,7 @@ func TestSafeCommandsWithNothingHeld(t *testing.T) {
 		{[]string{"pending", "--reason", "x"}, "--reason"},
 		{[]string{"reject", "act_1", "--reason", strings.Repeat("x", 501)}, "at most 500"},
 	} {
-		if _, err := h.safe(c.args, now); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := h.safe(ctx, c.args, "", now); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: %v, want %q", c.args, err, c.want)
 		}
 	}

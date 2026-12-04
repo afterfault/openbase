@@ -8,24 +8,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/localsafe"
 	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
 
-// Safe-action mode in local mode: session_create safeActions makes the local
-// browser daemon hold the session's state-changing requests
-// (internal/localsafe), with the same settings, records and decisions as a
-// server session. The agent sees and decides them with the same tools; the
-// person at the machine with openbase b pending, approve and reject.
+// Safe-action mode in local mode: the local browser daemon holds the
+// state-changing requests of every browser context as the person's policy
+// file says (internal/localsafe, docs/local-mode.md); session_create
+// safeActions can only make it stricter. The records and tools are a
+// server session's. The agent can list and refuse; approving opens a
+// confirmation page on the machine's screen, and the person decides there.
 
-// localSafe reads session_create's safeActions in local mode: nil when
-// absent or off.
+// localSafe reads session_create's safeActions in local mode, as given
+// (the daemon tightens the person's policy with it): nil when absent.
 func localSafe(v any) (*contract.SafeActions, error) {
 	if v == nil {
 		return nil, nil
@@ -40,24 +43,23 @@ func localSafe(v any) (*contract.SafeActions, error) {
 	if err := d.Decode(&c); err != nil {
 		return nil, fmt.Errorf("safeActions: %w", err)
 	}
-	n, err := safeaction.Normalize(&c)
-	if err != nil {
+	if _, err := safeaction.Normalize(&c); err != nil {
 		return nil, errors.New(strings.Replace(err.Error(), "browserSettings.safeActions", "safeActions", 1))
 	}
-	return n, nil
+	return &c, nil
 }
 
-// safeLine says what a local safe-action session holds and who decides.
+// safeLine says what a local session holds and who decides.
 func safeLine(c *contract.SafeActions) string {
 	what := "holds"
 	if c.Mode == contract.SafeBlock {
 		what = "blocks"
 	}
-	who := "a person approves with openbase b approve <id> in a shell on this machine (openbase b pending lists them)"
+	who := "only a person approves, on a confirmation page on this machine's screen that openbase b approve <id> opens (openbase b pending lists them); reject_action refuses"
 	if c.MCPApprove {
-		who = "decide_action approves too (mcpApprove), and so does openbase b approve <id> in a shell on this machine"
+		who = "approve_action and openbase b approve <id> open a confirmation page on this machine's screen, where a person decides (the person's policy allows mcpApprove); reject_action refuses"
 	}
-	return fmt.Sprintf("safe-action mode %s: this machine's browser daemon %s state-changing requests (form posts, purchases, sends, deletes) for a decision; %s; with no decision in %s they are %s", c.Mode, what, who,
+	return fmt.Sprintf("safe-action mode %s (the person's policy, %s, made stricter by this session's safeActions): this machine's browser daemon %s state-changing requests (form posts, purchases, sends, deletes); %s; with no decision in %s they are %s", c.Mode, localsafe.PolicyFile, what, who,
 		(time.Duration(c.TimeoutMS) * time.Millisecond).String(), timeoutOutcome(c.OnTimeout))
 }
 
@@ -70,10 +72,10 @@ func timeoutOutcome(onTimeout string) string {
 }
 
 // errLocalApproveOff refuses approve_action in local mode without mcpApprove.
-var errLocalApproveOff = errors.New("approve_action is off for this session, so the agent cannot approve its own actions: ask the person at this machine to run openbase b approve <id> (openbase b pending lists them), or create the session with safeActions.mcpApprove")
+var errLocalApproveOff = errors.New("approve_action is off for this session, so the agent cannot ask to approve its own actions: the person at this machine approves on the confirmation page openbase b approve <id> opens (openbase b pending lists them). Only the person's safe-action policy (~/.openbase/local/" + localsafe.PolicyFile + ") can allow mcpApprove")
 
-// errLocalSafeOff is a safe-action tool in a local session without it.
-var errLocalSafeOff = errors.New("the local session was not created with safe-action mode (session_create safeActions={\"mode\":\"hold\"})")
+// errLocalSafeOff is a safe-action tool while nothing is held.
+var errLocalSafeOff = errors.New("nothing is held in this local session: the person's safe-action policy (~/.openbase/local/" + localsafe.PolicyFile + ") is off and the session was not created with safeActions={\"mode\":\"hold\"}")
 
 // dropHold ends the daemon's hold of the session's browser context. l.mu is held.
 func (l *localSide) dropHold(ctx context.Context) {
@@ -83,14 +85,22 @@ func (l *localSide) dropHold(ctx context.Context) {
 	if l.client != nil && l.client.Alive() {
 		_, _ = l.client.Safe(ctx, &local.SafeRequest{Do: "disable", Hold: l.hold})
 	}
-	l.hold = ""
+	l.hold, l.eff = "", nil
 }
 
-// safeState is the session's settings, hold and daemon connection.
+// safeState is the session's settings in force, hold and daemon
+// connection. Before the browser starts there is no hold yet, and nothing
+// is held: the settings are the session's own, or hold.
 func (l *localSide) safeState() (*contract.SafeActions, string, *local.Client) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.safe, l.hold, l.client
+	if l.hold == "" {
+		if l.safe != nil {
+			return l.safe, "", l.client
+		}
+		return &contract.SafeActions{Mode: contract.SafeHold}, "", l.client
+	}
+	return l.eff, l.hold, l.client
 }
 
 // actions lists the session's held requests, only those with status when
@@ -126,7 +136,7 @@ func (l *localSide) decide(ctx context.Context, id string, d contract.ActionDeci
 	if hold == "" || client == nil {
 		return contract.Action{}, contract.ErrNotFound
 	}
-	rep, err := client.Safe(ctx, &local.SafeRequest{Do: "decide", Hold: hold, Action: id, Decision: &d})
+	rep, err := client.Safe(ctx, &local.SafeRequest{Do: "decide", Hold: hold, Action: id, Decision: &d, TestClick: os.Getenv("OPENBASE_TEST_CLICK")})
 	switch {
 	case err != nil && strings.Contains(err.Error(), safeaction.ErrUnknown.Error()):
 		return contract.Action{}, contract.ErrNotFound

@@ -27,8 +27,9 @@ import (
 const maxCDPMessage = 256 << 20
 
 // clientQueue is how many messages a client may fall behind by before it is
-// cut off, so one slow client cannot stall the others.
-const clientQueue = 8192
+// cut off, so one slow client cannot stall the others. The safe-action
+// interceptor is never cut off (attachGuard). A variable for tests.
+var clientQueue = 8192
 
 // cdpIn is a message from the browser.
 type cdpIn struct {
@@ -275,6 +276,22 @@ func (m *cdpMux) forget(id int64) {
 // attach makes a client: a browser-level session of its own. gate, when
 // set, may refuse a client's command.
 func (m *cdpMux) attach(ctx context.Context, gate func(method string) error) (*cdpClient, error) {
+	return m.attachWith(ctx, gate, nil)
+}
+
+// attachGuard makes the client the safe-action interceptor uses. It is
+// never cut off for falling behind: the browser waits for it instead. If
+// it ends while the browser runs, lost is called before its session
+// detaches, while Chromium still keeps the requests it paused: lost closes
+// the browser, so none of them is sent.
+func (m *cdpMux) attachGuard(ctx context.Context, lost func()) (*cdpClient, error) {
+	if lost == nil {
+		lost = func() {}
+	}
+	return m.attachWith(ctx, nil, lost)
+}
+
+func (m *cdpMux) attachWith(ctx context.Context, gate func(method string) error, lost func()) (*cdpClient, error) {
 	res, err := m.call(ctx, "Target.attachToBrowserTarget", nil)
 	if err != nil {
 		return nil, err
@@ -285,7 +302,7 @@ func (m *cdpMux) attach(ctx context.Context, gate func(method string) error) (*c
 	if err := json.Unmarshal(res, &r); err != nil || r.SessionID == "" {
 		return nil, errors.New("the browser gave no session")
 	}
-	c := &cdpClient{m: m, root: r.SessionID, gate: gate, out: make(chan []byte, clientQueue), gone: make(chan struct{})}
+	c := &cdpClient{m: m, root: r.SessionID, gate: gate, lost: lost, out: make(chan []byte, clientQueue), gone: make(chan struct{})}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -304,6 +321,9 @@ type cdpClient struct {
 	out  chan []byte   // messages to the client
 	gone chan struct{} // closed with the client
 	once sync.Once
+	// lost is set for the safe-action interceptor: it is never cut off,
+	// and lost runs before its session detaches (attachGuard).
+	lost func()
 }
 
 func (c *cdpClient) isClosed() bool {
@@ -327,6 +347,15 @@ func (c *cdpClient) strip(session string) string {
 func (c *cdpClient) deliver(msg toClient) {
 	b, err := json.Marshal(msg)
 	if err != nil {
+		return
+	}
+	if c.lost != nil {
+		// The interceptor is waited for: cutting it off would let
+		// Chromium send what it holds.
+		select {
+		case <-c.gone:
+		case c.out <- b:
+		}
 		return
 	}
 	select {
@@ -401,6 +430,11 @@ func (c *cdpClient) close() {
 		}
 		closed := m.closed
 		m.mu.Unlock()
+		if !closed && c.lost != nil {
+			// The interceptor's session still holds requests: Chromium
+			// sends them once it detaches, so the browser goes first.
+			c.lost()
+		}
 		if !closed {
 			params, _ := json.Marshal(map[string]string{"sessionId": c.root})
 			_ = m.write(cdpOut{ID: m.next.Add(1), Method: "Target.detachFromTarget", Params: params})

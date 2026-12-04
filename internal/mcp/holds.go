@@ -162,6 +162,10 @@ func (s *Server) actHeld(ctx context.Context, k *call, r store.Session, before [
 	}
 	k.c.track(r.ID, held...)
 	text := heldText(held, time.Now())
+	if s.local != nil {
+		// In local mode the agent can only refuse: a person approves.
+		text = strings.ReplaceAll(text, "approve or reject it with decide_action", "refuse it with reject_action; only a person approves, on the confirmation page openbase b approve <id> opens on this machine's screen")
+	}
 	switch {
 	case blocked:
 		return result{text: text}, nil

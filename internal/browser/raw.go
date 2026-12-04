@@ -4,8 +4,10 @@
 package browser
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 )
 
 // Raw is a bare CDP connection, for a client that drives the browser
@@ -26,6 +28,19 @@ func DialRaw(ctx context.Context, endpoint string, events func(session, method s
 		return nil, err
 	}
 	return &Raw{c: c}, nil
+}
+
+// RawConn is DialRaw over a connection already open that carries
+// NUL-terminated CDP messages each way: the local daemon hands its
+// safe-action interceptor one of its own.
+func RawConn(nc net.Conn, events func(session, method string, params json.RawMessage)) *Raw {
+	var fn func(event)
+	if events != nil {
+		fn = func(e event) { events(e.session, e.method, e.params) }
+	}
+	c := &conn{ws: &streamTransport{c: nc, r: bufio.NewReaderSize(nc, 1<<20)}, pending: map[int64]chan reply{}, done: make(chan struct{}), events: fn}
+	go c.read() //nolint:gosec // the read loop ends when the connection closes
+	return &Raw{c: c}
 }
 
 // Call sends one command, to a session ("" for the browser) and waits for

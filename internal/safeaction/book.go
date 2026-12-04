@@ -105,16 +105,20 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 		e.rec.Status, e.rec.DecidedBy, e.rec.Outcome, e.rec.Reason = contract.ActionRejected, "policy", "refused", "too many pending actions"
 		e.rec.DecidedAt = &now
 	default:
-		exp := now.Add(b.policy.Timeout)
+		// The timeout and what it does are the policy's when the request
+		// is held: the record says so, and a later SetPolicy does not
+		// change it.
+		timeout, onTimeout := b.policy.Timeout, b.policy.OnTimeout
+		exp := now.Add(timeout)
 		e.rec.ExpiresAt, e.rec.OnTimeout = &exp, "reject"
-		if b.policy.OnTimeout == Allow {
+		if onTimeout == Allow {
 			e.rec.OnTimeout = "approve"
 		}
 		b.pending++
 		id := e.rec.ID
-		e.timer = time.AfterFunc(b.policy.Timeout, func() {
-			d := contract.ActionDecision{Decision: "reject", By: "timeout", Reason: "no decision within " + b.policy.Timeout.String()}
-			if b.policy.OnTimeout == Allow {
+		e.timer = time.AfterFunc(timeout, func() {
+			d := contract.ActionDecision{Decision: "reject", By: "timeout", Reason: "no decision within " + timeout.String()}
+			if onTimeout == Allow {
 				d.Decision = "approve"
 			}
 			_, _ = b.Decide(id, d)
@@ -293,6 +297,54 @@ func (b *Book) Detach(owner string) {
 	for _, rec := range gone {
 		b.emit(rec, nil)
 	}
+}
+
+// Drop ends every pending action without releasing it, as gone (outcome
+// failed, decided by by, for reason): whatever paused them can no longer
+// release them, and nothing was sent (local mode closes the browser first).
+func (b *Book) Drop(by, reason string) {
+	var gone []contract.Action
+	b.mu.Lock()
+	now := b.now().UTC()
+	for _, id := range b.order {
+		e := b.actions[id]
+		if e.rec.Status != contract.ActionPending {
+			continue
+		}
+		e.rec.Status, e.rec.Outcome, e.rec.DecidedBy, e.rec.Reason = contract.ActionGone, "failed", clip(by, 64), clip(reason, 500)
+		e.rec.DecidedAt, e.rec.UpdatedAt = &now, now
+		if e.timer != nil {
+			e.timer.Stop()
+		}
+		b.pending--
+		gone = append(gone, e.rec)
+	}
+	if len(gone) > 0 {
+		b.notify()
+	}
+	b.mu.Unlock()
+	for _, rec := range gone {
+		b.emit(rec, nil)
+	}
+}
+
+// SetPolicy changes the policy new holds get their timeout from; held
+// requests keep theirs.
+func (b *Book) SetPolicy(p *Policy) {
+	b.mu.Lock()
+	b.policy = p
+	b.mu.Unlock()
+}
+
+// Get returns one record.
+func (b *Book) Get(id string) (contract.Action, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.actions[id]
+	if !ok {
+		return contract.Action{}, false
+	}
+	return e.rec, true
 }
 
 // RejectAll rejects every pending action.

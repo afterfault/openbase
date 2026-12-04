@@ -4,6 +4,7 @@
 package localcli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,27 +16,25 @@ import (
 	"github.com/afterfault/openbase/internal/safeaction"
 )
 
-// pending, approve and reject: the person at this machine decides the
-// requests a local safe-action session holds (docs/safe-actions.md). They
-// see every hold of the daemon: an MCP client's session is not one of
-// openbase b's own.
-
-// decidedBy names the person deciding with openbase b in a record.
-const decidedBy = "openbase b"
+// pending, approve and reject: the requests the local browser holds
+// (docs/local-mode.md). pending sees every hold of the daemon: an MCP
+// client's session is not one of openbase b's own. approve and reject do
+// not decide: an agent runs openbase b too. They open a confirmation page
+// on the screen, and the person's click there decides.
 
 // safeCommand runs pending, approve or reject.
-func (h *Host) safeCommand(r *local.RunRequest) *local.RunReply {
+func (h *Host) safeCommand(ctx context.Context, r *local.RunRequest) *local.RunReply {
 	if h.holds == nil {
 		return &local.RunReply{Error: "this daemon keeps no safe-action holds"}
 	}
-	res, err := h.safe(r.Args, time.Now())
+	res, err := h.safe(ctx, r.Args, r.TestClick, time.Now())
 	if err != nil {
 		return &local.RunReply{Error: err.Error()}
 	}
 	return h.reply(r, res)
 }
 
-func (h *Host) safe(args []string, now time.Time) (result, error) {
+func (h *Host) safe(ctx context.Context, args []string, testClick string, now time.Time) (result, error) {
 	cmd := args[0]
 	f, rest, err := flags(args[1:], "--reason")
 	if err != nil {
@@ -65,7 +64,7 @@ func (h *Host) safe(args []string, now time.Time) (result, error) {
 			fmt.Fprintf(&b, "  held in the session of %s\n", a.Owner)
 		}
 		if status != "" {
-			b.WriteString("approve one with openbase b approve <id>, refuse it with openbase b reject <id> [--reason text]")
+			b.WriteString("decide one with openbase b approve <id> or reject <id> [--reason text]: either opens a confirmation page on this machine's screen, where the person decides")
 		}
 		return result{text: strings.TrimRight(b.String(), "\n"), data: list}, nil
 	}
@@ -79,7 +78,7 @@ func (h *Host) safe(args []string, now time.Time) (result, error) {
 	if len(reason) > 500 {
 		return result{}, errors.New("--reason accepts at most 500 bytes")
 	}
-	a, err := h.holds.Decide(rest[0], contract.ActionDecision{Decision: cmd, By: decidedBy, Reason: reason})
+	a, err := h.holds.Decide(ctx, rest[0], "openbase b "+cmd+" (run in a shell on this machine)", testClick, reason)
 	switch {
 	case errors.Is(err, safeaction.ErrUnknown):
 		return result{}, fmt.Errorf("no held request %q: openbase b pending lists them", rest[0])
@@ -88,13 +87,14 @@ func (h *Host) safe(args []string, now time.Time) (result, error) {
 	case err != nil:
 		return result{}, err
 	}
+	by := "the person on the confirmation page"
 	switch {
 	case a.Outcome == "gone":
-		return result{text: fmt.Sprintf("%s %s, but the page had already closed, so nothing was sent", a.ID, a.Status), data: a}, nil
-	case cmd == "approve":
-		return result{text: fmt.Sprintf("Approved %s: the %s to %s was sent unchanged.", a.ID, a.Method, a.URL), data: a}, nil
+		return result{text: fmt.Sprintf("%s %s by %s, but the page had already closed, so nothing was sent", a.ID, a.Status, by), data: a}, nil
+	case a.Status == contract.ActionApproved:
+		return result{text: fmt.Sprintf("Approved %s by %s: the %s to %s was sent unchanged.", a.ID, by, a.Method, a.URL), data: a}, nil
 	case a.ResourceType == "Document":
-		return result{text: fmt.Sprintf("Rejected %s: nothing was sent, and the page shows that the request was blocked.", a.ID), data: a}, nil
+		return result{text: fmt.Sprintf("Rejected %s by %s: nothing was sent, and the page shows that the request was blocked.", a.ID, by), data: a}, nil
 	}
-	return result{text: fmt.Sprintf("Rejected %s: the page got a blocked-request error and nothing was sent.", a.ID), data: a}, nil
+	return result{text: fmt.Sprintf("Rejected %s by %s: the page got a blocked-request error and nothing was sent.", a.ID, by), data: a}, nil
 }
