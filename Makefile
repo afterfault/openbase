@@ -30,9 +30,13 @@ test:
 	go test -race -count=1 ./...
 
 # cmd/openbase alone took 846 s of the old 15 m on main (2026-11-28), so a
-# busy runner host ran it out of time; the timeout is a hang guard.
+# busy runner host ran it out of time; the timeout is a hang guard. CI runs
+# this in parallel parts (scripts/ci-integration-shard.sh), each with its own
+# INTEGRATION_PKGS, INTEGRATION_FLAGS and, from the environment, INTEGRATION_RUN
+# (a -run pattern).
+INTEGRATION_PKGS ?= ./...
 test-integration:
-	go test -race -count=1 -tags integration -timeout 60m ./...
+	go test -race -count=1 -tags integration -timeout 60m $(INTEGRATION_FLAGS) $${INTEGRATION_RUN:+-run "$$INTEGRATION_RUN"} $(INTEGRATION_PKGS)
 
 # License layout (LICENSE, docs/licensing.md): SPDX headers, no Apache-2.0
 # file importing AGPL code, manifest license fields.

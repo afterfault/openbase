@@ -221,18 +221,36 @@ jobs:
           claude plugin eval . --trust-plugin --runs 1 --ablation none --threshold 0.8 --no-publish \
             --max-cost-usd 5 --json "$RUNNER_TEMP/eval.json"
 
+  # cmd/openbase's integration tests take nearly all of this time and run one
+  # after another, so four jobs split them by name and a fifth runs every other
+  # package (scripts/ci-integration-shard.sh). The fifth also checks that the
+  # five together run every test go test -list finds, each exactly once. Every
+  # job's name starts with "Integration".
   integration:
-    name: Integration tests (Postgres, Docker, Chromium)
+    name: Integration tests (${{ matrix.label }})
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    strategy:
+      # One failing part does not cancel the others, so a run reports every failure.
+      fail-fast: false
+      matrix:
+        include:
+          - { part: "1", label: "cmd/openbase, part 1 of 4" }
+          - { part: "2", label: "cmd/openbase, part 2 of 4" }
+          - { part: "3", label: "cmd/openbase, part 3 of 4" }
+          - { part: "4", label: "cmd/openbase, part 4 of 4" }
+          - { part: other, label: "other packages, Postgres, Docker, Chromium" }
     env:
+      # The number of cmd/openbase parts in the matrix above.
+      INTEGRATION_PARTS: 4
+      INTEGRATION_PART: ${{ matrix.part }}
       OPENBASE_TEST_SEARXNG_IMAGE: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
-      # Unique per job, run and re-run attempt: several runners share one Docker
-      # daemon, so every image this job builds is named after it.
-      OPENBASE_CI_TAG: ci-integration-${{ github.run_id }}-${{ github.run_attempt }}
+      # Unique per job, run, re-run attempt and part: several runners share one
+      # Docker daemon, so every image this job builds is named after it.
+      OPENBASE_CI_TAG: ci-integration-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
       # Labels the containers and networks this job's tests and stacks create;
       # the last step removes everything with it (scripts/ci-test-run-cleanup.sh).
-      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-integration
+      OPENBASE_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}-integration-${{ strategy.job-index }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -267,9 +285,13 @@ jobs:
       - name: Build browser image
         run: make image BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG"
       - name: The test-run cleanup removes only its own label
+        if: matrix.part == 'other'
         run: scripts/ci-test-run-cleanup-test.sh
+      - name: The parts together run every test, each once
+        if: matrix.part == 'other'
+        run: scripts/ci-integration-shard.sh check "$INTEGRATION_PARTS"
       - name: Integration tests
-        run: OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" make test-integration
+        run: OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" scripts/ci-integration-shard.sh run "$INTEGRATION_PART" "$INTEGRATION_PARTS"
       - name: Remove the run's containers and images
         if: always()
         run: |
