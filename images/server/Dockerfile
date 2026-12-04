@@ -1,14 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Afterfault
 # SPDX-License-Identifier: AGPL-3.0-only
 
-FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS web
+# The web and Go stages run on the build host's platform: the dashboard is
+# the same files on every architecture, and Go cross-compiles for the target
+# (TARGETOS/TARGETARCH, set by BuildKit), so a multi-arch build runs neither
+# under emulation.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web ./
 RUN bun run build
 
-FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -21,8 +26,8 @@ COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
 COPY scripts/notices ./scripts/notices
 ARG VERSION=dev
-RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
+RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
     go run ./scripts/notices -pkgs ./cmd/openbase,./cmd/openbase-operator -goos linux \
       -web internal/web/dist/.vite/license.md -o /out/THIRD_PARTY_NOTICES
 

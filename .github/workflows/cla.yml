@@ -27,14 +27,16 @@ permissions:
 jobs:
   cla:
     name: CLA signed
-    # Dependency bots are skipped by the pull request's opener, which GitHub
-    # verifies. There is no allowlist: the action matches allowlist entries
+    # Dependency bots and the Chromium bump workflow (github-actions[bot],
+    # chromium-freshness.yml) are skipped by the pull request's opener, which
+    # GitHub verifies. There is no allowlist: the action matches allowlist entries
     # against the git author name of commits whose email belongs to no
     # account, which anyone can set.
     if: >-
       (github.event_name == 'pull_request_target' &&
        github.event.pull_request.user.login != 'dependabot[bot]' &&
-       github.event.pull_request.user.login != 'renovate[bot]') ||
+       github.event.pull_request.user.login != 'renovate[bot]' &&
+       github.event.pull_request.user.login != 'github-actions[bot]') ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
         github.event.comment.body == 'I have read the OpenBase CLA Document and I hereby sign the CLA'))

@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag like v0.1.0 publishes the server, browser and functions images
-# to GHCR (their digests go in images.txt) and creates a
+# to GHCR for linux/amd64 and linux/arm64, as one multi-arch manifest list per
+# tag (the lists' digests go in images.txt), and creates a
 # GitHub release with the compose bundle, the Helm chart, the operator
 # manifests, the CLI for macOS, Linux and Windows (amd64 and arm64), the
 # rendered Homebrew formula and scripts/install.sh. One SHA256SUMS covers every
@@ -38,6 +39,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The arm64 images' RUN steps (apt and apk) run under QEMU on the amd64
+      # runner; the Go and web stages cross-compile natively (images/*/Dockerfile).
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -59,8 +65,9 @@ jobs:
           context: .
           file: images/browser/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           tags: |
             ${{ steps.names.outputs.browser }}:${{ github.ref_name }}
@@ -71,8 +78,9 @@ jobs:
           context: .
           file: images/server/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           build-args: VERSION=${{ github.ref_name }}
           tags: |
@@ -85,14 +93,17 @@ jobs:
           context: .
           file: images/functions/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           tags: |
             ${{ steps.names.outputs.functions }}:${{ github.ref_name }}
             ${{ steps.names.outputs.functions }}:latest
       - name: Image digests
         # Written to images.txt in the release, so users can pin by digest.
+        # Each is a manifest list's digest; the step fails unless the list
+        # holds exactly linux/amd64 and linux/arm64.
         id: digests
         env:
           SERVER: ${{ steps.names.outputs.server }}
@@ -105,6 +116,8 @@ jobs:
           for image in "$SERVER" "$BROWSER" "$FUNCTIONS"; do
             digest=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
             case "$digest" in sha256:*) ;; *) echo "no digest for $image:$TAG" >&2; exit 1 ;; esac
+            platforms=$(docker buildx imagetools inspect "$image:$TAG@$digest" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+            [ "$platforms" = "linux/amd64 linux/arm64 " ] || { echo "$image:$TAG has platforms '$platforms', want linux/amd64 and linux/arm64" >&2; exit 1; }
             list="$list$image:$TAG@$digest "
           done
           echo "list=$list" >> "$GITHUB_OUTPUT"

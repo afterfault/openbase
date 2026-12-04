@@ -37,7 +37,11 @@ case "$1 $2" in
 "compose version")
 	[ "$FAKE_MODE" = nocompose ] && { echo "docker: 'compose' is not a docker command." >&2; exit 1; }
 	echo 2.40.3 ;;
-"image inspect") echo sha256:abc ;;
+"version --format") echo "${FAKE_DAEMON_ARCH-amd64}" ;;
+"image inspect")
+	[ "$FAKE_IMAGE_ARCH" = missing ] && { echo "Error: No such image: $5" >&2; exit 1; }
+	echo "${FAKE_IMAGE_ARCH:-amd64}" ;;
+"pull --platform") [ "$FAKE_MODE" = noplatform ] && { echo "no matching manifest for linux/arm64" >&2; exit 1; } ;;
 "ps --all") echo "s1 s2" ;;
 "volume ls") echo "fn1" ;;
 "network ls") echo "n1" ;;
@@ -61,6 +65,51 @@ func fake(t *testing.T, mode string) (docker, log string) {
 	t.Setenv("FAKE_LOG", log)
 	t.Setenv("FAKE_MODE", mode)
 	return docker, log
+}
+
+// TestPullImagesTakesTheDaemonsArchitecture: images missing locally are
+// pulled; a local copy for another architecture than the daemon's is pulled
+// again for the daemon's, and kept when the registry has no such build; an
+// unknown or malformed daemon architecture never becomes a --platform.
+func TestPullImagesTakesTheDaemonsArchitecture(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, daemon, image string
+		want, wantNot             []string
+		wantOut                   string
+	}{
+		{name: "same architecture", daemon: "arm64", image: "arm64", wantNot: []string{"pull"}},
+		{name: "missing", daemon: "arm64", image: "missing", want: []string{"pull srv:1", "pull br:1"}, wantNot: []string{"--platform"}},
+		{name: "emulated copy", daemon: "arm64", image: "amd64",
+			want: []string{"pull --platform linux/arm64 srv:1", "pull --platform linux/arm64 br:1"}, wantOut: "Pulling srv:1 for linux/arm64"},
+		{name: "no native build", mode: "noplatform", daemon: "arm64", image: "amd64",
+			want: []string{"pull --platform linux/arm64 srv:1"}, wantOut: "keeping the local copy"},
+		{name: "unknown daemon", daemon: "", image: "amd64", wantNot: []string{"pull"}},
+		{name: "malformed daemon", daemon: "arm64 --help;id", image: "amd64", wantNot: []string{"pull"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docker, log := fake(t, tc.mode)
+			t.Setenv("FAKE_DAEMON_ARCH", tc.daemon)
+			t.Setenv("FAKE_IMAGE_ARCH", tc.image)
+			var out bytes.Buffer
+			if err := (runner{docker: docker, dir: t.TempDir(), out: &out}).pullImages(t.Context(), "srv:1", "br:1"); err != nil {
+				t.Fatal(err)
+			}
+			calls, _ := os.ReadFile(log) //nolint:gosec // test file
+			for _, w := range tc.want {
+				if !strings.Contains(string(calls), w) {
+					t.Errorf("no %q in calls:\n%s", w, calls)
+				}
+			}
+			for _, w := range tc.wantNot {
+				if strings.Contains(string(calls), w) {
+					t.Errorf("unexpected %q in calls:\n%s", w, calls)
+				}
+			}
+			if !strings.Contains(out.String(), tc.wantOut) {
+				t.Errorf("output %q lacks %q", out.String(), tc.wantOut)
+			}
+		})
+	}
 }
 
 func TestPreflight(t *testing.T) {

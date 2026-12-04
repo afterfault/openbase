@@ -21,7 +21,11 @@
 	$repo = 'afterfault/openbase'
 	function Fail([string]$msg) { throw "openbase install: $msg" }
 
-	$arch = $env:PROCESSOR_ARCHITEW6432
+	# The machine's own architecture, from the system environment: an x64
+	# PowerShell emulated on Windows on Arm sees AMD64 in its own
+	# PROCESSOR_ARCHITECTURE (and no PROCESSOR_ARCHITEW6432).
+	$arch = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
+	if (-not $arch) { $arch = $env:PROCESSOR_ARCHITEW6432 }
 	if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
 	switch ($arch) {
 		'AMD64' { $arch = 'amd64' }

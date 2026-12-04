@@ -36,6 +36,11 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) fail "unsupported CPU $arch (amd64 and arm64 are published)" ;;
 esac
+# A shell running under Rosetta 2 on an Apple Silicon Mac reports x86_64; the
+# Mac's own arm64 build is the one to install there.
+if [ "$os" = darwin ] && [ "$arch" = amd64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+	arch=arm64
+fi
 
 version=${OPENBASE_VERSION:-latest}
 # A tag only: anything else (such as ../ segments) could point the archive and

@@ -106,6 +106,8 @@ jobs:
       # browser run with OPENBASE_DOCCHECK_RUN=1 instead.
       - name: Docs match the code (links, anchors, CLI flags, API routes)
         run: go test -count=1 -run 'TestDocLinks|TestSlug|TestDocCLIFlags|TestDocShellCommands|TestDocAPIRoutes' -v ./docs/doccheck
+      - name: Chromium bump picks one version for amd64 and arm64 (docs/browser-image.md)
+        run: scripts/chromium-bump-test.sh
       - run: go test -race -count=1 ./...
       # The real-Chromium tests fail on CI without a Chromium; this lists each
       # one so the log shows they ran (OPENBASE_TEST_CHROME on self-hosted runners).

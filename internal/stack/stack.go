@@ -426,14 +426,8 @@ func Up(ctx context.Context, o Options) (Result, error) {
 	}
 	// The control plane pulls the browser image before it listens; pulling
 	// here shows progress and fails early with a clear message.
-	for _, img := range []string{s.Image, s.BrowserImage} {
-		if _, err := r.output(ctx, "image", "inspect", "--format", "{{.Id}}", img); err == nil {
-			continue
-		}
-		_, _ = fmt.Fprintf(o.Out, "Pulling %s\n", img)
-		if err := r.stream(ctx, "pull", img); err != nil {
-			return Result{}, fmt.Errorf("could not pull %s: %w", img, err)
-		}
+	if err = r.pullImages(ctx, s.Image, s.BrowserImage); err != nil {
+		return Result{}, err
 	}
 	if err = r.stream(ctx, r.compose("up", "--detach", "--wait", "--wait-timeout", "180", "--remove-orphans")...); err != nil {
 		logs, _ := r.output(ctx, r.compose("logs", "--no-color", "--tail", "30", "openbase")...)
@@ -453,6 +447,41 @@ func Up(ctx context.Context, o Options) (Result, error) {
 	}
 	res.Elapsed = time.Since(start)
 	return res, nil
+}
+
+// dockerArch is an architecture name as Docker reports it (amd64, arm64).
+var dockerArch = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+// pullImages pulls each image the daemon does not have for its own
+// architecture. The images are published for linux/amd64 and linux/arm64 and
+// docker pull takes the daemon's, so on Apple Silicon (Docker Desktop,
+// OrbStack, colima) or a Graviton host they run natively. A copy already
+// present for another architecture (pulled when only an amd64 build existed,
+// and run under emulation) is pulled again for the daemon's; when the
+// registry has no build for it, that copy is kept.
+func (r runner) pullImages(ctx context.Context, images ...string) error {
+	arch, err := r.output(ctx, "version", "--format", "{{.Server.Arch}}")
+	if err != nil || !dockerArch.MatchString(arch) {
+		arch = "" // unknown: any local copy will do
+	}
+	for _, img := range images {
+		have, err := r.output(ctx, "image", "inspect", "--format", "{{.Architecture}}", img)
+		if err != nil {
+			_, _ = fmt.Fprintf(r.out, "Pulling %s\n", img)
+			if err := r.stream(ctx, "pull", img); err != nil {
+				return fmt.Errorf("could not pull %s: %w", img, err)
+			}
+			continue
+		}
+		if arch == "" || have == arch {
+			continue
+		}
+		_, _ = fmt.Fprintf(r.out, "Pulling %s for linux/%s (the local copy is for %q)\n", img, arch, have)
+		if err := r.stream(ctx, "pull", "--platform", "linux/"+arch, img); err != nil {
+			_, _ = fmt.Fprintf(r.out, "No linux/%s build of %s; keeping the local copy, which Docker runs under emulation\n", arch, img)
+		}
+	}
+	return nil
 }
 
 // writeSearXNGSettings writes the settings the compose file's searxng

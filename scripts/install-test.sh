@@ -85,6 +85,21 @@ for d in ubuntu debian alpine; do
 		case "$out" in *LEFT-A-BINARY*) fail "$d installed a tampered archive: $out" ;; *"checksum mismatch"*) pass "$d: refuses a checksum mismatch" ;; *) fail "$d tampered: $out" ;; esac
 	fi
 done
+# macOS, with uname and sysctl stubbed: a shell under Rosetta 2 (uname -m says
+# x86_64, hw.optional.arm64 is 1) gets the arm64 build, an Intel Mac (no such
+# key) the amd64 one. The fake release has no macOS archives, so the download
+# fails after the script has named the archive.
+for mac in "rosetta:echo 1:darwin_arm64" "intel:exit 1:darwin_amd64"; do
+	name=${mac%%:*} rest=${mac#*:}
+	answer=${rest%%:*} want=${rest#*:}
+	mkdir -p "$work/stub-$name"
+	printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; *) echo x86_64 ;; esac\n' >"$work/stub-$name/uname"
+	printf '#!/bin/sh\n[ "$*" = "-n hw.optional.arm64" ] || exit 1\n%s\n' "$answer" >"$work/stub-$name/sysctl"
+	chmod 0755 "$work/stub-$name/uname" "$work/stub-$name/sysctl"
+	out=$(docker run --rm --network host -e "OPENBASE_DOWNLOAD_BASE=http://127.0.0.1:$port/good" -v "$root/scripts/install.sh:/install.sh:ro" \
+		-v "$work/stub-$name:/stub:ro" "openbase-installtest:$tag-alpine" sh -c 'PATH=/stub:$PATH sh /install.sh' 2>&1 || true)
+	case "$out" in *"Downloading openbase_$want.tar.gz"*) pass "macOS $name: picks openbase_$want" ;; *) fail "macOS $name: $out" ;; esac
+done
 if out=$(in_box alpine root good 'OPENBASE_VERSION=../../../../evil/repo/releases/download/v1 sh /install.sh'); then
 	fail "accepted a version that is not a tag: $out"
 else

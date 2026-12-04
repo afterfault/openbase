@@ -2,10 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # Function runtime: Node.js for invocations, Bun for bundling at build time.
+# bun is the target platform's binary for the final image; bun-build and deps
+# run on the build host's platform. The installed packages are JavaScript
+# only, so they are the same files on every architecture and a multi-arch
+# build installs them once, without emulation.
 FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS bun
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS bun-build
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS deps
-COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS deps
+COPY --from=bun-build /usr/local/bin/bun /usr/local/bin/bun
 RUN apk add --no-cache libstdc++ libgcc
 WORKDIR /opt/openbase
 COPY images/functions/package.json images/functions/bun.lock ./
