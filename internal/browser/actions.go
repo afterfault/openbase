@@ -1257,7 +1257,13 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 			return "", nil
 		}
 		if errors.Is(err, ErrCrashed) {
-			return "", fmt.Errorf("%w: the page in tab %s crashed while loading; the next call reloads it", ErrCrashed, tab.ID)
+			b.mu.Lock()
+			reason := tab.crashed
+			b.mu.Unlock()
+			if reason != "" {
+				reason = " (" + reason + ")"
+			}
+			return "", fmt.Errorf("%w: the page in tab %s crashed while loading%s; the next call reloads it", ErrCrashed, tab.ID, reason)
 		}
 		var dialog *DialogError
 		if errors.As(err, &dialog) {

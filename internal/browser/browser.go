@@ -521,10 +521,18 @@ func (b *Browser) handle(e event) {
 			known := b.attached[p.TargetInfo.TargetID]
 			b.mu.Unlock()
 			if !known {
+				// The target was just created (a popup, a new tab, the
+				// throwaway tab of check_page), often by this client, which
+				// then finds it already attached here. Its renderer may
+				// still be starting, so it gets the deadline of a created
+				// target: with enableTimeout a busy machine had new tabs
+				// marked crashed before their renderer first answered.
+				t := p.TargetInfo
+				t.created = true
 				b.work.Go(func() {
-					ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+					ctx, cancel := context.WithTimeout(b.ctx, createdEnableTimeout+10*time.Second)
 					defer cancel()
-					_ = b.attach(ctx, p.TargetInfo)
+					_ = b.attach(ctx, t)
 				})
 			}
 		}
