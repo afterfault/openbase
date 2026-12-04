@@ -55,6 +55,7 @@ POST /v1/sessions
 | `timeoutMs` | How long a held request waits for a decision: 1000 to 3600000, default 120000. |
 | `onTimeout` | `reject` (default) or `approve`. Every pending record carries it, and the panel, MCP and CLI say which one will happen. `approve` is refused with 403 when the project has a [minimum](#project-minimum) that does not allow it. |
 | `screenshots` | `true` (default) takes a screenshot of the page with each held request; `false` takes none (see [What a pending action shows](#what-a-pending-action-shows)). |
+| `mandates` | Up to 10 [mandate](mandates.md) IDs: a held payment whose amount is read from structured data is approved when one of them covers it, the budget charged first; anything else is held as usual. Only with `mode` `hold`, and not with `onTimeout` `approve`. |
 | `mcpApprove` | `false` (default): MCP's `approve_action` refuses, so an agent driving the session over MCP cannot approve its own held requests; it can list and reject them. `true` lets it approve, unless the project has a [minimum](#project-minimum) that does not allow it (403). |
 
 The same object is accepted by the SDK's `browserSettings` pass-through and MCP `session_create` (`safeActions`); `openbase term --safe-actions hold|block`
@@ -244,6 +245,11 @@ policies check it either way.
   capture. Set `"screenshots": false` to take none. Requests from service
   workers and closing tabs have none.
 - **Summary**: one deterministic sentence built from the above. No model is called.
+- **Transaction**: in a session with [mandates](mandates.md), a payment whose
+  amount was read from the request's structured data (`kind`, `source`,
+  `origin`, `amount`, `currency`, and `x402` for an x402 payment); the
+  summary ends with "It pays 42.50 USD (checkout-json).". A request that looks
+  like a payment whose amount is ambiguous gets a warning instead.
 
 ## Deciding
 
@@ -398,6 +404,8 @@ approve; 117,982), `SafeActionTickets.cfg` (two identical requests share a ticke
 25,088) and `SafeActionExpiry.cfg` (a ticket expires before its browser-stage pause;
 31,983). Measured: `check.sh` ran all twelve models (these five and the seven below) in
 45 seconds on an 8-core Linux server, with the JRE and TLC already downloaded.
+`check.sh` also runs `MandateBudget.tla`, the budget accounting of
+[mandates](mandates.md#what-is-formally-checked), and its two bug models.
 Each `Bug*.cfg` is the code before a fix and must still fail, which shows the model
 catches it:
 

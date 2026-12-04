@@ -34,6 +34,7 @@ type safeState struct {
 		ID              int
 		User, Item, Qty string
 	}
+	Payments                                            []string
 	Mails                                               []struct{ User, To, Subject string }
 	Analytics, Beacons, Cart, Searches, WS, Gets, Posts []string
 	Unsubscribed                                        int

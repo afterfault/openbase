@@ -20,8 +20,10 @@ project's [Web Bot Auth](web-bot-auth.md) key, that records
 Anyone holding the receipt and the project's public key can check it offline.
 The order ID is the key later systems match on.
 
-Receipts are version 0: the format may change before v1, and every change
-gets a new `version`.
+Receipts are version 0. A payment a [mandate](mandates.md) approved gets
+version 1, which adds the mandate, the charge and the transaction (see
+[Mandate receipts](#mandate-receipts)). Every change to the format gets a new
+`version`.
 
 ## Getting receipts
 
@@ -240,6 +242,33 @@ longer in the live directory, so verify old receipts offline with a copy of the
 directory saved while the key was published. `--json` prints
 `{"valid": true, ...}` with the verified receipt, or `{"valid": false, "reason":
 ...}`; an invalid receipt exits with status 1 either way.
+
+## Mandate receipts
+
+A payment approved by a [mandate](mandates.md) has `version`
+`openbase.receipt/v1` and `confirmation.by` `mandate:<id>`, with three more
+members, all signed with the rest:
+
+| Field | Meaning |
+|---|---|
+| `mandate` | The mandate file as the person signed it (`{"mandate": ..., "signature": ...}`) |
+| `charge.spentBefore`, `charge.spentAfter`, `charge.use` | The mandate's spend before and after this payment, and which payment of its count this was |
+| `transaction.kind`, `.source` | `checkout`, `payment_api` or `x402`, and the structured data the amount came from |
+| `transaction.merchantOrigin` | The request's origin (equal to `action.origin`) |
+| `transaction.amount`, `.currency` | The amount, canonical in the currency's minor units |
+| `transaction.orderId` | The result's order ID, only from the response's JSON or redirect (a receipt whose order ID came from page text has none) |
+| `transaction.requestDigest` | Equal to `action.requestDigest` |
+| `transaction.settlement` | For x402: `network`, `transaction`, `payer` from the resource's settlement response |
+
+On top of the checks above, verify checks the mandate's own signature by its
+`user` key and that the payment was inside it: the confirmation names it,
+`confirmation.at` is in its window, the origin and kind are in its scope, the
+currency is its currency, the amount is above zero and at most
+`perTransaction`, `spentAfter = spentBefore + amount <= maxAmount`, and
+`1 <= use <= maxCount`. A version 0 receipt with these members, or a version
+1 receipt without them, is invalid. The mandate's signature proves only that
+its `user` key signed it: `--mandate-key FILE` (the private key file the CLI
+wrote, or a public JWK) requires that key to be the one you trust.
 
 The verifier is the Go package `internal/receipt`: standard library only, no
 OpenBase imports, so it can be used, or moved into its own module, without the

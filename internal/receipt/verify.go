@@ -50,6 +50,11 @@ type Verified struct {
 	Receipt  Receipt
 	KeyID    string
 	ChoiceBy string
+	// MandateBy is the key ID of the person who signed the receipt's
+	// mandate ("" for a receipt without one). Verify checks the mandate's
+	// signature with the key the mandate carries; whether that key is the
+	// person's is for the verifier to check against a key it trusts.
+	MandateBy string
 }
 
 // Decode reads a receipt file strictly: it must be canonicalisable (see
@@ -120,7 +125,11 @@ func VerifyEnvelope(e Envelope, keys KeySet) (Verified, error) {
 	if err := verifySig(keys, c.Signature, choiceContext, c.Record, sealed); err != nil {
 		return Verified{}, fmt.Errorf("%w: choice signature: %w", ErrInvalid, err)
 	}
-	return Verified{Receipt: r, KeyID: e.Signature.KeyID, ChoiceBy: c.Signature.KeyID}, nil
+	v := Verified{Receipt: r, KeyID: e.Signature.KeyID, ChoiceBy: c.Signature.KeyID}
+	if r.Mandate != nil {
+		v.MandateBy = r.Mandate.Signature.KeyID
+	}
+	return v, nil
 }
 
 func verifySig(keys KeySet, s Signature, context string, v any, at time.Time) error {
@@ -160,8 +169,17 @@ func invalid(format string, args ...any) error {
 
 // check validates everything but the signatures.
 func check(r Receipt) error {
-	if r.Version != Version {
-		return invalid("version %q is not %s", r.Version, Version)
+	switch r.Version {
+	case Version:
+		if r.Mandate != nil || r.Charge != nil || r.Transaction != nil {
+			return invalid("a %s receipt has no mandate, charge or transaction", Version)
+		}
+	case VersionMandate:
+		if err := checkMandateReceipt(r); err != nil {
+			return err
+		}
+	default:
+		return invalid("version %q is not %s or %s", r.Version, Version, VersionMandate)
 	}
 	if !receiptIDPattern.MatchString(r.ID) {
 		return invalid("id %q is not rcp_ and 32 hex digits", r.ID)

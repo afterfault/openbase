@@ -107,6 +107,11 @@ type Config struct {
 	// hosts, for test sites without TLS. Never on in production: a signature
 	// sent in the clear can be replayed over https.
 	BotAuthInsecureHTTP bool
+	// X402PayerURL is the operator's x402 payer (docs/mandates.md): it
+	// signs the payment of an x402 request a mandate has charged. Empty,
+	// no x402 payment is ever approved. X402PayerToken, when set, is sent
+	// to it as a bearer token.
+	X402PayerURL, X402PayerToken string
 	// KMSAllow lists CIDR ranges a project's key service (Vault) may resolve
 	// to despite the private-range deny; it opens nothing to browsers.
 	// KMSAllowHTTP lets a key service address use plain http.
@@ -450,6 +455,12 @@ func Load() (Config, error) {
 	c.BotAuthDirectoryProject = setting("BOTAUTH_DIRECTORY_PROJECT", "")
 	if c.BotAuthInsecureHTTP, err = strconv.ParseBool(setting("BOTAUTH_INSECURE_HTTP", "false")); err != nil {
 		return c, errors.New("OPENBASE_BOTAUTH_INSECURE_HTTP must be true or false")
+	}
+	c.X402PayerURL, c.X402PayerToken = setting("X402_PAYER_URL", ""), setting("X402_PAYER_TOKEN", "")
+	if c.X402PayerURL != "" {
+		if u, err := url.Parse(c.X402PayerURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return c, errors.New("OPENBASE_X402_PAYER_URL must be an http(s) URL")
+		}
 	}
 	if c.KMSAllowHTTP, err = strconv.ParseBool(setting("KMS_ALLOW_HTTP", "false")); err != nil {
 		return c, errors.New("OPENBASE_KMS_ALLOW_HTTP must be true or false")

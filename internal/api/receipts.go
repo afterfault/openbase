@@ -71,6 +71,9 @@ type shownRecord struct {
 	Summary        string                  `json:"summary"`
 	Warnings       []string                `json:"warnings,omitempty"`
 	RequestDigest  string                  `json:"requestDigest"`
+	// Transaction is the payment read from structured data, when there is
+	// one: an approver approves its amount too.
+	Transaction *contract.ActionTransaction `json:"transaction,omitempty"`
 }
 
 // shownDigest is the digest of what an approver is shown of x; "" when
@@ -95,7 +98,7 @@ var errShownChanged = problem{http.StatusConflict, "the action is not what was s
 
 func shownOf(x contract.Action) shownRecord {
 	return shownRecord{Method: x.Method, URL: x.URL, Host: x.Host, ResourceType: x.ResourceType, Headers: x.Headers, HeadersOmitted: x.HeadersOmitted,
-		Body: x.Body, FrameURL: x.FrameURL, PageURL: x.PageURL, Element: x.Element, Summary: x.Summary, Warnings: x.Warnings, RequestDigest: x.RequestDigest}
+		Body: x.Body, FrameURL: x.FrameURL, PageURL: x.PageURL, Element: x.Element, Summary: x.Summary, Warnings: x.Warnings, RequestDigest: x.RequestDigest, Transaction: x.Transaction}
 }
 
 func (a *API) receiptRoutes(m *http.ServeMux) {
@@ -469,7 +472,7 @@ func (a *API) issueReceipt(ctx context.Context, record store.Session, v contract
 	completed := minTime(maxTime(x.Completion.At.UTC().Truncate(time.Millisecond), confirmed), issued)
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
-	e, err := receipt.Sign(signer.priv, receipt.Receipt{
+	body := receipt.Receipt{
 		ID: "rcp_" + hex.EncodeToString(b), IssuedAt: receipt.FormatTime(issued),
 		Agent: receipt.Agent{SignatureAgent: c.SignatureAgent}, Session: record.ID, ActionID: x.ID,
 		Confirmation: receipt.Confirmation{By: c.By, At: c.At, Shown: receipt.Shown{Summary: c.Summary, Digest: c.ShownDigest}},
@@ -478,7 +481,16 @@ func (a *API) issueReceipt(ctx context.Context, record store.Session, v contract
 			OrderID: x.Completion.OrderID, OrderIDSource: x.Completion.OrderIDSource},
 		Choice: choice,
 		Proof:  receipt.Proof{Before: c.Before, After: x.Completion.ResponseDigest},
-	})
+	}
+	if strings.HasPrefix(c.By, "mandate:") {
+		// A mandate's approval: its receipt shows the mandate, the charge
+		// and the transaction, or there is none.
+		if err := a.mandateParts(ctx, record, x, c, &body); err != nil {
+			slog.Warn("receipt not issued: the mandate's charge is not readable", "session", record.ID, "action", x.ID, "error", err)
+			return
+		}
+	}
+	e, err := receipt.Sign(signer.priv, body)
 	if err != nil {
 		slog.Warn("receipt not issued", "session", record.ID, "action", x.ID, "error", err)
 		return
