@@ -48,6 +48,11 @@ func personBrands(list []map[string]any) []map[string]any {
 // of Emulation.setUserAgentOverride, in a page.
 const clientHints = `navigator.userAgentData.getHighEntropyValues(["architecture", "bitness", "formFactors", "fullVersionList", "model", "platformVersion", "wow64"])`
 
+var (
+	hintsCacheMu sync.Mutex
+	hintsCache   = map[string]map[string]any{}
+)
+
 // presentAsChrome makes the headless browser on m send its windowed
 // identity (personUA) to every target, or does nothing when it already
 // does. It reads the browser's client hints (browserHints), then
@@ -60,6 +65,7 @@ func presentAsChrome(ctx context.Context, m *cdpMux) error {
 	}
 	var v struct {
 		UserAgent string `json:"userAgent"`
+		Revision  string `json:"revision"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
@@ -68,9 +74,18 @@ func presentAsChrome(ctx context.Context, m *cdpMux) error {
 	if !ok {
 		return nil
 	}
-	meta, err := browserHints(ctx, m)
-	if err != nil {
-		return err
+	cacheKey := v.UserAgent + "\x00" + v.Revision
+	hintsCacheMu.Lock()
+	meta := hintsCache[cacheKey]
+	hintsCacheMu.Unlock()
+	if meta == nil {
+		meta, err = browserHints(ctx, m)
+		if err != nil {
+			return err
+		}
+		hintsCacheMu.Lock()
+		hintsCache[cacheKey] = meta
+		hintsCacheMu.Unlock()
 	}
 	p := &presenter{m: m, own: map[string]bool{}, override: map[string]any{"userAgent": ua, "userAgentMetadata": meta}}
 	m.setOwn(p.event)
@@ -134,7 +149,7 @@ func browserHints(ctx context.Context, m *cdpMux) (map[string]any, error) {
 		select {
 		case <-ctx.Done():
 			return nil, errors.New("the version page did not load")
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(15 * time.Millisecond):
 		}
 	}
 	raw, err = m.callOn(ctx, a.SessionID, "Runtime.evaluate", map[string]any{"expression": clientHints, "awaitPromise": true, "returnByValue": true})

@@ -47,6 +47,11 @@ func TestFind(t *testing.T) {
 	cftLinuxNew := "/home/me/.openbase/browsers/132.0.1/chrome-linux64/chrome"
 	macChrome := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 	macEdge := "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+	braveWin := `C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe`
+	pwWin := `C:\Users\me\AppData\Local\ms-playwright\chromium-1169\chrome-win\chrome.exe`
+	macBrave := "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+	macPW := "/home/me/Library/Caches/ms-playwright/chromium-1169/chrome-mac/Chromium.app/Contents/MacOS/Chromium"
+	linuxPW := "/home/me/.cache/ms-playwright/chromium-1169/chrome-linux/chrome"
 	cases := []struct {
 		name string
 		s    sys
@@ -56,17 +61,47 @@ func TestFind(t *testing.T) {
 		{"windows chrome before edge", fakeSys("windows", edgeWin, chromeWin), chromeWin, "chrome"},
 		{"windows per-user chrome", fakeSys("windows", chromeUser, edgeWin), chromeUser, "chrome"},
 		{"windows edge", fakeSys("windows", edgeWin), edgeWin, "edge"},
+		{"windows brave fallback", fakeSys("windows", braveWin, pwWin), braveWin, "brave"},
+		{"windows playwright fallback", fakeSys("windows", pwWin), pwWin, "chromium"},
+		{"windows edge before brave", fakeSys("windows", edgeWin, braveWin), edgeWin, "edge"},
 		{"mac chrome", fakeSys("darwin", macEdge, macChrome), macChrome, "chrome"},
 		{"mac edge", fakeSys("darwin", macEdge), macEdge, "edge"},
+		{"mac brave fallback", fakeSys("darwin", macBrave, macPW), macBrave, "brave"},
+		{"mac playwright fallback", fakeSys("darwin", macPW), macPW, "chromium"},
 		{"linux chrome on PATH", fakeSys("linux", "/usr/bin/chromium", "/usr/bin/google-chrome"), "/usr/bin/google-chrome", "chrome"},
 		{"linux chromium", fakeSys("linux", "/usr/bin/chromium", cftLinux), "/usr/bin/chromium", "chromium"},
 		{"linux newest chrome for testing", fakeSys("linux", cftLinux, cftLinuxNew), cftLinuxNew, "chrome-for-testing"},
+		{"linux brave fallback", fakeSys("linux", "/usr/bin/brave-browser", linuxPW), "/usr/bin/brave-browser", "brave"},
+		{"linux playwright fallback", fakeSys("linux", linuxPW), linuxPW, "chromium"},
+		{"linux cft before brave", fakeSys("linux", cftLinux, "/usr/bin/brave-browser"), cftLinux, "chrome-for-testing"},
 	}
 	for _, c := range cases {
 		f, err := find(c.s)
 		if err != nil || f.Path != c.path || f.Kind != c.kind {
 			t.Errorf("%s: %+v %v, want %s (%s)", c.name, f, err, c.path, c.kind)
 		}
+	}
+	// Custom PLAYWRIGHT_BROWSERS_PATH is respected; "0" falls back to default cache.
+	customPW := "/opt/pw/chromium-1200/chrome-linux/chrome"
+	s := fakeSys("linux", customPW)
+	s.getenv = func(k string) string {
+		if k == "PLAYWRIGHT_BROWSERS_PATH" {
+			return "/opt/pw"
+		}
+		return ""
+	}
+	if f, err := find(s); err != nil || f.Path != customPW || f.Kind != "chromium" {
+		t.Errorf("PLAYWRIGHT_BROWSERS_PATH: %+v %v", f, err)
+	}
+	sZero := fakeSys("linux", linuxPW)
+	sZero.getenv = func(k string) string {
+		if k == "PLAYWRIGHT_BROWSERS_PATH" {
+			return "0"
+		}
+		return ""
+	}
+	if f, err := find(sZero); err != nil || f.Path != linuxPW || f.Kind != "chromium" {
+		t.Errorf("PLAYWRIGHT_BROWSERS_PATH=0: %+v %v", f, err)
 	}
 }
 

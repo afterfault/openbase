@@ -71,6 +71,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	}
 	deadline := time.Now().Add(spawnWait)
 	var last error
+	wait := 10 * time.Millisecond
 	for time.Now().Before(deadline) {
 		c, err := dialAny(ctx, sockets)
 		if err == nil {
@@ -80,8 +81,9 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(wait):
 		}
+		wait = min(wait*2, 100*time.Millisecond)
 	}
 	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
 }
