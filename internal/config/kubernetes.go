@@ -111,8 +111,10 @@ func runtimeSettings(c *Config) error {
 	case RuntimeKubernetes:
 	case RuntimeModal:
 		return modalSettings(c)
+	case RuntimeFirecracker:
+		return firecrackerSettings(c)
 	default:
-		return errors.New("OPENBASE_RUNTIME must be docker, kubernetes or modal")
+		return errors.New("OPENBASE_RUNTIME must be docker, kubernetes, modal or firecracker")
 	}
 	k := Kubernetes{
 		Namespace: setting("K8S_NAMESPACE", "openbase-sessions"), Kubeconfig: setting("K8S_KUBECONFIG", ""),

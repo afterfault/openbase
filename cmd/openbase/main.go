@@ -35,6 +35,7 @@ import (
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
+	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/runtime/modal"
 	"github.com/afterfault/openbase/internal/session"
@@ -405,6 +406,9 @@ func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Lo
 	if cfg.Runtime == config.RuntimeModal {
 		return openModal(start, cfg, logger)
 	}
+	if cfg.Runtime == config.RuntimeFirecracker {
+		return openFirecracker(start, cfg, logger)
+	}
 	if cfg.Runtime == config.RuntimeKubernetes {
 		rt, err := kubernetes.New(*cfg)
 		if err != nil {
@@ -482,6 +486,26 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 		return nil
 	}
 	return err
+}
+
+// openFirecracker opens the experimental Firecracker runtime.
+func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	if len(cfg.EgressAllow) > 0 {
+		// Sessions' taps have no firewall yet, so a narrower egress policy
+		// could not be enforced.
+		return nil, nil, errors.New("OPENBASE_EGRESS_ALLOW is not supported with the firecracker runtime")
+	}
+	f := cfg.Firecracker
+	rt, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
+		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
+	if err == nil {
+		err = rt.Ping(start)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	logger.Warn("using the experimental firecracker runtime", "snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
+	return rt, func() {}, nil
 }
 
 // openModal connects to Modal and checks the token, environment and image.

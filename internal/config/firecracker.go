@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"errors"
+	"net/netip"
+	"time"
+)
+
+// RuntimeFirecracker runs each session in a Firecracker microVM restored from
+// a memory snapshot. It is experimental (docs/runtimes/firecracker.md).
+const RuntimeFirecracker = "firecracker"
+
+// Firecracker configures the experimental Firecracker runtime driver
+// (OPENBASE_FIRECRACKER_*).
+type Firecracker struct {
+	// Dir holds each microVM's sockets and logs, and checkpoints.
+	Dir string
+	// Binary is the firecracker executable; Snapshot the base snapshot's
+	// directory (vm.snap, mem.snap, base.json).
+	Binary, Snapshot string
+	// Bridge is the host bridge microVM taps join. Its address must be
+	// Subnet's first host.
+	Bridge string
+	Subnet netip.Prefix
+	// Uffd serves guest memory through a userfaultfd page server instead of
+	// mapping the snapshot copy-on-write.
+	Uffd bool
+	// CheckpointTTL is how long a checkpoint is kept for forks.
+	CheckpointTTL time.Duration
+}
+
+func firecrackerSettings(c *Config) error {
+	if setting("FIRECRACKER_EXPERIMENTAL", "") != "true" {
+		return errors.New("the firecracker runtime is experimental: set OPENBASE_FIRECRACKER_EXPERIMENTAL=true to use it (docs/runtimes/firecracker.md)")
+	}
+	f := Firecracker{
+		Dir: setting("FIRECRACKER_DIR", "/var/lib/openbase/firecracker"), Binary: setting("FIRECRACKER_BINARY", "/usr/local/bin/firecracker"),
+		Snapshot: setting("FIRECRACKER_SNAPSHOT", ""), Bridge: setting("FIRECRACKER_BRIDGE", "obfc0"),
+	}
+	if f.Snapshot == "" {
+		return errors.New("OPENBASE_FIRECRACKER_SNAPSHOT is required with the firecracker runtime (the base snapshot's directory)")
+	}
+	var err error
+	if f.Subnet, err = netip.ParsePrefix(setting("FIRECRACKER_SUBNET", "10.210.0.0/16")); err != nil || !f.Subnet.Addr().Is4() || f.Subnet.Bits() > 29 {
+		return errors.New("OPENBASE_FIRECRACKER_SUBNET must be an IPv4 prefix of /29 or wider")
+	}
+	switch setting("FIRECRACKER_MEMORY", "file") {
+	case "file":
+	case "uffd":
+		f.Uffd = true
+	default:
+		return errors.New("OPENBASE_FIRECRACKER_MEMORY must be file or uffd")
+	}
+	if f.CheckpointTTL, err = time.ParseDuration(setting("FIRECRACKER_CHECKPOINT_TTL", "1h")); err != nil || f.CheckpointTTL <= 0 {
+		return errors.New("invalid OPENBASE_FIRECRACKER_CHECKPOINT_TTL")
+	}
+	c.Firecracker = f
+	return nil
+}

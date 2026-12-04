@@ -51,6 +51,8 @@ var fixed = map[string]bool{
 	"schtasks": true, "secret-tool": true, "security": true, "systemctl": true, "xdg-open": true,
 	// The session firewall loads its rules with these.
 	"iptables-nft-restore": true, "iptables-restore": true, "ip6tables-nft-restore": true, "ip6tables-restore": true,
+	// The experimental Firecracker runtime makes its tap devices with this.
+	"ip": true,
 }
 
 // devTools are the developer tools scripts and tests run by name.
