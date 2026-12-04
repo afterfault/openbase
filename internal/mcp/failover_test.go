@@ -13,8 +13,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -218,11 +220,41 @@ func (fs *fakeServer) stop() {
 // fastFailover makes the waits short for a test.
 func fastFailover(t *testing.T) {
 	t.Helper()
-	ow, of, os2, ob, orr := failoverWait, failoverFirstPause, switchBackWait, bridgeFirstWait, bridgeRetry
+	ow, of, os2, ob, orr, oca, ocw := failoverWait, failoverFirstPause, switchBackWait, bridgeFirstWait, bridgeRetry, callCheckAfter, callCheckWait
 	failoverWait, failoverFirstPause, switchBackWait, bridgeFirstWait, bridgeRetry = 1500*time.Millisecond, 50*time.Millisecond, time.Second, 2*time.Second, 300*time.Millisecond
+	callCheckAfter, callCheckWait = 300*time.Millisecond, 2*time.Second
 	t.Cleanup(func() {
-		failoverWait, failoverFirstPause, switchBackWait, bridgeFirstWait, bridgeRetry = ow, of, os2, ob, orr
+		failoverWait, failoverFirstPause, switchBackWait, bridgeFirstWait, bridgeRetry, callCheckAfter, callCheckWait = ow, of, os2, ob, orr, oca, ocw
 	})
+}
+
+// testLookup resolves names for the fallback's address checks without
+// DNS: lan.example is on the LAN, rebind.example answers a public and a
+// private address, localhost is loopback, unresolved.example does not
+// resolve, and every other name is public.
+func testLookup(_ context.Context, host string) ([]netip.Addr, error) {
+	switch host {
+	case "localhost":
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	case "lan.example":
+		return []netip.Addr{netip.MustParseAddr("192.168.1.20")}, nil
+	case "rebind.example":
+		return []netip.Addr{netip.MustParseAddr("93.184.215.14"), netip.MustParseAddr("10.0.0.5")}, nil
+	case "unresolved.example":
+		return nil, errors.New("no such host")
+	}
+	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+}
+
+// exitResult is the server's answer to a navigate its home exit did not
+// carry, with the exit's state in the metadata ("" for a server that does
+// not say).
+func exitResult(url, exit, state string) *sdk.CallToolResult {
+	res := toolText(true, "navigation to "+url+" failed: net::ERR_TUNNEL_CONNECTION_FAILED\nthis session's traffic leaves through home exit \""+exit+"\", which is unreachable (offline, or it refused the address).")
+	if state != "" {
+		res.Meta = sdk.Meta{exitStateMeta: map[string]any{"name": exit, "state": state}}
+	}
+	return res
 }
 
 func invoke(ctx context.Context, t *testing.T, cs *sdk.ClientSession, name string, args map[string]any) (string, bool) {
@@ -482,20 +514,18 @@ func TestBridgeStartsWhileServerHangs(t *testing.T) {
 	}
 }
 
-// A navigate that fails because the home exit is unreachable runs on this
+// A navigate that fails because the home exit is offline runs on this
 // machine's browser, which is on that exit's network.
 func TestBridgeHomeExitFailover(t *testing.T) {
 	fastFailover(t)
 	fs := newFakeServer(t, "")
-	fs.navigate = func() *sdk.CallToolResult {
-		return toolText(true, "navigation to https://a.example/ failed: net::ERR_TUNNEL_CONNECTION_FAILED\nthis session's traffic leaves through home exit \"home\", which is unreachable (offline, or it refused the address).")
-	}
+	fs.navigate = func() *sdk.CallToolResult { return exitResult("https://a.example/", "home", exitOffline) }
 	fb := &fakeFallback{}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + fs.addr, APIKey: "k", Exit: "home", fallback: fb})
 	text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": "https://a.example/"})
-	if isErr || !strings.Contains(text, `home exit "home" does not answer`) || !strings.Contains(text, "local navigate") {
+	if isErr || !strings.Contains(text, `home exit "home" is offline`) || !strings.Contains(text, "local navigate") {
 		t.Fatalf("navigate with the home exit down = %v %q", isErr, text)
 	}
 	// Another exit's failure is the server's answer.
@@ -541,6 +571,16 @@ func TestRepeatable(t *testing.T) {
 		{"navigate", `{"url":"https://a.example/"}`, true},
 		{"navigate", `{"url":"back"}`, false},
 		{"navigate", `{"url":"reload"}`, false},
+		{"navigate", `{"url":"http://a.example/x?y=1"}`, true},
+		{"navigate", `{"url":"about:blank"}`, true},
+		// Code, or not the web: loading it again is not the same as once.
+		{"navigate", `{"url":"javascript:document.forms[0].submit()"}`, false},
+		{"navigate", `{"url":" JavaScript:alert(1)"}`, false},
+		{"navigate", `{"url":"java\tscript:alert(1)"}`, false},
+		{"navigate", `{"url":"javascript://a.example/%0aalert(1)"}`, false},
+		{"navigate", `{"url":"data:text/html,<form>"}`, false},
+		{"navigate", `{"url":"file:///etc/passwd"}`, false},
+		{"navigate", `{"url":"a.example/x"}`, false},
 		{"tabs", `{"action":"list"}`, true},
 		{"tabs", `{"action":"close","tab":"t1"}`, false},
 		{"wait_for", `{"text":"x"}`, true},
@@ -566,6 +606,9 @@ func TestUnreachable(t *testing.T) {
 		{ctx, sdk.ErrConnectionClosed, true},
 		{ctx, errors.New("connection reset by peer"), true},
 		{ctx, errors.New("broken session: 401 Unauthorized"), false},
+		{ctx, &answered{status: 429, err: errors.New("Too Many Requests")}, false},
+		{ctx, fmt.Errorf("connect: %w", &answered{status: 413, err: errors.New("x")}), false},
+		{ctx, fmt.Errorf("%w (%w)", errStalled, context.Canceled), true},
 		{ctx, &jsonrpc.Error{Code: -32602, Message: "invalid params"}, false},
 		{gone, io.EOF, false},
 		{ctx, nil, false},
@@ -586,5 +629,365 @@ func TestLocalAndServerArgs(t *testing.T) {
 	in := `{"sessionId":"0b0e8a52","url":"u"}`
 	if got := string(serverArgs(json.RawMessage(in))); got != in {
 		t.Errorf("serverArgs changed a server session id: %s", got)
+	}
+}
+
+// A home exit that is paused, or connected but refused the address (the
+// LAN, metadata, a port it does not carry), refused on purpose: the bridge
+// never loads that page here. A server that does not say the exit's state is
+// never read as offline. When the exit is offline, this machine loads only
+// what the exit would carry.
+func TestBridgeHomeExitRefusalsStand(t *testing.T) {
+	for _, c := range []struct{ name, state, url string }{
+		{"paused", exitPaused, "https://a.example/"},
+		{"paused LAN", exitPaused, "http://192.168.1.1/"},
+		{"refused LAN", exitConnected, "http://192.168.1.1/"},
+		{"refused public", exitConnected, "https://a.example/"},
+		{"old server", "", "http://192.168.1.1/"},
+		{"offline LAN", exitOffline, "http://192.168.1.1/"},
+		{"offline metadata", exitOffline, "http://169.254.169.254/latest/meta-data/"},
+		{"offline LAN name", exitOffline, "http://lan.example/"},
+		{"offline rebinding name", exitOffline, "http://rebind.example/"},
+		{"offline loopback", exitOffline, "http://localhost/"},
+		{"offline IPv6 loopback", exitOffline, "http://[::1]/"},
+		{"offline mapped IPv4", exitOffline, "http://[::ffff:192.168.1.1]/"},
+		{"offline decimal IPv4", exitOffline, "http://3232235777/"},
+		{"offline unresolved", exitOffline, "http://unresolved.example/"},
+		{"offline port", exitOffline, "https://a.example:8443/"},
+		{"offline javascript", exitOffline, "javascript:fetch('http://192.168.1.1/')"},
+		{"offline file", exitOffline, "file:///etc/passwd"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fastFailover(t)
+			fs := newFakeServer(t, "")
+			fs.navigate = func() *sdk.CallToolResult { return exitResult(c.url, "home", c.state) }
+			fb := &fakeFallback{}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + fs.addr, APIKey: "k", Exit: "home", fallback: fb})
+			text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": c.url})
+			if !isErr || strings.Contains(text, "Switched") {
+				t.Fatalf("navigate %s with the exit %q = %v %q, want the server's error", c.url, c.state, isErr, text)
+			}
+			if got := fb.seen(); len(got) != 0 {
+				t.Fatalf("loaded here though the exit refused it: %q", got)
+			}
+			// Later calls stay on the server.
+			if text, _ := invoke(ctx, t, cs, "snapshot", nil); !strings.HasPrefix(text, "remote snapshot") {
+				t.Fatalf("snapshot after the refusal = %q", text)
+			}
+			if c.state == exitOffline && !strings.Contains(text, "Not opened on this machine's browser instead") {
+				t.Errorf("no reason given for not loading it here: %q", text)
+			}
+		})
+	}
+}
+
+// After a switch because the home exit is offline, later navigates here are
+// held to what the exit would carry.
+func TestBridgeHomeExitFallbackKeepsExitRules(t *testing.T) {
+	fastFailover(t)
+	fs := newFakeServer(t, "")
+	fs.navigate = func() *sdk.CallToolResult { return exitResult("https://a.example/", "home", exitOffline) }
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + fs.addr, APIKey: "k", Exit: "home", fallback: fb})
+	if text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": "https://a.example/"}); isErr || !strings.Contains(text, "local navigate") {
+		t.Fatalf("navigate with the exit offline = %v %q", isErr, text)
+	}
+	for _, u := range []string{"http://192.168.1.1/", "http://a.example:8080/", "http://localhost:3000/"} {
+		text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": u})
+		if !isErr || !strings.Contains(text, "Not opened on this machine's browser") {
+			t.Errorf("navigate %s here = %v %q, want refused", u, isErr, text)
+		}
+	}
+	if got := fb.seen(); len(got) != 1 {
+		t.Errorf("local calls = %q, want only the first navigate", got)
+	}
+	if text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": "http://b.example/"}); isErr || !strings.Contains(text, "local navigate") {
+		t.Errorf("navigate to a public page here = %v %q", isErr, text)
+	}
+}
+
+// When the server is down, this machine's browser does not open private,
+// LAN or loopback addresses for it either, except a port tunnel_open serves.
+func TestBridgeFallbackRefusesPrivateAddresses(t *testing.T) {
+	fastFailover(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + addr, APIKey: "k", fallback: fb})
+	for _, u := range []string{"http://192.168.1.1/", "http://10.1.2.3:8080/", "http://169.254.169.254/", "http://localhost:3000/", "http://lan.example/", "file:///etc/passwd"} {
+		text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": u})
+		if !isErr || !strings.Contains(text, "Not opened on this machine's browser") {
+			t.Errorf("navigate %s with the server down = %v %q, want refused", u, isErr, text)
+		}
+	}
+	if got := fb.seen(); len(got) != 0 {
+		t.Fatalf("opened here: %q", got)
+	}
+	if text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": "https://a.example/"}); isErr || !strings.Contains(text, "local navigate") {
+		t.Errorf("navigate to a public page with the server down = %v %q", isErr, text)
+	}
+}
+
+func TestRefusedHere(t *testing.T) {
+	br := newBridge(t.Context(), BridgeOptions{Exit: "home", lookup: testLookup})
+	br.tunnels[3000] = &bridgeTunnel{}
+	for _, c := range []struct {
+		url   string
+		exit  bool
+		allow bool
+	}{
+		{"https://a.example/", false, true},
+		{"a.example/path", false, true},
+		{"http://a.example:8080/", false, true},
+		{"http://a.example:8080/", true, false},
+		{"back", true, true},
+		{"about:blank", true, true},
+		{"http://localhost:3000/", false, true}, // tunnel_open serves it
+		{"http://localhost:3000/", true, false},
+		{"http://localhost:3001/", false, false},
+		{"http://127.0.0.2/", false, false},
+		{"http://0.0.0.0/", false, false},
+		{"http://[fe80::1]/", false, false},
+		{"http://[fd00::1]/", false, false},
+		{"http://100.64.0.1/", false, false},
+		{"http://192.168.1.1/", false, false},
+		{"http://rebind.example/", false, false},
+		{"http://unresolved.example/", false, false},
+		{"javascript:alert(1)", false, false},
+		{"JAVASCRIPT://a.example/%0aalert(1)", false, false},
+		{"data:text/html,x", false, false},
+		{"view-source:http://192.168.1.1/", false, false},
+		{"http://a.example:99999/", false, false},
+		{"http://3232235777/", false, false},
+		{"http://0xC0A80101/", false, false},
+		{"http://192.168.1/", false, false},
+		{"http://lan.example./", false, false},
+		{"http://a.example./", false, true},
+	} {
+		why := br.refusedHere(t.Context(), c.url, c.exit)
+		if (why == "") != c.allow {
+			t.Errorf("refusedHere(%q, exit %v) = %q, want allowed %v", c.url, c.exit, why, c.allow)
+		}
+	}
+}
+
+// navigate to a javascript: URL runs code in the page: when its connection
+// drops after the server got it, it is not sent again.
+func TestBridgeJavascriptNavigateNotResent(t *testing.T) {
+	fastFailover(t)
+	fs := newFakeServer(t, "")
+	var dropped atomic.Bool
+	fs.drop = func(tool string) string {
+		if tool == "navigate" && dropped.CompareAndSwap(false, true) {
+			return "reset"
+		}
+		return ""
+	}
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + fs.addr, APIKey: "k", fallback: fb})
+	text, isErr := invoke(ctx, t, cs, "navigate", map[string]any{"url": "javascript:document.forms[0].submit()"})
+	if n := fs.count("navigate"); n != 1 {
+		t.Fatalf("the server ran navigate javascript: %d times after one reset, want 1", n)
+	}
+	if !isErr || !strings.Contains(text, "may or may not have run") {
+		t.Errorf("result = %v %q, want the outcome reported as unknown", isErr, text)
+	}
+	if got := fb.seen(); len(got) != 0 {
+		t.Errorf("ran here too: %q", got)
+	}
+	// It is not the page to reopen at a later switch.
+	br := newBridge(ctx, BridgeOptions{})
+	br.observe("navigate", json.RawMessage(`{"url":"javascript:alert(1)"}`), toolText(false, "ok"))
+	if br.page != "" {
+		t.Errorf("observe kept %q as the page to reopen", br.page)
+	}
+}
+
+// statusServer is a fakeServer whose tools/call for tool answers with an
+// HTTP status; hits counts those calls.
+func statusServer(t *testing.T, tool string, code int, hits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	fs := &fakeServer{counts: map[string]int{}}
+	inner := fs.handler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"tools/call"`)) && bytes.Contains(body, []byte(`"`+tool+`"`)) {
+				hits.Add(1)
+				http.Error(w, http.StatusText(code), code)
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() { hs.CloseClientConnections(); hs.Close() })
+	return hs
+}
+
+// An HTTP status the server or its proxy answers with is an answer: the call
+// is not sent again, the bridge stays on the server, and the agent sees the
+// status. Only 502, 503 and 504 (nothing behind the gateway) are outages.
+func TestBridgeHTTPStatusIsAnAnswer(t *testing.T) {
+	for _, c := range []struct {
+		tool string
+		code int
+	}{
+		{"snapshot", http.StatusTooManyRequests},
+		{"snapshot", http.StatusBadRequest},
+		{"snapshot", http.StatusInternalServerError},
+		{"snapshot", http.StatusRequestEntityTooLarge},
+		{"click", http.StatusRequestEntityTooLarge},
+		{"click", http.StatusTooManyRequests},
+	} {
+		t.Run(fmt.Sprintf("%s %d", c.tool, c.code), func(t *testing.T) {
+			fastFailover(t)
+			var hits atomic.Int32
+			hs := statusServer(t, c.tool, c.code, &hits)
+			fb := &fakeFallback{}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cs := startBridge(ctx, t, BridgeOptions{BaseURL: hs.URL, APIKey: "k", fallback: fb})
+			text, isErr := invoke(ctx, t, cs, c.tool, map[string]any{"ref": "e1"})
+			if n := hits.Load(); n != 1 {
+				t.Errorf("the server got %s %d times, want 1", c.tool, n)
+			}
+			if !isErr || strings.Contains(text, "Switched") || strings.Contains(text, "may or may not have run") || !strings.Contains(text, fmt.Sprintf("HTTP %d", c.code)) {
+				t.Fatalf("%s answered %d = %v %q, want the server's status", c.tool, c.code, isErr, text)
+			}
+			if c.code == http.StatusRequestEntityTooLarge && !strings.Contains(text, "too large") {
+				t.Errorf("413 does not say the call is too large: %q", text)
+			}
+			if got := fb.seen(); len(got) != 0 {
+				t.Errorf("served here: %q", got)
+			}
+		})
+	}
+	t.Run("503 is an outage", func(t *testing.T) {
+		fastFailover(t)
+		var hits atomic.Int32
+		hs := statusServer(t, "snapshot", http.StatusServiceUnavailable, &hits)
+		fb := &fakeFallback{}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cs := startBridge(ctx, t, BridgeOptions{BaseURL: hs.URL, APIKey: "k", fallback: fb})
+		text, _ := invoke(ctx, t, cs, "snapshot", nil)
+		if hits.Load() < 2 || !strings.Contains(text, "Switched") {
+			t.Errorf("snapshot answered 503: hits %d, %q; want retried, then served here", hits.Load(), text)
+		}
+	})
+}
+
+// A server that stops answering everything while a call waits (a half-open
+// connection, a dead forward, a wedged server) is failed over; a long call
+// on a server that still answers pings keeps waiting.
+func TestBridgeHungServerFailsOver(t *testing.T) {
+	fastFailover(t)
+	callCheckWait = 500 * time.Millisecond
+	fs := &fakeServer{counts: map[string]int{}}
+	inner := fs.handler()
+	var hung atomic.Bool
+	release := make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"tools/call"`)) && bytes.Contains(body, []byte(`"snapshot"`)) {
+				hung.Store(true)
+			}
+			if hung.Load() {
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() { close(release); hs.CloseClientConnections(); hs.Close() })
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: hs.URL, APIKey: "k", fallback: fb})
+	start := time.Now()
+	text, isErr := invoke(ctx, t, cs, "snapshot", nil)
+	if isErr || !strings.Contains(text, "Switched") || !strings.Contains(text, "local snapshot") {
+		t.Fatalf("snapshot on a hung server after %s = %v %q, want served here", time.Since(start), isErr, text)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("failover took %s", d)
+	}
+}
+
+func TestBridgeSlowCallKeepsWaiting(t *testing.T) {
+	fastFailover(t)
+	fs := &fakeServer{counts: map[string]int{}}
+	inner := fs.handler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"tools/call"`)) && bytes.Contains(body, []byte(`"snapshot"`)) {
+				time.Sleep(4 * callCheckAfter)
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() { hs.CloseClientConnections(); hs.Close() })
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: hs.URL, APIKey: "k", fallback: fb})
+	if text, isErr := invoke(ctx, t, cs, "snapshot", nil); isErr || !strings.HasPrefix(text, "remote snapshot") {
+		t.Fatalf("slow snapshot on a server that answers pings = %v %q", isErr, text)
+	}
+	if n := fs.count("snapshot"); n != 1 {
+		t.Errorf("the server ran snapshot %d times, want 1", n)
+	}
+}
+
+// A bridge that starts while the server is briefly down (the SSH forward
+// comes up a second late) goes to the server once it answers, when nothing
+// ran here yet.
+func TestBridgeStartupBlipGoesBack(t *testing.T) {
+	fastFailover(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + addr, APIKey: "k", fallback: fb})
+	fs := newFakeServer(t, addr)
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(strings.Join(listNames(ctx, t, cs), " "), "sessions_list") {
+		if time.Now().After(deadline) {
+			t.Fatal("the server's tools were not listed once it answered")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for i := 0; i < 2; i++ {
+		if text, _ := invoke(ctx, t, cs, "navigate", map[string]any{"url": "https://a.example/"}); !strings.HasPrefix(text, "remote navigate") {
+			t.Fatalf("navigate %d with the server back = %q", i, text)
+		}
+	}
+	if n, got := fs.count("navigate"), fb.seen(); n != 2 || len(got) != 0 {
+		t.Errorf("server navigates %d, local calls %q; want 2 and none", n, got)
 	}
 }

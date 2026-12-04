@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -67,6 +68,54 @@ func TestClampWindow(t *testing.T) {
 		if got != c.want || note != c.note {
 			t.Errorf("clampWindow(%d) = %d %q, want %d %q", c.in, got, note, c.want, c.note)
 		}
+	}
+}
+
+type fakeLinks map[string]bool
+
+func (f fakeLinks) Connected(id string) bool { return f[id] }
+
+// The error of a navigate the home exit did not carry says the exit's
+// state in its metadata: offline only when the exit is not connected.
+func TestUnreachableExitState(t *testing.T) {
+	tunnel := errors.New("navigation to http://192.168.1.1/ failed: net::ERR_TUNNEL_CONNECTION_FAILED")
+	for _, c := range []struct {
+		name   string
+		paused bool
+		links  ExitLinks
+		want   string
+	}{
+		{"offline", false, fakeLinks{}, exitOffline},
+		{"connected", false, fakeLinks{"x1": true}, exitConnected},
+		{"paused", true, fakeLinks{}, exitPaused},
+		{"unknown", false, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &Server{d: Deps{Exits: c.links},
+				sessionExit: func(context.Context, string) (string, error) { return "home", nil },
+				exitByName: func(context.Context, string, string) (store.Exit, error) {
+					return store.Exit{ID: "x1", Name: "home", Paused: c.paused}, nil
+				}}
+			k := &call{s: s, c: &conn{}}
+			err := k.unreachable(t.Context(), store.Session{ID: "s1"}, tunnel)
+			if !strings.Contains(err.Error(), tunnel.Error()) {
+				t.Fatalf("the navigation error is lost: %v", err)
+			}
+			m := exitMeta(err)
+			got := ""
+			if v, ok := m[exitStateMeta].(map[string]any); ok {
+				got, _ = v["state"].(string)
+				if v["name"] != "home" {
+					t.Errorf("exit name = %v", v["name"])
+				}
+			}
+			if got != c.want {
+				t.Errorf("state = %q, want %q (%v)", got, c.want, err)
+			}
+		})
+	}
+	if m := exitMeta(errors.New("net::ERR_NAME_NOT_RESOLVED")); m != nil {
+		t.Errorf("metadata for another error: %v", m)
 	}
 }
 

@@ -131,6 +131,13 @@ browse from the server's address instead, create a session with
 `egress.exit: "none"`; it also overrides the bridge's `--exit` default, and no
 exit can be named `none`.
 
+The server itself never falls back. The stdio bridge started with `--exit`,
+usually on the exit's own machine, loads a page on that machine's browser only
+when the server reports the exit as offline (not connected). It never does so
+when the exit is paused or refused the address, and it holds those pages to the
+exit's rules: ports 80 and 443, no private or local addresses (see
+[mcp.md](mcp.md#when-the-server-stops-answering)).
+
 ## Caps, usage and pausing
 
 Each exit has a connection cap (default 64 open at once, up to 1024) and a

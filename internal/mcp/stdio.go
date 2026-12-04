@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -46,6 +47,9 @@ type BridgeOptions struct {
 
 	// fallback replaces Fallback in tests.
 	fallback fallback
+	// lookup replaces the resolver the fallback's address checks use, in
+	// tests.
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 type keyTransport struct {
@@ -66,7 +70,11 @@ func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.exit != "" {
 		r.Header.Set(ExitHeader, t.exit)
 	}
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if err == nil {
+		recordStatus(r.Context(), resp.StatusCode)
+	}
+	return resp, err
 }
 
 // bridge forwards one local MCP client to the remote server.
@@ -163,6 +171,11 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 	if o.Local == nil {
 		o.Local = &sdk.StdioTransport{}
 	}
+	// The bridge's own goroutines end before it returns.
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
 	br := newBridge(ctx, o)
 	if o.fallback != nil {
 		br.fb = o.fallback
@@ -259,8 +272,11 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 					srv.AddTool(t, br.forward(t.Name))
 				}
 				br.switchLocal(fmt.Sprintf("the OpenBase server at %s did not answer as this MCP server started (%s)", o.BaseURL, short(down)))
+				br.mu.Lock()
+				br.fail.startup = true
+				br.mu.Unlock()
 			}
-			go br.retry(ctx)
+			wg.Go(func() { br.retry(ctx) })
 		}
 	}
 	ss, err := srv.Connect(ctx, o.Local, nil)
@@ -442,9 +458,10 @@ func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{key: br.o.APIKey, label: br.label, base: http.DefaultTransport, exit: br.o.Exit}}}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	cctx, st := withStatus(cctx)
 	cs, err := br.client.Connect(cctx, t, nil)
 	if err != nil {
-		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
+		return nil, fmt.Errorf("connect to %s: %w", endpoint, answer(err, st))
 	}
 	br.mu.Lock()
 	old := br.remote
@@ -466,6 +483,9 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		br.mu.Unlock()
 		br.setOwner(req.Session)
 		args := normalizeArgs(props, name, req.Params.Arguments)
+		if on && br.leaveStartupFallback() {
+			on = false
+		}
 		if on {
 			if name != "session_create" {
 				return br.serveLocal(ctx, req, name, args), nil
@@ -543,7 +563,19 @@ func (br *bridge) remoteCall(ctx context.Context, req *sdk.CallToolRequest, name
 		return br.serveLocal(ctx, req, name, args)
 	}
 	if name == "navigate" && br.exitDown(res) && br.canFallBack() == nil {
-		br.switchLocal(fmt.Sprintf("the home exit %q does not answer (the page failed with %s), and this machine is that exit's network", br.o.Exit, exitErrName(res)))
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(args, &in)
+		if why := br.refusedHere(ctx, in.URL, true); why != "" {
+			// What the exit would refuse, its network does not load either.
+			res.Content = append(res.Content, &sdk.TextContent{Text: "\nNot opened on this machine's browser instead: " + why + "."})
+			return br.stampRemote(res)
+		}
+		br.switchLocal(fmt.Sprintf("the home exit %q is offline (the page failed with %s), and this machine is that exit's network", br.o.Exit, exitErrName(res)))
+		br.mu.Lock()
+		br.fail.exit = true
+		br.mu.Unlock()
 		return br.serveLocal(ctx, req, name, args)
 	}
 	br.observe(name, args, res)

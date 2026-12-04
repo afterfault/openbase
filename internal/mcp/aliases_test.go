@@ -48,6 +48,12 @@ func TestNormalizeArgs(t *testing.T) {
 		{"fill", props("value", "ref", "selector", "fields"), `{"ref":"e1","text":"hi"}`, `{"ref":"e1","value":"hi"}`},
 		{"press", props("key"), `{"keys":["Control","a"]}`, `{"key":"Control+a"}`},
 		{"evaluate", props("expression"), `{"script":"1+1"}`, `{"expression":"1+1"}`},
+		// A function's source is called, or nothing would run.
+		{"evaluate", props("expression"), `{"function":" () => document.title "}`, `{"expression":"(() => document.title)()"}`},
+		{"evaluate", props("expression"), `{"function":["x"]}`, `{"function":["x"]}`},
+		// keys on type are key presses, not text: left for the schema to refuse.
+		{"type", props("text", "ref"), `{"ref":"e1","keys":["Enter"]}`, `{"ref":"e1","keys":["Enter"]}`},
+		{"type", props("text", "ref"), `{"ref":"e1","keys":["Control","a"]}`, `{"ref":"e1","keys":["Control","a"]}`},
 		{"select_option", props("values", "ref"), `{"ref":"e1","value":"x"}`, `{"ref":"e1","values":["x"]}`},
 		{"select_option", props("values", "ref"), `{"ref":"e1","values":"x"}`, `{"ref":"e1","values":["x"]}`},
 		{"screenshot", props("fullPage", "format"), `{"full_page":true,"type":"jpeg"}`, `{"format":"jpeg","fullPage":true}`},

@@ -285,7 +285,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer platform.Wait()
-	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Logger: logger})
+	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/llms.txt", llmsHandler(llms.Index))

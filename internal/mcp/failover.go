@@ -9,8 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptrace"
+	"net/netip"
+	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,6 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/netguard"
 )
 
 // Failover (docs/mcp.md, "When the server stops answering"): when the OpenBase
@@ -37,6 +43,22 @@ var failoverFirstPause = 250 * time.Millisecond
 // switchBackWait bounds the check, at session_create, that the server
 // answers again.
 var switchBackWait = 3 * time.Second
+
+// callCheckAfter is how long a call waits for the server's answer before
+// the bridge checks, with a ping on the same MCP session, that the server
+// still answers at all; it checks again after each such interval.
+// callCheckWait bounds that ping. A server that does not answer it is
+// treated as gone: a half-open connection (the laptop slept, the network
+// changed), a dead SSH forward or a wedged server. A long call (wait_for,
+// wait_for_human) on a server that answers pings keeps waiting.
+var (
+	callCheckAfter = 20 * time.Second
+	callCheckWait  = 10 * time.Second
+)
+
+// errStalled is a call cut short because the server stopped answering
+// while it waited.
+var errStalled = errors.New("the server stopped answering while the call waited (a ping on the same connection got no answer)")
 
 // fallback serves calls on this machine while the server is unreachable.
 type fallback interface {
@@ -57,6 +79,13 @@ type failState struct {
 	why    string // why it switched
 	told   bool   // the agent was told
 	reopen string // the server session's page, opened here before the first local call
+	// exit is set when the switch came from the home exit being offline:
+	// pages load here only as that exit would carry them (ports 80, 443).
+	exit bool
+	// startup is set when the server did not answer as the bridge started;
+	// used once a call was served here. A start-up switch that served
+	// nothing ends as soon as the server answers.
+	startup, used bool
 }
 
 // localFallback is local mode serving the page and session tools for a
@@ -117,6 +146,10 @@ func (f *localFallback) close() { f.l.close() }
 // have run there: its request was never written to a connection (the dial
 // failed, or the MCP connection had already failed), or the server refused
 // the MCP session it came on. Any other failure may have run it.
+//
+// While the call waits, sendTool pings the server every callCheckAfter; when
+// a ping gets no answer it ends the call with errStalled, which counts as
+// the server not answering.
 func sendTool(ctx context.Context, remote *sdk.ClientSession, p *sdk.CallToolParams) (res *sdk.CallToolResult, ran bool, err error) {
 	var wrote atomic.Bool
 	tctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) {
@@ -124,19 +157,139 @@ func sendTool(ctx context.Context, remote *sdk.ClientSession, p *sdk.CallToolPar
 			wrote.Store(true)
 		}
 	}})
-	res, err = remote.CallTool(tctx, p)
+	tctx, st := withStatus(tctx)
+	cctx, cancel := context.WithCancelCause(tctx)
+	defer cancel(nil)
+	stopWatch := watchCall(ctx, remote, func() { cancel(errStalled) })
+	res, err = remote.CallTool(cctx, p)
+	stopWatch()
 	if err == nil {
 		return res, true, nil
+	}
+	if errors.Is(context.Cause(cctx), errStalled) && ctx.Err() == nil {
+		err = fmt.Errorf("%w (%w)", errStalled, err)
+	} else {
+		err = answer(err, st)
 	}
 	return nil, wrote.Load() && !errors.Is(err, sdk.ErrSessionMissing), err
 }
 
+// watchCall pings the server every callCheckAfter while a call waits, and
+// calls stall once a ping gets no answer. The returned stop ends the
+// watching and waits for it.
+func watchCall(ctx context.Context, remote *sdk.ClientSession, stall func()) (stop func()) {
+	after, wait := callCheckAfter, callCheckWait
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(after)
+		defer t.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+			}
+			if !answers(wctx, remote, wait) {
+				if wctx.Err() == nil {
+					stall()
+				}
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// answers reports whether the server answers a ping within wait. Any answer
+// counts, an error status or a JSON-RPC error included.
+func answers(ctx context.Context, remote *sdk.ClientSession, wait time.Duration) bool {
+	pctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	pctx, st := withStatus(pctx)
+	err := answer(remote.Ping(pctx, nil), st)
+	if err == nil {
+		return true
+	}
+	var a *answered
+	var je *jsonrpc.Error
+	return errors.As(err, &a) || (errors.As(err, &je) && je.Code != errRejected)
+}
+
+// statusKey carries an *httpStatus in a request's context: keyTransport
+// records there the HTTP status the server answered the request with.
+type statusKey struct{}
+
+// httpStatus is the last error status (300 and up) a call's requests got.
+type httpStatus struct{ code atomic.Int32 }
+
+func withStatus(ctx context.Context) (context.Context, *httpStatus) {
+	st := &httpStatus{}
+	return context.WithValue(ctx, statusKey{}, st), st
+}
+
+// recordStatus notes an error status for the request's call, if it has a
+// place for one.
+func recordStatus(ctx context.Context, code int) {
+	if code < 300 {
+		return
+	}
+	if st, ok := ctx.Value(statusKey{}).(*httpStatus); ok {
+		st.code.Store(int32(code)) // #nosec G115 -- an HTTP status
+	}
+}
+
+// answered is a call the server, or a proxy in front of it, answered with
+// an HTTP error status: an answer, not an outage, so the call is neither
+// sent again nor served on this machine.
+type answered struct {
+	status int
+	err    error
+}
+
+func (e *answered) Error() string {
+	msg := fmt.Sprintf("the server answered HTTP %d %s", e.status, http.StatusText(e.status))
+	if e.status == http.StatusRequestEntityTooLarge {
+		msg += " (the call is too large for it: make it smaller; for upload_file, use a smaller file)"
+	}
+	return msg + ": " + e.err.Error()
+}
+
+func (e *answered) Unwrap() error { return e.err }
+
+// answer is err as an *answered when its request got an error status, but
+// not 502, 503 or 504: a gateway that could not reach the server, or a
+// server that cannot serve, is an outage.
+func answer(err error, st *httpStatus) error {
+	if err == nil || lostSession(err) {
+		// The server forgot the MCP session (it restarted) or the
+		// connection broke: not an answer to the call.
+		return err
+	}
+	switch c := int(st.code.Load()); c {
+	case 0, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return err
+	default:
+		return &answered{status: c, err: err}
+	}
+}
+
 // unreachable reports whether a call's error means the server did not
 // answer: a refused or reset connection, EOF, a timeout, a dropped MCP
-// connection or a gateway in front of it that could not reach it. A JSON-RPC
-// error, a refused key and the caller giving up are answers, not outages.
+// connection, a server that stopped answering pings while a call waited, or
+// a gateway in front of it that could not reach it (502, 503, 504). A
+// JSON-RPC error, any other HTTP status (a refused key, 429, 413, 500...)
+// and the caller giving up are answers, not outages.
 func unreachable(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var a *answered
+	if errors.As(err, &a) {
 		return false
 	}
 	var we *jsonrpc.Error
@@ -166,8 +319,10 @@ func repeatable(readOnly map[string]bool, name string, args json.RawMessage) boo
 	return readOnly[name]
 }
 
-// plainURL is navigate's url when it names a page, "" for back, forward,
-// reload or none.
+// plainURL is navigate's url when it loads a web page (http, https or
+// about:blank), "" otherwise: back, forward, reload, none, or a URL that
+// runs code or reads something other than the web (javascript:, data:,
+// file:...). Only such a load leaves the browser where one load would.
 func plainURL(args json.RawMessage) string {
 	var in struct {
 		URL string `json:"url"`
@@ -176,11 +331,28 @@ func plainURL(args json.RawMessage) string {
 		return ""
 	}
 	u := strings.TrimSpace(in.URL)
-	switch strings.ToLower(u) {
-	case "", "back", "forward", "reload":
+	if !webPage(u) {
 		return ""
 	}
 	return u
+}
+
+// webPage reports whether u is an http or https URL with a host, or
+// about:blank. The check is an allowlist: anything it cannot read is not a
+// web page.
+func webPage(u string) bool {
+	if strings.EqualFold(u, "about:blank") {
+		return true
+	}
+	p, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(p.Scheme) {
+	case "http", "https":
+		return p.Host != ""
+	}
+	return false
 }
 
 // errRejected is the code of the SDK's error for a message its transport
@@ -245,9 +417,15 @@ func (br *bridge) retryRemote(ctx context.Context, remote *sdk.ClientSession, p 
 		case remote == nil:
 			remote, err = br.connect(cctx)
 		case !again:
-			// Whether the server answers, without sending the call.
-			if err = remote.Ping(cctx, nil); err != nil && lostSession(err) {
+			// Whether the server answers, without sending the call. An
+			// error status is an answer.
+			pctx, st := withStatus(cctx)
+			if err = answer(remote.Ping(pctx, nil), st); err != nil && lostSession(err) {
 				remote = nil
+			}
+			var a *answered
+			if errors.As(err, &a) {
+				err = nil
 			}
 		}
 		cancel()
@@ -323,13 +501,25 @@ func (br *bridge) switchNote(why string) string {
 // serveLocal serves a call on this machine's browser, after a switch.
 func (br *bridge) serveLocal(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
 	br.mu.Lock()
-	note, reopen := "", ""
+	note, reopen, exitRules := "", "", br.fail.exit
 	if !br.fail.told {
 		br.fail.told = true
 		note = br.switchNote(br.fail.why)
 		reopen, br.fail.reopen = br.fail.reopen, ""
 	}
 	br.mu.Unlock()
+	if name == "navigate" {
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(args, &in)
+		if why := br.refusedHere(ctx, in.URL, exitRules); why != "" {
+			return stamp(toolText(true, joinLines(note, "Not opened on this machine's browser: "+why+".")), ModeLocal, localModeLine)
+		}
+	}
+	if reopen != "" && br.refusedHere(ctx, reopen, exitRules) != "" {
+		reopen = ""
+	}
 	if !br.fb.serves(name) {
 		// A server-only tool: the server may answer it by now.
 		res, err := br.tryServer(ctx, req, name, args)
@@ -344,6 +534,9 @@ func (br *bridge) serveLocal(ctx context.Context, req *sdk.CallToolRequest, name
 		return noteFirst(stamp(res, ModeRemote, "mode: remote (OpenBase server at "+br.o.BaseURL+")"), note)
 	}
 	args = localArgs(args)
+	br.mu.Lock()
+	br.fail.used = true
+	br.mu.Unlock()
 	if reopen != "" && name != "navigate" && name != "session_create" {
 		raw, _ := json.Marshal(map[string]string{"url": reopen})
 		if r := br.fb.call(ctx, req, "navigate", raw); r != nil && !r.IsError {
@@ -455,15 +648,160 @@ func (br *bridge) switchBack(ctx context.Context) (note string, ok bool) {
 }
 
 // exitDown reports a navigate that failed because the bridge's home exit is
-// unreachable: this machine is that exit's network, so its own browser can
-// load the page from the same address.
+// offline: the server says so in the result's metadata (exitStateMeta), as
+// it knows which exits are connected. This machine is that exit's network,
+// so its own browser can load the page from the same address. A paused exit,
+// or one that refused the address or could not reach it, is not offline:
+// those refusals are deliberate and stand, and a server that does not say
+// is never read as offline.
 func (br *bridge) exitDown(res *sdk.CallToolResult) bool {
 	if br.o.Exit == "" || res == nil || !res.IsError {
 		return false
 	}
-	t := contentText(res)
-	return (strings.Contains(t, "ERR_TUNNEL_CONNECTION_FAILED") || strings.Contains(t, "ERR_PROXY_CONNECTION_FAILED")) &&
-		strings.Contains(t, fmt.Sprintf("home exit %q", br.o.Exit))
+	m, _ := res.Meta[exitStateMeta].(map[string]any)
+	return m != nil && m["name"] == br.o.Exit && m["state"] == exitOffline
+}
+
+// refusedHere says why this machine's browser does not load raw while the
+// bridge serves for an unreachable server or exit, or "" when it may: only
+// http and https pages (and about:blank, back, forward, reload), never a
+// private, LAN, loopback, link-local or metadata address, nor an address of
+// this machine, checked on every address the name resolves to; loopback is
+// allowed for a port tunnel_open serves. With exitRules (the home exit is
+// offline) also only ports 80 and 443, as the exit carries.
+func (br *bridge) refusedHere(ctx context.Context, raw string, exitRules bool) string {
+	u := strings.TrimSpace(raw)
+	switch strings.ToLower(u) {
+	case "", "back", "forward", "reload", "about:blank":
+		return ""
+	}
+	if !strings.Contains(u, "://") {
+		// The address alone, read as https; one that is not (javascript:,
+		// data:) does not parse as a host.
+		u = "https://" + u
+	}
+	p, err := url.Parse(u)
+	if err != nil || p.Hostname() == "" {
+		return "only http and https pages load here while the OpenBase server does not serve them"
+	}
+	scheme := strings.ToLower(p.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "only http and https pages load here while the OpenBase server does not serve them"
+	}
+	port := 443
+	if scheme == "http" {
+		port = 80
+	}
+	if s := p.Port(); s != "" {
+		if port, err = strconv.Atoi(s); err != nil || port < 1 || port > 65535 {
+			return "the port is not valid"
+		}
+	}
+	if exitRules && port != 80 && port != 443 {
+		return fmt.Sprintf("the home exit %q carries only ports 80 and 443, so this machine, its network, does not load port %d for it", br.o.Exit, port)
+	}
+	host := strings.TrimSuffix(p.Hostname(), ".")
+	var ips []netip.Addr
+	if ip, perr := netip.ParseAddr(host); perr == nil {
+		ips = []netip.Addr{ip}
+	} else if numericHost(host) {
+		// A browser reads 3232235777, 0xC0A80101 or 192.168.1 as an IPv4
+		// address; only the plain dotted form is checked here.
+		return fmt.Sprintf("%s is an IPv4 address in a form this machine's browser does not open for the OpenBase server", host)
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ips, err = br.lookup(lctx, host)
+		cancel()
+		if err != nil || len(ips) == 0 {
+			return fmt.Sprintf("%s did not resolve on this machine", host)
+		}
+	}
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if ip.IsLoopback() && !exitRules && br.tunnelled(port) {
+			continue
+		}
+		if fallbackGuard.Denied(ip) || ip.IsLoopback() || ip.IsUnspecified() || br.ownAddress(ip) {
+			return fmt.Sprintf("%s is a private, local or reserved address (%s), which this machine's browser does not open for the OpenBase server", host, ip)
+		}
+	}
+	return ""
+}
+
+// numericHost reports whether a browser would read host as an IPv4
+// address: its last label is a number (decimal, octal or hex), as the URL
+// standard has it.
+func numericHost(host string) bool {
+	labels := strings.Split(host, ".")
+	last := strings.ToLower(labels[len(labels)-1])
+	if last == "" {
+		return false
+	}
+	if h, ok := strings.CutPrefix(last, "0x"); ok {
+		last = h
+		return strings.Trim(last, "0123456789abcdef") == ""
+	}
+	return strings.Trim(last, "0123456789") == ""
+}
+
+// fallbackGuard holds the ranges refused to the fallback: the ones the
+// server refuses for its own requests.
+var fallbackGuard = func() *netguard.Guard {
+	g, err := netguard.New(nil)
+	if err != nil {
+		panic(err)
+	}
+	return g
+}()
+
+// lookup resolves a host name for refusedHere.
+func (br *bridge) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	if br.o.lookup != nil {
+		return br.o.lookup(ctx, host)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// tunnelled reports whether tunnel_open serves port from this bridge.
+func (br *bridge) tunnelled(port int) bool {
+	br.mu.Lock()
+	defer br.mu.Unlock()
+	_, ok := br.tunnels[port]
+	return ok
+}
+
+// ownAddress reports whether ip is an address of one of this machine's
+// interfaces (its LAN address, say).
+func (br *bridge) ownAddress(ip netip.Addr) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if own, ok := netip.AddrFromSlice(n.IP); ok && own.Unmap() == ip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// leaveStartupFallback ends a switch made because the server did not
+// answer as the bridge started, once the server answers, when nothing was
+// served here yet: there is no local state to keep. It reports whether it
+// did.
+func (br *bridge) leaveStartupFallback() bool {
+	br.mu.Lock()
+	ok := br.fail.on && br.fail.startup && !br.fail.used && br.down == nil
+	if ok {
+		br.fail = failState{}
+	}
+	br.mu.Unlock()
+	if ok {
+		br.o.Logger.Warn("OpenBase server answers; calls go there", "server", br.o.BaseURL)
+	}
+	return ok
 }
 
 // recovering turns a panic while serving a request into an error for that

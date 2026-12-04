@@ -163,12 +163,28 @@ func startBridge(ctx context.Context, t *testing.T, o BridgeOptions) *sdk.Client
 	t.Helper()
 	ct, st := sdk.NewInMemoryTransports()
 	o.Local = st
-	go func() { _ = Bridge(ctx, o) }()
+	if o.lookup == nil {
+		o.lookup = testLookup
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = Bridge(ctx, o)
+	}()
 	cs, err := sdk.NewClient(&sdk.Implementation{Name: "client", Version: "test"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(func() { _ = cs.Close() })
+	// The bridge and its goroutines end before the test's other cleanups
+	// (fastFailover's) run.
+	t.Cleanup(func() {
+		_ = cs.Close()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Error("the bridge did not return after its client closed")
+		}
+	})
 	return cs
 }
 

@@ -79,16 +79,25 @@ func (k *call) replaced(id, by string) {
 }
 
 // replacement is the session that replaced id for this connection, following
-// replacements of replacements, or id.
+// replacements of replacements to the last one, or id. Every session on the
+// way is then recorded as replaced by that last one, so the chain stays
+// short however often a session is replaced.
 func (k *call) replacement(id string) string {
 	k.c.mu.Lock()
 	defer k.c.mu.Unlock()
-	for range 8 {
+	path := []string{}
+	seen := map[string]bool{id: true}
+	for {
 		by := k.c.replaced[id]
-		if by == "" {
+		if by == "" || seen[by] {
 			break
 		}
+		path = append(path, id)
+		seen[by] = true
 		id = by
+	}
+	for _, p := range path {
+		k.c.replaced[p] = id
 	}
 	return id
 }

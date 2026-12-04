@@ -54,7 +54,10 @@ type Deps struct {
 	API      *api.API
 	Tunnels  *tunnel.Registry // nil disables the tunnel tools
 	Inbox    *inbox.Service   // nil disables the inbox tools
-	Logger   *slog.Logger
+	// Exits says which home exits are connected; nil leaves an exit's
+	// navigation errors without its state (exitreach.go).
+	Exits  ExitLinks
+	Logger *slog.Logger
 }
 
 // Server is the OpenBase MCP server.
@@ -73,6 +76,10 @@ type Server struct {
 
 	// evaluateOn reads whether a project has evaluate on; tests replace it.
 	evaluateOn func(ctx context.Context, project string) (bool, error)
+	// sessionExit and exitByName, when set, replace Sessions.SessionExit
+	// and DB.ExitByName (tests).
+	sessionExit func(ctx context.Context, sessionID string) (string, error)
+	exitByName  func(ctx context.Context, projectID, name string) (store.Exit, error)
 
 	// local, when set, serves the tools on this machine's browser (openbase
 	// mcp in local mode): add hands it each tool instead of registering it.
@@ -821,6 +828,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 			if errors.As(err, &hic) {
 				out.StructuredContent = hic.structured()
 			}
+			out.Meta = exitMeta(err)
 		} else {
 			res.text = withHoldNotes(notes, res.text)
 			if res.text != "" {

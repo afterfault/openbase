@@ -30,7 +30,9 @@ var argAliases = map[string]map[string]string{
 	"drag": {"x": "dx", "y": "dy", "deltaX": "dx", "deltaY": "dy",
 		"from": "sourceRef", "source": "sourceRef", "startRef": "sourceRef", "fromRef": "sourceRef", "sourceElement": "sourceRef",
 		"to": "targetRef", "target": "targetRef", "endRef": "targetRef", "toRef": "targetRef", "targetElement": "targetRef"},
-	"type":            {"value": "text", "input": "text", "content": "text", "keys": "text"},
+	// type's keys is not text: keys: ["Enter"] is a key press, which press
+	// does; the call is refused rather than typing the word.
+	"type":            {"value": "text", "input": "text", "content": "text"},
 	"fill":            {"text": "value", "input": "value", "content": "value"},
 	"press":           {"keys": "key", "keyName": "key", "combo": "key", "shortcut": "key"},
 	"select_option":   {"value": "values", "option": "values", "options": "values", "label": "values"},
@@ -145,6 +147,16 @@ func normalizeMap(props map[string]bool, tool string, in map[string]any) bool {
 			}
 			to = sel
 		case "text", "value", "key", "expression":
+			if to == "expression" && fold(from) == "function" {
+				// A function's source, as other browser tools take it: call
+				// it, or the result is the function and nothing runs.
+				s, ok := v.(string)
+				if !ok {
+					return
+				}
+				v = "(" + strings.TrimSpace(s) + ")()"
+				break
+			}
 			if list, ok := v.([]any); ok && len(list) > 0 {
 				// keys: ["Control", "a"] is the chord Control+a.
 				parts := make([]string, 0, len(list))
