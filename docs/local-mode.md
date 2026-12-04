@@ -81,7 +81,10 @@ shorter directory.
 
 - `local`: this machine's browser, and server tools are not offered.
 - `remote`: the OpenBase server named by `OPENBASE_URL` or saved by
-  `openbase up`, as before local mode existed ([mcp.md](mcp.md)).
+  `openbase up`, as before local mode existed ([mcp.md](mcp.md)). When that
+  server stops answering, the page tools fall back to this machine's browser
+  until the next `session_create` finds it again (`OPENBASE_FALLBACK`, see
+  [mcp.md](mcp.md#when-the-server-stops-answering)).
 - `auto`: local, unless
   - this is a server box: Linux with no display, and an OpenBase server
     answers on a loopback `OPENBASE_URL` (such as `openbase up` on that box);
@@ -302,6 +305,7 @@ command then asks you to quit the browser, or to sign in with `handoff`.
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
+| `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer; `off` reports the outage instead. |
 
 ## Commands
 

@@ -18,22 +18,28 @@ func TestRestartAfterEnd(t *testing.T) {
 	now := time.Now()
 	released := store.Session{Status: store.Completed, ReleaseRequested: true, ExpiresAt: now.Add(time.Hour)}
 	failed := store.Session{Status: store.Failed}
+	idle := store.Session{Status: store.Completed, ExpiresAt: now.Add(-time.Minute)}
 	for _, c := range []struct {
-		name   string
-		tool   string
-		starts bool
-		r      store.Session
-		want   int
+		name                string
+		tool                string
+		starts, named, ours bool
+		r                   store.Session
+		want                int
 	}{
-		{"navigate on the released current session", "navigate", true, released, restartFresh},
-		{"navigate naming a released session", "navigate", false, released, restartNone},
-		{"screenshot on the released current session", "screenshot", true, released, restartNone},
-		{"scroll on the released current session", "scroll", true, released, restartNone},
-		{"navigate on a failed session", "navigate", true, failed, restartInPlace},
-		{"snapshot on a failed session", "snapshot", true, failed, restartInPlace},
-		{"navigate while the session starts", "navigate", true, store.Session{Status: store.Pending}, restartNone},
+		{"navigate on the released current session", "navigate", true, false, true, released, restartFresh},
+		{"screenshot on the released current session", "screenshot", true, false, true, released, restartNone},
+		{"scroll on the released current session", "scroll", true, false, true, released, restartNone},
+		{"navigate on a failed session", "navigate", true, false, true, failed, restartInPlace},
+		{"snapshot on a failed session", "snapshot", true, false, true, failed, restartInPlace},
+		{"navigate while the session starts", "navigate", true, false, true, store.Session{Status: store.Pending}, restartNone},
+		{"navigate naming its released session", "navigate", true, true, true, released, restartFresh},
+		{"snapshot naming its released session", "snapshot", true, true, true, released, restartFresh},
+		{"click naming its timed-out session", "click", true, true, true, idle, restartInPlace},
+		{"click naming another client's failed session", "click", true, true, false, failed, restartFresh},
+		{"session_info naming an ended session", "session_info", false, true, true, failed, restartNone},
+		{"navigate naming a session that is starting", "navigate", true, true, true, store.Session{Status: store.Pending}, restartNone},
 	} {
-		if got := restart(c.tool, c.starts, c.r); got != c.want {
+		if got := restart(c.tool, c.starts, c.named, c.ours, c.r); got != c.want {
 			t.Errorf("%s: restart %d, want %d", c.name, got, c.want)
 		}
 	}

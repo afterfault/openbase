@@ -77,6 +77,9 @@ type Server struct {
 	// local, when set, serves the tools on this machine's browser (openbase
 	// mcp in local mode): add hands it each tool instead of registering it.
 	local *localSide
+
+	// props are each tool's documented argument names (aliases.go); s.mu.
+	props map[string]map[string]bool
 }
 
 // conn is the state of one MCP connection: its current browser session and
@@ -107,6 +110,9 @@ type conn struct {
 	// notes are, per session, results of work that finished after its call
 	// returned (a held record_flow's video), for the next call (later).
 	notes map[string][]string
+	// replaced maps an ended or unknown session a call named to the session
+	// started in its place, which later calls naming it get (replace).
+	replaced map[string]string
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -215,7 +221,7 @@ func (s *Server) register() {
 		Logger:                    d.Logger,
 		SupportedProtocolVersions: protocolVersions,
 	})
-	s.srv.AddReceivingMiddleware(s.listTools)
+	s.srv.AddReceivingMiddleware(recovering(s.log), s.listTools, aliasing(s.toolProps))
 	s.registerTools()
 }
 
@@ -725,17 +731,30 @@ type image struct {
 
 func textf(format string, args ...any) result { return result{text: fmt.Sprintf(format, args...)} }
 
+// toolProps are a tool's documented argument names.
+func (s *Server) toolProps(name string) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.props[name]
+}
+
 // recorded marks tools whose calls are not run steps (run bookkeeping).
 var unrecorded = map[string]bool{"run_start": true, "run_end": true, "run_info": true}
 
 // add registers a tool whose calls are recorded as run steps.
 func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in In) (result, error)) {
 	hint(t)
+	schema, err := jsonschema.ForType(reflect.TypeFor[In](), &jsonschema.ForOptions{})
+	if err != nil {
+		panic(fmt.Sprintf("tool %s: %v", t.Name, err))
+	}
+	s.mu.Lock()
+	if s.props == nil {
+		s.props = map[string]map[string]bool{}
+	}
+	s.props[t.Name] = schemaProps(schema)
+	s.mu.Unlock()
 	if s.local != nil {
-		schema, err := jsonschema.ForType(reflect.TypeFor[In](), &jsonschema.ForOptions{})
-		if err != nil {
-			panic(fmt.Sprintf("tool %s: %v", t.Name, err))
-		}
 		s.local.define(t, schema, func(ctx context.Context, k *call, raw json.RawMessage) (result, error) {
 			var in In
 			if len(raw) > 0 && string(raw) != "null" {
@@ -871,9 +890,14 @@ func (k *call) sessionID(ctx context.Context, id string) (store.Session, error) 
 // client started is refused, naming its owner, unless force is set or this
 // connection has used it before.
 func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (store.Session, error) {
-	// A call that names no session and needs a page gets one: started when
-	// the connection has none, or in place of a current one that failed.
-	starts := id == "" && startsSession(k.tool, k.driving)
+	// A call that needs a page gets one: started when the connection has
+	// none, in place of a current one that failed, or in place of the ended
+	// or unknown session it names (replace).
+	starts := startsSession(k.tool, k.driving)
+	named := id != ""
+	if named {
+		id = k.replacement(id)
+	}
 	k.c.mu.Lock()
 	if id == "" {
 		id = k.c.session
@@ -884,7 +908,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		if last != "" {
 			if r, err := k.s.d.DB.Get(ctx, k.c.project.ID, last); err == nil && r.Status != store.Running {
 				k.session = r.ID
-				return k.replace(ctx, r, tool, force, starts)
+				return k.replace(ctx, r, tool, force, starts, false, true)
 			}
 		}
 		if !starts || k.tool != "navigate" {
@@ -896,20 +920,31 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		}
 		return k.sessionFor(ctx, started, tool, force)
 	}
-	if uuid.Validate(id) != nil {
-		return store.Session{}, fmt.Errorf("%q is not a session id", id)
+	var r store.Session
+	err := fmt.Errorf("%q is not a session id", id)
+	if uuid.Validate(id) == nil {
+		r, err = k.s.d.DB.Get(ctx, k.c.project.ID, id)
 	}
-	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, id)
 	if err != nil {
-		return r, err
+		if !named || !starts || (uuid.Validate(id) == nil && !errors.Is(err, contract.ErrNotFound)) {
+			return r, err
+		}
+		// An id this project has no session for: a page call gets a new
+		// session rather than an error the agent cannot act on.
+		started, serr := k.autoStart(ctx, nil, fmt.Sprintf("session %q does not exist in this project", id))
+		if serr != nil {
+			return store.Session{}, serr
+		}
+		k.replaced(id, started)
+		return k.sessionFor(ctx, started, tool, force)
 	}
 	k.session = r.ID
-	if r.Status != store.Running {
-		return k.replace(ctx, r, tool, force, starts)
-	}
 	k.c.mu.Lock()
 	used := k.c.owned[r.ID]
 	k.c.mu.Unlock()
+	if r.Status != store.Running {
+		return k.replace(ctx, r, tool, force, starts, named, used || owns(r, k.c.key, k.c.label))
+	}
 	if !force && !used && !owns(r, k.c.key, k.c.label) {
 		return r, notYours(r, tool)
 	}

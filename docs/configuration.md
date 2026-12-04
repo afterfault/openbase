@@ -99,6 +99,7 @@
 | `OPENBASE_URL` | The URL `openbase up` saved, else `http://127.0.0.1:8080` | The server's public base URL, e.g. `https://browser.example.org`. |
 | `OPENBASE_API_KEY` | The key `openbase up` saved | A project API key; tunnels, MCP sessions and contexts belong to its project. |
 | `OPENBASE_MODE` | `auto` | Where `openbase mcp` runs tools: `local` (a browser on this machine), `remote` (the server) or `auto` (local, plus the server for server-only tools; the server on a Linux box with no display whose server answers on loopback). See [local-mode.md](local-mode.md). |
+| `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer, `off` does not. See [mcp.md](mcp.md#when-the-server-stops-answering). |
 | `OPENBASE_CHROME` | Chrome, Chromium, Edge, then `openbase browser install`'s | Local mode: an absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | Local mode: `true` shows the browser window. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Local mode: which browser and profile directory, e.g. `work`. |
