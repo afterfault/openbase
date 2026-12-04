@@ -18,6 +18,7 @@ to swap for a real model.
 | [Raw REST and CDP](node/cdp.ts), no SDK | `cd node && bun cdp.ts` | no model |
 | [MCP: Claude Code, Cursor, stdio](mcp/README.md) | `cd node && bun mcp.ts` checks the configs | your coding agent |
 | [Embed a live browser in an ADE](embed-ade/README.md) | `cd embed-ade && bun install && bun server.ts` | no model: a scripted agent over MCP |
+| [Duplex audio stream](audio-stream/main.go), Go | `go run ./audio-stream -page https://example.com` | no model: plug in your speech-to-text and text-to-speech |
 
 Start OpenBase and export its key and URL first:
 

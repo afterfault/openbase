@@ -26,6 +26,7 @@ func (a *API) audioRoutes(m *http.ServeMux) {
 	for pattern, fn := range map[string]endpoint{
 		"GET /v1/x/sessions/{id}/audio/speaker": a.audioStream(contract.AgentPathAudioSpeaker),
 		"GET /v1/x/sessions/{id}/audio/mic":     a.audioStream(contract.AgentPathAudioMic),
+		"GET /v1/x/sessions/{id}/audio/stream":  a.audioStream(contract.AgentPathAudioStream),
 	} {
 		m.HandleFunc(pattern, a.secured(fn))
 	}
@@ -45,9 +46,20 @@ func (a *API) audioStream(path string) endpoint {
 		if !record.Audio {
 			return errAudioOff
 		}
-		rate, err := contract.ParseAudioRate(r.URL.Query().Get("rate"))
-		if err != nil {
-			return bad(err.Error())
+		query := url.Values{}
+		var stream contract.AudioStreamParams
+		if path == contract.AgentPathAudioStream {
+			p, err := contract.ParseAudioStream(r.URL.Query())
+			if err != nil {
+				return bad(err.Error())
+			}
+			query, stream = p.Query(), p
+		} else {
+			rate, err := contract.ParseAudioRate(r.URL.Query().Get("rate"))
+			if err != nil {
+				return bad(err.Error())
+			}
+			query.Set("rate", strconv.Itoa(rate))
 		}
 		if !wsrelay.Upgrade(r) {
 			return bad("WebSocket upgrade required")
@@ -58,7 +70,7 @@ func (a *API) audioStream(path string) endpoint {
 		}
 		target.Scheme = "ws" + strings.TrimPrefix(target.Scheme, "http")
 		target.Path = strings.TrimRight(target.Path, "/") + path
-		target.RawQuery = url.Values{"rate": {strconv.Itoa(rate)}}.Encode()
+		target.RawQuery = query.Encode()
 		dial, cancel := context.WithTimeout(r.Context(), wsrelay.HandshakeTimeout(target.String()))
 		header := http.Header{"Authorization": {"Bearer " + a.signer.AgentToken(record.ID)}}
 		up, resp, err := websocket.Dial(dial, target.String(), &websocket.DialOptions{HTTPClient: wsrelay.PrivateHTTP, HTTPHeader: header}) //nolint:bodyclose // Dial owns the response body.
@@ -77,6 +89,10 @@ func (a *API) audioStream(path string) endpoint {
 		}
 		defer client.CloseNow() //nolint:errcheck // teardown
 		client.SetReadLimit(64 << 10)
+		if path == contract.AgentPathAudioStream {
+			relayAudioStream(r.Context(), client, up, stream)
+			return nil
+		}
 		ctx, stop := context.WithCancel(r.Context())
 		defer stop()
 		var wg sync.WaitGroup

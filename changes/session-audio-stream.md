@@ -1,0 +1,3 @@
+### Sessions
+
+- `GET /v1/x/sessions/{id}/audio/stream` is a duplex audio WebSocket for voice agents: the session's speaker out in 10 or 20 ms PCM frames, each with a sequence number, a dropped count and a capture time, and PCM in to its microphone, with `ping` (server clock, microphone audio queued) and `clear` (barge-in). A client that reads slowly loses the oldest frames, never the newest, and gets at most `queueMs` plus a round trip of old audio. Measured medians: page tone to client 51 ms, client audio to the page's `getUserMedia` 145 to 340 ms on a busy host. See [docs/audio.md](../docs/audio.md#duplex-stream) and [examples/audio-stream](../examples/audio-stream/main.go).
