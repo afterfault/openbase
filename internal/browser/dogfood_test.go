@@ -131,7 +131,7 @@ func load(b *Browser, id, url string, status int, headers map[string]any) {
 
 func testBrowser() *Browser {
 	tab := &Tab{ID: "t1", TargetID: "T1", session: "S1", inflight: map[string]bool{}}
-	return &Browser{tabs: []*Tab{tab}, active: tab, pending: map[string]*Request{}, attached: map[string]bool{}}
+	return &Browser{tabs: []*Tab{tab}, active: tab, pending: map[pendingKey]*Request{}, attached: map[string]bool{}}
 }
 
 // The tab keeps its document request, so a load can be judged by its HTTP

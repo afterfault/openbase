@@ -4,12 +4,16 @@
 package browser
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/afterfault/openbase/internal/redact"
 )
@@ -39,6 +43,7 @@ type Request struct {
 	monoEnd      float64
 	redirectedTo string
 	PostData     string `json:"-"`
+	PostBytes    int    `json:"-"`
 }
 
 type resourceTiming struct {
@@ -54,12 +59,114 @@ type resourceTiming struct {
 	ReceiveHeadersEnd float64 `json:"receiveHeadersEnd"`
 }
 
+type cdpHeaders map[string]string
+
+func (h *cdpHeaders) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal(data, &m) == nil {
+		*h = m
+		return nil
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*h = headerMap(raw)
+	return nil
+}
+
+// postDataLen measures the decoded UTF-8 byte length of a JSON string field
+// directly from the input buffer without allocating a copy of the body.
+type postDataLen int
+
+func (n *postDataLen) UnmarshalJSON(data []byte) error {
+	*n = postDataLen(jsonStringDecodedLen(data))
+	return nil
+}
+
+func jsonStringDecodedLen(raw []byte) int {
+	if len(raw) >= 2 && (raw[0] != '"' || raw[len(raw)-1] != '"') {
+		raw = bytes.TrimSpace(raw)
+	}
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0
+	}
+	inner := raw[1 : len(raw)-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return len(inner)
+	}
+	n := 0
+	for i := 0; i < len(inner); i++ {
+		if inner[i] != '\\' {
+			n++
+			continue
+		}
+		i++
+		if i >= len(inner) {
+			break
+		}
+		if inner[i] != 'u' {
+			n++
+			continue
+		}
+		if i+4 >= len(inner) {
+			break
+		}
+		r1, ok := parseHex4(inner[i+1 : i+5])
+		if !ok {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				return len(s)
+			}
+			return 0
+		}
+		i += 4
+		if utf16.IsSurrogate(r1) && i+6 < len(inner) && inner[i+1] == '\\' && inner[i+2] == 'u' {
+			if r2, ok2 := parseHex4(inner[i+3 : i+7]); ok2 {
+				dec := utf16.DecodeRune(r1, r2)
+				if dec != unicode.ReplacementChar {
+					i += 6
+					n += utf8.RuneLen(dec)
+					continue
+				}
+			}
+		}
+		if utf16.IsSurrogate(r1) {
+			n += utf8.RuneLen(unicode.ReplacementChar)
+		} else {
+			n += utf8.RuneLen(r1)
+		}
+	}
+	return n
+}
+
+func parseHex4(b []byte) (rune, bool) {
+	var r rune
+	for _, c := range b {
+		r <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			r |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			r |= rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			r |= rune(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return r, true
+}
+
 type cdpResponse struct {
 	URL        string          `json:"url"`
 	Status     int             `json:"status"`
 	StatusText string          `json:"statusText"`
 	MimeType   string          `json:"mimeType"`
-	Headers    map[string]any  `json:"headers"`
+	Headers    cdpHeaders      `json:"headers"`
 	Protocol   string          `json:"protocol"`
 	Timing     *resourceTiming `json:"timing"`
 }
@@ -74,44 +181,40 @@ func headerMap(h map[string]any) map[string]string {
 	return out
 }
 
-func (b *Browser) finish(key string, r *Request) {
+func (b *Browser) finish(key pendingKey, r *Request) {
 	delete(b.pending, key)
 	r.Done = true
-	b.requests = append(b.requests, r)
-	if len(b.requests) > maxRequests {
-		b.requests = b.requests[len(b.requests)-maxRequests:]
+	if len(b.requests) < maxRequests {
+		b.requests = append(b.requests, r)
+		return
 	}
+	b.requests[b.reqHead] = r
+	b.reqHead = (b.reqHead + 1) % maxRequests
 }
 
 // network records Network domain events; b.mu is held.
 func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
-	var p struct {
-		RequestID string `json:"requestId"`
-		Request   struct {
-			URL      string         `json:"url"`
-			Method   string         `json:"method"`
-			Headers  map[string]any `json:"headers"`
-			PostData string         `json:"postData"`
-		} `json:"request"`
-		Type              string       `json:"type"`
-		FrameID           string       `json:"frameId"`
-		Timestamp         float64      `json:"timestamp"`
-		WallTime          float64      `json:"wallTime"`
-		RedirectResponse  *cdpResponse `json:"redirectResponse"`
-		Response          *cdpResponse `json:"response"`
-		ErrorText         string       `json:"errorText"`
-		Canceled          bool         `json:"canceled"`
-		BlockedReason     string       `json:"blockedReason"`
-		EncodedDataLength float64      `json:"encodedDataLength"`
-	}
-	if json.Unmarshal(raw, &p) != nil {
-		return
-	}
-	key := tab.session + "/" + p.RequestID
-	r := b.pending[key]
 	switch method {
 	case "Network.requestWillBeSent":
-		if r != nil && p.RedirectResponse != nil {
+		var p struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				URL      string      `json:"url"`
+				Method   string      `json:"method"`
+				Headers  cdpHeaders  `json:"headers"`
+				PostData postDataLen `json:"postData"`
+			} `json:"request"`
+			Type             string       `json:"type"`
+			FrameID          string       `json:"frameId"`
+			Timestamp        float64      `json:"timestamp"`
+			WallTime         float64      `json:"wallTime"`
+			RedirectResponse *cdpResponse `json:"redirectResponse"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		key := pendingKey{tab.session, p.RequestID}
+		if r := b.pending[key]; r != nil && p.RedirectResponse != nil {
 			applyResponse(r, p.RedirectResponse)
 			r.monoEnd = p.Timestamp
 			r.DurationMs = (r.monoEnd - r.monoStart) * 1000
@@ -123,25 +226,40 @@ func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
 		if p.WallTime > 0 {
 			started = time.Unix(0, int64(p.WallTime*1e9))
 		}
-		post := p.Request.PostData
-		if len(post) > 64<<10 {
-			post = post[:64<<10]
+		req := &Request{
+			Seq: b.seq, Tab: tab.ID, ID: p.RequestID, Method: p.Request.Method, URL: p.Request.URL, Type: p.Type,
+			Started: started, monoStart: p.Timestamp, ReqHeaders: map[string]string(p.Request.Headers), PostBytes: int(p.Request.PostData),
 		}
-		b.pending[key] = &Request{Seq: b.seq, Tab: tab.ID, ID: p.RequestID, Method: p.Request.Method, URL: p.Request.URL, Type: p.Type,
-			Started: started, monoStart: p.Timestamp, ReqHeaders: headerMap(p.Request.Headers), PostData: post}
+		b.pending[key] = req
 		tab.inflight[p.RequestID] = true
 		if p.Type == "Document" && p.FrameID == tab.TargetID {
-			tab.doc = b.pending[key]
+			tab.doc = req
 			if p.RedirectResponse == nil {
 				tab.navSeq = b.seq
 			}
 		}
 	case "Network.responseReceived":
-		if r != nil && p.Response != nil {
+		var p struct {
+			RequestID string       `json:"requestId"`
+			Response  *cdpResponse `json:"response"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		if r := b.pending[pendingKey{tab.session, p.RequestID}]; r != nil && p.Response != nil {
 			applyResponse(r, p.Response)
 		}
 	case "Network.loadingFinished":
-		if r != nil {
+		var p struct {
+			RequestID         string  `json:"requestId"`
+			Timestamp         float64 `json:"timestamp"`
+			EncodedDataLength float64 `json:"encodedDataLength"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		key := pendingKey{tab.session, p.RequestID}
+		if r := b.pending[key]; r != nil {
 			r.Bytes = int64(p.EncodedDataLength)
 			r.monoEnd = p.Timestamp
 			r.DurationMs = (r.monoEnd - r.monoStart) * 1000
@@ -149,7 +267,18 @@ func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
 		}
 		b.settle(tab, p.RequestID)
 	case "Network.loadingFailed":
-		if r != nil {
+		var p struct {
+			RequestID     string  `json:"requestId"`
+			Timestamp     float64 `json:"timestamp"`
+			ErrorText     string  `json:"errorText"`
+			Canceled      bool    `json:"canceled"`
+			BlockedReason string  `json:"blockedReason"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		key := pendingKey{tab.session, p.RequestID}
+		if r := b.pending[key]; r != nil {
 			r.Failure, r.Canceled = p.ErrorText, p.Canceled
 			if p.BlockedReason != "" {
 				r.Failure += " (blocked: " + p.BlockedReason + ")"
@@ -171,7 +300,7 @@ func (b *Browser) settle(tab *Tab, id string) {
 
 func applyResponse(r *Request, resp *cdpResponse) {
 	r.Status, r.StatusText, r.MimeType, r.Protocol = resp.Status, resp.StatusText, resp.MimeType, resp.Protocol
-	r.RespHeaders = headerMap(resp.Headers)
+	r.RespHeaders = map[string]string(resp.Headers)
 	r.Timing = resp.Timing
 }
 
@@ -198,14 +327,18 @@ func (b *Browser) Requests(f NetworkFilter) ([]Request, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []Request
-	for _, r := range b.requests {
-		if r.Seq <= f.After || r.Seq < f.Since || (f.Tab != "" && r.Tab != f.Tab) || (f.FailedOnly && !r.Failed()) ||
-			(f.URLContains != "" && !strings.Contains(r.URL, f.URLContains)) ||
-			(f.Type != "" && !strings.EqualFold(r.Type, f.Type)) || (f.Status != nil && !f.Status(r)) {
-			continue
+	visit := func(rs []*Request) {
+		for _, r := range rs {
+			if r.Seq <= f.After || r.Seq < f.Since || (f.Tab != "" && r.Tab != f.Tab) || (f.FailedOnly && !r.Failed()) ||
+				(f.URLContains != "" && !strings.Contains(r.URL, f.URLContains)) ||
+				(f.Type != "" && !strings.EqualFold(r.Type, f.Type)) || (f.Status != nil && !f.Status(r)) {
+				continue
+			}
+			out = append(out, *r)
 		}
-		out = append(out, *r)
 	}
+	visit(b.requests[b.reqHead:])
+	visit(b.requests[:b.reqHead])
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[len(out)-f.Limit:]
@@ -360,10 +493,14 @@ func HAR(requests []Request, browserVersion string, detail HARDetail) map[string
 				redirect = pathOnly(r.redirectedTo)
 			}
 		}
+		bodySize := r.PostBytes
+		if bodySize == 0 {
+			bodySize = len(r.PostData)
+		}
 		req := map[string]any{"method": r.Method, "url": reqURL, "httpVersion": version, "headers": reqHeaders,
-			"queryString": query, "cookies": []any{}, "headersSize": -1, "bodySize": len(r.PostData)}
-		if r.PostData != "" && detail == HARStandard {
-			req["postData"] = map[string]any{"mimeType": contentType(r.ReqHeaders), "text": "[" + strconv.Itoa(len(r.PostData)) + " bytes, not stored]"}
+			"queryString": query, "cookies": []any{}, "headersSize": -1, "bodySize": bodySize}
+		if bodySize > 0 && detail == HARStandard {
+			req["postData"] = map[string]any{"mimeType": contentType(r.ReqHeaders), "text": "[" + strconv.Itoa(bodySize) + " bytes, not stored]"}
 		}
 		entries = append(entries, map[string]any{
 			"startedDateTime": r.Started.UTC().Format(time.RFC3339Nano),

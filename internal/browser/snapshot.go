@@ -4,13 +4,13 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +20,42 @@ import (
 type axValue struct {
 	Type  string          `json:"type"`
 	Value json.RawMessage `json:"value"`
+	s     string
+	hasS  bool
+}
+
+// UnmarshalJSON decodes value directly into a cached string once when the
+// accessibility tree arrives, avoiding thousands of repeated json.Unmarshal
+// calls (and error allocations on booleans/numbers) while walking the tree.
+func (v *axValue) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type  string          `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	v.Type = raw.Type
+	v.s = decodeAXScalar(raw.Value)
+	v.hasS = true
+	return nil
+}
+
+func decodeAXScalar(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	if b[0] == '"' && len(b) >= 2 && b[len(b)-1] == '"' {
+		inner := b[1 : len(b)-1]
+		if bytes.IndexByte(inner, '\\') < 0 {
+			return string(inner)
+		}
+		var s string
+		if json.Unmarshal(b, &s) == nil {
+			return s
+		}
+	}
+	return string(b)
 }
 
 // linkURL is a link's target. Chromium reports it as the node's value or,
@@ -79,21 +115,29 @@ func href(raw string, base *url.URL) string {
 }
 
 func clipRunes(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n-1]) + "…"
+	if n <= 0 || len(s) <= n {
+		return s
+	}
+	k, cut := 0, 0
+	for i := range s {
+		if k == n-1 {
+			cut = i
+		} else if k == n {
+			return s[:cut] + "…"
+		}
+		k++
 	}
 	return s
 }
 
 func (v *axValue) str() string {
-	if v == nil || len(v.Value) == 0 {
+	if v == nil {
 		return ""
 	}
-	var s string
-	if json.Unmarshal(v.Value, &s) == nil {
-		return s
+	if v.hasS {
+		return v.s
 	}
-	return string(v.Value)
+	return decodeAXScalar(v.Value)
 }
 
 type axNode struct {
@@ -243,10 +287,12 @@ type renderer struct {
 	// keep records each line, with its depth and landmark path, for find;
 	// path is the landmarks around the node being walked, and marks says
 	// how much of each landmark the output holds (markShown and so on).
-	keep  bool
-	lines []rline
-	path  []string
-	marks map[int64]int
+	keep      bool
+	lines     []rline
+	path      []string
+	pathStr   string
+	marks     map[int64]int
+	lineBytes []byte
 }
 
 // rline is a snapshot line as find searches it.
@@ -259,6 +305,9 @@ type rline struct {
 // enter and leave track the landmark around the lines being written.
 func (r *renderer) enter(n *axNode, role, name string) {
 	r.path = append(r.path, markLabel(n, role, name))
+	if r.keep {
+		r.pathStr = strings.Join(r.path, " > ")
+	}
 	if r.marks != nil && !r.truncated {
 		r.marks[n.Backend] = markPartly
 	}
@@ -266,17 +315,79 @@ func (r *renderer) enter(n *axNode, role, name string) {
 
 func (r *renderer) leave(n *axNode) {
 	r.path = r.path[:len(r.path)-1]
+	if r.keep {
+		r.pathStr = strings.Join(r.path, " > ")
+	}
 	if r.marks != nil && !r.truncated {
 		r.marks[n.Backend] = markShown
 	}
 }
 
+// collapseWS equals strings.Join(strings.Fields(s), " ") with a zero-alloc
+// fast path for single-spaced ASCII strings (the common case in AX trees).
+func collapseWS(s string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return strings.Join(strings.Fields(s), " ")
+	}
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			return strings.Join(strings.Fields(s), " ")
+		}
+		if c == ' ' {
+			if prevSpace {
+				return strings.Join(strings.Fields(s), " ")
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+	}
+	return s
+}
+
 func quote(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = collapseWS(s)
 	if len(s) > n {
 		s = s[:n] + "…"
 	}
 	return strconv.Quote(s)
+}
+
+const indentSpaces = "                                                                "
+
+func writeIndent(sb *strings.Builder, depth int) {
+	n := depth * 2
+	for n > len(indentSpaces) {
+		sb.WriteString(indentSpaces)
+		n -= len(indentSpaces)
+	}
+	if n > 0 {
+		sb.WriteString(indentSpaces[:n])
+	}
+}
+
+func appendQuote(dst []byte, s string, n int) []byte {
+	s = collapseWS(s)
+	if len(s) > n {
+		s = s[:n] + "…"
+	}
+	return strconv.AppendQuote(dst, s)
+}
+
+func appendRef(dst []byte, backend int64) []byte {
+	if seq, id := splitRef(backend); seq > 0 {
+		dst = append(dst, 'f')
+		dst = strconv.AppendInt(dst, seq, 10)
+		dst = append(dst, 'e')
+		return strconv.AppendInt(dst, id, 10)
+	}
+	dst = append(dst, 'e')
+	return strconv.AppendInt(dst, backend, 10)
 }
 
 func (r *renderer) line(depth int, s string) {
@@ -287,11 +398,27 @@ func (r *renderer) line(depth int, s string) {
 		r.truncated = true
 		return
 	}
-	r.sb.WriteString(strings.Repeat("  ", depth))
+	writeIndent(&r.sb, depth)
 	r.sb.WriteString(s)
 	r.sb.WriteByte('\n')
 	if r.keep {
-		r.lines = append(r.lines, rline{text: s, depth: depth, path: strings.Join(r.path, " > ")})
+		r.lines = append(r.lines, rline{text: s, depth: depth, path: r.pathStr})
+	}
+}
+
+func (r *renderer) lineFromBytes(depth int, b []byte) {
+	if r.truncated {
+		return
+	}
+	if r.max > 0 && r.sb.Len()+len(b) > r.max {
+		r.truncated = true
+		return
+	}
+	writeIndent(&r.sb, depth)
+	r.sb.Write(b)
+	r.sb.WriteByte('\n')
+	if r.keep {
+		r.lines = append(r.lines, rline{text: string(b), depth: depth, path: r.pathStr})
 	}
 }
 
@@ -318,7 +445,10 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 		return
 	case "StaticText":
 		if name != "" && !r.interactive && !strings.Contains(parentName, name) {
-			r.line(depth, "- text: "+quote(name, 300))
+			b := append(r.lineBytes[:0], "- text: "...)
+			b = appendQuote(b, name, 300)
+			r.lineBytes = b
+			r.lineFromBytes(depth, b)
 		}
 		return
 	case "RootWebArea", "WebArea":
@@ -343,36 +473,49 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 		children(depth, parentName)
 		return
 	}
-	var sb strings.Builder
-	sb.WriteString("- ")
-	sb.WriteString(role)
+	b := append(r.lineBytes[:0], "- "...)
+	b = append(b, role...)
 	if name != "" {
-		sb.WriteString(" " + quote(name, 160))
+		b = append(b, ' ')
+		b = appendQuote(b, name, 160)
 	}
-	for _, want := range shownProps {
-		for _, p := range n.Properties {
-			if p.Name != want || p.Value == nil {
-				continue
-			}
-			v := p.Value.str()
-			switch v {
-			case "false", "":
-			case "true":
-				sb.WriteString(" [" + want + "]")
-			default:
-				sb.WriteString(" [" + want + "=" + v + "]")
+	if len(n.Properties) > 0 {
+		for _, want := range shownProps {
+			for _, p := range n.Properties {
+				if p.Name != want || p.Value == nil {
+					continue
+				}
+				v := p.Value.str()
+				switch v {
+				case "false", "":
+				case "true":
+					b = append(b, " ["...)
+					b = append(b, want...)
+					b = append(b, ']')
+				default:
+					b = append(b, " ["...)
+					b = append(b, want...)
+					b = append(b, '=')
+					b = append(b, v...)
+					b = append(b, ']')
+				}
 			}
 		}
 	}
 	if n.Backend > 0 {
-		sb.WriteString(" [ref=" + Ref(n.Backend) + "]")
+		b = append(b, " [ref="...)
+		b = appendRef(b, n.Backend)
+		b = append(b, ']')
 	}
 	if v := n.Value.str(); v != "" && role != "link" {
-		sb.WriteString(": " + quote(v, 200))
+		b = append(b, ": "...)
+		b = appendQuote(b, v, 200)
 	} else if u := linkURL(n, role); u != "" && r.hrefs {
-		sb.WriteString(" -> " + href(u, r.base))
+		b = append(b, " -> "...)
+		b = append(b, href(u, r.base)...)
 	}
-	r.line(depth, sb.String())
+	r.lineBytes = b
+	r.lineFromBytes(depth, b)
 	children(depth+1, name)
 }
 
@@ -498,6 +641,13 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 	// records each line for find.
 	render := func(size int, keep bool) *renderer {
 		r := &renderer{b: b, ctx: ctx, tab: t, max: size, interactive: o.Interactive, compact: o.Compact, hrefs: !o.Interactive, base: base, keep: keep, marks: map[int64]int{}}
+		est := min(len(tree.order)*48, 64<<10)
+		if size > 0 && size < est {
+			est = size
+		}
+		if est > 0 {
+			r.sb.Grow(est)
+		}
 		if o.Hrefs != nil {
 			r.hrefs = *o.Hrefs
 		}
@@ -583,6 +733,49 @@ var unsearched = regexp.MustCompile(` \[ref=(?:f\d+)?e\d+\]|^\[(?:f\d+)?e\d+\] |
 // with it), like grep -A.
 const findContext = 6
 
+// stripUnsearched removes the same spans as unsearched (` [ref=eN]`, leading
+// `[eN] `, and trailing ` -> \S+`) without invoking the regex engine on lines
+// that hold none of them.
+func stripUnsearched(s string) string {
+	// Leading "[eN] "
+	// Leading "[eN] " or "[fMeN] "
+	if len(s) > 4 && s[0] == '[' && (s[1] == 'e' || s[1] == 'f') {
+		i := 1
+		if s[i] == 'f' {
+			i++
+			fStart := i
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			if i == fStart || i >= len(s) || s[i] != 'e' {
+				i = 0
+			}
+		}
+		if i > 0 && i < len(s) && s[i] == 'e' {
+			i++
+			eStart := i
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			if i > eStart && i+1 < len(s) && s[i] == ']' && s[i+1] == ' ' {
+				s = s[i+2:]
+			}
+		}
+	}
+	// Trailing " -> \S+"
+	if j := strings.LastIndex(s, " -> "); j >= 0 {
+		tail := s[j+4:]
+		if len(tail) > 0 && !strings.ContainsAny(tail, " \t\n\r\v\f") {
+			s = s[:j]
+		}
+	}
+	// Inline " [ref=eN]" or " [ref=fMeN]"
+	if !strings.Contains(s, " [ref=") {
+		return s
+	}
+	return unsearched.ReplaceAllString(s, "")
+}
+
 // findLines is a snapshot of the lines matching pattern (a regular
 // expression or, if it is not one, plain text; case-insensitive), each
 // block under its landmark path, with its parent line before it and a few
@@ -596,11 +789,12 @@ func findLines(lines []rline, pattern string, budget int) string {
 	type block struct {
 		from, to, matches int
 		path              string
+		rendered          string
 	}
 	var blocks []*block
 	total := 0
 	for i, l := range lines {
-		if !re.MatchString(unsearched.ReplaceAllString(l.text, "")) {
+		if !re.MatchString(stripUnsearched(l.text)) {
 			continue
 		}
 		total++
@@ -623,35 +817,45 @@ func findLines(lines []rline, pattern string, budget int) string {
 		return "no matches for " + quoted + " (find searches the names, values and text of every element on the page)\n"
 	}
 	text := func(bl *block) string {
+		if bl.rendered != "" {
+			return bl.rendered
+		}
 		var sb strings.Builder
 		where := bl.path
 		if where == "" {
 			where = "outside landmarks"
 		}
-		sb.WriteString("in " + where + ":\n")
+		sb.WriteString("in ")
+		sb.WriteString(where)
+		sb.WriteString(":\n")
 		base := lines[bl.from].depth
 		for _, l := range lines[bl.from : bl.to+1] {
 			base = min(base, l.depth)
 		}
 		for _, l := range lines[bl.from : bl.to+1] {
-			sb.WriteString(strings.Repeat("  ", l.depth-base) + l.text + "\n")
+			writeIndent(&sb, l.depth-base)
+			sb.WriteString(l.text)
+			sb.WriteByte('\n')
 		}
-		return sb.String()
+		bl.rendered = sb.String()
+		return bl.rendered
 	}
 	// The first block of every landmark, then the rest, in page order.
 	order := make([]*block, 0, len(blocks))
-	firsts := map[string]bool{}
+	firsts := make(map[string]bool, 8)
+	inOrder := make(map[*block]bool, len(blocks))
 	for _, bl := range blocks {
 		if !firsts[bl.path] {
 			firsts[bl.path] = true
 			order = append(order, bl)
+			inOrder[bl] = true
 		}
 	}
 	for _, bl := range blocks {
 		if len(order) == len(blocks) {
 			break
 		}
-		if !slices.Contains(order, bl) {
+		if !inOrder[bl] {
 			order = append(order, bl)
 		}
 	}
@@ -744,7 +948,7 @@ func (r *renderer) flush() {
 
 // quoteless collapses whitespace and cuts s at n bytes on a rune boundary.
 func quoteless(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = collapseWS(s)
 	if len(s) <= n {
 		return s
 	}
@@ -855,27 +1059,37 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		return
 	}
 	r.flush()
-	var sb strings.Builder
-	sb.WriteString("[" + Ref(n.Backend) + "] " + role)
+	b := append(r.lineBytes[:0], '[')
+	b = appendRef(b, n.Backend)
+	b = append(b, "] "...)
+	b = append(b, role...)
 	if name != "" {
-		sb.WriteString(" " + quoteless(name, 100))
+		b = append(b, ' ')
+		b = append(b, quoteless(name, 100)...)
 	}
-	for _, want := range shownProps {
-		if want == "level" || want == "focused" {
-			continue
-		}
-		for _, p := range n.Properties {
-			if p.Name == want && p.Value != nil && p.Value.str() == "true" {
-				sb.WriteString(" (" + want + ")")
+	if len(n.Properties) > 0 {
+		for _, want := range shownProps {
+			if want == "level" || want == "focused" {
+				continue
+			}
+			for _, p := range n.Properties {
+				if p.Name == want && p.Value != nil && p.Value.str() == "true" {
+					b = append(b, " ("...)
+					b = append(b, want...)
+					b = append(b, ')')
+				}
 			}
 		}
 	}
 	if v := n.Value.str(); v != "" && role != "link" {
-		sb.WriteString(" = " + strconv.Quote(quoteless(v, 120)))
+		b = append(b, " = "...)
+		b = strconv.AppendQuote(b, quoteless(v, 120))
 	} else if u := linkURL(n, role); u != "" && r.hrefs {
-		sb.WriteString(" -> " + href(u, r.base))
+		b = append(b, " -> "...)
+		b = append(b, href(u, r.base)...)
 	}
-	r.line(0, sb.String())
+	r.lineBytes = b
+	r.lineFromBytes(0, b)
 	if role == "listbox" || role == "combobox" {
 		children(name)
 		r.flush()

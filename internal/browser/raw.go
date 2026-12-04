@@ -4,7 +4,6 @@
 package browser
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net"
@@ -38,7 +37,7 @@ func RawConn(nc net.Conn, events func(session, method string, params json.RawMes
 	if events != nil {
 		fn = func(e event) { events(e.session, e.method, e.params) }
 	}
-	c := &conn{ws: &streamTransport{c: nc, r: bufio.NewReaderSize(nc, 1<<20)}, pending: map[int64]chan reply{}, done: make(chan struct{}), events: fn}
+	c := &conn{ws: newStreamTransport(nc), pending: map[int64]chan reply{}, done: make(chan struct{}), events: fn}
 	go c.read() //nolint:gosec // the read loop ends when the connection closes
 	return &Raw{c: c}
 }
