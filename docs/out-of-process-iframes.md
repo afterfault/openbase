@@ -28,7 +28,7 @@ after it is set.
   page, and the browser delivers it to the frame.
 - A frame gets a new number each time it attaches and each time it loads a new document. Chromium keeps a
   frame's target and session when the frame navigates, even to another site, so the frame's
-  `Page.frameNavigated` is what retires its refs. Refs of a frame that closed or navigated then answer that
+  `Page.frameStartedNavigating` and `Page.frameNavigated` are what retire its refs. Refs of a frame that closed or navigated then answer that
   the element is no longer on the page, instead of acting on whatever the new document numbered the same.
 - A command waiting on a frame that is removed, or whose renderer crashes, ends at once with an error
   (Chromium never answers commands of such a session). Refs of a crashed frame say the frame crashed, and

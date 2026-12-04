@@ -210,6 +210,18 @@ func (b *Browser) frameEvent(e event) {
 		return
 	}
 	switch e.method {
+	case "Page.frameStartedNavigating":
+		// Sent when a navigation starts, before the new document exists.
+		// Retiring the old document's refs here, and not only on
+		// Page.frameNavigated, closes the window in which a snapshot can
+		// read the new document before frameNavigated arrives.
+		var p struct {
+			FrameID        string `json:"frameId"`
+			NavigationType string `json:"navigationType"`
+		}
+		if json.Unmarshal(e.params, &p) == nil && p.FrameID == f.frameID && !strings.HasSuffix(strings.ToLower(p.NavigationType), "samedocument") {
+			b.frameNewDocument(tab, f)
+		}
 	case "Page.frameNavigated":
 		var p struct {
 			Frame struct{ ID string }
