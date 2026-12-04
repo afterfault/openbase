@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/afterfault/openbase/internal/contract"
 )
 
 // TestSafeActionsMinimum drives a project's minimum hold policy against real
@@ -69,7 +71,12 @@ func TestSafeActionsMinimum(t *testing.T) {
 			if v, _ := p.eval("window.out"); v == "ok 200" {
 				return true, ""
 			}
-			if list := f.safeActions(t, key, b.ID, "pending"); len(list) > 0 {
+			// A session that holds nothing answers 404 here.
+			var list contract.ActionList
+			if r := f.json(ctx, "GET", "/v1/x/sessions/"+b.ID+"/actions?status=pending", key, ""); r.status != 404 {
+				r.expect(t, 200, &list)
+			}
+			if len(list.Actions) > 0 {
 				a := f.heldFor(t, key, b.ID, "/api/cart")
 				f.decideAction(t, key, b.ID, a.ID, "reject", "", 200)
 				p.wait("window.out", "failed")
