@@ -230,7 +230,12 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 	br.srv = srv
 	br.mu.Unlock()
 	if down == nil {
-		n, err := br.sync(ctx)
+		// MCP clients give up on a server that has not answered initialize
+		// within about 30 seconds: a server slow to list its tools counts
+		// as down, and the retry lists them once it answers.
+		sctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		n, err := br.sync(sctx)
+		cancel()
 		if err != nil {
 			down = err
 		} else {
@@ -246,14 +251,14 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 			o.Logger.Error("OpenBase is not set up; serving openbase_status", "error", down.Error())
 		} else {
 			o.Logger.Warn("OpenBase server unreachable; serving openbase_status and retrying", "server", o.BaseURL, "error", down.Error())
-			if local {
+			if local || br.canFallBack() == nil {
 				for _, t := range br.fb.tools() {
 					br.mu.Lock()
 					br.props[t.Name] = schemaProps(t.InputSchema)
 					br.mu.Unlock()
 					srv.AddTool(t, br.forward(t.Name))
 				}
-				br.switchLocal(fmt.Sprintf("the OpenBase server at %s did not answer as this MCP server started (%v)", o.BaseURL, down))
+				br.switchLocal(fmt.Sprintf("the OpenBase server at %s did not answer as this MCP server started (%s)", o.BaseURL, short(down)))
 			}
 			go br.retry(ctx)
 		}
@@ -326,7 +331,7 @@ func (br *bridge) goOnline(ctx context.Context) error {
 	defer cancel()
 	_, err := br.connect(cctx)
 	if err == nil {
-		_, err = br.sync(ctx)
+		_, err = br.sync(cctx)
 	}
 	br.mu.Lock()
 	br.down = err

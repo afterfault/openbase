@@ -85,6 +85,8 @@ type fakeServer struct {
 	addr   string
 	mu     sync.Mutex
 	counts map[string]int
+	// slowList, when set, holds tools/list until it is closed.
+	slowList chan struct{}
 	// drop, when it returns "eof" or "reset" for a tool, ends the
 	// connection that carried its call that way after the call ran.
 	drop func(tool string) string
@@ -125,7 +127,7 @@ func (fs *fakeServer) handler() http.Handler {
 	srv := fs.server()
 	inner := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || fs.drop == nil {
+		if r.Method != http.MethodPost || (fs.drop == nil && fs.slowList == nil) {
 			inner.ServeHTTP(w, r)
 			return
 		}
@@ -138,8 +140,15 @@ func (fs *fakeServer) handler() http.Handler {
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(body, &msg)
+		if msg.Method == "tools/list" && fs.slowList != nil {
+			select {
+			case <-fs.slowList:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		how := ""
-		if msg.Method == "tools/call" {
+		if msg.Method == "tools/call" && fs.drop != nil {
 			how = fs.drop(msg.Params.Name)
 		}
 		if how == "" {
@@ -426,6 +435,35 @@ func TestBridgeStartsOnFallback(t *testing.T) {
 	}
 	if got := fb.seen(); len(got) != 1 || !strings.Contains(got[0], `"url":"https://a.example/"`) {
 		t.Errorf("local navigate arguments = %q, want href read as url", got)
+	}
+}
+
+// A server that accepts the connection but does not list its tools (a
+// loaded host) does not keep the bridge from answering: MCP clients give up
+// after about 30 seconds. It serves here, and lists the server's tools once
+// they come.
+func TestBridgeStartsWhileServerHangs(t *testing.T) {
+	fastFailover(t)
+	fs := &fakeServer{counts: map[string]int{}, slowList: make(chan struct{})}
+	fs.start(t, "")
+	fb := &fakeFallback{}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	started := time.Now()
+	cs := startBridge(ctx, t, BridgeOptions{BaseURL: "http://" + fs.addr, APIKey: "k", fallback: fb})
+	if d := time.Since(started); d > 3*bridgeFirstWait {
+		t.Fatalf("bridge took %s to answer", d)
+	}
+	if text, isErr := invoke(ctx, t, cs, "snapshot", nil); isErr || !strings.Contains(text, "local snapshot") {
+		t.Fatalf("snapshot while the server hangs = %v %q", isErr, text)
+	}
+	close(fs.slowList)
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(strings.Join(listNames(ctx, t, cs), " "), "sessions_list") {
+		if time.Now().After(deadline) {
+			t.Fatal("the server's tools were not listed once it answered")
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
