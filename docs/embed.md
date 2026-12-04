@@ -131,7 +131,7 @@ know. The JSON Schemas are in [spec/events/](../spec/events/).
 | `session.expiring` | `expiresInMs`, `expiresAt`: about a minute before the session's timeout |
 | `session.ended` | `reason`, `status` |
 | `account.connected`, `account.failed`, `account.cancelled` | `connectId`, `contextId`, `domains`; `error` |
-| `passkey.requested`, `passkey.ended` | a page's [passkey request](passkeys.md) for the person in control: `requestId`, `kind` (`create`, `get`), `rpId`, `origin`, `crossOrigin`, `tab`, `pageId`, `userName`, `expiresAt`; `outcome` (`completed`, `declined`, `refused`, `expired`, `canceled`, `unanswered`, `failed`) |
+| `passkey.requested`, `passkey.ended` | a page's [passkey request](passkeys.md) for the person in control: `requestId`, `kind` (`create`, `get`), `rpId`, `origin`, `crossOrigin`, `tab`, `pageId`, `expiresAt`; `outcome` (`completed`, `declined`, `refused`, `expired`, `canceled`, `unanswered`, `failed`) |
 
 `tab` is the id MCP tools show (`t1`); `pageId` is the id of the same tab in
 the live view (`GET /live/{id}/pages`, the screencast's `pageId`). Pointer

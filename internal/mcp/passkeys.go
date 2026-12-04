@@ -22,6 +22,14 @@ func (p passkeyRelay) Passkeys(ctx context.Context, session string) ([]passkey.R
 	return b.Passkeys(ctx)
 }
 
+func (p passkeyRelay) Passkey(ctx context.Context, session string, id int64) (passkey.Request, error) {
+	b, err := p.d.Get(ctx, session)
+	if err != nil {
+		return passkey.Request{}, err
+	}
+	return b.Passkey(ctx, id)
+}
+
 func (p passkeyRelay) AnswerPasskey(ctx context.Context, session string, id int64, response []byte) error {
 	b, err := p.d.Get(ctx, session)
 	if err != nil {

@@ -386,6 +386,12 @@ func (a *API) liveControl(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		if access.key && v.Holder == store.HolderHuman && rec.Observe.Passkeys {
+			// Passkey requests go to a person in control: in a session with
+			// the relay, the agent's credential cannot claim to be one.
+			fail(w, problem{http.StatusForbidden, "in a session with passkeys, a person takes control from a control link, not with the session's signing key"})
+			return
+		}
 		if v.By == "" {
 			v.By = "viewer"
 			if access.hand != nil {

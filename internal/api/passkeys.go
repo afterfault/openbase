@@ -27,6 +27,7 @@ const (
 // PasskeyRelay reaches the passkey relay of sessions' browsers.
 type PasskeyRelay interface {
 	Passkeys(ctx context.Context, session string) ([]passkey.Request, error)
+	Passkey(ctx context.Context, session string, id int64) (passkey.Request, error)
 	AnswerPasskey(ctx context.Context, session string, id int64, response []byte) error
 	DeclinePasskey(ctx context.Context, session string, id int64) error
 	// RefusePasskeys refuses the requests waiting, when the person gives
@@ -59,6 +60,11 @@ func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.input {
 		fail(w, problem{http.StatusForbidden, "this link can only watch; passkey requests need a control link"})
+		return
+	}
+	if access.key {
+		// The signing key is the agent's credential: never a person's.
+		fail(w, problem{http.StatusForbidden, "passkey requests are answered from a control link a person opened, not with the session's signing key"})
 		return
 	}
 	if a.passkeys == nil || !rec.Observe.Passkeys {
@@ -96,18 +102,12 @@ func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		list, err := a.passkeys.Passkeys(ctx, rec.ID)
+		p, err := a.passkeys.Passkey(ctx, rec.ID, id)
 		if err != nil {
 			fail(w, passkeyProblem(err))
 			return
 		}
-		for _, p := range list {
-			if p.ID == id {
-				write(w, http.StatusOK, p)
-				return
-			}
-		}
-		fail(w, passkeyProblem(browser.ErrPasskeyGone))
+		write(w, http.StatusOK, p)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, passkeyResponseLimit+1))
@@ -146,6 +146,8 @@ func passkeyProblem(err error) error {
 		return bad(re.Error())
 	case errors.Is(err, browser.ErrPasskeyGone):
 		return problem{http.StatusGone, "the passkey request has ended: it was answered, cancelled by the page or timed out"}
+	case errors.Is(err, browser.ErrPasskeyElsewhere):
+		return problem{http.StatusServiceUnavailable, "the passkey request is held by another server of this deployment; retry shortly"}
 	case errors.Is(err, browser.ErrNoRelay):
 		return problem{http.StatusServiceUnavailable, "the session's passkey relay is not reachable now; retry shortly"}
 	case errors.Is(err, contract.ErrNotRunning), errors.Is(err, contract.ErrNotFound):

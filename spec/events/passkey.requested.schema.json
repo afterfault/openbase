@@ -48,9 +48,6 @@
         "tab": {
           "type": "string"
         },
-        "userName": {
-          "type": "string"
-        },
         "expiresAt": {
           "type": "string",
           "format": "date-time"

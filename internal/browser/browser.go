@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"github.com/afterfault/openbase/internal/passkey"
 )
 
 // Dialer resolves a running session to its agent's browser CDP endpoint
@@ -305,7 +303,7 @@ type Browser struct {
 	relay   string
 	relayID string
 	relayUp chan struct{}
-	claims  map[int64]passkey.Request
+	claims  map[int64]*passkeyClaim
 	gate    PasskeyGate
 }
 

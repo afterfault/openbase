@@ -457,7 +457,13 @@ func TestEmbed(t *testing.T) {
 		f.call(t.Context(), "GET", list, "", nil, nil).expect(t, 401, nil)
 		f.call(t.Context(), "GET", "/live/"+plain.ID+"/passkeys", "", nil, hdr(ctl)).expect(t, 401, nil)
 		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 409, nil)
+		// The session's signing key is the agent's credential: it cannot
+		// take control as a person, nor read or answer a request.
+		sk := "?signingKey=" + url.QueryEscape(b.SigningKey)
+		f.call(t.Context(), "POST", "/live/"+b.ID+"/control"+sk, "", strings.NewReader(`{"holder":"human","by":"Alice"}`), nil).expect(t, 403, nil)
 		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"human"}`).expect(t, 200, nil)
+		f.call(t.Context(), "GET", list+sk, "", nil, nil).expect(t, 403, nil)
+		f.call(t.Context(), "POST", list+"/5"+sk, "", strings.NewReader(`{"decline":true}`), nil).expect(t, 403, nil)
 		// The session's browser runs the relay: nothing waits yet.
 		var got struct{ Requests []map[string]any }
 		f.call(t.Context(), "GET", list, "", nil, hdr(ctl)).expect(t, 200, &got)

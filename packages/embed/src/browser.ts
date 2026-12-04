@@ -462,6 +462,7 @@ export class OpenBaseBrowser extends HTMLElement {
     const tab = req.pageId ? this.tabs.get(req.pageId) : undefined;
     if (tab?.title) row("Tab", tab.title);
     const note = el("p", "note", "Your own passkey answers this request, as if you were on " + req.rpId + ".");
+    if (this.hasAttribute("passkey-app-origin")) note.textContent += " If your browser will not answer as that page, it answers as this page (" + location.origin + ").";
     const count = el("span", "count");
     const status = el("p", "status");
     const yes = el("button", "act", req.kind === "create" ? "Create passkey" : "Use my passkey");
@@ -473,13 +474,17 @@ export class OpenBaseBrowser extends HTMLElement {
     const card: PasskeyCard = { req, box, count, status, yes, no, busy: false };
     // The options are read now so the click goes straight to the authenticator.
     card.loaded = this.readPasskey(req.requestId);
-    card.loaded.catch(() => {});
+    // The account name is not in the activity stream; it comes with the request.
+    card.loaded.then((full) => {
+      if (full?.userName && !req.userName) what.append(el("dt", "", "Account"), el("dd", "", full.userName));
+    }, () => {});
     yes.addEventListener("click", () => void this.answerPasskey(req.requestId));
     no.addEventListener("click", () => void this.declinePasskey(req.requestId));
     this.passkeys.set(req.requestId, card);
     this.bannerBox.append(box);
+    // No focus moves to the card: a keystroke meant for the live view never
+    // answers a request.
     this.renderPasskeys();
-    yes.focus();
   }
 
   private async readPasskey(id: string): Promise<PasskeyRequest | null> {
@@ -501,7 +506,7 @@ export class OpenBaseBrowser extends HTMLElement {
     try {
       const req = await (card.loaded ?? this.readPasskey(id)).catch(() => this.readPasskey(id));
       if (!req) return false;
-      const { response } = await answerPasskey(req);
+      const { response } = await answerPasskey(req, undefined, undefined, { appOrigin: this.hasAttribute("passkey-app-origin") });
       const res = await this.postPasskey(id, { response });
       if (!res.ok) throw new Error(await problemText(res));
       this.endPasskey(id);

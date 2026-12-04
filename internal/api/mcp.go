@@ -195,12 +195,19 @@ func (a *API) handoffDone(w http.ResponseWriter, r *http.Request) {
 	}
 	// A person who took control from the handoff page (to answer passkey
 	// requests, docs/passkeys.md) gives it back when they are done.
-	if c, err := a.db.Control(r.Context(), h.SessionID); err == nil && c.Holder == store.HolderHuman && c.By == "handoff" {
-		if rec, err := a.db.Lookup(r.Context(), h.SessionID); err == nil {
-			_, _ = a.SetControl(r.Context(), rec, store.HolderAgent, "handoff")
+	a.handBack(r.Context(), h.SessionID)
+	write(w, 200, map[string]any{"done": true, "doneAt": h.DoneAt})
+}
+
+// handBack gives control back to the agent when a person took it from a
+// handoff page and the handoff is over: done, or expired while its page
+// was open. The page itself gives control back when it is closed.
+func (a *API) handBack(ctx context.Context, session string) {
+	if c, err := a.db.Control(ctx, session); err == nil && c.Holder == store.HolderHuman && c.By == "handoff" {
+		if rec, err := a.db.Lookup(ctx, session); err == nil {
+			_, _ = a.SetControl(ctx, rec, store.HolderAgent, "handoff")
 		}
 	}
-	write(w, 200, map[string]any{"done": true, "doneAt": h.DoneAt})
 }
 
 // adminMCP reads or sets a project's MCP settings. Evaluating arbitrary

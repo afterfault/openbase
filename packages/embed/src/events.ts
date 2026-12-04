@@ -47,7 +47,6 @@ export interface EventData {
     crossOrigin: boolean;
     pageId?: string;
     tab?: string;
-    userName?: string;
     expiresAt: string;
   };
   "passkey.ended": {

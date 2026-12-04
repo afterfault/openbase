@@ -215,7 +215,11 @@
   // relay (404) and links that can only watch (403). Requests reach the
   // person only while they hold control, so the panel offers to take it.
   const keys = document.getElementById("keys");
-  let keySeen = "";
+  let keySeen = "", keyTook = false;
+  // Control taken here goes back to the agent when this page closes.
+  addEventListener("pagehide", () => {
+    if (keyTook) navigator.sendBeacon("/live/" + id + "/control?" + auth, new Blob([JSON.stringify({ holder: "agent" })], { type: "application/json" }));
+  });
   const keyPost = (path, body) => fetch("/live/" + id + path + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
   const keyErr = async (res) => { try { return (await res.json()).message || "HTTP " + res.status; } catch { return res ? "HTTP " + res.status : "Network error"; } };
   async function useKey(r, err, buttons) {
@@ -234,13 +238,13 @@
         const c = req.kind === "create" ? await navigator.credentials.create({ publicKey: o }) : await navigator.credentials.get({ publicKey: o });
         return c.toJSON();
       };
+      // Only as the session's page: answering as this page would hand that
+      // page a passkey bearing this page's origin.
+      if (!ov) throw new Error("The request carries no page origin to answer as.");
       let response;
-      try { response = await ask(Boolean(ov)); } catch (e) {
-        if (!ov || !/remoteDesktopClientOverride/.test(e.message || "")) throw e;
-        try { response = await ask(false); } catch (e2) {
-          if (e2.name === "SecurityError") throw new Error("Your browser will not answer for " + req.rpId + " from this page. Your administrator can allow it (the WebAuthenticationRemoteDesktopAllowedOrigins policy, for " + location.origin + "), or the site can list this page in its /.well-known/webauthn.");
-          throw e2;
-        }
+      try { response = await ask(true); } catch (e) {
+        if (/remoteDesktopClientOverride/.test(e.message || "")) throw new Error("Your browser will not answer for " + req.rpId + " from this page. Your administrator can allow it: the WebAuthenticationRemoteDesktopAllowedOrigins policy, for " + location.origin + ".");
+        throw e;
       }
       const sent = await keyPost("/passkeys/" + encodeURIComponent(r.requestId), { response });
       if (!sent || !sent.ok) throw new Error(sent ? await keyErr(sent) : "Could not send the passkey; try again");
@@ -267,7 +271,7 @@
     const c = el("div", "act done");
     c.append(el("p", "", human ? "You hold control: the agent is paused. Sites in this browser can ask for your passkey." : "Sites in this browser can ask for your passkey while you hold control."));
     const b = el("button", human ? "no" : "", human ? "Give back" : "Take control");
-    b.onclick = async () => { b.disabled = true; await keyPost("/control", { holder: human ? "agent" : "human" }); keySeen = ""; keyPoll(true); };
+    b.onclick = async () => { b.disabled = true; const res = await keyPost("/control", { holder: human ? "agent" : "human" }); if (res && res.ok) keyTook = !human; keySeen = ""; keyPoll(true); };
     c.append(b);
     return c;
   }

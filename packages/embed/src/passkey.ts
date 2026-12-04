@@ -23,6 +23,20 @@ export interface PasskeyRequest {
 /** How the person's browser answered: as the session's page (override) or as this page, for a site that lists it (related origins). */
 export type PasskeyRoute = "override" | "related-origins";
 
+/** How answerPasskey may answer. */
+export interface AnswerOptions {
+  /**
+   * When the person's browser refuses the override, answer as this page
+   * instead (related origins). Off by default: the credential then carries
+   * this page's origin rather than the session page's, and a site that
+   * accepts this page's origin (a parent domain of it, or one listing it in
+   * /.well-known/webauthn) accepts it for a challenge the session's page
+   * chose. Turn it on only when every site the session visits that can ask
+   * for such a passkey is one you trust.
+   */
+  appOrigin?: boolean;
+}
+
 /** A passkey the person's browser would not or could not give; message says why in plain words. */
 export class PasskeyError extends Error {
   constructor(
@@ -51,14 +65,15 @@ export function overrideRefused(e: unknown): boolean {
  * Asks the person's authenticator to answer request and returns the
  * credential's JSON for POST /live/{id}/passkeys/{req}. It first answers as
  * the session's page (the remoteDesktopClientOverride extension, which the
- * person's browser allows only for origins its administrator lists); when the
- * browser refuses that, it asks again as this page, which works for sites
- * that list this origin in /.well-known/webauthn.
+ * person's browser allows only for origins its administrator lists). Only
+ * with opts.appOrigin, when the browser refuses that, it asks again as this
+ * page, which works for sites that list this origin in /.well-known/webauthn.
  */
 export async function answerPasskey(
   request: PasskeyRequest,
   credentials: CredentialsContainer = navigator.credentials,
   parsers: JSONParsers = globalThis.PublicKeyCredential as unknown as JSONParsers,
+  opts: AnswerOptions = {},
 ): Promise<{ response: unknown; route: PasskeyRoute }> {
   if (!request.options) throw new PasskeyError("The request carries no options.");
   if (!parsers?.parseCreationOptionsFromJSON || !parsers.parseRequestOptionsFromJSON) {
@@ -79,12 +94,16 @@ export async function answerPasskey(
     if (!cred || typeof cred.toJSON !== "function") throw new PasskeyError("The browser returned no passkey.");
     return cred.toJSON();
   };
+  const policy = "Your browser will not answer for " + request.rpId + " from this page. Your administrator can allow it: the WebAuthenticationRemoteDesktopAllowedOrigins policy, for " + location.origin + ".";
   if (override) {
     try {
       return { response: await ask(true), route: "override" };
     } catch (e) {
       if (!overrideRefused(e)) throw explain(e, request);
+      if (!opts.appOrigin) throw new PasskeyError(policy, e);
     }
+  } else if (!opts.appOrigin) {
+    throw new PasskeyError("The request carries no page origin to answer as.");
   }
   try {
     return { response: await ask(false), route: "related-origins" };

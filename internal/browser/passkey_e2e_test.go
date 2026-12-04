@@ -6,6 +6,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -144,7 +145,12 @@ func TestPasskeyRelayEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(r)
-		v, err := b.Evaluate(ctx, appTab, "OBPasskey.answerPasskey("+string(raw)+").then((r) => ({ response: JSON.stringify(r.response), route: r.route }), (e) => ({ error: e.message }))")
+		// The related-origins route is opt-in (docs/passkeys.md).
+		appOrigin := "false"
+		if route == "related-origins" {
+			appOrigin = "true"
+		}
+		v, err := b.Evaluate(ctx, appTab, "OBPasskey.answerPasskey("+string(raw)+", undefined, undefined, {appOrigin: "+appOrigin+"}).then((r) => ({ response: JSON.stringify(r.response), route: r.route }), (e) => ({ error: e.message }))")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +164,7 @@ func TestPasskeyRelayEndToEnd(t *testing.T) {
 		}
 		t.Logf("request %d answered by the person's browser, route %s", id, res.Route)
 		// An answer to a request that is not waiting is refused.
-		if err := a.AnswerPasskey(ctx, id+1, []byte(res.Response)); err != ErrPasskeyGone {
+		if err := a.AnswerPasskey(ctx, id+1, []byte(res.Response)); !errors.Is(err, ErrPasskeyGone) {
 			t.Fatalf("answer to an unknown request: %v", err)
 		}
 		if err := a.AnswerPasskey(ctx, id, []byte(res.Response)); err != nil {
@@ -237,7 +243,7 @@ func wsEndpoint(t *testing.T, base string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer res.Body.Close() //nolint:errcheck // teardown
 	raw, _ := io.ReadAll(res.Body)
 	var v struct {
 		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`

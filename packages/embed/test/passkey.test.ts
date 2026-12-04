@@ -45,16 +45,28 @@ describe("answerPasskey", () => {
     expect(calls[0]?.extensions).toEqual({ credProps: true, remoteDesktopClientOverride: override });
   });
 
-  test("falls back to the site's related origins when the browser refuses the override", async () => {
+  test("with appOrigin, falls back to the site's related origins when the browser refuses the override", async () => {
     const { calls, c } = creds((pk) =>
       (pk.extensions as Record<string, unknown>)?.remoteDesktopClientOverride
         ? err("NotAllowedError", "This origin is not permitted to use the 'remoteDesktopClientOverride' extension.")
         : { id: "ror" },
     );
-    const out = await answerPasskey(request(), c, parsers);
+    const out = await answerPasskey(request(), c, parsers, { appOrigin: true });
     expect(out.route).toBe("related-origins");
     expect(calls).toHaveLength(2);
-    expect((calls[1]?.extensions as Record<string, unknown>).remoteDesktopClientOverride).toBeUndefined();
+    expect((calls[1]?.extensions as Record<string, unknown> | undefined)?.remoteDesktopClientOverride).toBeUndefined();
+  });
+
+  test("without appOrigin, a refused override is not retried as this page", async () => {
+    // Answering as this page would give the session's page a credential
+    // bearing this page's origin, which a parent-domain site accepts.
+    const { calls, c } = creds(() => err("NotAllowedError", "This origin is not permitted to use the 'remoteDesktopClientOverride' extension."));
+    await expect(answerPasskey(request(), c, parsers)).rejects.toThrow(/WebAuthenticationRemoteDesktopAllowedOrigins/);
+    expect(calls).toHaveLength(1);
+    const bare = request();
+    bare.options = { challenge: "Y2hhbGxlbmdl", rpId: "rp.test" };
+    await expect(answerPasskey(bare, c, parsers)).rejects.toThrow(/no page origin/);
+    expect(calls).toHaveLength(1);
   });
 
   test("says plainly what to change when neither way is allowed", async () => {
@@ -63,7 +75,7 @@ describe("answerPasskey", () => {
         ? err("NotAllowedError", "This origin is not permitted to use the 'remoteDesktopClientOverride' extension.")
         : err("SecurityError", "The relying party ID is not a registrable domain suffix of the current origin."),
     );
-    await expect(answerPasskey(request(), c, parsers)).rejects.toThrow(/WebAuthenticationRemoteDesktopAllowedOrigins.*well-known\/webauthn/);
+    await expect(answerPasskey(request(), c, parsers, { appOrigin: true })).rejects.toThrow(/WebAuthenticationRemoteDesktopAllowedOrigins.*well-known\/webauthn/);
   });
 
   test("a closed prompt is not retried another way", async () => {
@@ -121,6 +133,21 @@ describe("<openbase-browser> passkey consent", () => {
     expect(post?.url).toBe("https://ob.test/live/S1/passkeys/-7");
     expect(JSON.parse(post?.body ?? "{}")).toEqual({ response: { id: "cred", type: "public-key" } });
     expect(post?.token).toBe("renewed");
+  });
+
+  test("the card takes no focus, and shows the account name read with the request", async () => {
+    server.control = { holder: "human", by: "viewer" };
+    const el = await mount({ control: "" });
+    await until(() => el.holder === "human", "control");
+    const r = { ...request("create"), userName: "alice@example.com" };
+    server.passkeys.set(r.requestId, r as unknown as Record<string, unknown>);
+    const { userName, ...announced } = event(r);
+    expect(userName).toBe("alice@example.com");
+    (await server.stream(1)).write(frame(1, "passkey.requested", announced));
+    await until(() => el.passkeyRequests.length === 1, "the consent card");
+    const card = el.shadowRoot?.querySelector(".passkey") as HTMLElement;
+    await until(() => (card.textContent ?? "").includes("alice@example.com"), "the account name");
+    expect(el.shadowRoot?.activeElement ?? null).toBeNull();
   });
 
   test("Deny declines the request", async () => {

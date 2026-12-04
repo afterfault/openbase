@@ -221,6 +221,9 @@ type liveAccess struct {
 	link  bool
 	epoch int64
 	until int64
+	// key: the session's signing key, the credential of its CDP client
+	// (the agent), not a link a person opened.
+	key bool
 }
 
 // live resolves a live-view request's session from a signed live link, a
@@ -255,7 +258,7 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 		if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
 			return store.Session{}, access, contract.ErrUnauthorized
 		}
-		access.input = true
+		access.input, access.key = true, true
 	}
 	record, err := a.db.Lookup(r.Context(), id)
 	if err != nil {
@@ -330,6 +333,7 @@ func (a *API) endHandoff(ctx context.Context, h store.Handoff, client *websocket
 				continue
 			}
 		}
+		a.handBack(context.WithoutCancel(ctx), h.SessionID)
 		_ = client.Close(handoffEnded, "handoff ended")
 		return
 	}
