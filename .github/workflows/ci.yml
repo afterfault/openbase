@@ -101,6 +101,11 @@ jobs:
         run: go run ./scripts/guardrails
       - name: Change notes collect into CHANGELOG.md (changes/README.md)
         run: scripts/changes-collect-test.sh
+      # Links, anchors, the openbase flags and API routes the docs show, make
+      # targets and script paths (docs/doccheck). The doc blocks that start a
+      # browser run with OPENBASE_DOCCHECK_RUN=1 instead.
+      - name: Docs match the code (links, anchors, CLI flags, API routes)
+        run: go test -count=1 -run 'TestDocLinks|TestSlug|TestDocCLIFlags|TestDocShellCommands|TestDocAPIRoutes' -v ./docs/doccheck
       - run: go test -race -count=1 ./...
       # The real-Chromium tests fail on CI without a Chromium; this lists each
       # one so the log shows they ran (OPENBASE_TEST_CHROME on self-hosted runners).

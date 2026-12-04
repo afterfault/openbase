@@ -9,8 +9,8 @@ Docker or network setup, and `localhost` is reachable directly.
 ```sh
 openbase b goto localhost:3000
 openbase b snapshot -i          # interactive elements, with refs @e1, @e2...
-openbase b fill @e3 "ada@example.com"
-openbase b click @e5
+openbase b fill @e2 "ada@example.com"
+openbase b click @e4
 openbase b console --errors
 openbase b screenshot shot.png
 openbase b stop                 # end this caller's session
