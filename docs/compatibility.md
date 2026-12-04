@@ -57,11 +57,11 @@ releases a real session through it the way the tool would start it.
 
 | Client | Status | Extra proof |
 |---|---|---|
-| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below) |
-| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it |
+| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below); on Windows, `claude -p` with the `.mcp.json` that `openbase connect claude-code --project` wrote created a session, navigated, took a snapshot and released it (run by hand) |
+| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it; on Windows, `codex mcp get` shows the `.codex/config.toml` entry that `openbase connect codex --project` wrote, and `openbase connect --check codex --project` opened and released a session through it (run by hand) |
 | Gemini CLI | works | `scripts/connect-e2e.sh`: `gemini mcp list` lists and connects it |
 | Cursor | works (config) | the agent setup test (examples job) connects Cursor and runs `openbase connect --check cursor`; Cursor itself is not launched in CI |
-| Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
+| Claude Desktop, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
 | Any other MCP client | `openbase connect --print generic` | prints the standard `mcpServers` entry |
 
 `scripts/connect-e2e.sh` needs the three CLIs installed, so it is not part of

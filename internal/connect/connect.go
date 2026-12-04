@@ -52,6 +52,9 @@ func Plan(r Request) (Change, error) {
 	if !ValidName(r.Name) {
 		return Change{}, fmt.Errorf("server name %q: use letters, digits, - and _ only", r.Name)
 	}
+	if !r.Remove && r.Server.HTTP() && r.Client.stdioOnly {
+		return Change{}, fmt.Errorf("%s starts only local (stdio) servers from its file; connect it with the default stdio transport", r.Client.Name)
+	}
 	p, err := r.Client.Path(r.Env, r.Project, r.Dir)
 	if err != nil {
 		return Change{}, err
@@ -245,6 +248,12 @@ func Apply(c Change, secret bool, now time.Time) (string, error) {
 	return backup, safefile.WriteAtomic(path, c.After, mode)
 }
 
+// NotConfiguredError is Lookup's error when the file or the entry does not
+// exist, as opposed to a file that is there but cannot be read.
+type NotConfiguredError struct{ msg string }
+
+func (e *NotConfiguredError) Error() string { return e.msg }
+
 // Lookup reads the named server back from the client's file.
 func Lookup(r Request) (Server, string, error) {
 	p, err := r.Client.Path(r.Env, r.Project, r.Dir)
@@ -258,7 +267,7 @@ func Lookup(r Request) (Server, string, error) {
 	}
 	src, err := os.ReadFile(p) //nolint:gosec // the user's own tool configuration
 	if errors.Is(err, fs.ErrNotExist) {
-		return Server{}, p, fmt.Errorf("%s does not exist; run openbase connect %s first", p, r.Client.ID)
+		return Server{}, p, &NotConfiguredError{fmt.Sprintf("%s does not exist; run openbase connect %s first", p, r.Client.ID)}
 	}
 	if err != nil {
 		return Server{}, p, err
@@ -274,7 +283,7 @@ func Lookup(r Request) (Server, string, error) {
 		return Server{}, p, fmt.Errorf("%s: %w", p, err)
 	}
 	if m == nil {
-		return Server{}, p, fmt.Errorf("%s has no %q server under %q; run openbase connect %s first", p, r.Name, key, r.Client.ID)
+		return Server{}, p, &NotConfiguredError{fmt.Sprintf("%s has no %q server under %q; run openbase connect %s first", p, r.Name, key, r.Client.ID)}
 	}
 	s, err := r.Client.read(m)
 	if err != nil {
@@ -285,6 +294,9 @@ func Lookup(r Request) (Server, string, error) {
 
 // Snippet is the entry as it would appear in an otherwise empty file.
 func Snippet(c *Client, s Server, project bool, name string) (string, error) {
+	if s.HTTP() && c.stdioOnly {
+		return "", fmt.Errorf("%s starts only local (stdio) servers from its file; use the default stdio transport", c.Name)
+	}
 	if c.TOML {
 		e := c.Entry(s, project).(tomlEntry)
 		return e.text(c.Key(project), name), nil

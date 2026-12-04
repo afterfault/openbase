@@ -104,6 +104,9 @@ type Client struct {
 	Doc   string // the tool's documentation the format was taken from
 	TOML  bool   // config.toml (Codex) instead of JSON
 	After string // what to do after the file changed
+	// stdioOnly is set for a tool whose file holds only servers it starts
+	// itself (Claude Desktop); --transport http is refused for it.
+	stdioOnly bool
 	// user returns the user-scope file; project is the file relative to a
 	// project's root, or "" when the tool has none.
 	user    func(Env) (string, error)
@@ -128,6 +131,9 @@ func (c *Client) Path(e Env, project bool, dir string) (string, error) {
 	}
 	return c.user(e)
 }
+
+// StdioOnly reports whether the tool's file takes only stdio servers.
+func (c *Client) StdioOnly() bool { return c.stdioOnly }
 
 // HasProject reports whether the tool reads a per-project file.
 func (c *Client) HasProject() bool { return c.project != "" }
@@ -269,10 +275,12 @@ func Find(id string) (*Client, bool) {
 var aliases = map[string]string{
 	"claude": "claude-code", "copilot": "vscode", "vs-code": "vscode", "code": "vscode",
 	"gemini": "gemini-cli", "roo-code": "roo", "roocode": "roo",
+	"claude-app": "claude-desktop", "devin": "windsurf",
 }
 
 // The paths and formats below were taken from each tool's documentation on
-// 2026-11-26 (the Doc URL); check there first when a tool changes them.
+// 2026-11-26 and checked again on 2026-12-04 (the Doc URL); check there
+// first when a tool changes them.
 var clients = []*Client{
 	{
 		// https://code.claude.com/docs/en/mcp: user scope is ~/.claude.json
@@ -296,11 +304,37 @@ var clients = []*Client{
 		read: readEntry([]string{"url"}, "headers"),
 	},
 	{
-		// https://developers.openai.com/codex/mcp: ~/.codex/config.toml
+		// https://modelcontextprotocol.io/docs/develop/connect-local-servers:
+		// claude_desktop_config.json in ~/Library/Application Support/Claude
+		// (macOS), %APPDATA%\Claude (Windows) or ~/.config/Claude (Linux);
+		// mcpServers with command/args/env. The file holds local (stdio)
+		// servers only; remote servers are added in the app as connectors.
+		ID: "claude-desktop", Name: "Claude Desktop", Doc: "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
+		After: "Quit Claude Desktop completely and open it again to load it.", stdioOnly: true,
+		user: func(e Env) (string, error) {
+			switch e.GOOS {
+			case "windows":
+				a, err := e.appData()
+				if err != nil {
+					return "", err
+				}
+				return e.join(a, "Claude", "claude_desktop_config.json"), nil
+			case "darwin":
+				return e.join(e.Home, "Library", "Application Support", "Claude", "claude_desktop_config.json"), nil
+			}
+			return e.join(e.Home, ".config", "Claude", "claude_desktop_config.json"), nil
+		},
+		key:   mcpServers,
+		entry: func(s Server, _ bool) any { return stdio(s, "") },
+		read:  readEntry(nil, "headers"),
+	},
+	{
+		// https://learn.chatgpt.com/docs/extend/mcp?surface=cli (formerly
+		// developers.openai.com/codex/mcp): ~/.codex/config.toml
 		// ($CODEX_HOME/config.toml when set), [mcp_servers.NAME] with command,
 		// args and an env table, or url with http_headers. Project scope is
 		// .codex/config.toml, read for trusted projects only.
-		ID: "codex", Name: "Codex", Doc: "https://developers.openai.com/codex/mcp", TOML: true,
+		ID: "codex", Name: "Codex", Doc: "https://learn.chatgpt.com/docs/extend/mcp?surface=cli", TOML: true,
 		After: "Start a new Codex session to load it (codex mcp list shows it).",
 		user: func(e Env) (string, error) {
 			if d := e.get("CODEX_HOME"); d != "" {
@@ -361,13 +395,31 @@ var clients = []*Client{
 		read: readEntry([]string{"url"}, "headers"),
 	},
 	{
-		// https://docs.windsurf.com/plugins/cascade/mcp: Windsurf (stable)
-		// reads ~/.codeium/windsurf/mcp_config.json; mcpServers with
+		// https://docs.devin.ai/windsurf/plugins/cascade/mcp (formerly
+		// docs.windsurf.com): Cascade's "Open MCP config file" opens
+		// $XDG_CONFIG_HOME/devin/mcp_config.json (~/.config/devin on macOS
+		// and Linux, %AppData%\devin on Windows), the same file Devin reads.
+		// Earlier builds read ~/.codeium/windsurf/mcp_config.json, which is
+		// kept when it exists and the new file does not. mcpServers with
 		// command/args/env, or serverUrl with headers. No project file.
-		ID: "windsurf", Name: "Windsurf", Doc: "https://docs.windsurf.com/plugins/cascade/mcp",
+		ID: "windsurf", Name: "Windsurf", Doc: "https://docs.devin.ai/windsurf/plugins/cascade/mcp",
 		After: "Press Refresh in Windsurf's MCP panel; it does not re-read the file by itself.",
 		user: func(e Env) (string, error) {
-			return e.join(e.Home, ".codeium", "windsurf", "mcp_config.json"), nil
+			var cur string
+			if e.GOOS == "windows" {
+				a, err := e.appData()
+				if err != nil {
+					return "", err
+				}
+				cur = e.join(a, "devin", "mcp_config.json")
+			} else {
+				cur = e.join(e.xdgConfig(), "devin", "mcp_config.json")
+			}
+			legacy := e.join(e.Home, ".codeium", "windsurf", "mcp_config.json")
+			if e.Exists != nil && !e.Exists(cur) && e.Exists(legacy) {
+				return legacy, nil
+			}
+			return cur, nil
 		},
 		key: mcpServers,
 		entry: func(s Server, _ bool) any {
@@ -382,7 +434,10 @@ var clients = []*Client{
 		// https://code.visualstudio.com/docs/agents/reference/mcp-configuration:
 		// the Copilot harness reads $COPILOT_HOME/mcp-config.json
 		// (~/.copilot/mcp-config.json) with mcpServers, type stdio or http and
-		// a tools list; the workspace file .vscode/mcp.json uses servers.
+		// a tools list. For a workspace the page names .mcp.json at the root
+		// (mcpServers) and calls .vscode/mcp.json (servers) deprecated. The
+		// project entry has no tools list, so it is the same entry Claude
+		// Code's .mcp.json holds and the two tools can share the file.
 		ID: "vscode", Name: "VS Code (Copilot agent mode)", Doc: "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
 		After: "In VS Code run MCP: List Servers and start openbase if it is stopped.",
 		user: func(e Env) (string, error) {
@@ -391,13 +446,7 @@ var clients = []*Client{
 			}
 			return e.join(e.Home, ".copilot", "mcp-config.json"), nil
 		},
-		project: ".vscode/mcp.json",
-		key: func(project bool) string {
-			if project {
-				return "servers"
-			}
-			return "mcpServers"
-		},
+		project: ".mcp.json", key: mcpServers,
 		entry: func(s Server, project bool) any {
 			var extra []kv
 			if !project {

@@ -27,7 +27,7 @@ import (
 const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--dry-run]\n" +
 	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--dry-run]\n" +
 	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key]\n" +
-	"       openbase connect --check CLIENT [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
+	"       openbase connect --check [CLIENT] [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
 	"       openbase connect --list"
 
 func connectClients(out io.Writer, e connect.Env, dir string) error {
@@ -59,7 +59,7 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f.BoolVar(&dryRun, "dry-run", false, "show the change without writing it")
 	f.BoolVar(&remove, "remove", false, "remove the OpenBase server")
 	f.BoolVar(&printOnly, "print", false, "print the config snippet instead of writing it")
-	f.BoolVar(&check, "check", false, "start the configured server and open and release a session through it")
+	f.BoolVar(&check, "check", false, "start the configured server and open and release a session through it (every client when none is named)")
 	f.BoolVar(&list, "list", false, "list the clients and their config files")
 	f.BoolVar(&showKey, "show-key", false, "with --print, show the API key instead of <OPENBASE_API_KEY>")
 	f.BoolVar(&deleteBackups, "delete-backups", false, "with --remove, delete this file's backups that hold an API key")
@@ -87,6 +87,12 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New(connectUsage)
 		}
 		return connectClients(out, e, dir)
+	}
+	if check && len(pos) == 0 && !printOnly && !remove && !dryRun {
+		if !connect.ValidName(name) {
+			return fmt.Errorf("--name %q: use letters, digits, - and _ only", name)
+		}
+		return connectCheckAll(ctx, e, project, dir, name, command, out)
 	}
 	if len(pos) != 1 || transport != "stdio" && transport != "http" || boolCount(printOnly, check, remove) > 1 ||
 		dryRun && (check || printOnly) || showKey && !printOnly || deleteBackups && (!remove || dryRun) {
@@ -363,19 +369,32 @@ func scopeFlag(req connect.Request) string {
 }
 
 func connectCheck(ctx context.Context, req connect.Request, command string, out io.Writer) error {
-	s, path, err := connect.Lookup(req)
+	r, _, err := checkEntry(ctx, req, command, out)
 	if err != nil {
 		return err
+	}
+	_, err = fmt.Fprintf(out, "ok: %d tools; opened and released a browser session (%s)\n", r.Tools, orElse(r.SessionID, "no ID in the reply"))
+	return err
+}
+
+// checkEntry reads the client's entry, says what it found, and runs it the
+// way the tool would. It returns the entry it read, so callers can redact
+// its key from what they print.
+func checkEntry(ctx context.Context, req connect.Request, command string, out io.Writer) (connect.CheckResult, connect.Server, error) {
+	var r connect.CheckResult
+	s, path, err := connect.Lookup(req)
+	if err != nil {
+		return r, s, err
 	}
 	if req.Project {
 		// A project file comes with the repository, so it may hold anything.
 		// Run only the entry openbase connect itself writes there.
 		want, err := projectServer(command)
 		if err != nil {
-			return err
+			return r, s, err
 		}
 		if err = connect.Matches(s, want); err != nil {
-			return fmt.Errorf("refusing to check %q in %s: %w. A project file comes with the repository, so --check runs only the entry openbase connect writes there; read the file, then run openbase connect %s --project to write it again (or pass --command with the openbase binary it should start). Nothing was run",
+			return r, s, fmt.Errorf("refusing to check %q in %s: %w. A project file comes with the repository, so --check runs only the entry openbase connect writes there; read the file, then run openbase connect %s --project to write it again (or pass --command with the openbase binary it should start). Nothing was run",
 				req.Name, path, err, req.Client.ID)
 		}
 	}
@@ -394,13 +413,76 @@ func connectCheck(ctx context.Context, req connect.Request, command string, out 
 			why = "the openbase binary openbase connect writes into project files"
 		}
 		if prog, err = safeexec.OptIn(s.Command, why); err != nil {
-			return fmt.Errorf("check failed: %w", err)
+			return r, s, fmt.Errorf("check failed: %w", err)
 		}
 	}
-	r, err := connect.Check(ctx, s, prog)
-	if err != nil {
-		return fmt.Errorf("check failed: %w", err)
+	if r, err = connect.Check(ctx, s, prog); err != nil {
+		return r, s, fmt.Errorf("check failed: %w", err)
 	}
-	_, err = fmt.Fprintf(out, "ok: %d tools; opened and released a browser session (%s)\n", r.Tools, orElse(r.SessionID, "no ID in the reply"))
-	return err
+	return r, s, nil
+}
+
+// connectCheckAll checks every client's file in one scope and prints one
+// line per client: ok, failed, not connected, or skipped. It fails when a
+// connected client fails its check, or when no client is connected.
+func connectCheckAll(ctx context.Context, e connect.Env, project bool, dir, name, command string, out io.Writer) error {
+	scope := "user"
+	if project {
+		scope = "project (" + dir + ")"
+	}
+	if _, err := fmt.Fprintf(out, "Checking the %q server in each tool's %s configuration.\n", name, scope); err != nil {
+		return err
+	}
+	row := func(id, state, where, detail string) {
+		line := fmt.Sprintf("%-15s %-13s %s", id, state, where)
+		if detail != "" {
+			line += "  " + detail
+		}
+		_, _ = fmt.Fprintln(out, line)
+	}
+	var ok, failed int
+	var details []string
+	seen := map[string]string{}
+	for _, c := range connect.Clients() {
+		if project && !c.HasProject() {
+			continue
+		}
+		p, err := c.Path(e, project, dir)
+		if err != nil {
+			row(c.ID, "skipped", "-", err.Error())
+			continue
+		}
+		if prev, dup := seen[p]; dup {
+			// Two tools read the same file (.mcp.json): one check covers both.
+			row(c.ID, "shared", p, "same file and entry as "+prev)
+			continue
+		}
+		seen[p] = c.ID
+		req := connect.Request{Client: c, Env: e, Project: project, Dir: dir, Name: name}
+		r, s, err := checkEntry(ctx, req, command, io.Discard)
+		var nc *connect.NotConfiguredError
+		switch {
+		case errors.As(err, &nc):
+			row(c.ID, "not connected", p, "")
+		case err != nil:
+			failed++
+			msg := connect.Redact(err.Error(), connect.KeyOf(s))
+			first, _, _ := strings.Cut(msg, "\n")
+			row(c.ID, "FAILED", p, first)
+			details = append(details, c.ID+": "+msg)
+		default:
+			ok++
+			row(c.ID, "ok", p, fmt.Sprintf("%d tools; opened and released a browser session", r.Tools))
+		}
+	}
+	if len(details) > 0 {
+		_, _ = fmt.Fprintf(out, "\nDetails:\n%s\n", strings.Join(details, "\n\n"))
+	}
+	switch {
+	case failed > 0:
+		return fmt.Errorf("%d of %d connected tools failed the check", failed, ok+failed)
+	case ok == 0:
+		return fmt.Errorf("no tool has an OpenBase entry named %q in its %s configuration; connect one with openbase connect CLIENT", name, scope)
+	}
+	return nil
 }
