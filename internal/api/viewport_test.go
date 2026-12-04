@@ -24,7 +24,7 @@ func TestDefaultViewport(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatal(err)
 		}
-		in, err := req.params(config.Config{}, store.Project{}, nil)
+		in, err := req.params(config.Config{}, store.Project{}, nil, nil)
 		if err != nil || in.Viewport != want {
 			t.Errorf("%s: viewport %+v (%v), want %+v", body, in.Viewport, err, want)
 		}

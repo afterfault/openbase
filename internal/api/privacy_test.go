@@ -39,7 +39,7 @@ func TestSessionPrivacy(t *testing.T) {
 		if err := json.Unmarshal([]byte(c.body), &req); err != nil {
 			t.Fatal(err)
 		}
-		in, err := req.params(config.Config{}, store.Project{Privacy: c.project}, nil)
+		in, err := req.params(config.Config{}, store.Project{Privacy: c.project}, nil, nil)
 		if c.err != "" {
 			if err == nil || !strings.Contains(err.Error(), c.err) {
 				t.Errorf("project %q, %s: error %v, want %q", c.project, c.body, err, c.err)

@@ -81,6 +81,7 @@ services:
       OPENBASE_SESSION_NETWORKS: ${OPENBASE_SESSION_NETWORKS:-per-session}
       OPENBASE_SESSION_FIREWALL: ${OPENBASE_SESSION_FIREWALL:-on}
       OPENBASE_ADMIN_KEY: ${OPENBASE_ADMIN_KEY:-}
+      OPENBASE_SAFE_ACTIONS_MINIMUM: ${OPENBASE_SAFE_ACTIONS_MINIMUM:-}
       # Functions run customer code; off unless enabled here or the runtime
       # is runsc or kata (docs/functions.md, "Isolation").
       OPENBASE_FUNCTIONS_ENABLED: ${OPENBASE_FUNCTIONS_ENABLED:-}

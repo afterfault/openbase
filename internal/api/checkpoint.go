@@ -102,8 +102,13 @@ func (a *API) fork(w http.ResponseWriter, r *http.Request, p store.Project) erro
 	if err != nil {
 		return err
 	}
+	// A fork gets the project's minimum hold policy like any new session.
+	hold, err := a.holdMinimum(r.Context(), p.ID)
+	if err != nil {
+		return err
+	}
 	var req createRequest
-	in, err := req.params(a.cfg, p, nav)
+	in, err := req.params(a.cfg, p, nav, hold)
 	if err != nil {
 		return err
 	}
