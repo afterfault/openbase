@@ -177,6 +177,8 @@ type Tab struct {
 	// change report is measured against (observe.go).
 	docs int
 	seen *pageState
+	// oop holds the out-of-process iframes attached to the tab (oopif.go).
+	oop *oopState
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -271,6 +273,10 @@ type Browser struct {
 	// overrides are the headers and user agent the connection's tabs use
 	// (SetOverrides).
 	overrides Overrides
+
+	// oopif attaches tabs' out-of-process iframes (oopif.go); off unless
+	// OPENBASE_OOPIF is set when the connection opens.
+	oopif bool
 }
 
 // note reports activity; it never blocks.
@@ -317,7 +323,7 @@ func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *s
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}, emit: emit}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv()}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -476,6 +482,15 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 			return fmt.Errorf("apply the session's headers and user agent: %w", err)
 		}
 	}
+	if b.oopif {
+		// Out-of-process iframes attach to this session (oopif.go). A
+		// browser that refuses leaves them unread, as without frames on.
+		cctx, cancel := context.WithTimeout(ctx, step)
+		if err := b.c.call(cctx, tab.session, "Target.setAutoAttach", autoAttach, nil); err != nil {
+			b.logger.Debug("auto-attach iframes", "err", err)
+		}
+		cancel()
+	}
 	b.mu.Lock()
 	tab.unenabled = false
 	b.mu.Unlock()
@@ -557,7 +572,11 @@ func (b *Browser) handle(e event) {
 			b.mu.Unlock()
 		}
 		return
+	case "Target.attachedToTarget":
+		b.frameAttached(e)
+		return
 	case "Target.detachedFromTarget":
+		b.frameDetached(e.params)
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
 			b.mu.Lock()
@@ -952,6 +971,30 @@ func (b *Browser) Mark() int64 {
 // is answered. A command that a dialog opened during (or that runs past
 // dialogGrace while one is open) returns a DialogError instead of waiting.
 func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
+	session, params, f, err := b.route(t, params)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return b.callSession(ctx, t, session, method, params, out)
+	}
+	// A command on an out-of-process frame's element (oopif.go).
+	var raw json.RawMessage
+	if err := b.callSession(ctx, t, session, method, params, &raw); err != nil {
+		return err
+	}
+	if raw, err = b.fromFrame(ctx, t, f, method, raw); err != nil {
+		return err
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+// callSession is call on one of the tab's sessions: its own, or one of its
+// out-of-process frames'.
+func (b *Browser) callSession(ctx context.Context, t *Tab, session, method string, params, out any) error {
 	answer := method == "Page.handleJavaScriptDialog"
 	b.mu.Lock()
 	dead := t.dead
@@ -992,7 +1035,7 @@ func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out a
 			}
 		}()
 	}
-	err := b.c.callAbort(cctx, dead, t.session, method, params, out)
+	err := b.c.callAbort(cctx, dead, session, method, params, out)
 	if errors.Is(err, errAborted) {
 		return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
 	}

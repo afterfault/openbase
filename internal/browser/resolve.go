@@ -168,7 +168,7 @@ func (b *Browser) relocate(ctx context.Context, tab *Tab, ref string) (int64, re
 	if !ok {
 		return 0, meta, &StaleError{Target: Target{Ref: ref}, Gone: fmt.Sprintf("element %s is no longer on the page (the page changed since the snapshot that showed it); take a new snapshot", ref)}
 	}
-	tree, err := b.axTree(ctx, tab, "")
+	tree, err := b.refTree(ctx, tab, id)
 	if err != nil {
 		return 0, meta, err
 	}
@@ -323,7 +323,7 @@ func (b *Browser) callOnElem(ctx context.Context, tab *Tab, backend int64, fn st
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return 0, err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	callArgs := make([]map[string]any, len(args))
 	for i, a := range args {
 		callArgs[i] = map[string]any{"value": a}
@@ -338,7 +338,7 @@ func (b *Browser) callOnElem(ctx context.Context, tab *Tab, backend int64, fn st
 	if r.Result.ObjectID == "" {
 		return 0, nil
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	defer b.releaseObject(tab, r.Result.ObjectID)
 	var d struct {
 		Node struct {
 			BackendNodeID int64 `json:"backendNodeId"`

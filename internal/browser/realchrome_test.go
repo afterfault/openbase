@@ -69,13 +69,20 @@ func snapped(p string) bool {
 // HTML), and returns a Browser on it and the server's base URL.
 func realBrowser(t *testing.T, pages map[string]string) (*Browser, string) {
 	t.Helper()
+	return realBrowserArgs(t, pages)
+}
+
+// realBrowserArgs is realBrowser with extra Chromium flags.
+func realBrowserArgs(t *testing.T, pages map[string]string, flags ...string) (*Browser, string) {
+	t.Helper()
 	bin, required := testChrome(t)
 	dir, err := os.MkdirTemp("", "openbase-chrome-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	cmd := exec.Command(bin, "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", "--user-data-dir="+dir, "about:blank")
+	args := append([]string{"--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", "--user-data-dir=" + dir}, flags...)
+	cmd := exec.Command(bin, append(args, "about:blank")...) // #nosec G204 -- the test's own Chromium and flags
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
