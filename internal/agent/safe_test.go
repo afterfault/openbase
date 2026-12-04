@@ -232,7 +232,7 @@ func TestSafeHoldRejectTimeoutBlock(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	r.h.policy.Timeout = 50 * time.Millisecond
+	r.h.policy.Load().Timeout = 50 * time.Millisecond
 	r.pause("S1", "r2", "POST", "https://mail.test/send", "to=bob")
 	if got := describe(r.answer(t, "S1", "r2")); got != refusedPage {
 		t.Fatalf("timeout answered %q", got)
@@ -254,7 +254,7 @@ func TestSafeHoldRejectTimeoutBlock(t *testing.T) {
 
 func TestSafeHoldTimeoutApprove(t *testing.T) {
 	r := newSafeRig(t, contract.SafeActions{Mode: "hold", OnTimeout: "approve"}, nil, nil)
-	r.h.policy.Timeout = 50 * time.Millisecond
+	r.h.policy.Load().Timeout = 50 * time.Millisecond
 	r.pause("S1", "r1", "POST", "https://shop.test/x", "a=1")
 	if got := describe(r.answer(t, "S1", "r1")); got != "Fetch.continueRequest" {
 		t.Fatal(got)

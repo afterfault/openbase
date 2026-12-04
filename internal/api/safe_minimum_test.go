@@ -62,3 +62,41 @@ func TestSessionParamsApplyTheHoldMinimum(t *testing.T) {
 		}
 	}
 }
+
+// BugReportForkMinimum: a checkpoint fork's record got the minimum alone
+// while its restored agent kept the source's policy. A fork gets its
+// source's own policy with the project's current minimum on top, which the
+// rebind gives the agent; one its restored browser cannot hold with, or
+// whose source settings fall below the minimum, is refused.
+func TestForkHoldsLayerTheMinimumOnTheSource(t *testing.T) {
+	hold := &contract.SafeActionsMinimum{Mode: "hold"}
+	allowAll := &contract.SafeActions{Mode: "hold", Rules: []contract.SafeRule{{Action: "allow", URL: "*://*/*"}}, TimeoutMS: 60000, OnTimeout: "reject",
+		Minimum: &contract.SafeActionsMinimum{Mode: "off"}}
+
+	out, err := forkHolds(hold, allowAll)
+	if err != nil || out == nil || out.Minimum == nil || out.Minimum.Mode != "hold" || len(out.Rules) != 1 || out.TimeoutMS != 60000 {
+		t.Fatalf("fork of an allow-all session: %+v, %v", out, err)
+	}
+	if allowAll.Minimum.Mode != "off" {
+		t.Fatal("forkHolds changed the source's settings")
+	}
+	// No minimum now: the source's own policy, without its old minimum.
+	if out, err = forkHolds(nil, allowAll); err != nil || out == nil || out.Minimum != nil {
+		t.Fatalf("no minimum: %+v, %v", out, err)
+	}
+	if out, err = forkHolds(nil, nil); err != nil || out != nil {
+		t.Fatalf("nothing held, no minimum: %+v, %v", out, err)
+	}
+	refused := func(t *testing.T, m *contract.SafeActionsMinimum, src *contract.SafeActions, want string) {
+		t.Helper()
+		_, err := forkHolds(m, src)
+		var p problem
+		if !errors.As(err, &p) || p.code != http.StatusForbidden || !strings.Contains(p.message, want) {
+			t.Errorf("%+v: %v, want a 403 with %q", src, err, want)
+		}
+	}
+	refused(t, hold, nil, "held none")
+	self := *allowAll
+	self.MCPApprove = true
+	refused(t, hold, &self, "mcpApprove")
+}

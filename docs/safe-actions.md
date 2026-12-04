@@ -101,6 +101,20 @@ policy it started with, so a changed minimum applies to sessions created after
 the change. A stored minimum that a later release no longer accepts stops new
 sessions of the project with 409 rather than letting them start without it.
 
+A checkpoint fork restores its source's browser, so it gets the source
+session's own policy with the project's current minimum on top, and the
+restored session agent enforces that from the fork's start. A fork that the
+restored browser cannot hold with is refused rather than started on the
+source's policy: 403 when the minimum holds and the source session held
+nothing, or when the source's own settings (`mcpApprove`, `onTimeout: approve`)
+fall below the minimum, and a failed fork when the minimum holds GET requests
+that the source's interceptor did not pause. Start a new session or a live fork
+instead.
+
+The session image enforces the minimum. One older than the control plane does
+not, so a session with a minimum does not start on it: the create fails with
+a reason saying to update the session image.
+
 **Default.** Without a minimum (no admin setting and no
 `OPENBASE_SAFE_ACTIONS_MINIMUM`), sessions choose their own holds exactly as
 before, so existing integrations keep working. `openbase up` says so when it

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -113,6 +114,23 @@ func (s *api) rebind(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(req.Token) == "" || strings.ContainsAny(req.Token+req.SessionID, "\r\n\x00") {
 		wsrelay.HTTPError(w, 400, "Invalid rebind")
 		return
+	}
+	// The fork's safe-action policy first: a refusal leaves the agent as
+	// it was, and the control plane fails the fork rather than start it
+	// on its source's policy.
+	if req.SafeActions != nil {
+		var hold *safeHold
+		if s.state != nil {
+			hold = s.state.safe.Load()
+		}
+		if err := hold.adopt(req.SafeActions); err != nil {
+			code, msg := 400, "Invalid safe-action settings"
+			if errors.Is(err, errForkPolicy) {
+				code, msg = http.StatusConflict, err.Error()
+			}
+			wsrelay.HTTPError(w, code, msg)
+			return
+		}
 	}
 	if s.self != nil && req.SelfConnectSHA256 != "" {
 		if err := s.self.setDigest(req.SelfConnectSHA256); err != nil {

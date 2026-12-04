@@ -163,6 +163,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		if r.Camera {
 			needs = append(needs, contract.AgentCapabilityCamera)
 		}
+		if needsSafeMinimum(r) {
+			needs = append(needs, contract.AgentCapabilitySafeMinimum)
+		}
 	}
 	nextInspect := time.Now()
 	var sleep *idle
