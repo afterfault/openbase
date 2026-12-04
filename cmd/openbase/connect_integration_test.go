@@ -67,7 +67,8 @@ func TestConnect(t *testing.T) {
 	t.Run("key from the environment", func(t *testing.T) {
 		t.Setenv("OPENBASE_URL", f.base)
 		t.Setenv("OPENBASE_API_KEY", f.key)
-		for _, client := range []string{"claude-code", "codex", "cursor", "gemini-cli", "zed", "antigravity", "windsurf", "vscode", "cline", "roo"} {
+		clients := []string{"claude-code", "claude-desktop", "codex", "cursor", "gemini-cli", "zed", "antigravity", "windsurf", "vscode", "cline", "roo"}
+		for _, client := range clients {
 			out := mustRun(t, "connect", client, "--command", bin)
 			if !strings.Contains(out, "keep it private") {
 				t.Fatalf("%s: %s", client, out)
@@ -78,6 +79,11 @@ func TestConnect(t *testing.T) {
 			if out = mustRun(t, "connect", "--check", client); !strings.Contains(out, "opened and released a browser session") {
 				t.Fatalf("%s check: %s", client, out)
 			}
+		}
+		// Every tool in one go: one ok line each, and the key never shows.
+		all := mustRun(t, "connect", "--check")
+		if strings.Count(all, " ok ") != len(clients) || strings.Contains(all, "FAILED") || strings.Contains(all, f.key) {
+			t.Fatalf("check of every tool:\n%s", all)
 		}
 		if _, err := runOut(t, "connect", "cursor", "--project", "--dir", t.TempDir(), "--command", bin); err == nil || !strings.Contains(err.Error(), "OPENBASE_API_KEY") {
 			t.Fatalf("a project file got the key: %v", err)

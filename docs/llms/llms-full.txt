@@ -99,6 +99,7 @@ Pick the tool the agent runs in:
 | CLIENT | Tool |
 |---|---|
 | `claude-code` | Claude Code |
+| `claude-desktop` | Claude Desktop (stdio only) |
 | `codex` | Codex CLI |
 | `cursor` | Cursor |
 | `gemini-cli` | Gemini CLI |
@@ -162,7 +163,9 @@ curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
 
 `--check` reads the tool's config file, starts the server exactly as the tool
 would, lists its tools, and opens and releases one browser session. It
-ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+ends with `ok: <N> tools; opened and released a browser session (<id>)`.
+`openbase connect --check` with no CLIENT does this for every tool and prints
+one line each (`ok`, `FAILED` and why, `not connected`). The
 `curl` line prints `# OpenBase` (use your `--port` if you changed it).
 
 Then start a new session of your tool (or reload its MCP servers); it now has
@@ -506,8 +509,9 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 On the machine where the tool runs, one command adds OpenBase to its config:
 
 ```sh
-openbase connect claude-code        # or codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
 openbase connect --check claude-code
+openbase connect --check            # every tool: ok, FAILED (with the reason), not connected
 ```
 
 `openbase connect` merges one `openbase` entry into the tool's own file and
@@ -535,6 +539,7 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--command PATH` | the `openbase` binary to run, default this one |
 | `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
+| `--check` (no CLIENT) | the same check for every tool, one line each: `ok`, `FAILED` with the first line of the reason (details follow the list), `not connected`, or `shared` when two tools read the same file. User scope by default, `--project` for the project files. It exits non-zero when a connected tool fails or none is connected. Keys never appear in its output |
 | `--list` | every client and the files it uses on this machine |
 
 **Building an ADE or another app that runs agents?** Show the agent's browser
@@ -566,7 +571,7 @@ when it finds both.
 
 ### Where each tool keeps its config
 
-Taken from each tool's documentation on 2026-11-26 (the linked page).
+Taken from each tool's documentation on 2026-11-26 and checked again on 2026-12-04 (the linked page).
 `~` is your home directory; `<VS Code user>` is `%APPDATA%\Code\User` on
 Windows, `~/Library/Application Support/Code/User` on macOS and
 `~/.config/Code/User` on Linux.
@@ -574,11 +579,12 @@ Windows, `~/Library/Application Support/Code/User` on macOS and
 | CLIENT | User file | Project file | Key | Docs |
 |---|---|---|---|---|
 | `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) | `.mcp.json` | `mcpServers` | [code.claude.com](https://code.claude.com/docs/en/mcp) |
-| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [developers.openai.com](https://developers.openai.com/codex/mcp) |
+| `claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows), `~/.config/Claude/claude_desktop_config.json` (Linux); stdio only | none | `mcpServers` | [modelcontextprotocol.io](https://modelcontextprotocol.io/docs/develop/connect-local-servers) |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [learn.chatgpt.com](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` | [antigravity.google](https://antigravity.google/docs/mcp) |
 | `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [cursor.com](https://cursor.com/docs/context/mcp) |
-| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [docs.windsurf.com](https://docs.windsurf.com/plugins/cascade/mcp) |
-| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.vscode/mcp.json` | `mcpServers` (user), `servers` (project) | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| `windsurf` (alias `devin`) | `~/.config/devin/mcp_config.json` (`$XDG_CONFIG_HOME` when set), `%APPDATA%\devin\mcp_config.json` (Windows); the older `~/.codeium/windsurf/mcp_config.json` when only that one exists | none | `mcpServers` | [docs.devin.ai](https://docs.devin.ai/windsurf/plugins/cascade/mcp) |
+| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.mcp.json` (the same file and entry as `claude-code`; `.vscode/mcp.json` is deprecated in VS Code's docs) | `mcpServers` | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
 | `gemini-cli` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [gemini-cli docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
 | `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
 | `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
@@ -602,6 +608,7 @@ claude mcp add openbase --env OPENBASE_URL=https://openbase.example.com --env OP
 
 ### Claude Desktop
 
+`openbase connect claude-desktop` writes this for you. By hand,
 `claude_desktop_config.json` (Settings, Developer, Edit Config):
 
 ```json
@@ -795,6 +802,48 @@ server's. It applies to the stdio bridge only. See [home-exit.md](home-exit.md).
 unreachable (`net::ERR_TUNNEL_CONNECTION_FAILED`), `navigate` names the exit
 the session uses, says whether it is paused, and gives both ways on: bring the
 exit back online, or create a session with `exit: "none"`.
+
+## When the server stops answering
+
+In remote mode, `openbase mcp` (the stdio bridge) keeps working when the
+OpenBase server, or the tunnel or VPN in front of it, stops answering.
+`OPENBASE_FALLBACK=local` (the default) turns this on; `off` reports the outage
+instead.
+
+- **What counts as not answering:** a refused or reset connection, a timeout,
+  a dropped MCP connection, a gateway that cannot reach the server (HTTP 502,
+  503, 504), or a server that stops answering pings while a call waits (the
+  bridge pings after 20 seconds and every 20 seconds after, and gives a ping
+  10 seconds). Any other HTTP status, such as 401, 413 or 429, is the
+  server's answer: the call is not sent again, and the agent gets the status
+  (`413` says the call is too large for the server).
+- **Trying again:** for about 10 seconds the bridge tries the server again.
+  A call is sent again only when it cannot have run (it never reached the
+  server) or it only reads: read-only tools, and `navigate` to an `http`,
+  `https` or `about:blank` URL. `navigate` to `javascript:`, `data:` or
+  other URLs, `back`, `forward` and `reload` are not sent twice. A call that
+  may have run is reported with an unknown outcome instead.
+- **Serving on this machine:** after that, the page and session tools run on
+  this machine's browser under the same names. The next result says so once
+  and reopens the page the agent was on. The bridge goes back to the server at
+  the next `session_create` that finds it answering. When the server did not
+  answer as the bridge started and no call has run here yet, the bridge goes
+  to the server as soon as it answers.
+- **What this machine opens for the server:** only `http` and `https` pages
+  (and `about:blank`, `back`, `forward`, `reload`), never a private, LAN,
+  loopback, link-local or cloud metadata address, nor an address of this
+  machine. Every address a name resolves to is checked. Loopback is allowed
+  for a port that `tunnel_open` serves from this bridge. Links the agent
+  clicks on a page loaded here are not checked.
+- **Home exit:** a bridge started with `--exit NAME` usually runs on the
+  exit's own machine. When a `navigate` fails because that exit is
+  offline (not connected to the server), the bridge loads the page on this
+  machine's browser, which is on the exit's network. It does so only when
+  the server reports the exit as offline in the result's `_meta`
+  (`openbase/homeExit`). A paused exit, and an exit that refused the address
+  or could not reach it, refused on purpose: the bridge passes that error on.
+  Pages loaded here then follow the exit's rules: ports 80 and 443 only, and
+  no private or local addresses.
 
 ## Replicas
 
@@ -1356,11 +1405,11 @@ releases a real session through it the way the tool would start it.
 
 | Client | Status | Extra proof |
 |---|---|---|
-| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below) |
-| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it |
+| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below); on Windows, `claude -p` with the `.mcp.json` that `openbase connect claude-code --project` wrote created a session, navigated, took a snapshot and released it (run by hand) |
+| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it; on Windows, `codex mcp get` shows the `.codex/config.toml` entry that `openbase connect codex --project` wrote, and `openbase connect --check codex --project` opened and released a session through it (run by hand) |
 | Gemini CLI | works | `scripts/connect-e2e.sh`: `gemini mcp list` lists and connects it |
 | Cursor | works (config) | the agent setup test (examples job) connects Cursor and runs `openbase connect --check cursor`; Cursor itself is not launched in CI |
-| Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
+| Claude Desktop, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
 | Any other MCP client | `openbase connect --print generic` | prints the standard `mcpServers` entry |
 
 `scripts/connect-e2e.sh` needs the three CLIs installed, so it is not part of

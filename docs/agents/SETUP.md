@@ -64,6 +64,7 @@ Pick the tool the agent runs in:
 | CLIENT | Tool |
 |---|---|
 | `claude-code` | Claude Code |
+| `claude-desktop` | Claude Desktop (stdio only) |
 | `codex` | Codex CLI |
 | `cursor` | Cursor |
 | `gemini-cli` | Gemini CLI |
@@ -127,7 +128,9 @@ curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
 
 `--check` reads the tool's config file, starts the server exactly as the tool
 would, lists its tools, and opens and releases one browser session. It
-ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+ends with `ok: <N> tools; opened and released a browser session (<id>)`.
+`openbase connect --check` with no CLIENT does this for every tool and prints
+one line each (`ok`, `FAILED` and why, `not connected`). The
 `curl` line prints `# OpenBase` (use your `--port` if you changed it).
 
 Then start a new session of your tool (or reload its MCP servers); it now has
