@@ -3,10 +3,13 @@
 
 // Stealth bench: the same checks with browserSettings.stealth off and on.
 //
-//   node bench/stealth/run.ts [fingerprint|sites|all]
+//   node bench/stealth/run.ts [fingerprint|detectors|sites|all]
 //
 // Settings: STATE_ENV (a bench/scripts/stack.sh env file) or OPENBASE_BASE_URL
-// and OPENBASE_API_KEY; BENCH_PROXY, an http, https or socks5 URL with
+// and OPENBASE_API_KEY; BENCH_ARMS, to compare stacks instead
+// ("before=/path/env,after=/path/env": each a stack.sh env file, run in
+// turn, alternating which goes first); BENCH_MODES, the stealth modes to
+// run (default "off,on"); BENCH_PROXY, an http, https or socks5 URL with
 // optional user:password, that both modes leave through (unset: direct);
 // BENCH_EXIT, the name of a home exit of the key's project that both modes
 // leave through instead (docs/home-exit.md);
@@ -16,9 +19,10 @@
 // the sessions leave from, given to each session as its profile's (the way
 // `openbase login` records them), since a direct exit has no stated geo.
 //
-// The sites part loads each public page once per mode, never logs in and
-// never submits anything, and records whether the site served the page, a
-// challenge or a block. Rows go to bench/stealth/runs/<time>.jsonl; the
+// The detectors part opens public bot-detection and fingerprint-consistency
+// pages and records their verdicts. The sites part loads each public page
+// once per mode, never logs in and never submits anything, and records
+// whether the site served the page, a challenge or a block. Rows go to bench/stealth/runs/<time>.jsonl; the
 // summary tables print as Markdown.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,19 +31,40 @@ import { type Browser, chromium, type Page } from "playwright";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-if (process.env.STATE_ENV) {
-  for (const line of readFileSync(process.env.STATE_ENV, "utf8").trim().split("\n")) {
+const readEnv = (file: string, into: Record<string, string>) => {
+  for (const line of readFileSync(file, "utf8").trim().split("\n")) {
     const i = line.indexOf("=");
-    if (i > 0) env[line.slice(0, i)] ??= line.slice(i + 1);
+    if (i > 0) into[line.slice(0, i)] ??= line.slice(i + 1);
   }
+  return into;
+};
+if (env.STATE_ENV) readEnv(env.STATE_ENV, env);
+type Arm = { name: string; base: string; key: string };
+const arms: Arm[] = env.BENCH_ARMS
+  ? env.BENCH_ARMS.split(",").map((spec) => {
+      const [name, file] = spec.split("=");
+      const e = readEnv(file, {});
+      return { name, base: e.OPENBASE_BASE_URL, key: e.OPENBASE_API_KEY };
+    })
+  : [{ name: "", base: env.OPENBASE_BASE_URL, key: env.OPENBASE_API_KEY }];
+for (const a of arms) {
+  if (!a.base || !a.key)
+    throw new Error("set STATE_ENV, BENCH_ARMS, or OPENBASE_BASE_URL and OPENBASE_API_KEY");
 }
-const base = env.OPENBASE_BASE_URL;
-const key = env.OPENBASE_API_KEY;
-if (!base || !key) throw new Error("set STATE_ENV, or OPENBASE_BASE_URL and OPENBASE_API_KEY");
 const wait = Number(env.BENCH_WAIT_MS || 8000);
 const part = process.argv[2] || "all";
-const modes = ["off", "on"] as const;
-type Mode = (typeof modes)[number];
+type Mode = "off" | "on";
+const modes = (env.BENCH_MODES || "off,on").split(",") as Mode[];
+// A column of the tables: one stack (arm) in one mode.
+type Col = { arm: Arm; mode: Mode; label: string };
+const cols: Col[] = arms.flatMap((arm) =>
+  modes.map((mode) => ({ arm, mode, label: arm.name ? `${arm.name} ${mode}` : `stealth ${mode}` })),
+);
+// rotate starts the columns at a different one each round, so no column
+// always arrives first.
+const rotate = <T>(list: T[], i: number) => list.map((_, j) => list[(i + j) % list.length]);
+const header = (first: string) =>
+  `| ${first} | ${cols.map((c) => c.label).join(" | ")} |\n|---|${cols.map(() => "---").join("|")}|`;
 
 function proxies(): unknown {
   if (!env.BENCH_PROXY) return undefined;
@@ -50,23 +75,28 @@ function proxies(): unknown {
   return [p];
 }
 
-const api = async (path: string, init: RequestInit = {}) => {
-  const r = await fetch(base + path, {
+const api = async (arm: Arm, path: string, init: RequestInit = {}) => {
+  const r = await fetch(arm.base + path, {
     ...init,
-    headers: { "X-BB-API-Key": key, "content-type": "application/json", ...(init.headers || {}) },
+    headers: {
+      "X-BB-API-Key": arm.key,
+      "content-type": "application/json",
+      ...(init.headers || {}),
+    },
   });
   const text = await r.text();
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status} ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : {};
 };
 
-type Session = { id: string; browser: Browser; page: Page; mode: Mode };
+type Session = { id: string; browser: Browser; page: Page; mode: Mode; col: Col };
 
-async function open(mode: Mode): Promise<Session> {
+async function open(col: Col): Promise<Session> {
+  const { arm, mode } = col;
   const browserSettings: Record<string, unknown> = { stealth: mode === "on" };
   if (env.BENCH_LOCALE || env.BENCH_TIMEZONE) {
     // One context per session: a context has one writer at a time.
-    const c = await api("/v1/contexts", {
+    const c = await api(arm, "/v1/contexts", {
       method: "POST",
       body: JSON.stringify({ locale: env.BENCH_LOCALE, timezone: env.BENCH_TIMEZONE }),
     });
@@ -76,7 +106,7 @@ async function open(mode: Mode): Promise<Session> {
   let s: any;
   for (let attempt = 1; ; attempt++) {
     try {
-      s = await api("/v1/sessions", {
+      s = await api(arm, "/v1/sessions", {
         method: "POST",
         body: JSON.stringify({
           browserSettings,
@@ -93,12 +123,12 @@ async function open(mode: Mode): Promise<Session> {
   const browser = await chromium.connectOverCDP(s.connectUrl, { timeout: 180_000 });
   const ctx = browser.contexts()[0];
   const page = ctx.pages()[0] ?? (await ctx.newPage());
-  return { id: s.id, browser, page, mode };
+  return { id: s.id, browser, page, mode, col };
 }
 
 async function close(s: Session) {
   await s.browser.close().catch(() => {});
-  await api(`/v1/sessions/${s.id}`, {
+  await api(s.col.arm, `/v1/sessions/${s.id}`, {
     method: "POST",
     body: JSON.stringify({ status: "REQUEST_RELEASE" }),
   }).catch(() => {});
@@ -110,45 +140,108 @@ const facts = (p: Page) =>
   p.evaluate(async () => {
     const w = window as any;
     const n = navigator as any;
+    const gpu = (gl: any) => {
+      const d = gl?.getExtension("WEBGL_debug_renderer_info");
+      if (d) return String(gl.getParameter(d.UNMASKED_RENDERER_WEBGL));
+      return !gl ? "no WebGL" : gl.isContextLost() ? "context lost" : "no renderer info";
+    };
     const gl = document.createElement("canvas").getContext("webgl");
-    const dbg = gl?.getExtension("WEBGL_debug_renderer_info");
+    // Read as a detection script does, at once.
+    const renderer = gpu(gl);
     let perm = "";
     try {
       perm = (await navigator.permissions.query({ name: "notifications" as PermissionName })).state;
     } catch {
       perm = "error";
     }
-    const fonts = [
-      "Arial",
-      "Helvetica",
-      "Times New Roman",
-      "Courier New",
-      "Verdana",
-      "Georgia",
-      "DejaVu Sans",
+    // A font is installed when text set in it measures differently from
+    // the generic family it falls back to.
+    const span = document.createElement("span");
+    span.textContent = "mmmmmmmmmmlli1WQ@#";
+    span.style.cssText = "position:absolute;font-size:48px;visibility:hidden";
+    document.body.appendChild(span);
+    const installed = (f: string) =>
+      ["monospace", "sans-serif", "serif"].some((fb) => {
+        span.style.fontFamily = fb;
+        const plain = `${span.offsetWidth}x${span.offsetHeight}`;
+        span.style.fontFamily = `"${f}", ${fb}`;
+        return `${span.offsetWidth}x${span.offsetHeight}` !== plain;
+      });
+    const windowsFonts = ["Arial", "Times New Roman", "Courier New", "Calibri", "Cambria"].filter(
+      installed,
+    );
+    const linuxFonts = [
       "Liberation Sans",
-      "Noto Sans",
-      "Ubuntu",
-      "Roboto",
+      "Liberation Serif",
+      "Liberation Mono",
+      "DejaVu Sans",
       "Noto Color Emoji",
-    ].filter((f) => document.fonts.check(`12px "${f}"`));
+      "Noto Sans CJK SC",
+      "Arimo",
+      "Cousine",
+      "Carlito",
+      "Ubuntu",
+    ].filter(installed);
+    span.remove();
     let voices = 0;
     try {
       voices = speechSynthesis.getVoices().length;
     } catch {}
-    // Console serialisation reads getters only while a CDP client listens.
-    w.__hits = [];
+    // Console serialisation runs page code only while a CDP client
+    // listens: Chromium formats a logged error's stack
+    // (Error.prepareStackTrace) and reads its name.
+    let reads = 0;
+    const prev = (Error as any).prepareStackTrace;
+    (Error as any).prepareStackTrace = () => {
+      reads++;
+      return "";
+    };
     const e = new Error("x");
-    Object.defineProperty(e, "stack", {
+    Object.defineProperty(e, "name", {
       get: () => {
-        w.__hits.push("stack");
-        return "";
+        reads++;
+        return "Error";
       },
     });
     console.debug(e);
     await new Promise((r) => setTimeout(r, 300));
+    (Error as any).prepareStackTrace = prev;
+    // What a worker and a frame read, to compare with the page.
+    const probe =
+      "const c = new OffscreenCanvas(1, 1).getContext('webgl');" +
+      "const d = c && c.getExtension('WEBGL_debug_renderer_info');" +
+      "postMessage({ platform: navigator.platform, ua: navigator.userAgent, cores: navigator.hardwareConcurrency," +
+      " renderer: d ? String(c.getParameter(d.UNMASKED_RENDERER_WEBGL)) : '' });";
+    const worker: any = await new Promise((res) => {
+      try {
+        const wk = new Worker(URL.createObjectURL(new Blob([probe], { type: "text/javascript" })));
+        wk.onmessage = (m) => res(m.data);
+        wk.onerror = () => res(null);
+        setTimeout(() => res(null), 5000);
+      } catch {
+        res(null);
+      }
+    });
+    const f = document.createElement("iframe");
+    f.srcdoc = "<p>frame</p>";
+    document.body.appendChild(f);
+    await new Promise((r) => {
+      f.onload = r;
+      setTimeout(r, 3000);
+    });
+    const fw = f.contentWindow as any;
+    const frame = fw
+      ? {
+          platform: fw.navigator.platform,
+          ua: fw.navigator.userAgent,
+          cores: fw.navigator.hardwareConcurrency,
+          renderer: gpu(fw.document.createElement("canvas").getContext("webgl")),
+        }
+      : null;
+    f.remove();
     return {
       ua: navigator.userAgent,
+      platform: navigator.platform,
       webdriver: navigator.webdriver,
       brands: (n.userAgentData?.brands || []).map((b: any) => b.brand),
       plugins: navigator.plugins.length,
@@ -156,23 +249,45 @@ const facts = (p: Page) =>
       chrome: typeof w.chrome === "object" && w.chrome !== null,
       notification: typeof Notification === "undefined" ? "none" : Notification.permission,
       permission: perm,
-      renderer: dbg ? String(gl!.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "",
+      renderer,
+      cores: navigator.hardwareConcurrency,
+      memory: n.deviceMemory,
       screen: [screen.width, screen.height, screen.availWidth, screen.availHeight],
       window: [outerWidth, outerHeight, innerWidth, innerHeight, screenX, screenY],
+      dpr: devicePixelRatio,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       languages: navigator.languages,
       locale: Intl.DateTimeFormat().resolvedOptions().locale,
-      fonts: fonts.length,
+      windowsFonts,
+      linuxFonts,
       voices,
-      cdpHits: w.__hits.length,
+      cdpReads: reads,
+      worker,
+      frame,
     };
   });
+
+const same = (f: any, o: any) =>
+  !!o &&
+  o.platform === f.platform &&
+  o.ua === f.ua &&
+  o.cores === f.cores &&
+  o.renderer === f.renderer;
 
 type Signal = { name: string; pass: (f: any) => boolean };
 const signals: Signal[] = [
   { name: "navigator.webdriver is false", pass: (f) => f.webdriver === false },
   { name: "user agent has no HeadlessChrome", pass: (f) => !/Headless/i.test(f.ua) },
   { name: "Client Hints brand is Google Chrome", pass: (f) => f.brands.includes("Google Chrome") },
+  {
+    name: "navigator.platform matches the user agent's OS",
+    pass: (f) =>
+      /Windows/.test(f.ua)
+        ? f.platform === "Win32"
+        : /Linux/.test(f.ua)
+          ? /Linux/.test(f.platform)
+          : true,
+  },
   { name: "plugins and mimeTypes present", pass: (f) => f.plugins > 0 && f.mimeTypes > 0 },
   { name: "window.chrome present", pass: (f) => f.chrome },
   {
@@ -181,7 +296,13 @@ const signals: Signal[] = [
   },
   {
     name: "WebGL renderer is not SwiftShader",
-    pass: (f) => f.renderer !== "" && !/SwiftShader/i.test(f.renderer),
+    pass: (f) => /^ANGLE \(/.test(f.renderer) && !/SwiftShader/i.test(f.renderer),
+  },
+  { name: "worker matches the page (platform, UA, cores, GPU)", pass: (f) => same(f, f.worker) },
+  { name: "iframe matches the page (platform, UA, cores, GPU)", pass: (f) => same(f, f.frame) },
+  {
+    name: "cores and memory plausible for a desktop",
+    pass: (f) => f.cores >= 2 && f.cores <= 16 && [2, 4, 8, 16, 32].includes(f.memory),
   },
   {
     name: "screen is a desktop screen holding the window",
@@ -202,9 +323,14 @@ const signals: Signal[] = [
     pass: (f) => f.languages[0]?.split("-")[0] === f.locale.split("-")[0],
   },
   { name: "time zone is not UTC", pass: (f) => f.timezone !== "UTC" && f.timezone !== "Etc/UTC" },
-  { name: "common fonts present (4 or more)", pass: (f) => f.fonts >= 4 },
+  {
+    name: "Windows core fonts present (Arial, Times New Roman, Courier New)",
+    pass: (f) =>
+      ["Arial", "Times New Roman", "Courier New"].every((x) => f.windowsFonts.includes(x)),
+  },
+  { name: "no Linux-only fonts by name", pass: (f) => f.linuxFonts.length === 0 },
   { name: "speech voices present", pass: (f) => f.voices > 0 },
-  { name: "no CDP console-getter leak", pass: (f) => f.cdpHits === 0 },
+  { name: "no CDP console serialisation (Runtime.enable)", pass: (f) => f.cdpReads === 0 },
 ];
 
 async function fingerprintPages(s: Session) {
@@ -234,8 +360,128 @@ async function fingerprintPages(s: Session) {
     out.creepHeadless = m ? Number(m[1]) : null;
     const st = text.match(/(\d+(?:\.\d+)?)%\s*stealth/i);
     out.creepStealth = st ? Number(st[1]) : null;
+    // The worker section: the GPU and user agent CreepJS read in a worker.
+    const worker = text.slice(text.search(/WorkerGlobalScope/));
+    out.creepWorkerGPU = worker.match(/gpu:\s*\n[^\n]*\n([^\n]*)/)?.[1] ?? null;
+    out.creepWorkerUA = worker.match(/Mozilla\/5\.0 \(([^)]*)\)/)?.[1] ?? null;
   } catch (e) {
     out.creepError = String(e).slice(0, 200);
+  }
+  return out;
+}
+
+// lineAfter and lineBefore read a labelled value from a page's text: the
+// first non-empty line after (or before) the line that is the label.
+const lines = (t: string) =>
+  t
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+const lineAfter = (t: string, label: string) => {
+  const l = lines(t);
+  const i = l.indexOf(label);
+  return i >= 0 ? (l[i + 1] ?? "") : "";
+};
+const lineBefore = (t: string, label: string) => {
+  const l = lines(t);
+  const i = l.indexOf(label);
+  return i > 0 ? l[i - 1] : "";
+};
+
+// Public detection pages and how to read their verdict: "pass" when the
+// page finds nothing, else what it flags; undefined while the page is still
+// working it out.
+// final is set on the last read, when a page that never finished should
+// still report what it has.
+type Detector = {
+  name: string;
+  url: string;
+  read: (text: string, final?: boolean) => string | undefined;
+};
+const detectors: Detector[] = [
+  {
+    name: "rebrowser-bot-detector",
+    url: "https://bot-detector.rebrowser.net/",
+    read: (t) => {
+      if (!/\bheadless\t/.test(t)) return undefined;
+      // A test's row: its colour, its name, then a tab.
+      const flagged = [...t.matchAll(/^(\u{1F534}|\u{1F7E1})\s*(\w+)\t/gmu)].map((m) => m[2]);
+      return flagged.length ? flagged.join(", ") : "pass";
+    },
+  },
+  {
+    name: "deviceandbrowserinfo.com are_you_a_bot",
+    url: "https://deviceandbrowserinfo.com/are_you_a_bot",
+    read: (t) => {
+      if (!/"isBot":\s*(true|false)/.test(t)) return undefined;
+      const flagged = [...t.matchAll(/"(\w+)":\s*true/g)]
+        .map((m) => m[1])
+        .filter((k) => k !== "isBot");
+      return /"isBot":\s*true/.test(t) ? `bot: ${flagged.join(", ")}` : "pass";
+    },
+  },
+  {
+    name: "BrowserScan bot detection",
+    url: "https://www.browserscan.net/bot-detection",
+    read: (t) => {
+      // The verdict follows the label once the tests have run; before that
+      // the label is followed by the list of tests.
+      const verdict = lineAfter(t, "Test Results:");
+      if (!verdict || verdict === "Webdriver") return undefined;
+      return verdict === "Normal" ? "pass" : verdict;
+    },
+  },
+  {
+    name: "Pixelscan fingerprint check",
+    url: "https://pixelscan.net/fingerprint-check",
+    read: (t, final) => {
+      const fp = lineBefore(t, "Fingerprint");
+      const bot = lineBefore(t, "Bot check");
+      if (!fp || !bot || (!final && /collecting|scanning/i.test(fp + bot))) return undefined;
+      const ok =
+        /consisten|authentic|no masking/i.test(fp) &&
+        !/inconsisten|masking detected/i.test(fp) &&
+        /no automated/i.test(bot);
+      return ok ? "pass" : `fingerprint: ${fp}; bot: ${bot}`;
+    },
+  },
+  {
+    name: "Fingerprint bot demo",
+    url: "https://demo.fingerprint.com/playground",
+    read: (t) => {
+      if (!lineAfter(t, "Bot") || !lineAfter(t, "Virtual Machine")) return undefined;
+      const flagged = ["Bot", "Browser Tampering", "Developer Tools", "Virtual Machine"].filter(
+        (label) => !/^Not detected/i.test(lineAfter(t, label)),
+      );
+      return flagged.length ? flagged.join(", ") : "pass";
+    },
+  },
+];
+
+// runDetectors opens each detector in the session's page, as a person
+// would in their one tab, and waits up to a minute for its verdict. Each page's text is kept next to the rows
+// file, to check a verdict by hand.
+async function runDetectors(s: Session, round: number) {
+  const out: Record<string, string> = {};
+  const dir = runFile.replace(/\.jsonl$/, "");
+  mkdirSync(dir, { recursive: true });
+  for (const [i, d] of detectors.entries()) {
+    const page = s.page;
+    let text = "";
+    try {
+      await page.goto(d.url, { waitUntil: "load", timeout: 60_000 });
+      let verdict: string | undefined;
+      for (let waited = 0; verdict === undefined && waited < 60_000; waited += 2000) {
+        await page.waitForTimeout(2000);
+        text = await page.evaluate(() => document.body.innerText || "");
+        verdict = d.read(text);
+      }
+      out[d.name] = verdict ?? d.read(text, true) ?? "no verdict in 60 s";
+    } catch (e) {
+      out[d.name] = `error: ${String(e).split("\n")[0].slice(0, 80)}`;
+    } finally {
+      writeFileSync(join(dir, `${s.col.label.replace(/\W+/g, "-")}-r${round}-${i}.txt`), text);
+    }
   }
   return out;
 }
@@ -245,14 +491,14 @@ const blockTitle =
 
 async function loadSite(s: Session, url: string) {
   const page = await s.page.context().newPage();
-  const row: Record<string, unknown> = { url, mode: s.mode };
+  const row: Record<string, unknown> = { url, mode: s.mode, col: s.col.label };
   try {
     const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     row.status = resp?.status() ?? 0;
     await page.waitForLoadState("load", { timeout: wait }).catch(() => {});
     await page.waitForTimeout(wait);
     row.title = (await page.title()).slice(0, 120);
-    const list = await api(`/v1/x/sessions/${s.id}/challenges`);
+    const list = await api(s.col.arm, `/v1/x/sessions/${s.id}/challenges`);
     const here = (list.challenges || []).filter((c: any) => {
       try {
         return new URL(c.url).host === new URL(page.url()).host;
@@ -288,28 +534,89 @@ const runFile = join(runDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.
 const save = () => writeFileSync(runFile, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 const via = env.BENCH_EXIT ? "exit" : env.BENCH_PROXY ? "proxy" : "direct";
 
+const rounds = Number(env.BENCH_ROUNDS || 1);
+
+// tally is a table cell: pass or fail for one round, passes/rounds for more.
+const tally = (results: boolean[]) =>
+  results.length === 0
+    ? "n/a"
+    : rounds === 1
+      ? results[0]
+        ? "pass"
+        : "fail"
+      : `${results.filter(Boolean).length}/${results.length}`;
+
 if (part === "fingerprint" || part === "all") {
-  const results: Record<Mode, any> = {} as any;
-  for (const mode of modes) {
-    const s = await open(mode);
-    try {
-      results[mode] = await fingerprintPages(s);
-    } finally {
-      await close(s);
+  const results: Record<string, any[]> = Object.fromEntries(cols.map((c) => [c.label, []]));
+  for (let r = 0; r < rounds; r++) {
+    for (const col of rotate(cols, r)) {
+      let res: any;
+      try {
+        const s = await open(col);
+        try {
+          res = await fingerprintPages(s);
+        } finally {
+          await close(s);
+        }
+      } catch (e) {
+        res = { error: String(e).split("\n")[0].slice(0, 200) };
+      }
+      results[col.label].push(res);
+      rows.push({ part: "fingerprint", col: col.label, mode: col.mode, round: r, via, ...res });
+      save();
+      console.error(`fingerprint ${col.label} round ${r}`);
     }
-    rows.push({ part: "fingerprint", mode, via, ...results[mode] });
-    save();
   }
-  console.log("| Signal | Stealth off | Stealth on |\n|---|---|---|");
+  console.log(header("Signal"));
   for (const sig of signals) {
-    const cell = (m: Mode) =>
-      results[m]?.facts ? (sig.pass(results[m].facts) ? "pass" : "fail") : "n/a";
-    console.log(`| ${sig.name} | ${cell("off")} | ${cell("on")} |`);
+    const cell = (c: Col) =>
+      tally(results[c.label].filter((x) => x?.facts).map((x) => sig.pass(x.facts)));
+    console.log(`| ${sig.name} | ${cols.map(cell).join(" | ")} |`);
   }
-  const sanny = (m: Mode) => results[m]?.sannysoftFailed?.length ?? "n/a";
-  const creep = (m: Mode) => (results[m]?.creepHeadless ?? "n/a") + "%";
-  console.log(`| bot.sannysoft.com rows failed or warned | ${sanny("off")} | ${sanny("on")} |`);
-  console.log(`| CreepJS "like headless" | ${creep("off")} | ${creep("on")} |`);
+  const each = (c: Col, f: (x: any) => unknown) =>
+    results[c.label].map((x) => f(x) ?? "n/a").join(", ");
+  console.log(
+    `| bot.sannysoft.com rows failed or warned | ${cols.map((c) => each(c, (x) => x.sannysoftFailed?.length)).join(" | ")} |`,
+  );
+  console.log(
+    `| CreepJS "like headless" | ${cols.map((c) => each(c, (x) => (x.creepHeadless ?? "n/a") + "%")).join(" | ")} |`,
+  );
+  console.log(
+    `| CreepJS worker GPU | ${cols.map((c) => each(c, (x) => x.creepWorkerGPU)).join(" | ")} |`,
+  );
+  console.log(
+    `| CreepJS worker user agent | ${cols.map((c) => each(c, (x) => x.creepWorkerUA)).join(" | ")} |`,
+  );
+}
+
+if (part === "detectors" || part === "all") {
+  const results: Record<string, Record<string, string>[]> = Object.fromEntries(
+    cols.map((c) => [c.label, []]),
+  );
+  for (let r = 0; r < rounds; r++) {
+    for (const col of rotate(cols, r)) {
+      let res: Record<string, string>;
+      try {
+        const s = await open(col);
+        try {
+          res = await runDetectors(s, r);
+        } finally {
+          await close(s);
+        }
+      } catch (e) {
+        res = { error: String(e).split("\n")[0].slice(0, 200) };
+      }
+      results[col.label].push(res);
+      rows.push({ part: "detectors", col: col.label, mode: col.mode, round: r, via, ...res });
+      save();
+      console.error(`detectors ${col.label} round ${r}: ${JSON.stringify(res)}`);
+    }
+  }
+  console.log("\n" + header("Detector"));
+  for (const d of detectors) {
+    const cell = (c: Col) => results[c.label].map((x) => x[d.name] ?? x.error ?? "n/a").join("; ");
+    console.log(`| ${d.name} | ${cols.map(cell).join(" | ")} |`);
+  }
 }
 
 if (part === "sites" || part === "all") {
@@ -317,41 +624,54 @@ if (part === "sites" || part === "all") {
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith("#"));
-  for (const [i, url] of list.entries()) {
-    // Alternate which mode goes first, so neither always arrives second.
-    const order: Mode[] = i % 2 ? ["on", "off"] : ["off", "on"];
-    for (const mode of order) {
-      // A new session for each load: every site sees a first visit, with
-      // no cookies from the sites before it.
-      let row: Record<string, unknown>;
-      try {
-        const s = await open(mode);
+  for (let r = 0; r < rounds; r++) {
+    for (const [i, url] of list.entries()) {
+      // Rotate which column goes first, so none always arrives first.
+      for (const col of rotate(cols, i + r)) {
+        // A new session for each load: every site sees a first visit, with
+        // no cookies from the sites before it.
+        let row: Record<string, unknown>;
         try {
-          row = await loadSite(s, url);
-        } finally {
-          await close(s);
+          const s = await open(col);
+          try {
+            row = await loadSite(s, url);
+          } finally {
+            await close(s);
+          }
+        } catch (e) {
+          row = {
+            url,
+            mode: col.mode,
+            col: col.label,
+            outcome: "error",
+            error: String(e).split("\n")[0].slice(0, 200),
+          };
         }
-      } catch (e) {
-        row = { url, mode, outcome: "error", error: String(e).split("\n")[0].slice(0, 200) };
+        rows.push({ part: "sites", via, round: r, ...row });
+        save();
+        console.error(
+          `${col.label} ${url} ${row.outcome} ${row.status ?? ""} ${row.title ?? row.error ?? ""}`,
+        );
       }
-      rows.push({ part: "sites", via, ...row });
-      save();
-      console.error(
-        `${mode} ${url} ${row.outcome} ${row.status ?? ""} ${row.title ?? row.error ?? ""}`,
-      );
     }
   }
   const sites = rows.filter((r) => r.part === "sites");
-  const count = (m: Mode, o: string) => sites.filter((r) => r.mode === m && r.outcome === o).length;
-  console.log("\n| Outcome | Stealth off | Stealth on |\n|---|---|---|");
+  const count = (c: Col, o: string) =>
+    sites.filter((r) => r.col === c.label && r.outcome === o).length;
+  console.log("\n" + header("Outcome"));
   for (const o of ["ok", "ok+widget", "challenge", "blocked", "error"]) {
-    console.log(`| ${o} | ${count("off", o)} | ${count("on", o)} |`);
+    console.log(`| ${o} | ${cols.map((c) => count(c, o)).join(" | ")} |`);
   }
-  console.log("\n| Site | Stealth off | Stealth on |\n|---|---|---|");
+  console.log("\n" + header("Site"));
   for (const url of list) {
-    const r = (m: Mode) => sites.find((x) => x.url === url && x.mode === m);
-    const cell = (m: Mode) => `${r(m)?.outcome} (${r(m)?.status ?? "-"})`;
-    console.log(`| ${new URL(url).host} | ${cell("off")} | ${cell("on")} |`);
+    const cell = (c: Col) =>
+      sites
+        .filter((x) => x.url === url && x.col === c.label)
+        .map((x) => `${x.outcome} (${x.status ?? "-"})`)
+        .join(", ");
+    console.log(
+      `| ${new URL(url).host}${new URL(url).pathname === "/" ? "" : new URL(url).pathname} | ${cols.map(cell).join(" | ")} |`,
+    );
   }
 }
 console.error(`rows: ${runFile}`);

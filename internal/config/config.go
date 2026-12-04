@@ -66,6 +66,10 @@ type Config struct {
 	DownloadMaxSessionBytes int64
 	// SoftwareWebGL is the default for browserSettings.softwareWebGL.
 	SoftwareWebGL bool
+	// StealthGeoURL is where a stealth session without a locale or time
+	// zone asks which country it leaves from (OPENBASE_STEALTH_GEO_URL;
+	// "off" disables the lookup).
+	StealthGeoURL string
 	// SandboxDebug logs the system calls sandboxes are refused, where the
 	// runtime can (docs/sandbox-debugging.md).
 	SandboxDebug bool
@@ -220,6 +224,23 @@ func setting(name, fallback string) string {
 	return fallback
 }
 
+// DefaultStealthGeoURL is Cloudflare's trace page, which names the
+// country a request comes from ("loc=DE").
+const DefaultStealthGeoURL = "https://www.cloudflare.com/cdn-cgi/trace"
+
+// stealthGeoURL validates OPENBASE_STEALTH_GEO_URL: an http or https URL,
+// or "off" for no lookup (returned as "").
+func stealthGeoURL(s string) (string, error) {
+	if s == "off" {
+		return "", nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		return "", errors.New(`OPENBASE_STEALTH_GEO_URL must be an http or https URL without credentials, or "off"`)
+	}
+	return u.String(), nil
+}
+
 // Database reads the sole setting needed for migrations and administrative commands.
 func Database() (string, error) {
 	s := setting("DATABASE_URL", "")
@@ -357,6 +378,9 @@ func Load() (Config, error) {
 	}
 	if c.SoftwareWebGL, err = strconv.ParseBool(setting("BROWSER_SOFTWARE_WEBGL", "true")); err != nil {
 		return c, errors.New("OPENBASE_BROWSER_SOFTWARE_WEBGL must be true or false")
+	}
+	if c.StealthGeoURL, err = stealthGeoURL(setting("STEALTH_GEO_URL", DefaultStealthGeoURL)); err != nil {
+		return c, err
 	}
 	if c.SandboxDebug, err = strconv.ParseBool(setting("SANDBOX_DEBUG", "false")); err != nil {
 		return c, errors.New("OPENBASE_SANDBOX_DEBUG must be true or false")

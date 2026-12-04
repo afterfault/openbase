@@ -13,6 +13,12 @@ type Stealth struct {
 	// display's). It is larger than the window, so screen, window and
 	// viewport agree the way they do on a desktop.
 	Screen Viewport `json:"screen"`
+	// GeoURL, when set, is where the agent asks which country the
+	// session's traffic leaves from, through the session's own egress, to
+	// fill the locale and time zone the session was not given
+	// (CountryDefaults). It answers Cloudflare's /cdn-cgi/trace format
+	// ("loc=DE") or JSON with a country code and optionally a time zone.
+	GeoURL string `json:"geoURL,omitempty"`
 }
 
 // browserFrame is the height Chromium's own window frame (tab strip and

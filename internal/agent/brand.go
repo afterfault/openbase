@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 )
@@ -90,9 +91,11 @@ func chromeMetadata(product string) (map[string]any, error) {
 // applyChromeBrand makes every page and worker of the browser at endpoint
 // report Google Chrome on Windows for a stealth session: the User-Agent
 // header and navigator.userAgent, navigator.platform, and Chrome's brands
-// and platform in navigator.userAgentData and the Sec-CH-UA headers. New targets are held until
-// the override is set, so no script or request sees Chromium's brands.
-func applyChromeBrand(ctx context.Context, endpoint string, v browserVersion) error {
+// and platform in navigator.userAgentData and the Sec-CH-UA headers. It
+// also runs script (identityScript) in every frame and worker before their
+// own scripts. New targets are held until both are set, so no script or
+// request sees Chromium's brands or the container's GPU.
+func applyChromeBrand(ctx context.Context, endpoint string, v browserVersion, script string) error {
 	meta, err := chromeMetadata(v.Browser)
 	if err != nil {
 		return err
@@ -102,7 +105,7 @@ func applyChromeBrand(ctx context.Context, endpoint string, v browserVersion) er
 		return err
 	}
 	conn.SetReadLimit(64 << 20)
-	b := &brander{ctx: ctx, override: map[string]any{"userAgent": windowsUserAgent(v.UserAgent), "platform": windowsNavigatorPlatform, "userAgentMetadata": meta}}
+	b := &brander{ctx: ctx, script: script, override: map[string]any{"userAgent": windowsUserAgent(v.UserAgent), "platform": windowsNavigatorPlatform, "userAgentMetadata": meta}}
 	b.mux = &cdpMux{conn: conn, pending: map[int]chan cdpReply{}, events: b.event}
 	go func() {
 		_ = b.mux.read(ctx)
@@ -119,6 +122,9 @@ type brander struct {
 	mux      *cdpMux
 	ctx      context.Context
 	override map[string]any
+	script   string
+	// held are the pages hold has attached to directly.
+	held sync.Map
 }
 
 func (b *brander) event(_, method string, params json.RawMessage) {
@@ -136,11 +142,32 @@ func (b *brander) event(_, method string, params json.RawMessage) {
 }
 
 func (b *brander) attach(session, target, kind string, waiting bool) {
+	if kind == "page" {
+		if _, held := b.held.Load(target); held {
+			// hold's own session (its attachToTarget announces it too): hold
+			// sets the override itself, and this page already has the rest.
+			return
+		}
+	}
 	switch kind {
 	case "page", "iframe", "webview":
 		_ = b.mux.call(b.ctx, session, "Emulation.setUserAgentOverride", b.override, nil)
+		if b.script != "" {
+			// Chromium runs the scripts a session adds only while the
+			// session has the Page domain enabled. A target that already runs gets the script in its current
+			// document too (runImmediately). One waiting for the debugger has
+			// no document yet, and does not answer runImmediately until it
+			// runs: its first document gets the script as every later one.
+			_ = b.mux.call(b.ctx, session, "Page.enable", nil, nil)
+			_ = b.mux.call(b.ctx, session, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": b.script, "runImmediately": !waiting}, nil)
+		}
 	case "worker", "shared_worker", "service_worker":
 		_ = b.mux.call(b.ctx, session, "Network.setUserAgentOverride", b.override, nil)
+		if b.script != "" {
+			// The worker waits for the debugger before its own script: this
+			// runs first in its global scope.
+			_ = b.mux.call(b.ctx, session, "Runtime.evaluate", map[string]any{"expression": b.script, "silent": true}, nil)
+		}
 	}
 	if interceptTypes[kind] {
 		_ = b.mux.call(b.ctx, session, "Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}, nil)
@@ -149,19 +176,28 @@ func (b *brander) attach(session, target, kind string, waiting bool) {
 		_ = b.mux.call(b.ctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)
 	}
 	if kind == "page" {
-		b.hold(target)
+		if _, held := b.held.LoadOrStore(target, true); !held {
+			b.hold(target)
+		}
 	}
 }
 
-// hold sets the override again on a session of its own, attached to the
-// page directly. Chromium keeps the user agent set on an auto-attached
-// session for every later document, but navigator.platform only for the
-// first: a cross-process navigation reverts it to Linux. Set on a directly
-// attached session, it holds across navigations.
+// hold sets the override, and adds the identity script, again on a
+// session of its own, attached to the page directly. Chromium keeps the
+// user agent set on an auto-attached session for every later document, but
+// navigator.platform and the scripts to run in new documents only until a
+// cross-process navigation. Set on a directly attached session, they hold
+// across most navigations; navigator.platform can still revert, so the
+// identity script sets it as well. (The script runs once in a document it
+// is added to twice: it finds its earlier copy.)
 func (b *brander) hold(target string) {
 	var r struct{ SessionID string }
 	if err := b.mux.call(b.ctx, "", "Target.attachToTarget", map[string]any{"targetId": target, "flatten": true}, &r); err != nil || r.SessionID == "" {
 		return
 	}
 	_ = b.mux.call(b.ctx, r.SessionID, "Emulation.setUserAgentOverride", b.override, nil)
+	if b.script != "" {
+		_ = b.mux.call(b.ctx, r.SessionID, "Page.enable", nil, nil)
+		_ = b.mux.call(b.ctx, r.SessionID, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": b.script}, nil)
+	}
 }

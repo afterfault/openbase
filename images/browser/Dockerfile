@@ -35,10 +35,20 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
       chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
       pulseaudio pulseaudio-utils \
- && rm -rf /var/lib/apt/lists/* \
+ && cd /tmp && apt-get -o Acquire::Retries=3 download fonts-crosextra-carlito fonts-crosextra-caladea \
+ && install -d -m 0755 /usr/share/openbase/stealth-fonts /usr/share/doc/openbase/stealth-fonts /etc/openbase \
+ && for d in fonts-crosextra-*.deb; do dpkg-deb -x "$d" /tmp/stealth-fonts; done \
+ && find /tmp/stealth-fonts -name '*.ttf' -exec install -m 0644 {} /usr/share/openbase/stealth-fonts/ \; \
+ && for p in carlito caladea; do install -m 0644 /tmp/stealth-fonts/usr/share/doc/fonts-crosextra-$p/copyright /usr/share/doc/openbase/stealth-fonts/$p-copyright; done \
+ && rm -rf /tmp/stealth-fonts /tmp/fonts-crosextra-*.deb /var/lib/apt/lists/* \
  && useradd --uid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin browser \
  && install -d -m 0755 /etc/chromium/policies/managed
 RUN install -d -m 0755 /usr/share/doc/openbase
+# Stealth sessions' fonts (docs/stealth.md, "Fonts"): Carlito and Caladea,
+# metric-compatible with Calibri and Cambria, outside the system's font
+# directories so only the stealth configuration lists them.
+COPY --chmod=0644 images/browser/stealth-fonts.conf /etc/openbase/stealth-fonts.conf
+RUN FONTCONFIG_FILE=/etc/openbase/stealth-fonts.conf fc-cache /usr/share/openbase/stealth-fonts
 USER 10001:10001
 EXPOSE 9223
 
