@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/receipt"
+	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -49,6 +51,8 @@ func actionProblem(err error) error {
 		return problem{http.StatusRequestEntityTooLarge, err.Error()}
 	case errors.Is(err, store.ErrActionChanged):
 		return problem{http.StatusConflict, err.Error()}
+	case errors.Is(err, session.ErrDecisionRefused):
+		return problem{http.StatusBadRequest, err.Error()}
 	}
 	return err
 }
@@ -180,6 +184,12 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, record store.Sessio
 		return bad("shownDigest accepts at most 128 bytes")
 	}
 	id := r.PathValue("actionId")
+	if decision == "approve" && actionID.MatchString(id) {
+		// An x402 payment needs a payment only a mandate's payer makes.
+		if x, err := a.heldAction(r.Context(), record, id); err == nil && x.Transaction != nil && x.Transaction.Kind == receipt.KindX402 {
+			return problem{http.StatusConflict, "an x402 payment is approved only by a mandate (docs/mandates.md); reject it or let it time out"}
+		}
+	}
 	// A person's approval is recorded for the receipt before it reaches
 	// the agent, which may report the response at once.
 	confirmed := false
@@ -300,6 +310,14 @@ func (a *API) receiveAction(w http.ResponseWriter, r *http.Request) {
 	if after == contract.ActionApproved {
 		a.issueReceipt(r.Context(), record, v)
 	}
+	if before == "" && after == contract.ActionPending && v.Action.Transaction != nil {
+		// A new held payment: a mandate of the session may approve it.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+			defer cancel()
+			a.mandateApprove(ctx, record, v.Action.ID)
+		}()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -341,6 +359,45 @@ func checkAction(v contract.ActionReport) error {
 		case "", receipt.OrderFromJSON, receipt.OrderFromLocation, receipt.OrderFromText:
 		default:
 			return bad("invalid safe-action report: order ID source")
+		}
+		if s := c.Settlement; s != nil && (x.Transaction == nil || x.Transaction.Kind != receipt.KindX402 ||
+			receipt.Text(s.Network, 128) != s.Network || receipt.Text(s.Transaction, 128) != s.Transaction || receipt.Text(s.Payer, 128) != s.Payer) {
+			return bad("invalid safe-action report: settlement")
+		}
+	}
+	return checkTransaction(x)
+}
+
+// checkTransaction checks a record's payment: a known kind and source,
+// the request's own origin, a canonical amount in a known currency, and
+// an x402 requirement only on an x402 payment.
+func checkTransaction(x contract.Action) error {
+	t := x.Transaction
+	if t == nil {
+		return nil
+	}
+	fail := bad("invalid safe-action report: transaction")
+	switch t.Kind {
+	case receipt.KindCheckout, receipt.KindPaymentAPI, receipt.KindX402:
+	default:
+		return fail
+	}
+	switch t.Source {
+	case safeaction.SourceSchemaOrg, safeaction.SourcePaymentRequest, safeaction.SourceCheckoutJSON, safeaction.SourceStripe, safeaction.SourcePayPal, safeaction.SourceX402:
+	default:
+		return fail
+	}
+	minor, err := receipt.ParseAmount(t.Amount, t.Currency)
+	if err != nil || minor <= 0 || receipt.FormatAmount(minor, t.Currency) != t.Amount || t.Origin == "" || t.Origin != receipt.OriginOf(x.URL) {
+		return fail
+	}
+	if (t.Kind == receipt.KindX402) != (t.X402 != nil) || (t.Kind == receipt.KindX402) != (t.Source == safeaction.SourceX402) {
+		return fail
+	}
+	if p := t.X402; p != nil {
+		if p.Version < 1 || p.Version > 2 || len(p.Requirement) == 0 || len(p.Requirement) > 8<<10 || !json.Valid(p.Requirement) ||
+			tooLong([]string{p.Scheme, p.Network, p.Asset, p.PayTo, p.Atomic}, 128) {
+			return fail
 		}
 	}
 	return nil

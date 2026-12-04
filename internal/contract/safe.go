@@ -3,7 +3,10 @@
 
 package contract
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Safe-action modes (browserSettings.safeActions.mode).
 const (
@@ -57,6 +60,11 @@ type SafeActions struct {
 	// Screenshots (default true) takes a screenshot of the page with each
 	// held request. It shows what is on screen, typed values included.
 	Screenshots *bool `json:"screenshots,omitempty"`
+	// Mandates names the project's mandates (docs/mandates.md) that may
+	// approve this session's held payments within their bounds. Setting it
+	// also holds HTTP 402 (x402) payment requests. Empty: no mandate
+	// approves anything, and 402 responses pass as they are.
+	Mandates []string `json:"mandates,omitempty"`
 }
 
 // SafeRule overrides the built-in classification for matching requests.
@@ -116,6 +124,45 @@ type Action struct {
 	// Completion is what the site answered an approved request, once the
 	// response arrived (docs/receipts.md).
 	Completion *ActionCompletion `json:"completion,omitempty"`
+	// Transaction is the payment the request makes, when its amount and
+	// currency could be read from structured data (docs/mandates.md).
+	Transaction *ActionTransaction `json:"transaction,omitempty"`
+}
+
+// ActionTransaction is a held request's payment, read only from
+// structured data: Source says which (schema.org, payment-request,
+// checkout-json, stripe, paypal or x402). Amount is a decimal string in
+// Currency, written canonically (receipt.FormatAmount); Origin is the
+// merchant's, the request's own origin.
+type ActionTransaction struct {
+	Kind     string       `json:"kind"`
+	Source   string       `json:"source"`
+	Origin   string       `json:"origin"`
+	Amount   string       `json:"amount"`
+	Currency string       `json:"currency"`
+	X402     *X402Payment `json:"x402,omitempty"`
+}
+
+// X402Payment is the payment requirement of an HTTP 402 response
+// (x402.org) a held x402 action would pay: the one chosen of the
+// server's, as it sent it (Requirement), for the payer to sign.
+type X402Payment struct {
+	Version     int             `json:"version"`
+	Scheme      string          `json:"scheme"`
+	Network     string          `json:"network"`
+	Asset       string          `json:"asset"`
+	PayTo       string          `json:"payTo"`
+	Atomic      string          `json:"atomicAmount"`
+	Requirement json.RawMessage `json:"requirement"`
+}
+
+// ActionSettlement is an x402 payment's settlement, from the resource
+// server's PAYMENT-RESPONSE (X-PAYMENT-RESPONSE in x402 version 1) header.
+type ActionSettlement struct {
+	Success     bool   `json:"success"`
+	Network     string `json:"network,omitempty"`
+	Transaction string `json:"transaction,omitempty"`
+	Payer       string `json:"payer,omitempty"`
 }
 
 // ActionCompletion is the response to an approved request: its status, the
@@ -130,6 +177,9 @@ type ActionCompletion struct {
 	// BodyRead is false when the body was too large or unavailable; the
 	// digest then covers an empty body.
 	BodyRead bool `json:"bodyRead"`
+	// Settlement is an x402 payment's settlement, when the response
+	// carried one.
+	Settlement *ActionSettlement `json:"settlement,omitempty"`
 }
 
 // ActionHeader is one request header; secret values are masked.
@@ -183,4 +233,9 @@ type ActionDecision struct {
 	Decision string `json:"decision"`
 	Reason   string `json:"reason,omitempty"`
 	By       string `json:"by,omitempty"`
+	// Payment is the x402 payment header value an approval of an x402
+	// action sends with the retried request. Only the control plane sets
+	// it, for a mandate's approval (docs/mandates.md); an x402 action is
+	// never approved without one.
+	Payment string `json:"payment,omitempty"`
 }

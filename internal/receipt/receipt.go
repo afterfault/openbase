@@ -70,6 +70,11 @@ type Receipt struct {
 	Result       Result       `json:"result"`
 	Choice       SealedChoice `json:"choice"`
 	Proof        Proof        `json:"proof"`
+	// Mandate, Charge and Transaction are in a payment approved by a
+	// mandate (version VersionMandate, docs/mandates.md) and only there.
+	Mandate     *MandateEnvelope `json:"mandate,omitempty"`
+	Charge      *Charge          `json:"charge,omitempty"`
+	Transaction *Transaction     `json:"transaction,omitempty"`
 }
 
 // Agent is who signed: the key and the Signature-Agent URL whose key
@@ -239,12 +244,16 @@ func SealChoice(priv ed25519.PrivateKey, c ChoiceRecord) (SealedChoice, error) {
 
 // Sign signs a receipt, after checking it the way Verify will (signatures
 // aside), so an issuer never hands out a receipt verifiers refuse. The
-// receipt's agent key ID is set to the signing key's.
+// receipt's agent key ID is set to the signing key's, and its version is
+// VersionMandate when it records a mandate, else Version.
 func Sign(priv ed25519.PrivateKey, r Receipt) (Envelope, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return Envelope{}, errors.New("receipt signing key must be an Ed25519 private key")
 	}
 	r.Version = Version
+	if r.Mandate != nil {
+		r.Version = VersionMandate
+	}
 	r.Agent.KeyID = Thumbprint(priv.Public().(ed25519.PublicKey))
 	if err := check(r); err != nil {
 		return Envelope{}, err

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,14 +25,18 @@ import (
 const receiptsUsage = `usage: openbase receipts list SESSION_ID [--json]
        openbase receipts show SESSION_ID RECEIPT_ID [--out FILE]
        openbase receipts delete SESSION_ID RECEIPT_ID
-       openbase receipts verify FILE (--key KEY_FILE | --directory URL | --expect-agent URL) [--json]
+       openbase receipts verify FILE (--key KEY_FILE | --directory URL | --expect-agent URL) [--mandate-key KEY_FILE] [--json]
 
 A receipt is the signed record of one held request a person approved: who
 approved it and when, the request, the order ID the site answered with and
 the agent's sealed choice. verify checks it against a key you trust: a
 public key file (a JWK or key directory), a key directory URL, or the key
 directory of the Signature-Agent you expect, which the receipt must name.
-The receipt's own Signature-Agent is never trusted on its own. See
+The receipt's own Signature-Agent is never trusted on its own. A payment
+a mandate approved (docs/mandates.md) also carries the signed mandate, the
+charge and the transaction; verify checks the payment was within the
+mandate's bounds, and --mandate-key checks the mandate was signed by the
+key in KEY_FILE (yours: the private key file, or its public JWK). See
 docs/receipts.md`
 
 func receiptsCommand(ctx context.Context, args []string, out io.Writer) error {
@@ -47,6 +52,7 @@ func receiptsCommand(ctx context.Context, args []string, out io.Writer) error {
 	dir := f.String("directory", "", "verify with the key directory at URL")
 	expect := f.String("expect-agent", "", "verify with the key directory of Signature-Agent URL, which the receipt must name")
 	allowHTTP := f.Bool("allow-http", false, "allow a key directory over plain http (tests only)")
+	mandateKey := f.String("mandate-key", "", "require the mandate to be signed by the key in KEY_FILE")
 	rest := args[1:]
 	var first, second string
 	switch verb {
@@ -70,7 +76,7 @@ func receiptsCommand(ctx context.Context, args []string, out io.Writer) error {
 		if *key != "" && *dir != "" {
 			return errors.New("give --key or --directory, not both")
 		}
-		return verifyReceipt(ctx, out, first, verifyAnchor{key: *key, dir: *dir, agent: *expect}, *allowHTTP, *asJSON)
+		return verifyReceipt(ctx, out, first, verifyAnchor{key: *key, dir: *dir, agent: *expect, mandate: *mandateKey}, *allowHTTP, *asJSON)
 	}
 	c, err := apiClient()
 	if err != nil {
@@ -129,6 +135,9 @@ func printReceipts(out io.Writer, list []receipt.Envelope) error {
 		if order == "" {
 			order = "-"
 		}
+		if t := r.Transaction; t != nil {
+			order += " (" + t.Amount + " " + t.Currency + ", " + r.Confirmation.By + ")"
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s %s\n", r.ID, r.ActionID, r.IssuedAt, term.Clean(order), r.Action.Method, term.Clean(r.Action.Origin))
 	}
 	return tw.Flush()
@@ -137,7 +146,9 @@ func printReceipts(out io.Writer, list []receipt.Envelope) error {
 // verifyAnchor is what a receipt is checked against: a key file, a key
 // directory URL, or the Signature-Agent the receipt must name (its key
 // directory is fetched). At least one is required.
-type verifyAnchor struct{ key, dir, agent string }
+// mandate, when set, is the key file a mandate in the receipt must be
+// signed by.
+type verifyAnchor struct{ key, dir, agent, mandate string }
 
 func verifyReceipt(ctx context.Context, out io.Writer, path string, anchor verifyAnchor, allowHTTP, asJSON bool) error {
 	data, err := os.ReadFile(path) // #nosec G304 G703 -- the receipt file the user names
@@ -193,6 +204,18 @@ func verifyReceipt(ctx context.Context, out io.Writer, path string, anchor verif
 		return invalid(err.Error())
 	}
 	r := v.Receipt
+	if anchor.mandate != "" {
+		want, err := mandateKeyID(anchor.mandate)
+		if err != nil {
+			return err
+		}
+		switch {
+		case r.Mandate == nil:
+			return invalid("the receipt has no mandate")
+		case r.Mandate.Signature.KeyID != want:
+			return invalid("the mandate is signed by key " + term.Clean(r.Mandate.Signature.KeyID) + ", not " + want)
+		}
+	}
 	if asJSON {
 		return printJSON(out, map[string]any{"valid": true, "receipt": r, "keyId": v.KeyID, "keys": source})
 	}
@@ -207,5 +230,41 @@ func verifyReceipt(ctx context.Context, out io.Writer, path string, anchor verif
 	_, err = fmt.Fprintf(out, "Valid receipt %s\n  %s %s answered %d, %s\n  approved by %s at %s\n  choice      %s (sealed %s, from the %s)\n  signed by   %s, key %s\n",
 		r.ID, r.Action.Method, term.Clean(r.Action.Origin), r.Result.Status, order, term.Clean(r.Confirmation.By), r.Confirmation.At,
 		choice, r.Choice.Record.SealedAt, r.Choice.Record.Source, term.Clean(r.Agent.SignatureAgent), v.KeyID)
+	if err != nil || r.Mandate == nil {
+		return err
+	}
+	m, t, c := r.Mandate.Mandate, r.Transaction, r.Charge
+	pinned := "not checked: give --mandate-key to require your key"
+	if anchor.mandate != "" {
+		pinned = "your key"
+	}
+	_, err = fmt.Fprintf(out, "  mandate     %s, signed by key %s (%s)\n  payment     %s %s to %s (%s, from %s), within the mandate\n  charge      payment %d of %d, spent %s of %s %s after it\n",
+		m.ID, r.Mandate.Signature.KeyID, pinned, t.Amount, t.Currency, term.Clean(t.MerchantOrigin), t.Kind, t.Source,
+		c.Use, m.Scope.MaxCount, c.SpentAfter, m.Scope.MaxAmount, m.Scope.Currency)
+	if err == nil && t.Settlement != nil {
+		_, err = fmt.Fprintf(out, "  settlement  %s on %s\n", term.Clean(t.Settlement.Transaction), term.Clean(t.Settlement.Network))
+	}
 	return err
+}
+
+// mandateKeyID reads the key ID of a mandate key file: the private key
+// the CLI writes, or a public Ed25519 JWK.
+func mandateKeyID(path string) (string, error) {
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- the key file the user names
+	if err != nil {
+		return "", err
+	}
+	var k mandateKeyFile
+	if json.Unmarshal(data, &k) == nil && k.D != "" {
+		priv, err := readMandateKey(path)
+		if err != nil {
+			return "", err
+		}
+		return receipt.Thumbprint(priv.Public().(ed25519.PublicKey)), nil
+	}
+	kid, _, err := receipt.ParseJWK(data)
+	if err != nil {
+		return "", fmt.Errorf("mandate key %s: %w", path, err)
+	}
+	return kid, nil
 }

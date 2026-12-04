@@ -43,6 +43,7 @@ func (a *API) observeRoutes(m *http.ServeMux) {
 	a.observeExtraRoutes(m)
 	a.actionRoutes(m)
 	a.receiptRoutes(m)
+	a.mandateRoutes(m)
 	m.HandleFunc("GET /live/{id}", a.liveViewer)
 	m.HandleFunc("GET /live/{id}/pages", a.livePages)
 	m.HandleFunc("GET /live/{id}/ws", a.liveSocket)

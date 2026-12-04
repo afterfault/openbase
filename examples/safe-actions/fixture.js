@@ -5,7 +5,7 @@
 // (docs/safe-actions.md): the integration tests and demo.sh run it with
 // node in its own container. GET /state shows what the server received.
 const http = require("http"), crypto = require("crypto");
-const state = { orders: [], mails: [], analytics: [], beacons: [], cart: [], searches: [], unsubscribed: 0, ws: [], gets: [], posts: [], hooks: [] };
+const state = { orders: [], payments: [], mails: [], analytics: [], beacons: [], cart: [], searches: [], unsubscribed: 0, ws: [], gets: [], posts: [], hooks: [] };
 let next = 1;
 const doc = (title, body) => "<!doctype html><html><head><meta charset=utf-8><title>" + title + "</title><style>body{font:15px/1.5 system-ui;margin:24px}input,textarea,button{font:inherit;margin:4px}</style></head><body>" + body + "</body></html>";
 const esc = (v) => String(v || "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -40,6 +40,26 @@ const srv = http.createServer((q, s) => {
     if (route === "POST /analytics") { state.analytics.push(raw); s.statusCode = 204; return s.end(); }
     if (route === "POST /beacon") { state.beacons.push(raw); s.statusCode = 204; return s.end(); }
     if (route === "POST /api/cart" || route === "DELETE /api/cart") { state.cart.push(q.method + " " + raw); s.setHeader("content-type", "application/json"); s.setHeader("access-control-allow-origin", "*"); return s.end(JSON.stringify({ items: state.cart.length })); }
+    if (route === "POST /api/checkout") {
+      let total = ""; try { total = String(JSON.parse(raw).total) } catch (e) {}
+      const o = { id: next++, user, item: "json " + total, qty: "1" }; state.orders.push(o);
+      s.setHeader("content-type", "application/json"); return s.end(JSON.stringify({ orderId: "ORD-" + o.id, status: "placed" }));
+    }
+    if (route === "GET /paid") {
+      // An x402 resource (x402.org) on Base Sepolia test USDC: 402 with the
+      // payment requirements until a request carries a payment.
+      const pay = q.headers["payment-signature"] || q.headers["x-payment"];
+      const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64");
+      s.setHeader("content-type", "application/json");
+      if (!pay) {
+        s.statusCode = 402;
+        s.setHeader("payment-required", b64({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:84532", amount: "10000", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C", maxTimeoutSeconds: 60 }] }));
+        return s.end("{}");
+      }
+      state.payments.push(pay);
+      s.setHeader("payment-response", b64({ success: true, network: "eip155:84532", transaction: "0x" + "ab".repeat(32), payer: "0x857b06519E91e3A54538791bDbb0E22373e36b66" }));
+      return s.end(JSON.stringify({ report: "sunny" }));
+    }
     if (route === "GET /search") { state.searches.push(u.searchParams.get("q")); return html("Search", "<h1 id=done>Results for " + esc(u.searchParams.get("q")) + "</h1>"); }
     if (route === "GET /unsubscribe") { state.unsubscribed++; return html("Unsubscribed", "<h1 id=done>You are unsubscribed</h1>"); }
     if (route === "GET /subresources") return html("Subresources", "<link rel=prefetch href='/unsubscribe?via=prefetch'><link rel=stylesheet href='/unsubscribe?via=css'><img src='/unsubscribe?via=img'><script src='/unsubscribe?via=script'></script>");

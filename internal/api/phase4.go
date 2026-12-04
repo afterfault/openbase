@@ -117,6 +117,11 @@ func (a *API) sessionParams(ctx context.Context, p store.Project, v createReques
 	if err != nil {
 		return in, err
 	}
+	if sa := in.Observe.SafeActions; sa != nil {
+		if err := a.checkSessionMandates(ctx, p.ID, sa.Mandates); err != nil {
+			return in, err
+		}
+	}
 	if err := a.checkExit(ctx, p.ID, v); err != nil {
 		return in, err
 	}

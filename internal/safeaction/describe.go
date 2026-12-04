@@ -389,6 +389,13 @@ func Summary(a contract.Action) string {
 	if a.Rule != "" {
 		s += " Matched " + a.Rule + "."
 	}
+	if t := a.Transaction; t != nil {
+		if t.Kind == "x402" {
+			s += " The site asks for an x402 payment of " + t.Amount + " " + t.Currency + "."
+		} else {
+			s += " It pays " + t.Amount + " " + t.Currency + " (" + t.Source + ")."
+		}
+	}
 	return s
 }
 

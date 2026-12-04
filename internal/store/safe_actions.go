@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ var ErrActionChanged = errors.New("the report changes a held request's fields, w
 // once, never changed.
 func sameRequest(a, b contract.Action) bool {
 	fixed := func(x contract.Action) ([]byte, error) {
-		return json.Marshal([]any{x.Method, x.URL, x.Host, x.ResourceType, x.Headers, x.HeadersOmitted, x.Body, x.RequestDigest, x.CreatedAt.UnixMilli()})
+		return json.Marshal([]any{x.Method, x.URL, x.Host, x.ResourceType, x.Headers, x.HeadersOmitted, x.Body, x.RequestDigest, sameTxn(x.Transaction), x.CreatedAt.UnixMilli()})
 	}
 	fa, err1 := fixed(a)
 	fb, err2 := fixed(b)
@@ -41,6 +42,27 @@ func sameRequest(a, b contract.Action) bool {
 		return true
 	}
 	return a.Element == b.Element && a.FrameURL == b.FrameURL && a.PageURL == b.PageURL && a.Summary == b.Summary
+}
+
+// sameTxn is a transaction as sameRequest compares it: an x402
+// requirement is JSON the record column (jsonb) stores with its own key
+// order and spacing, so it is compared re-encoded with sorted keys and its
+// numbers as written.
+func sameTxn(t *contract.ActionTransaction) any {
+	if t == nil || t.X402 == nil {
+		return t
+	}
+	c, p := *t, *t.X402
+	d := json.NewDecoder(bytes.NewReader(p.Requirement))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) == nil {
+		if b, err := json.Marshal(v); err == nil {
+			p.Requirement = b
+		}
+	}
+	c.X402 = &p
+	return c
 }
 
 // PutSafeAction stores one safe-action record an agent reported, keeping at

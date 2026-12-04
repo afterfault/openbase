@@ -1,0 +1,109 @@
+{
+  "receipt": {
+    "version": "openbase.receipt/v1",
+    "id": "rcp_00112233445566778899aabbccddee01",
+    "issuedAt": "2026-12-01T10:00:06.250Z",
+    "agent": {
+      "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+      "signatureAgent": "https://bots.example.com/.well-known/http-message-signatures-directory"
+    },
+    "session": "4f1c2a9e-1b7d-4c6e-9a51-2d3f8e0b7c11",
+    "actionId": "act_0123456789ab",
+    "confirmation": {
+      "by": "mandate:mdt_0123456789abcdef0123456789abcdef",
+      "at": "2026-12-01T10:00:02.000Z",
+      "shown": {
+        "summary": "POST airline.example/api/orders, 120.00 USD",
+        "digest": "sha256:baaf53622a51d975235f276287bdc1b64aa4640c77142cbca076877d9eac6815"
+      }
+    },
+    "action": {
+      "method": "POST",
+      "origin": "https://airline.example",
+      "requestDigest": "sha256:e393e282b93af2770e2450670c68970e60de46aff6d6dbc9361ecf8a1ea6e6f3",
+      "heldAt": "2026-12-01T10:00:01.500Z"
+    },
+    "result": {
+      "status": 201,
+      "completedAt": "2026-12-01T10:00:06.000Z",
+      "orderId": "PNR-4471",
+      "orderIdSource": "json"
+    },
+    "choice": {
+      "record": {
+        "version": "openbase.choice/v0",
+        "session": "4f1c2a9e-1b7d-4c6e-9a51-2d3f8e0b7c11",
+        "actionId": "act_0123456789ab",
+        "sealedAt": "2026-12-01T10:00:02.000Z",
+        "source": "page",
+        "store": "https://airline.example",
+        "url": "https://airline.example/checkout",
+        "agent": {
+          "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+          "signatureAgent": "https://bots.example.com/.well-known/http-message-signatures-directory"
+        }
+      },
+      "signature": {
+        "alg": "ed25519",
+        "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+        "sig": "BH5Bk7j6ZpDH7VE4iQpyGZC4O30JzVk6rS3IX8npLGp3bIWKPAdj0-YLXucfUlZPWPn6GusXNKLZSpGowgFOBg"
+      }
+    },
+    "proof": {
+      "after": "sha256:0c7511f52eb346142dda55707736d41784cce30e871a2efd0a6a38fe1d18da82"
+    },
+    "mandate": {
+      "mandate": {
+        "version": "openbase.mandate/v0",
+        "id": "mdt_0123456789abcdef0123456789abcdef",
+        "project": "6a0d7c6e-5a4f-4c39-9b8e-0f1e2d3c4b5a",
+        "issuedAt": "2026-12-01T09:00:00.000Z",
+        "notBefore": "2026-12-01T09:00:00.000Z",
+        "notAfter": "2026-12-01T11:00:00.000Z",
+        "user": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+        },
+        "scope": {
+          "origins": [
+            "https://airline.example",
+            "https://*.airline.example"
+          ],
+          "actions": [
+            "checkout"
+          ],
+          "currency": "USD",
+          "maxAmount": "200.00",
+          "perTransaction": "150.00",
+          "maxCount": 3
+        },
+        "description": "Flights up to $200 on airline.example"
+      },
+      "signature": {
+        "alg": "ed25519",
+        "keyid": "AkXIZFzonb59ZmGwyKgi3H3BwMi6amevqdKQiLZhdtc",
+        "sig": "73mCjCeHnLCyRyw7M_dK4gyQ5kvmk6gcOVzQCswCz6L1ayLoqmGCIQUcW8EyUtnfF198HtG9WqDzAZoA9VAABw"
+      }
+    },
+    "charge": {
+      "spentBefore": "30.00",
+      "spentAfter": "150.00",
+      "use": 2
+    },
+    "transaction": {
+      "kind": "checkout",
+      "source": "schema.org",
+      "merchantOrigin": "https://airline.example",
+      "amount": "120.00",
+      "currency": "USD",
+      "orderId": "PNR-4471",
+      "requestDigest": "sha256:e393e282b93af2770e2450670c68970e60de46aff6d6dbc9361ecf8a1ea6e6f3"
+    }
+  },
+  "signature": {
+    "alg": "ed25519",
+    "keyid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+    "sig": "4X2oKzbeAMC9eJj1-EBZ7rBC46TCxHHQfMON-zIgGRuM_0fa75pUlNAsFAfuCH3Q2WqoJL2uZvY7voWHBenlBA"
+  }
+}
