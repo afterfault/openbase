@@ -10,9 +10,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/afterfault/openbase/internal/connect"
 )
 
 func connectEnv(t *testing.T) string {
@@ -125,5 +128,100 @@ func TestRemoveReportsKeyBackups(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(p + ".openbase-backup-*"); len(left) != 0 {
 		t.Fatalf("left %v", left)
+	}
+}
+
+// --local writes the bridge in local mode: no server is needed, no key goes
+// into the file (not even one in the environment), and the tool's other
+// servers and settings stay.
+func TestConnectLocal(t *testing.T) {
+	home := connectEnv(t)
+	t.Setenv("OPENBASE_URL", "")
+	t.Setenv("OPENBASE_API_KEY", "")
+	p := filepath.Join(home, ".claude.json")
+	before := `{"theme": "dark", "mcpServers": {"other": {"type": "stdio", "command": "other-mcp", "args": ["--x"]}}}`
+	if err := os.WriteFile(p, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without --local and with no server, the error points at --local.
+	if _, err := runConnect("claude-code"); err == nil || !strings.Contains(err.Error(), "openbase connect claude-code --local") {
+		t.Fatalf("no server: got %v", err)
+	}
+
+	key := "ob_live_" + strings.Repeat("k", 32)
+	t.Setenv("OPENBASE_URL", "http://127.0.0.1:1")
+	t.Setenv("OPENBASE_API_KEY", key)
+	out, err := runConnect("claude-code", "--local", "--command", "/opt/openbase")
+	if err != nil {
+		t.Fatalf("--local: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{`"theme": "dark"`, `"other-mcp"`, `"--x"`, `"/opt/openbase"`, `"OPENBASE_MODE": "local"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %s in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, key) || strings.Contains(got, "OPENBASE_API_KEY") || strings.Contains(out, key) {
+		t.Fatalf("--local wrote or printed a key:\n%s\n%s", got, out)
+	}
+	if strings.Contains(out, "keep it private") {
+		t.Fatalf("--local warned about a key it did not write:\n%s", out)
+	}
+
+	snippet, err := runConnect("--print", "codex", "--local", "--command", "/opt/openbase")
+	if err != nil || !strings.Contains(snippet, "OPENBASE_MODE") || strings.Contains(snippet, key) {
+		t.Fatalf("--print --local: %v\n%s", err, snippet)
+	}
+
+	for _, args := range [][]string{
+		{"claude-code", "--local", "--project"},
+		{"claude-code", "--local", "--transport", "http"},
+		{"claude-code", "--local", "--remove"},
+		{"--check", "claude-code", "--local"},
+		{"--check", "--local"},
+	} {
+		if _, err := runConnect(args...); err == nil || !strings.Contains(err.Error(), "--local writes a user-scope stdio entry") {
+			t.Fatalf("%v: got %v", args, err)
+		}
+	}
+}
+
+// --local works for every tool openbase connect knows: each gets the bridge
+// pinned to local mode, with no key.
+func TestConnectLocalEveryClient(t *testing.T) {
+	home := connectEnv(t)
+	key := "ob_live_" + strings.Repeat("k", 32)
+	t.Setenv("OPENBASE_URL", "http://127.0.0.1:1")
+	t.Setenv("OPENBASE_API_KEY", key)
+	e, err := connect.HostEnv(runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range connect.Clients() {
+		p, err := c.Path(e, false, home)
+		if err != nil {
+			t.Logf("%s: no user config on %s: %v", c.ID, runtime.GOOS, err)
+			continue
+		}
+		out, err := runConnect(c.ID, "--local", "--command", "/opt/openbase")
+		if err != nil {
+			t.Fatalf("%s --local: %v\n%s", c.ID, err, out)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("%s: %v", c.ID, err)
+		}
+		got := string(b)
+		if !strings.Contains(got, "OPENBASE_MODE") || !strings.Contains(got, "local") || !strings.Contains(got, "/opt/openbase") {
+			t.Fatalf("%s: %s has no local entry:\n%s", c.ID, p, got)
+		}
+		if strings.Contains(got, key) || strings.Contains(out, key) {
+			t.Fatalf("%s: --local wrote or printed a key:\n%s\n%s", c.ID, got, out)
+		}
 	}
 }
