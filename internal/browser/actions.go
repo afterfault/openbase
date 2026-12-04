@@ -1393,6 +1393,24 @@ const restoreOverlaysJS = `(() => {
   delete window[k];
 })()`
 
+// PaintWait bounds one capture. Chromium answers Page.captureScreenshot
+// only once the tab paints a frame, and a tab that never paints (one whose
+// navigation became a download, a blank or frozen renderer) never answers;
+// the call would hold the tab until the client gave up.
+var PaintWait = 20 * time.Second
+
+var errNoPaint = errors.New("no frame painted")
+
+// NoPaintError is a capture of a tab that painted no frame in time.
+type NoPaintError struct {
+	Tab    string
+	Waited time.Duration
+}
+
+func (e *NoPaintError) Error() string {
+	return fmt.Sprintf("tab %s painted no frame in %s, so there is no image to capture: the page may be blank, busy running script, or a download instead of a page. snapshot or extract read the page without painting; downloads lists a file the tab saved", e.Tab, e.Waited)
+}
+
 // ScreenshotOptions shape a capture.
 type ScreenshotOptions struct {
 	Target   Target
@@ -1502,7 +1520,13 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 	var r struct {
 		Data string `json:"data"`
 	}
-	if err := b.call(ctx, tab, "Page.captureScreenshot", p, &r); err != nil {
+	cctx, cancel := context.WithTimeoutCause(ctx, PaintWait, errNoPaint)
+	err := b.call(cctx, tab, "Page.captureScreenshot", p, &r)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(context.Cause(cctx), errNoPaint) {
+			return nil, &NoPaintError{Tab: tab.ID, Waited: PaintWait}
+		}
 		return nil, err
 	}
 	img, err := base64.StdEncoding.DecodeString(r.Data)

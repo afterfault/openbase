@@ -34,13 +34,14 @@ works in place of `afterfault/openbase`.
 
 ### Another server
 
-The plugin asks for two optional settings when you install it (change them
+The plugin asks for these optional settings when you install it (change them
 later from `/plugin`, under the plugin's options):
 
 | Option | What it does |
 |---|---|
 | `server_url` | The OpenBase API URL, such as `https://openbase.example.com`. Leave it empty to use the server `openbase up` saved. |
 | `api_key` | The API key for that server. Stored as a secret by Claude Code, never in a project file. |
+| `tool_profile` | Which tools Claude sees. Empty or `full` lists every tool; the plugin's skills need several of them (page checks, console and network, dev-server tunnels, visual comparisons, recordings). `browse` lists only the tools for using websites, which makes every turn about half as large; tools it leaves out are not listed to Claude. `OPENBASE_MCP_PROFILE` in the shell takes precedence. |
 | `requireBrowserCheck` | When on, Claude cannot end a turn in which it edited frontend files without checking them in a browser. Off by default. |
 
 `OPENBASE_URL` and `OPENBASE_API_KEY` set in the shell that starts Claude

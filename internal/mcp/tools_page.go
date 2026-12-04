@@ -9,14 +9,54 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/keys"
+	"github.com/afterfault/openbase/internal/store"
 )
+
+type downloadsIn struct {
+	Read      string `json:"read,omitempty" jsonschema:"id of a download to return as text (a text file of at most 64 KB); default list the session's downloads"`
+	SessionID string `json:"sessionId,omitempty" jsonschema:"session id; default the current session"`
+}
+
+// downloadReadMax is the largest download downloads read= returns.
+const downloadReadMax = 64 << 10
+
+// findDownload is the download of the session's list with that id; a
+// download of another session is not in the list, so it is not found.
+func findDownload(list []store.Download, id string) (store.Download, error) {
+	for _, d := range list {
+		if d.ID == id {
+			return d, nil
+		}
+	}
+	return store.Download{}, fmt.Errorf("this session has no download %q; call downloads to list them", id)
+}
+
+// downloadText reads a download as text: at most downloadReadMax bytes of
+// UTF-8 with no NUL byte. Any other file is refused, since its bytes would
+// reach the agent as noise.
+func downloadText(d store.Download, r io.Reader) (result, error) {
+	body, err := io.ReadAll(io.LimitReader(r, downloadReadMax+1))
+	if err != nil {
+		return result{}, err
+	}
+	if len(body) > downloadReadMax {
+		return result{}, fmt.Errorf("%s is more than %d bytes; read returns smaller files only", d.ID, downloadReadMax)
+	}
+	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+		return result{}, fmt.Errorf("%s (%q, %s) is not a text file; read returns text files only", d.ID, d.Filename, d.MimeType)
+	}
+	return result{text: fmt.Sprintf("%s %q %s %d bytes:\n%s", d.ID, d.Filename, d.MimeType, len(body), body)}, nil
+}
 
 type navigateIn struct {
 	URL       string `json:"url" jsonschema:"URL to open, or back, forward or reload"`
@@ -756,8 +796,8 @@ func (s *Server) pageTools() {
 			return result{text: fmt.Sprintf("set %d file(s) on %s\n%s", len(paths), t, pageLine(ctx, b, in.Tab)), step: true}, nil
 		})
 
-	add(s, &sdk.Tool{Name: "downloads", Description: "List files the session downloaded (it collects finished downloads first).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
-		func(ctx context.Context, k *call, in sessionIn) (result, error) {
+	add(s, &sdk.Tool{Name: "downloads", Description: "List files the session downloaded (it collects finished downloads first). A click that saves a file leaves the page as it was: call this to find the file. read=<id> returns a small text file (CSV, JSON, plain text) as text.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+		func(ctx context.Context, k *call, in downloadsIn) (result, error) {
 			r, err := k.sessionID(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
@@ -768,6 +808,21 @@ func (s *Server) pageTools() {
 			list, err := s.d.DB.SessionDownloads(ctx, k.c.project.ID, r.ID)
 			if err != nil {
 				return result{}, err
+			}
+			if in.Read != "" {
+				d, err := findDownload(list, in.Read)
+				if err != nil {
+					return result{}, err
+				}
+				if d.Size > downloadReadMax {
+					return result{}, fmt.Errorf("%s is %d bytes; read returns files of at most %d bytes. Fetch it with GET %s/v1/downloads/%s and your API key", d.ID, d.Size, downloadReadMax, s.d.Config.PublicURL, d.ID)
+				}
+				f, err := s.d.Blobs.Open(keys.ForProject(ctx, k.c.project.ID), d.BlobID)
+				if err != nil {
+					return result{}, err
+				}
+				defer func() { _ = f.Close() }()
+				return downloadText(d, f)
 			}
 			if len(list) == 0 {
 				return textf("no downloads yet; a download finishes before it is listed"), nil
