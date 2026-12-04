@@ -362,6 +362,14 @@ func (b *Browser) scratchTab(ctx context.Context) (*Tab, string, func(), error) 
 		}
 		b.mu.Unlock()
 		if tab != nil {
+			// Discovery may still be enabling the tab, as in NewTab: a
+			// load before Network.enable lands would go unrecorded.
+			select {
+			case <-tab.ready:
+			case <-ctx.Done():
+				dispose()
+				return nil, "", nil, ctx.Err()
+			}
 			return tab, bc.BrowserContextID, dispose, nil
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
