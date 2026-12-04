@@ -227,9 +227,20 @@ func TestBridgeStartsWithoutServer(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	// Each result ends with the mode that served it.
+	// The first result ends with the mode that served it; later ones carry
+	// it in _meta only, so every call does not repeat the same line.
 	if text, isErr := callText(ctx, t, cs, "echo"); isErr || text != "ok mode: remote (OpenBase server at http://"+addr+")" {
 		t.Fatalf("echo through the bridge = %v %q", isErr, text)
+	}
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "echo", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := contentText(res); res.IsError || text != "ok" {
+		t.Fatalf("second echo through the bridge = %v %q, want ok", res.IsError, text)
+	}
+	if m, _ := res.Meta[modeMetaKey].(map[string]any); m["mode"] != ModeRemote {
+		t.Fatalf("second echo _meta = %v, want mode remote", res.Meta)
 	}
 }
 

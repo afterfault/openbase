@@ -74,6 +74,9 @@ type bridge struct {
 	id    string
 	owner atomic.Pointer[string]
 
+	// stamped is set once a result has said the mode in its text.
+	stamped atomic.Bool
+
 	mu     sync.Mutex
 	remote *sdk.ClientSession
 	local  *sdk.ServerSession
@@ -403,7 +406,13 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 		if err != nil {
 			res = &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "OpenBase server unreachable: " + err.Error()}}}
 		}
-		return stamp(res, ModeRemote, "mode: remote (OpenBase server at "+br.o.BaseURL+")"), nil
+		// A bridge is always remote: the line says so on the first result
+		// and on errors; every result carries _meta.openbase.mode.
+		line := ""
+		if (res != nil && res.IsError) || br.stamped.CompareAndSwap(false, true) {
+			line = "mode: remote (OpenBase server at " + br.o.BaseURL + ")"
+		}
+		return stamp(res, ModeRemote, line), nil
 	}
 }
 

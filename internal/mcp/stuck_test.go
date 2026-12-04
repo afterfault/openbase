@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package mcp
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+func TestStuckLimit(t *testing.T) {
+	for _, c := range []struct {
+		tool string
+		args string
+		want time.Duration
+	}{
+		{"snapshot", `{}`, time.Minute},
+		{"screenshot", ``, time.Minute},
+		{"click", `{"ref":"e1","timeoutMs":5000}`, 65 * time.Second},
+		{"navigate", `{"url":"https://a.example/"}`, 90 * time.Second},
+		{"navigate", `{"url":"https://a.example/","timeoutMs":999999}`, 210 * time.Second},
+		{"wait_for", `{"timeMs":5000,"timeoutMs":20000}`, 85 * time.Second},
+		{"wait_for", `{"timeMs":-5}`, time.Minute},
+		{"session_create", `{}`, 0},
+		{"wait_for_human", `{}`, 0},
+	} {
+		if got := stuckLimit(c.tool, json.RawMessage(c.args)); got != c.want {
+			t.Errorf("stuckLimit(%s, %s) = %v, want %v", c.tool, c.args, got, c.want)
+		}
+	}
+}
+
+// In ab50r3 four page tools in a row hung on a bot-check page until the
+// client gave up after 180 s each, and the run hit its time limit. A page
+// tool now ends at its deadline and says what to do.
+func TestStuckPageEndsTheCall(t *testing.T) {
+	old := stuckAfter["snapshot"]
+	stuckAfter["snapshot"] = 50 * time.Millisecond
+	t.Cleanup(func() { stuckAfter["snapshot"] = old })
+
+	k := &call{tool: "snapshot"}
+	run, done := k.watch(t.Context(), nil)
+	defer done()
+	// Starting the session is not counted: no deadline before arm.
+	time.Sleep(150 * time.Millisecond)
+	if run.Err() != nil {
+		t.Fatalf("the deadline ran before the call had its browser: %v", run.Err())
+	}
+	k.armWatch()
+	select {
+	case <-run.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a call on a page that never answers did not end")
+	}
+	err := stuck(run, run.Err())
+	var ps *pageStuck
+	if !errors.As(err, &ps) {
+		t.Fatalf("error %v is not the page deadline", err)
+	}
+	msg := describe(err)
+	for _, want := range []string{"snapshot got no answer from the page", "session_create", "session_release"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+}
+
+func TestStuckKeepsOtherErrors(t *testing.T) {
+	k := &call{tool: "click"}
+	run, done := k.watch(t.Context(), json.RawMessage(`{}`))
+	k.armWatch()
+	other := errors.New("element e5 is not visible")
+	if got := stuck(run, other); !errors.Is(got, other) {
+		t.Fatalf("stuck(%v) = %v", other, got)
+	}
+	done()
+	if got := stuck(run, other); !errors.Is(got, other) {
+		t.Fatalf("after done, stuck(%v) = %v", other, got)
+	}
+	if got := stuck(run, nil); got != nil {
+		t.Fatalf("stuck(nil) = %v", got)
+	}
+	// A tool with no deadline keeps its context.
+	k = &call{tool: "session_create"}
+	ctx := t.Context()
+	run, done = k.watch(ctx, nil)
+	defer done()
+	if run != ctx || k.arm != nil {
+		t.Fatal("session_create got a page deadline")
+	}
+}
+
+// In ab50r3, wait_for timeMs=5000 answered "condition met after 0s": the
+// fixed wait came before the clock, so the agent could not tell it waited.
+func TestWaitedNote(t *testing.T) {
+	for _, c := range []struct {
+		in    waitIn
+		delay time.Duration
+		note  string
+		want  string
+	}{
+		{waitIn{TimeMs: 5000}, 5 * time.Second, "condition met after 0s", "waited 5s"},
+		{waitIn{TimeMs: 2500, Text: "Results"}, 2500 * time.Millisecond, "condition met after 1.2s", "waited 2.5s, then condition met after 1.2s"},
+		{waitIn{Text: "Results"}, 0, "condition met after 1.2s", "condition met after 1.2s"},
+	} {
+		if got := waitedNote(c.in, c.delay, c.note); got != c.want {
+			t.Errorf("waitedNote(%+v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// Agents in ab50r3 passed observe=none on four actions in five, then took a
+// snapshot right after 67 times: the description says what none costs.
+func TestObserveDescriptionWarnsAboutNone(t *testing.T) {
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[navigateIn](), reflect.TypeFor[clickIn](), reflect.TypeFor[dragIn](), reflect.TypeFor[targetIn](),
+		reflect.TypeFor[typeIn](), reflect.TypeFor[fillIn](), reflect.TypeFor[selectIn](), reflect.TypeFor[pressIn](), reflect.TypeFor[scrollIn](),
+	} {
+		s, err := jsonschema.ForType(typ, &jsonschema.ForOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := s.Properties["observe"]
+		if p == nil {
+			t.Fatalf("%s has no observe", typ.Name())
+		}
+		if !strings.Contains(p.Description, "diff (default") || !strings.Contains(p.Description, "only when the next step does not depend on") {
+			t.Errorf("%s observe description %q does not say when to use none", typ.Name(), p.Description)
+		}
+	}
+}
