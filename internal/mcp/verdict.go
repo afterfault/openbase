@@ -28,6 +28,10 @@ type judged struct {
 	reason  string
 	tries   int
 	waited  time.Duration
+	// limited is true when a try was rate limited (a later one may have
+	// worked); retryAfter is the Retry-After it sent.
+	limited    bool
+	retryAfter string
 }
 
 // judge reads the verdict of the tab's current page. before is the document
@@ -50,7 +54,9 @@ func judge(ctx context.Context, b *browser.Browser, tab, requested string, befor
 func load(ctx context.Context, b *browser.Browser, tab, requested string, before int64, again func() error) judged {
 	start := time.Now()
 	j := judge(ctx, b, tab, requested, before)
+	limited, retryAfter := false, ""
 	for j.has && j.verdict == browser.VerdictRateLimited && again != nil && j.tries < retryTries {
+		limited, retryAfter = true, j.doc.Header("Retry-After")
 		wait := retryDelay(j.doc.Header("Retry-After"), j.tries, time.Now())
 		if time.Since(start)+wait > retryBudget {
 			break
@@ -67,6 +73,7 @@ func load(ctx context.Context, b *browser.Browser, tab, requested string, before
 		tries := j.tries + 1
 		j = judge(ctx, b, tab, requested, prev)
 		j.tries, j.waited = tries, time.Since(start)
+		j.limited, j.retryAfter = limited, retryAfter
 	}
 	return j
 }

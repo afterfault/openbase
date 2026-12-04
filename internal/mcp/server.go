@@ -71,6 +71,11 @@ type Server struct {
 	conns map[string]*conn  // cached state by Mcp-Session-Id
 	urls  map[string]string // session id: the page it was last on
 
+	// atlasLast is when each session last loaded a page of each origin, and
+	// atlasNoted which MCP connections had each origin's atlas note (atlas.go).
+	atlasLast  map[string]time.Time
+	atlasNoted map[string]bool
+
 	stop context.CancelFunc
 	done chan struct{}
 
@@ -245,6 +250,7 @@ func (s *Server) registerTools() {
 	s.challengeTools()
 	s.pageTools()
 	s.siteTools()
+	s.atlasTools()
 	s.queryTool()
 	s.devTools()
 	s.runTools()
@@ -352,6 +358,11 @@ func (s *Server) sweepRuns(ctx context.Context) {
 			}
 			cancel()
 		}
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if _, err := s.d.DB.ExpireSiteAtlas(sctx, time.Duration(s.d.Config.RetentionDays)*24*time.Hour); err != nil && ctx.Err() == nil {
+			s.log.Warn("could not expire site atlas entries; will retry", "error", err.Error())
+		}
+		cancel()
 		select {
 		case <-ctx.Done():
 			return

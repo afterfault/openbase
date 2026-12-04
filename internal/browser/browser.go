@@ -481,7 +481,9 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		{"Page.enable", nil},
 		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
 		{"Runtime.enable", nil},
-		{"Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}},
+		// A small buffer keeps recent JSON bodies for ResponseBody (the
+		// site atlas hashes their shape); larger bodies are not kept.
+		{"Network.enable", map[string]any{"maxTotalBufferSize": 4 << 20, "maxResourceBufferSize": 256 << 10}},
 		{"Log.enable", nil},
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},

@@ -17,6 +17,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/afterfault/openbase/internal/atlas"
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
@@ -346,6 +347,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 			}
 			text = withNote(text, j.line())
 		}
+		k.atlasLearn(ctx, r, b, tab, seq, verdict, 0)
 		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq))
 		return result{text: text, step: true, verdict: verdict}, nil
 	}
@@ -410,6 +412,12 @@ func (s *Server) pageTools() {
 				seq := b.Seq()
 				navs := b.Navs(in.Tab)
 				before, _ := b.Document(in.Tab)
+				gapFrom := in.URL
+				if _, _, u, _ := b.Page(ctx, in.Tab); u != "" && (in.URL == "back" || in.URL == "forward" || in.URL == "reload") {
+					gapFrom = u
+				}
+				origin, _ := atlas.Origin(gapFrom)
+				gap := s.atlasLoadGap(r.ID, origin)
 				note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
 				if err != nil {
 					return result{}, k.unreachable(ctx, r, err)
@@ -439,7 +447,11 @@ func (s *Server) pageTools() {
 				j := load(ctx, b, in.Tab, requested, before.Seq, again)
 				_, title, _, _ := b.Page(ctx, in.Tab)
 				k.rememberPage(ctx, r, j, title)
-				text := withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), note)
+				// The note says what earlier runs learned, so it is read before
+				// this load teaches the atlas anything.
+				atlasNote := k.atlasNote(ctx, j.doc.URL)
+				k.atlasLearn(ctx, r, b, in.Tab, seq, j, gap)
+				text := withNote(withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), atlasNote), note)
 				text = withNote(text, siteOffer(b.SiteToolCount(ctx, in.Tab)))
 				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
 			}

@@ -120,6 +120,7 @@ var localOwn = map[string]bool{"session_create": true, "session_release": true, 
 // to get the tool.
 var RemoteOnly = map[string]string{
 	"session_use":          "local mode has one browser session per connection",
+	"site_atlas":           "the site atlas is kept per project by the server",
 	"session_extend":       "local sessions have no idle timeout to extend",
 	"live_view":            "live-view links are served by the server",
 	"recording":            "session recordings are made and stored by the server",
