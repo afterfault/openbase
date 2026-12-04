@@ -46,6 +46,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uvx zizmor@1.33.1 --min-severity low .github/workflows/verify.yml .github/actions/verify/action.yml
+      - name: serve.py tests
+        run: python3 .github/verify/serve_test.py
 
   dogfood:
     name: openbase verify (fixture and dashboard)

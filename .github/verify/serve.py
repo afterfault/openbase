@@ -34,20 +34,25 @@ class Allowed:
     with a label, read again (at most once a second) when an unknown client
     asks, since every session creates its network when it starts."""
 
-    def __init__(self, subnet: ipaddress.IPv4Network, label: str):
+    def __init__(self, subnet: ipaddress.IPv4Network, label: str, run=subprocess.run,
+                 clock=time.monotonic, sleep=time.sleep):
         self.subnet, self.label = subnet, label
+        self.run, self.clock, self.sleep = run, clock, sleep
         self.nets: list = []
-        self.read = 0.0
+        self.read = None
         self.lock = threading.Lock()
 
     def refresh(self):
-        ids = subprocess.run(["docker", "network", "ls", "-q", "--filter", "label=" + self.label],
-                             capture_output=True, text=True, timeout=10, check=True).stdout.split()
+        ids = self.run(["docker", "network", "ls", "-q", "--filter", "label=" + self.label],
+                       capture_output=True, text=True, timeout=10, check=True).stdout.split()
         nets = []
         if ids:
-            out = subprocess.run(["docker", "network", "inspect", "--format",
-                                  "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids],
-                                 capture_output=True, text=True, timeout=10, check=True).stdout
+            # Not check=True: a session that ends removes its network, and one
+            # removed between ls and inspect makes inspect exit 1 while it
+            # still prints the others, which are the ones that matter.
+            out = self.run(["docker", "network", "inspect", "--format",
+                            "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids],
+                           capture_output=True, text=True, timeout=10).stdout
             for s in out.split():
                 try:
                     nets.append(ipaddress.ip_network(s))
@@ -64,9 +69,13 @@ class Allowed:
         with self.lock:
             if any(addr in n for n in self.nets):
                 return True
-            if time.monotonic() - self.read < 1:
-                return False
-            self.read = time.monotonic()
+            # A network created just after the last read is new to it: wait
+            # out the second, then read again, rather than refuse its session.
+            if self.read is not None:
+                wait = self.read + 1 - self.clock()
+                if wait > 0:
+                    self.sleep(wait)
+            self.read = self.clock()
             try:
                 self.refresh()
             except (OSError, subprocess.SubprocessError) as e:
