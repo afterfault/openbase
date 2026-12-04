@@ -47,6 +47,10 @@
         },
         "path": {
           "type": "string"
+        },
+        "private": {
+          "type": "boolean",
+          "description": "The tab is private to an agent: note, ref and path are empty here, and the annotation is listed only to that agent and to API key holders."
         }
       },
       "required": [

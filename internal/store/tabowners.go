@@ -151,14 +151,33 @@ func (s *Store) SetTabOwner(ctx context.Context, session string, t *TabTransfer,
 }
 
 // PruneTabOwners releases the owned tabs of a session that are no longer
-// open (live lists the open ones), logging each with via "closed", and
-// returns what it released. A closed tab never comes back under the same
-// id, so a reopened page starts unowned.
-func (s *Store) PruneTabOwners(ctx context.Context, session string, live []string) ([]TabOwner, error) {
+// open, logging each with via "closed", and returns what it released. seen
+// is the owners as read before the list of open tabs (live) was taken: only
+// a row of seen whose tab is not in live, and that has not changed since
+// it was read, is released. A tab opened and claimed after seen was read
+// is not in live yet, and keeps its owner. It holds the session row, as
+// SetTabOwner does. A closed tab never comes back under the same id, so a
+// reopened page starts unowned.
+func (s *Store) PruneTabOwners(ctx context.Context, session string, seen []TabOwner, live []string) ([]TabOwner, error) {
+	var pages []string
+	var since []time.Time
+	for _, o := range seen {
+		if !slices.Contains(live, o.PageID) {
+			pages, since = append(pages, o.PageID), append(since, o.Since)
+		}
+	}
+	if len(pages) == 0 {
+		return nil, nil
+	}
 	var gone []TabOwner
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `DELETE FROM tab_owners WHERE session_id=$1 AND NOT (page_id = ANY($2))
-			RETURNING page_id,owner,private,by_name,since`, session, live)
+		var id string
+		if err := tx.QueryRow(ctx, "SELECT id FROM sessions WHERE id=$1 FOR UPDATE", session).Scan(&id); err != nil {
+			return missing(err)
+		}
+		rows, err := tx.Query(ctx, `DELETE FROM tab_owners t USING unnest($2::text[], $3::timestamptz[]) AS g(page_id, since)
+			WHERE t.session_id=$1 AND t.page_id=g.page_id AND t.since=g.since
+			RETURNING t.page_id,t.owner,t.private,t.by_name,t.since`, session, pages, since)
 		if err != nil {
 			return err
 		}

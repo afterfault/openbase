@@ -36,8 +36,10 @@ const (
 
 // TabOwnerSettle is how long a transfer waits after it is stored before it
 // returns: by then every gateway connection and running MCP call has seen
-// it, so the previous owner's next command is refused.
-const TabOwnerSettle = gateway.OwnerCacheFor + 50*time.Millisecond
+// it, so the previous owner's next command is refused. A decision uses
+// owners read at most OwnerCacheFor ago, or by a read that took less than
+// OwnerReadMax (slower reads are not used).
+const TabOwnerSettle = max(gateway.OwnerCacheFor, gateway.OwnerReadMax) + 50*time.Millisecond
 
 // Tab is an open tab of a session and its owner ("" for unowned).
 type Tab struct {
@@ -66,6 +68,10 @@ func (a *API) Tabs(ctx context.Context, rec store.Session) ([]Tab, error) {
 	if rec.Status != store.Running {
 		return nil, contract.ErrNotRunning
 	}
+	seen, err := a.db.TabOwners(ctx, rec.ID)
+	if err != nil {
+		return nil, err
+	}
 	info, err := a.service.Info(ctx, rec)
 	if err != nil {
 		return nil, err
@@ -74,7 +80,7 @@ func (a *API) Tabs(ctx context.Context, rec store.Session) ([]Tab, error) {
 	for _, p := range info.Pages {
 		live = append(live, p.ID)
 	}
-	owners, err := a.pruneTabs(ctx, rec.ID, live)
+	owners, err := a.pruneTabs(ctx, rec.ID, seen, live)
 	if err != nil {
 		return nil, err
 	}
@@ -91,13 +97,13 @@ func (a *API) Tabs(ctx context.Context, rec store.Session) ([]Tab, error) {
 }
 
 // pruneTabs releases the owned tabs not in live, announcing each, and
-// returns the owned tabs left.
-func (a *API) pruneTabs(ctx context.Context, session string, live []string) ([]store.TabOwner, error) {
-	owners, err := a.db.TabOwners(ctx, session)
-	if err != nil || !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return !slices.Contains(live, o.PageID) }) {
-		return owners, err
+// returns the owned tabs left. seen is the owners read before live was
+// taken: a tab claimed after that keeps its owner (store.PruneTabOwners).
+func (a *API) pruneTabs(ctx context.Context, session string, seen []store.TabOwner, live []string) ([]store.TabOwner, error) {
+	if !slices.ContainsFunc(seen, func(o store.TabOwner) bool { return !slices.Contains(live, o.PageID) }) {
+		return seen, nil
 	}
-	gone, err := a.db.PruneTabOwners(ctx, session, live)
+	gone, err := a.db.PruneTabOwners(ctx, session, seen, live)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +161,10 @@ func (a *API) TransferTab(ctx context.Context, rec store.Session, t store.TabTra
 		t.Private = false
 	}
 	if t.Owner != "" {
+		seen, err := a.db.TabOwners(ctx, rec.ID)
+		if err != nil {
+			return nil, err
+		}
 		info, err := a.service.Info(ctx, rec)
 		if err != nil {
 			return nil, err
@@ -163,7 +173,7 @@ func (a *API) TransferTab(ctx context.Context, rec store.Session, t store.TabTra
 		for _, p := range info.Pages {
 			live = append(live, p.ID)
 		}
-		if _, err := a.pruneTabs(ctx, rec.ID, live); err != nil {
+		if _, err := a.pruneTabs(ctx, rec.ID, seen, live); err != nil {
 			return nil, err
 		}
 		if !slices.Contains(live, t.PageID) {
@@ -376,6 +386,8 @@ func (h *humanInput) refusal(ctx context.Context) string {
 	}
 	at := time.Now()
 	h.refused = ""
+	ctx, cancel := context.WithTimeout(ctx, gateway.OwnerReadMax)
+	defer cancel()
 	owners, err := h.a.db.TabOwners(ctx, h.session)
 	switch {
 	case err != nil:
@@ -392,6 +404,10 @@ func (h *humanInput) refusal(ctx context.Context) string {
 				h.refused = "tab_owned_by_other: " + o.Owner + " owns this tab; take it first"
 			}
 		}
+	}
+	if time.Since(at) >= gateway.OwnerReadMax {
+		// Too slow to be sure it is newer than a transfer that has returned.
+		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
 	}
 	h.read = at
 	return h.refused
@@ -502,8 +518,13 @@ func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	a.Publish(rec.ID, EventAnnotation, map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": note,
-		"ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path})
+	event := map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": note, "ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path}
+	if owners, err := a.db.TabOwners(ctx, rec.ID); err != nil || slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.PageID == v.PageID && o.Private }) {
+		// The session's event stream is shared: what a private tab shows
+		// stays out of it (the annotations list filters it per caller).
+		event = map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": "", "ref": "", "path": "", "private": true}
+	}
+	a.Publish(rec.ID, EventAnnotation, event)
 	write(w, 201, a.AnnotationsOut([]store.Annotation{ann})[0])
 }
 

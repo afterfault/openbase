@@ -251,6 +251,12 @@ func TestTabOwnership(t *testing.T) {
 				t.Errorf("%s %v: %s %v", c.tool, c.args, msg, res.StructuredContent)
 			}
 		}
+		// The active tab is shared, so a driving call must name its tab.
+		res := a.result("click", map[string]any{"selector": "#go"})
+		if sc, _ := res.StructuredContent.(map[string]any); !res.IsError || sc["error"] != "tab_required" {
+			msg, _ := text(res)
+			t.Errorf("click without tab while tabs are owned: %s", msg)
+		}
 		// Reads still work on tabs owned by others.
 		if snap, _ := a.call("snapshot", map[string]any{"tab": bTab}); !strings.Contains(snap, "Go") {
 			t.Fatalf("snapshot of b's tab: %s", snap)
@@ -516,6 +522,22 @@ func TestTabOwnership(t *testing.T) {
 		if len(list.Annotations) != 2 {
 			t.Fatalf("annotations %+v", list)
 		}
+		// An annotation on a tab private to b reaches b only, and the shared
+		// event stream carries no page content for it.
+		bb.call("tabs", map[string]any{"action": "claim", "tab": bTab, "private": true})
+		var hidden struct{ ID int64 }
+		f.json(ctx, "POST", live("/annotations"), "", ownerBody(t, map[string]any{"pageId": pages[bName], "x": 60, "y": 60, "note": "private one"})).expect(t, 201, &hidden)
+		events.until(t, 10*time.Second, "private annotation event", isEvent("annotation.created", map[string]any{"id": float64(hidden.ID), "private": true, "ref": "", "note": ""}))
+		if s, _ := a.call("snapshot", map[string]any{"tab": aTab}); strings.Contains(s, "call annotations") {
+			t.Fatalf("another agent was told of a private tab's annotation: %s", s)
+		}
+		if out, images := a.call("annotations", nil); !strings.Contains(out, "no new annotations") || len(images) != 0 {
+			t.Fatalf("another agent saw a private tab's annotation:\n%s", out)
+		}
+		if out, _ := bb.call("annotations", map[string]any{"after": hidden.ID - 1}); !strings.Contains(out, "private one") {
+			t.Fatalf("the owner did not see its annotation:\n%s", out)
+		}
+		bb.call("tabs", map[string]any{"action": "claim", "tab": bTab})
 	})
 
 	t.Run("closing a tab releases it", func(t *testing.T) {

@@ -113,8 +113,30 @@ func TestTabOwners(t *testing.T) {
 		if _, _, _, err := s.SetTabOwner(ctx, other.ID, &store.TabTransfer{PageID: "P2", Owner: "human", Via: "live"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		gone, err := s.PruneTabOwners(ctx, r.ID, []string{"P2"})
-		if err != nil || len(gone) != 1 || gone[0].PageID != "P1" {
+		// The owners as a listing reads them before it takes the open tabs.
+		seen, err := s.TabOwners(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Between that read and the prune, P1 changes hands and P3 opens and
+		// is claimed: neither may be released by this listing.
+		if _, _, err := set(t, store.TabTransfer{PageID: "P1", Owner: "agent:c", Via: "api"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := set(t, store.TabTransfer{PageID: "P3", Owner: "agent:x", Via: "mcp"}); err != nil {
+			t.Fatal(err)
+		}
+		gone, err := s.PruneTabOwners(ctx, r.ID, seen, []string{"P2"})
+		if err != nil || len(gone) != 0 {
+			t.Fatalf("a stale listing pruned %+v %v", gone, err)
+		}
+		if l, _ := s.TabOwners(ctx, r.ID); len(l) != 3 {
+			t.Fatalf("after a stale listing: %+v", l)
+		}
+		// A listing taken after both: they are closed now.
+		seen, _ = s.TabOwners(ctx, r.ID)
+		gone, err = s.PruneTabOwners(ctx, r.ID, seen, []string{"P2"})
+		if err != nil || len(gone) != 2 || gone[0].PageID != "P1" || gone[1].PageID != "P3" {
 			t.Fatalf("pruned %+v %v", gone, err)
 		}
 		list, _ := s.TabOwners(ctx, r.ID)
@@ -122,8 +144,10 @@ func TestTabOwners(t *testing.T) {
 			t.Fatalf("left %+v", list)
 		}
 		log, _ := s.TabOwnerLog(ctx, r.ID, 100)
-		if last := log[len(log)-1]; last.Via != "closed" || last.PageID != "P1" || last.Owner != "" {
-			t.Fatalf("log %+v", log)
+		for _, c := range log[len(log)-2:] {
+			if c.Via != "closed" || (c.PageID != "P1" && c.PageID != "P3") || c.Owner != "" {
+				t.Fatalf("log %+v", log)
+			}
 		}
 		// Another session's owners are its own.
 		if l, _ := s.TabOwners(ctx, other.ID); len(l) != 1 {

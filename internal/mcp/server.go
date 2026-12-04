@@ -772,6 +772,9 @@ type call struct {
 	capturing *bool
 	// watched is the owned tab a driving call acts on (tabGate).
 	watched atomic.Pointer[tabWatch]
+	// tabArg: the tool takes a tab argument (tabGate asks for one while
+	// tabs are owned).
+	tabArg bool
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -823,6 +826,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 	}
 	s.props[t.Name] = schemaProps(schema)
 	s.mu.Unlock()
+	tabArg := hasTabArg(reflect.TypeFor[In]())
 	if s.local != nil {
 		s.local.define(t, schema, func(ctx context.Context, k *call, raw json.RawMessage) (result, error) {
 			var in In
@@ -831,6 +835,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 					return result{}, fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
+			k.tabArg = tabArg
 			run, done := k.watch(ctx, raw)
 			defer done()
 			res, err := h(run, k, in)
@@ -846,7 +851,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		c.mu.Lock()
 		project := c.project
 		c.mu.Unlock()
-		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
+		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments), tabArg: tabArg}
 		start := time.Now()
 		run := ctx
 		if k.driving {
