@@ -222,9 +222,10 @@ jobs:
             --max-cost-usd 5 --json "$RUNNER_TEMP/eval.json"
 
   # cmd/openbase's integration tests take nearly all of this time and run one
-  # after another, so four jobs split them by name and a fifth runs every other
-  # package (scripts/ci-integration-shard.sh). The fifth also checks that the
-  # five together run every test go test -list finds, each exactly once. Every
+  # after another, so four jobs split them, balanced by the times in
+  # scripts/ci-integration-times.txt, and a fifth runs every other package
+  # (scripts/ci-integration-shard.sh). The fifth also checks that the five
+  # together run every test go test -list finds, each exactly once. Every
   # job's name starts with "Integration".
   integration:
     name: Integration tests (${{ matrix.label }})
