@@ -31,7 +31,13 @@ places it looked and the fix: install Chrome, run `openbase browser install`,
 or set `OPENBASE_CHROME`.
 
 The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
-window), with its own profile under `~/.openbase/local/<profile>`. It never
+window), with its own profile under `~/.openbase/local/<profile>`. A
+headless browser presents to sites as the same browser with a window does:
+it never says `HeadlessChrome` in its user agent or client hints (it keeps
+the browser's own brands, versions and platform), `navigator.webdriver` is
+`false`, and its window and screen are a 1920x1080 desktop. Sites that turn
+away headless browsers see your Chrome. OpenBase does not solve CAPTCHAs:
+a site that challenges people too still challenges it. It never
 opens or changes your own Chrome profile, and it opens no debugging port:
 the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
 agents reach it only through the daemon's socket, which only you can open.

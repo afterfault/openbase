@@ -75,6 +75,9 @@ type cdpMux struct {
 	pending  map[int64]pending
 	sessions map[string]*cdpClient // every session a client attached, its root included
 	closed   bool
+	// own receives the events of the daemon's own connection and of
+	// sessions no client attached. It must not block: the read loop calls it.
+	own func(session, method string, params json.RawMessage)
 }
 
 // newCDPMux serves the pipe pair: w to the browser, r from it.
@@ -168,8 +171,12 @@ func (m *cdpMux) dispatch(raw []byte) {
 		}
 		return
 	}
-	if in.Method == "" || in.SessionID == "" {
-		return // the daemon's own session enables no events
+	if in.Method == "" {
+		return
+	}
+	if in.SessionID == "" {
+		m.ownEvent(in)
+		return
 	}
 	var sub struct {
 		SessionID string `json:"sessionId"`
@@ -193,12 +200,36 @@ func (m *cdpMux) dispatch(raw []byte) {
 	m.mu.Unlock()
 	if c != nil {
 		c.deliver(toClient{SessionID: c.strip(in.SessionID), Method: in.Method, Params: in.Params})
+		return
+	}
+	m.ownEvent(in)
+}
+
+// setOwn sets the handler of the daemon's own events.
+func (m *cdpMux) setOwn(f func(session, method string, params json.RawMessage)) {
+	m.mu.Lock()
+	m.own = f
+	m.mu.Unlock()
+}
+
+func (m *cdpMux) ownEvent(in cdpIn) {
+	m.mu.Lock()
+	f := m.own
+	m.mu.Unlock()
+	if f != nil {
+		f(in.SessionID, in.Method, in.Params)
 	}
 }
 
 // call sends a command on the daemon's own connection and waits for its
 // result.
 func (m *cdpMux) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return m.callOn(ctx, "", method, params)
+}
+
+// callOn sends a command on session, one the daemon attached ("" is its
+// own connection), and waits for its result.
+func (m *cdpMux) callOn(ctx context.Context, session, method string, params any) (json.RawMessage, error) {
 	var raw json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -216,7 +247,7 @@ func (m *cdpMux) call(ctx context.Context, method string, params any) (json.RawM
 	}
 	m.pending[id] = pending{method: method, reply: ch}
 	m.mu.Unlock()
-	if err := m.write(cdpOut{ID: id, Method: method, Params: raw}); err != nil {
+	if err := m.write(cdpOut{ID: id, SessionID: session, Method: method, Params: raw}); err != nil {
 		m.forget(id)
 		return nil, err
 	}
