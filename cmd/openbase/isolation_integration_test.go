@@ -110,6 +110,34 @@ func reachable(t *testing.T, s sandbox, addrs []string) map[string]bool {
 	return got
 }
 
+// pageAfter waits for an attached tab to show the document a navigation to u
+// committed, fully loaded, and returns its text. Page.navigate answers before
+// the new document has parsed, so reading the page at once can see an empty
+// body; ok is false when the tab never showed u loaded within 10 s, and state
+// is what it showed last.
+func pageAfter(t *testing.T, c *websocket.Conn, id *int, session, u string) (text, state string, ok bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		*id++
+		raw, msg := cdpTry(t, c, *id, "Runtime.evaluate", map[string]any{"expression": "[location.href, document.readyState, document.body ? document.body.innerText : null]", "returnByValue": true}, session)
+		var r struct{ Result struct{ Value []any } }
+		_ = json.Unmarshal(raw, &r)
+		state = fmt.Sprintf("%q %s", r.Result.Value, msg)
+		if v := r.Result.Value; msg == "" && len(v) == 3 {
+			href, _ := v[0].(string)
+			ready, _ := v[1].(string)
+			if body, isText := v[2].(string); href == u && ready == "complete" && isText {
+				return body, state, true
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", state, false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // internalStatus asks the control plane's internal API for a session's
 // context with a sandbox's own agent token, from inside that sandbox.
 func internalStatus(t *testing.T, s sandbox, sessionID string) string {
@@ -300,8 +328,10 @@ func hostileNeighbour(t *testing.T, f *stack, project string) {
 		var attach struct{ SessionID string }
 		_ = json.Unmarshal(raw, &attach)
 		// The page's own requests go through the sandbox's egress proxy,
-		// which answers a refused destination itself; anything else on the
-		// page means the destination answered.
+		// which answers a refused destination itself with one of these
+		// pages; anything else on the loaded page means the destination
+		// answered. A navigation the browser itself fails reached nothing.
+		refusal := map[string]bool{"OpenBase blocked this destination": true, "Destination unreachable": true}
 		id := 10
 		for _, u := range []string{"http://" + net.JoinHostPort(sb.ip, "9223") + "/json/version", "http://" + net.JoinHostPort(sb.ip, "9222") + "/json/version",
 			"http://" + sa.gateway + ":" + apiPort + "/v1/sessions", "http://" + control + "/internal/v1/sessions/" + b.ID + "/alive", "http://169.254.169.254/latest/meta-data/"} {
@@ -312,13 +342,12 @@ func hostileNeighbour(t *testing.T, f *stack, project string) {
 			if msg != "" || nav.ErrorText != "" {
 				continue
 			}
-			time.Sleep(300 * time.Millisecond)
-			id++
-			raw, msg = cdpTry(t, c, id, "Runtime.evaluate", map[string]any{"expression": "document.body ? document.body.innerText : ''", "returnByValue": true}, attach.SessionID)
-			var text struct{ Result struct{ Value string } }
-			_ = json.Unmarshal(raw, &text)
-			if msg != "" || !strings.Contains(text.Result.Value, "OpenBase blocked this destination") && !strings.Contains(text.Result.Value, "Destination unreachable") {
-				t.Errorf("A's page reached %s: %q %s", u, text.Result.Value, msg)
+			text, state, ok := pageAfter(t, c, &id, attach.SessionID, u)
+			switch {
+			case !ok:
+				t.Errorf("A's page to %s never finished loading; it last showed %s", u, state)
+			case !refusal[strings.TrimSpace(text)]:
+				t.Errorf("A's page reached %s: %q", u, text)
 			}
 		}
 		id++
