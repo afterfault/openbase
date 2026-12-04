@@ -216,7 +216,7 @@ the network. How it was measured: [below](#how-the-time-was-measured).
 
 ## 1. Install
 
-macOS and Linux (amd64, arm64):
+macOS (Apple Silicon and Intel) and Linux (amd64, arm64):
 
 ```sh
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
@@ -227,8 +227,9 @@ on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$P
 fixes it for this shell.
 
 The script is a release asset, so it comes from the same release as the
-binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
-later), checks it against the release's `SHA256SUMS` (it refuses to install
+binaries. It downloads `openbase_<os>_<arch>.tar.gz` for your machine's
+own CPU (on an Apple Silicon Mac the arm64 build, also from a terminal running
+under Rosetta) over HTTPS (TLS 1.2 or later), checks it against the release's `SHA256SUMS` (it refuses to install
 on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
 otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
 must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
@@ -248,6 +249,12 @@ curl -fsSL https://get.docker.com | sh
 
 As a user other than root, also run `sudo usermod -aG docker "$USER"` and log
 in again.
+
+The images are published for linux/amd64 and linux/arm64, so on an Apple
+Silicon Mac or an arm64 Linux host (such as AWS Graviton) the control plane
+and the browser run natively, with no emulation and no Rosetta setting to
+turn on. `up` pulls the build for Docker's own architecture, and pulls again
+an image it finds locally for another one.
 
 ```sh
 openbase up
