@@ -96,6 +96,9 @@ Variants:
 - `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
+- `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
+  instead (`openbase mcp` with `OPENBASE_MODE=local`): it drives a Chrome on this
+  machine and needs no server and no key, so it works before `openbase up`.
 - `openbase connect --print generic` prints a standard `mcpServers` entry for
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.

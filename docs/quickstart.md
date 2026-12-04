@@ -93,8 +93,9 @@ account needed; [sample output](demo/boot.txt)). A full run on a clean machine,
 from install to `openbase down`, is in [demo/quickstart.txt](demo/quickstart.txt).
 
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
-`openbase down --volumes` deletes it too. `--port`, `--image`,
-`--browser-image` and `--name` (a second, separate stack) are optional. If
+`openbase down --volumes` deletes it too. `--port`, `--smtp-port` (the test
+inbox, 2525 by default), `--image`, `--browser-image` and `--name` (a second,
+separate stack) are optional. If
 Docker is missing, not running or not reachable, `up` says which and how to fix
 it before it changes anything.
 
@@ -151,7 +152,9 @@ openbase connect --check claude-code   # starts the MCP server and opens a sessi
 ```
 
 `connect` adds OpenBase to the tool's MCP config and keeps every other
-setting. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+setting. With no OpenBase server (no Docker, as on many Windows laptops),
+`openbase connect claude-code --local` writes an entry that drives a Chrome on
+your own machine instead ([local mode](local-mode.md)); it needs no key. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
 client, and [mcp.md](mcp.md) every tool.
 
 ### Agent frameworks and SDKs

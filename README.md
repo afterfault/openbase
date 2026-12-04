@@ -52,7 +52,8 @@ and check the sign-up page on a phone and on a desktop"*. Claude opens its own
 browser, reaches your dev server through a tunnel it opens itself (no key in
 your shell, no second terminal), checks the page and keeps the browser live
 in a pane beside the chat. For Codex, Cursor, Gemini CLI and other MCP
-clients: `openbase connect <client>`.
+clients: `openbase connect <client>`. Without Docker, `openbase connect <client> --local`
+gives the tool a Chrome on your own machine instead ([local mode](docs/local-mode.md)).
 
 ## What you get
 

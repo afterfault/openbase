@@ -132,6 +132,9 @@ Variants:
 - `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
+- `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
+  instead (`openbase mcp` with `OPENBASE_MODE=local`): it drives a Chrome on this
+  machine and needs no server and no key, so it works before `openbase up`.
 - `openbase connect --print generic` prints a standard `mcpServers` entry for
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.
@@ -293,8 +296,9 @@ account needed; [sample output](demo/boot.txt)). A full run on a clean machine,
 from install to `openbase down`, is in [demo/quickstart.txt](demo/quickstart.txt).
 
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
-`openbase down --volumes` deletes it too. `--port`, `--image`,
-`--browser-image` and `--name` (a second, separate stack) are optional. If
+`openbase down --volumes` deletes it too. `--port`, `--smtp-port` (the test
+inbox, 2525 by default), `--image`, `--browser-image` and `--name` (a second,
+separate stack) are optional. If
 Docker is missing, not running or not reachable, `up` says which and how to fix
 it before it changes anything.
 
@@ -351,7 +355,9 @@ openbase connect --check claude-code   # starts the MCP server and opens a sessi
 ```
 
 `connect` adds OpenBase to the tool's MCP config and keeps every other
-setting. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+setting. With no OpenBase server (no Docker, as on many Windows laptops),
+`openbase connect claude-code --local` writes an entry that drives a Chrome on
+your own machine instead ([local mode](local-mode.md)); it needs no key. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
 client, and [mcp.md](mcp.md) every tool.
 
 ### Agent frameworks and SDKs
@@ -898,7 +904,9 @@ and your private network directly, so a dev server on port 3000 is simply
 claude mcp add openbase -- openbase mcp
 ```
 
-That is the whole setup. The first page tool (`navigate`, `snapshot` and
+That is the whole setup. `openbase connect <client> --local` writes the same
+entry, with `OPENBASE_MODE=local`, into the config of any tool
+`openbase connect --list` names (Codex, Cursor, Gemini CLI and others). The first page tool (`navigate`, `snapshot` and
 the others) starts the browser; `initialize` and the tool list answer at
 once, without starting anything or touching the network.
 

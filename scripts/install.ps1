@@ -92,7 +92,7 @@
 			}
 		}
 		if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
-		Write-Host 'Next: openbase up (needs Docker Desktop), or openbase connect claude-code for a server you already run'
+		Write-Host 'Next: openbase connect claude-code --local (a Chrome on this machine, no server), or openbase up (needs Docker Desktop) and then openbase connect claude-code'
 	} finally {
 		Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 	}

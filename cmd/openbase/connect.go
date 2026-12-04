@@ -25,8 +25,9 @@ import (
 )
 
 const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--dry-run]\n" +
+	"       openbase connect CLIENT --local [--name NAME] [--command PATH] [--dry-run]\n" +
 	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--dry-run]\n" +
-	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key]\n" +
+	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key] [--local]\n" +
 	"       openbase connect --check [CLIENT] [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
 	"       openbase connect --list"
 
@@ -49,7 +50,7 @@ func connectClients(out io.Writer, e connect.Env, dir string) error {
 
 func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f := cliFlags("connect")
-	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups bool
+	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups, local bool
 	var dir, name, transport, command string
 	f.BoolVar(&project, "project", false, "write the project's file instead of the user's")
 	f.StringVar(&dir, "dir", "", "project root (default: the current directory)")
@@ -63,6 +64,7 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f.BoolVar(&list, "list", false, "list the clients and their config files")
 	f.BoolVar(&showKey, "show-key", false, "with --print, show the API key instead of <OPENBASE_API_KEY>")
 	f.BoolVar(&deleteBackups, "delete-backups", false, "with --remove, delete this file's backups that hold an API key")
+	f.BoolVar(&local, "local", false, "drive a Chrome on this machine (local mode): needs no server and no API key")
 	pos, err := parseArgs(f, args)
 	if err != nil {
 		return errors.New(connectUsage)
@@ -87,6 +89,9 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New(connectUsage)
 		}
 		return connectClients(out, e, dir)
+	}
+	if local && (project || transport != "stdio" || remove || check) {
+		return errors.New("--local writes a user-scope stdio entry: it does not go with --project, --transport http, --remove or --check (check a local entry with openbase connect --check CLIENT)")
 	}
 	if check && len(pos) == 0 && !printOnly && !remove && !dryRun {
 		if !connect.ValidName(name) {
@@ -122,7 +127,16 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	if remove {
 		return connectWrite(req, dryRun, false, deleteBackups, out)
 	}
-	srv, secret, err := connectServer(ctx, transport, command, project, !printOnly && !dryRun)
+	var srv connect.Server
+	var secret bool
+	if local {
+		srv, err = localServer(command)
+	} else if srv, secret, err = connectServer(ctx, transport, command, project, !printOnly && !dryRun); err != nil {
+		if _, cerr := config.LoadClient(); cerr != nil {
+			// No server is configured at all: say that local mode needs none.
+			err = fmt.Errorf("%w\nNo OpenBase server? openbase connect %s --local connects %s to a Chrome on this machine instead (local mode: no server, Docker or key)", err, c.ID, c.Name)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -206,6 +220,19 @@ func connectServer(ctx context.Context, transport, command string, project, prob
 		return s, true, nil
 	}
 	return s, false, nil
+}
+
+// localServer is the entry --local writes: the bridge pinned to local mode,
+// so it drives a Chrome on this machine. It needs no key and carries none,
+// even when one is configured.
+func localServer(command string) (connect.Server, error) {
+	var err error
+	if command == "" {
+		if command, err = selfPath(); err != nil {
+			return connect.Server{}, err
+		}
+	}
+	return connect.Server{Command: command, Args: []string{"mcp"}, Env: map[string]string{"OPENBASE_MODE": "local"}}, nil
 }
 
 // projectServer is what openbase connect writes into a project file: the

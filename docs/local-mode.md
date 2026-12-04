@@ -10,7 +10,9 @@ and your private network directly, so a dev server on port 3000 is simply
 claude mcp add openbase -- openbase mcp
 ```
 
-That is the whole setup. The first page tool (`navigate`, `snapshot` and
+That is the whole setup. `openbase connect <client> --local` writes the same
+entry, with `OPENBASE_MODE=local`, into the config of any tool
+`openbase connect --list` names (Codex, Cursor, Gemini CLI and others). The first page tool (`navigate`, `snapshot` and
 the others) starts the browser; `initialize` and the tool list answer at
 once, without starting anything or touching the network.
 
