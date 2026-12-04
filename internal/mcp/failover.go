@@ -417,7 +417,15 @@ func noteFirst(res *sdk.CallToolResult, note string) *sdk.CallToolResult {
 	if note == "" || res == nil {
 		return res
 	}
-	res.Content = append([]sdk.Content{&sdk.TextContent{Text: note}}, res.Content...)
+	// Clients join text blocks with nothing between them: the note goes on
+	// its own line at the head of the first one.
+	if len(res.Content) > 0 {
+		if t, ok := res.Content[0].(*sdk.TextContent); ok {
+			t.Text = note + "\n" + t.Text
+			return res
+		}
+	}
+	res.Content = append([]sdk.Content{&sdk.TextContent{Text: note + "\n"}}, res.Content...)
 	return res
 }
 

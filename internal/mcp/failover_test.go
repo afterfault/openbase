@@ -256,7 +256,22 @@ func TestBridgeFailsOverAndBack(t *testing.T) {
 	fs.stop()
 
 	start := time.Now()
-	text, isErr := invoke(ctx, t, cs, "snapshot", nil)
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "snapshot", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, isErr := contentText(res), res.IsError
+	// Clients join text blocks with nothing between them: the note is a
+	// line of its own.
+	var joined strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*sdk.TextContent); ok {
+			joined.WriteString(tc.Text)
+		}
+	}
+	if line := strings.SplitN(joined.String(), "\n", 2)[0]; !strings.Contains(line, "Switched") || strings.Contains(line, "local snapshot") {
+		t.Errorf("the switch note does not stand on its own line: %q", joined.String())
+	}
 	if isErr || !strings.Contains(text, "Switched to this machine's browser") || !strings.Contains(text, "local snapshot") || !strings.Contains(text, "Reopened https://a.example/") {
 		t.Fatalf("snapshot after the server stopped = %v %q", isErr, text)
 	}
