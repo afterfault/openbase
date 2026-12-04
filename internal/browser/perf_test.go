@@ -136,8 +136,8 @@ func TestLogsRingBuffer(t *testing.T) {
 
 func TestEnablePipelinedFIFO(t *testing.T) {
 	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
+	defer func() { _ = c1.Close() }()
+	defer func() { _ = c2.Close() }()
 
 	tr := newStreamTransport(c1)
 	c := &conn{ws: tr, pending: map[int64]chan reply{}, done: make(chan struct{})}
@@ -212,8 +212,8 @@ func TestEnablePipelinedFIFO(t *testing.T) {
 
 func TestWaitLoadWakesOnLoadEvent(t *testing.T) {
 	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
+	defer func() { _ = c1.Close() }()
+	defer func() { _ = c2.Close() }()
 
 	b := &Browser{pending: map[pendingKey]*Request{}}
 	tab := &Tab{ID: "t1", TargetID: "T1", session: "S1", inflight: map[string]bool{}, dead: make(chan struct{})}

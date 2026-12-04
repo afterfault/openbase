@@ -107,7 +107,7 @@ func BenchmarkRunChain10(b *testing.B) {
 			Dir:   dir,
 			Idle:  time.Minute,
 			Ready: func() { close(ready) },
-			Run: func(_ context.Context, req *local.RunRequest) *local.RunReply {
+			Run: func(_ context.Context, _ *local.RunRequest) *local.RunReply {
 				return &local.RunReply{Output: "ok"}
 			},
 		})

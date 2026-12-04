@@ -120,9 +120,10 @@ func clipRunes(s string, n int) string {
 	}
 	k, cut := 0, 0
 	for i := range s {
-		if k == n-1 {
+		switch k {
+		case n - 1:
 			cut = i
-		} else if k == n {
+		case n:
 			return s[:cut] + "…"
 		}
 		k++

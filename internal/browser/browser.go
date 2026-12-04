@@ -477,26 +477,26 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
 	}
-	var pending [len(cmds)]*pendingCall
-	for i, m := range cmds {
+	pending := make([]*pendingCall, 0, len(cmds))
+	for _, m := range cmds {
 		p, err := b.c.start(ctx, tab.session, m.method, m.params)
 		if err != nil {
-			for j := range i {
-				pending[j].forget()
+			for _, q := range pending {
+				q.forget()
 			}
 			return fmt.Errorf("%s: %w", m.method, err)
 		}
-		pending[i] = p
+		pending = append(pending, p)
 	}
 	for i, p := range pending {
 		cctx, cancel := context.WithTimeout(ctx, step)
 		err := p.wait(cctx, nil, nil)
 		cancel()
 		if err != nil {
-			for j := i + 1; j < len(pending); j++ {
-				pending[j].forget()
+			for _, q := range pending[i+1:] {
+				q.forget()
 			}
-			return fmt.Errorf("%s: %w", cmds[i].method, err)
+			return fmt.Errorf("%s: %w", p.method, err)
 		}
 	}
 	if o, ok := b.overridesFor(); ok {

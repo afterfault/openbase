@@ -174,7 +174,7 @@ func TestDaemonShortLivedConnsDoNotLeakGoroutines(t *testing.T) {
 	<-ready
 	defer func() {
 		cancel()
-		<-done
+		_ = <-done
 	}()
 
 	// Warm up one call so daemon/runtime goroutines stabilize.
