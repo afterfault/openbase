@@ -32,7 +32,7 @@ func (k *call) describeTarget(ctx context.Context, b *browser.Browser, tab strin
 	if !*k.capturing {
 		return
 	}
-	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	e, err := b.Describe(dctx, tab, t)
 	if err != nil {
@@ -53,7 +53,20 @@ func (k *call) describeTarget(ctx context.Context, b *browser.Browser, tab strin
 	k.targets = append(k.targets, tg)
 }
 
-// sessionFor is the session a browser belongs to, for the recorder.
+// keepBodies has a recorded session's tabs keep response bodies, so the
+// answers of the calls a step makes give the compiled function its output
+// shape. Not under the strict privacy level.
+func (k *call) keepBodies(ctx context.Context, b *browser.Browser) {
+	if k.capturing == nil {
+		on := !k.strict(ctx)
+		k.capturing = &on
+	}
+	if *k.capturing {
+		b.KeepBodies(ctx)
+	}
+}
+
+// recSession is the session a browser belongs to, for the recorder.
 func (k *call) recSession() string {
 	if k.session != "" {
 		return k.session

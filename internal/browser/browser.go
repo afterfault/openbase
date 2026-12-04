@@ -144,7 +144,9 @@ type Tab struct {
 	dialog    *Dialog
 	inflight  map[string]bool
 	idleSince time.Time
-	frames    *frameSink
+	// bodies says the tab's network log keeps response bodies (KeepBodies).
+	bodies bool
+	frames *frameSink
 	// refs holds what snapshots showed for each ref, to find an element
 	// again after the page re-renders it.
 	refs map[int64]refMeta

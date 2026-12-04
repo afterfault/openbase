@@ -359,44 +359,11 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 		values = append(values, ev)
 	}
 	do := func(sel string) (any, bool, error) {
-		sctx, cancel := context.WithTimeout(ctx, r.wait())
-		defer cancel()
-		mark := r.Page.Mark()
-		var data any
-		got := false
-		switch s.Action {
-		case ActExtract:
-			t, err := r.Page.Extract(sctx, sel, s.Format, s.Scope)
-			if err != nil {
-				return nil, false, err
-			}
-			data, got = t, true
-		case ActQuery:
-			q, err := r.Page.Query(sctx, sel, s.Attrs, s.Limit)
-			if err != nil {
-				return nil, false, err
-			}
-			if n, _ := queryCount(q); n == 0 {
-				return nil, false, errors.New("no element matches")
-			}
-			data, got = q, true
-		case ActWait:
-			if err := r.Page.Wait(sctx, sel, s.Text); err != nil {
-				return nil, false, err
-			}
-		default:
-			if err := r.Page.Act(sctx, *s, sel, value, values); err != nil {
-				return nil, false, err
-			}
+		data, got, err := r.attempt(ctx, s, sel, value, values)
+		if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("no element matching %s answered within %s", sel, r.wait())
 		}
-		if s.Expect != nil {
-			d, err := r.watch(ctx, s, mark)
-			if err != nil {
-				return nil, false, err
-			}
-			data, got = d, true
-		}
-		return data, got, nil
+		return data, got, err
 	}
 	if s.Locator == nil {
 		data, got, err := do("")
@@ -636,4 +603,46 @@ func mapText(m map[string]string) string {
 		parts = append(parts, k+" <- "+m[k])
 	}
 	return strings.Join(parts, ", ")
+}
+
+// attempt runs a step's action once on a selector ("" for none).
+func (r *Runner) attempt(ctx context.Context, s *Step, sel, value string, values []string) (any, bool, error) {
+	sctx, cancel := context.WithTimeout(ctx, r.wait())
+	defer cancel()
+	mark := r.Page.Mark()
+	var data any
+	got := false
+	switch s.Action {
+	case ActExtract:
+		t, err := r.Page.Extract(sctx, sel, s.Format, s.Scope)
+		if err != nil {
+			return nil, false, err
+		}
+		data, got = t, true
+	case ActQuery:
+		q, err := r.Page.Query(sctx, sel, s.Attrs, s.Limit)
+		if err != nil {
+			return nil, false, err
+		}
+		if n, _ := queryCount(q); n == 0 {
+			return nil, false, errors.New("no element matches")
+		}
+		data, got = q, true
+	case ActWait:
+		if err := r.Page.Wait(sctx, sel, s.Text); err != nil {
+			return nil, false, err
+		}
+	default:
+		if err := r.Page.Act(sctx, *s, sel, value, values); err != nil {
+			return nil, false, err
+		}
+	}
+	if s.Expect != nil {
+		d, err := r.watch(ctx, s, mark)
+		if err != nil {
+			return nil, false, err
+		}
+		data, got = d, true
+	}
+	return data, got, nil
 }

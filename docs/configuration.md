@@ -72,6 +72,8 @@
 | `OPENBASE_FUNCTION_CONCURRENCY` | `4` | Builds and invocations running at once on this server, 1 to 256. |
 | `OPENBASE_FUNCTION_PROJECT_CONCURRENCY` | `2` | Builds and invocations running at once per project on this server. |
 | `OPENBASE_FUNCTION_QUEUE_MAX` | `50` | Deploys and invocations per project that may wait for a slot; more answer `429`. |
+| `OPENBASE_COMPILE_REPAIR_COMMAND` | unset | Program that repairs a step of a compiled function for runs with `repair=command`, as an absolute path or a name on `PATH`, e.g. `claude`. It gets the problem on standard input and prints a JSON answer. See [compile.md](compile.md#repair-one-step). |
+| `OPENBASE_COMPILE_REPAIR_ARGS` | none | Arguments for `OPENBASE_COMPILE_REPAIR_COMMAND`, split on spaces, e.g. `-p --model opus`. |
 | `OPENBASE_FUNCTION_QUEUE_TIMEOUT` | `5m` | Longest wait for a slot before the work fails with `TIMED_OUT`. |
 | `OPENBASE_FUNCTION_LEASE` | `60s` | Lease on running function work (at least `3s`); other servers fail the work of a server that stopped renewing it for this long. |
 | `OPENBASE_WEBHOOK_MAX_ENDPOINTS` | `20` | Webhook endpoints per project, 1 to 1000. |

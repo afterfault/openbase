@@ -20,6 +20,9 @@ import (
 	"github.com/afterfault/openbase/internal/store"
 )
 
+// masked is how a stored step shows a value it does not keep.
+var masked = regexp.MustCompile(`^\[\d+ chars\]$`)
+
 // Limits on what a compiled function holds.
 const (
 	MaxParams = 16
@@ -210,7 +213,7 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 				return nil
 			}
 		}
-		loc, intent, err := locate(r, targets, 0)
+		loc, intent, err := locate(r, targets, 0, warn)
 		if err != nil {
 			return err
 		}
@@ -241,7 +244,7 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 			}
 		}
 		for i := range es {
-			loc, intent, err := locate(r, targets, i)
+			loc, intent, err := locate(r, targets, i, warn)
 			if err != nil {
 				return err
 			}
@@ -259,12 +262,6 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 				s.Values = []string{"{{" + param + "}}"}
 			case param != "":
 				s.Value = "{{" + param + "}}"
-			case s.Action == ActSelect:
-				for _, v := range r.in["values"].([]any) {
-					if v, ok := v.(string); ok {
-						s.Values = append(s.Values, v)
-					}
-				}
 			default:
 				return fmt.Errorf("step %d: the value typed was not recorded (the run was recorded under the strict privacy level or before recording for compile existed)", r.seq)
 			}
@@ -278,7 +275,7 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 	case "extract":
 		st := Step{Action: ActExtract, Mode: ModeUI, Format: str("format"), Scope: str("mode")}
 		if str("ref") != "" || str("selector") != "" {
-			loc, intent, err := locate(r, targets, 0)
+			loc, intent, err := locate(r, targets, 0, warn)
 			if err != nil {
 				return err
 			}
@@ -311,6 +308,11 @@ func (c *compiler) step(r recorded, warn *[]string) error {
 		case str("selector") != "" && !GeneratedSelector(str("selector")):
 			s.Locator = &Locator{Kind: "css", Selector: str("selector")}
 			s.Intent = "wait for " + str("selector")
+		case masked.MatchString(str("text")):
+			// The text waited for is not stored: the runner waits for the
+			// page to settle after each step instead.
+			*warn = append(*warn, fmt.Sprintf("step %d: wait_for text is not stored, so the step is left out", r.seq))
+			return nil
 		case str("text") != "":
 			s.Text = str("text")
 			s.Intent = "wait for the text " + strconv.Quote(s.Text)
@@ -401,14 +403,11 @@ func (c *compiler) param(t Target, r recorded) string {
 		s.Format = "password"
 	}
 	if r.tool == "select_option" {
-		var vals []any
-		if vs, ok := r.in["values"].([]any); ok {
-			vals = vs
-		}
-		if len(vals) > 1 {
-			s = &Schema{Type: "array", Items: &Schema{Type: "string"}, Default: vals}
-		} else if len(vals) == 1 {
-			s = &Schema{Type: "string", Default: vals[0]}
+		// The values chosen are not stored, only how many there were.
+		if vs, ok := r.in["values"].([]any); ok && len(vs) > 1 {
+			s = &Schema{Type: "array", Items: &Schema{Type: "string"}}
+		} else {
+			s = &Schema{Type: "string"}
 		}
 	}
 	s.Description = clipText(firstNonEmpty(t.Label, t.Name, t.Placeholder, t.NameAttr), 100)
@@ -476,7 +475,7 @@ func (c *compiler) newParam(label string) string {
 }
 
 // locate builds the locator for a recorded step's i-th element.
-func locate(r recorded, targets []Target, i int) (*Locator, string, error) {
+func locate(r recorded, targets []Target, i int, warn *[]string) (*Locator, string, error) {
 	if i < len(targets) {
 		t := targets[i]
 		var picked []Locator
@@ -503,6 +502,16 @@ func locate(r recorded, targets []Target, i int) (*Locator, string, error) {
 				loc.Fallbacks = picked[1:min(len(picked), 4)]
 			}
 			return &loc, describe(t.Element), nil
+		}
+		// None of the selectors found the element when it was described
+		// (the page was re-rendering it): its role and name still say
+		// what it is. If they find nothing when the function runs, the
+		// step pauses for a repair.
+		for _, cand := range browser.ElementCandidates(t.Element) {
+			if cand.Kind == "role" || cand.Kind == "label" {
+				*warn = append(*warn, fmt.Sprintf("step %d: the %s could not be checked on the page when it was recorded; it is found by %s", r.seq, describe(t.Element), cand.Selector))
+				return &Locator{Kind: cand.Kind, Selector: cand.Selector}, describe(t.Element), nil
+			}
 		}
 	}
 	// No capture: a selector the agent gave may still be durable.

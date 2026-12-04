@@ -1,0 +1,6 @@
+### Compiled functions
+
+- `openbase compile RUN_ID`, `POST /v1/x/runs/{id}/compile` and the MCP tool `compile_run` turn a recorded run into a compiled function: typed inputs from the values typed or chosen, an output schema from the JSON answer, durable locators (role, name, label, text; never generated ids or CSS classes), and one call made from the page where a step's effect is one XHR, fetch or GraphQL call, with CSRF tokens read fresh each run. See `docs/compile.md`.
+- `openbase compiled run`, `POST /v1/x/compiled/{id}/run` and `run_function` run it with no model. A step that stops working (no element found, or an answer missing fields) pauses the run for a repair of that step only, from the caller (`repair_step`, `openbase compiled repair`) or from `OPENBASE_COMPILE_REPAIR_COMMAND`; the run re-checks the output and saves the repaired function as a new version. Steps that change data are repaired only in sessions that hold state-changing requests.
+- `GET /v1/x/compiled/{id}/versions/{v}/playwright` returns a version as a Playwright program for Functions.
+- MCP browser steps store a capture for compiling (the elements acted on and the page's calls as templates, never typed values or answer values), except under the `strict` privacy setting.

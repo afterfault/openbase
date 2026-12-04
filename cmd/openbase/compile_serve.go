@@ -9,7 +9,7 @@ import (
 	"log/slog"
 
 	"github.com/afterfault/openbase/internal/api"
-	"github.com/afterfault/openbase/internal/browser"
+	obcdp "github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/safeexec"
@@ -19,7 +19,9 @@ import (
 
 // compileService builds the service that compiles runs and runs compiled
 // functions in sessions of this server.
-func compileService(cfg config.Config, db *store.Store, driver *browser.Driver, a *api.API, svc *session.Service, logger *slog.Logger) (*compile.Service, error) {
+// It also returns the browser driver it shares with the MCP server.
+func compileService(cfg config.Config, db *store.Store, a *api.API, svc *session.Service, logger *slog.Logger) (*compile.Service, *obcdp.Driver, error) {
+	driver := obcdp.NewDriver(svc.BrowserEndpoint, logger)
 	s := &compile.Service{
 		DB:     db,
 		Driver: driver,
@@ -38,9 +40,9 @@ func compileService(cfg config.Config, db *store.Store, driver *browser.Driver, 
 	if cfg.CompileRepairCommand != "" {
 		prog, err := safeexec.OptIn(cfg.CompileRepairCommand, "OPENBASE_COMPILE_REPAIR_COMMAND repairs compiled-function steps")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		s.Command = &compile.CommandRepairer{Program: prog, Args: cfg.CompileRepairArgs}
 	}
-	return s, nil
+	return s, driver, nil
 }

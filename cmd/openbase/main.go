@@ -28,7 +28,6 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob/fs"
-	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/exit"
@@ -292,8 +291,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer platform.Wait()
-	driver := browser.NewDriver(svc.BrowserEndpoint, logger)
-	compiler, err := compileService(cfg, db, driver, a, svc, logger)
+	compiler, driver, err := compileService(cfg, db, a, svc, logger)
 	if err != nil {
 		return err
 	}

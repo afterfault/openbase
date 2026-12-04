@@ -214,13 +214,15 @@ func (p *fakePage) Fetch(_ context.Context, method, u string, _ map[string]strin
 	return st, []byte(b), nil
 }
 func (p *fakePage) PageValues(context.Context) ([]browser.PageValue, error) { return p.values, nil }
-func (p *fakePage) Mark() int64                                            { return int64(len(p.calls)) }
-func (p *fakePage) Calls(after int64) []browser.Request                    { return p.calls[after:] }
+func (p *fakePage) Mark() int64                                             { return int64(len(p.calls)) }
+func (p *fakePage) Calls(after int64) []browser.Request                     { return p.calls[after:] }
 func (p *fakePage) Body(_ context.Context, r browser.Request) ([]byte, error) {
 	return []byte(p.bodies[r.ID]), nil
 }
-func (p *fakePage) Snapshot(context.Context) (string, error) { return "- button \"Find\" [ref=e9]", nil }
-func (p *fakePage) URL() string                              { return p.url }
+func (p *fakePage) Snapshot(context.Context) (string, error) {
+	return "- button \"Find\" [ref=e9]", nil
+}
+func (p *fakePage) URL() string { return p.url }
 
 type fixer struct {
 	fix   Fix
@@ -335,7 +337,7 @@ func TestRunLocatorRepairOneStep(t *testing.T) {
 	m := uiManifest(t)
 	p := &fakePage{bodies: map[string]string{}, onAct: answering, elems: map[string]int{
 		`role=searchbox[name="Search products"][exact]`: 1,
-		`role=button[name="Find"][exact]`:              1,
+		`role=button[name="Find"][exact]`:               1,
 	}}
 	f := &fixer{fix: Fix{Selector: `role=button[name="Find"][exact]`}}
 	out := (&Runner{Page: p, Repair: f}).Run(context.Background(), m, map[string]any{"searchProducts": "x"})
@@ -560,5 +562,44 @@ func TestPlaywright(t *testing.T) {
 	// A name with quotes and a script end stays inside its string.
 	if got := locatorJS(`role=button[name="a\"</script>"]`); !strings.Contains(got, `"a\"\u003c/script\u003e"`) {
 		t.Errorf("escaping %s", got)
+	}
+}
+
+// A target none of whose selectors matched when it was described (the page
+// re-rendered it) is found by its role and name, with a warning.
+func TestLocateUnverifiedRole(t *testing.T) {
+	tg := Target{Element: browser.Element{Role: "button", Name: "Search", Tag: "button", Text: "Search", Candidates: []browser.Candidate{
+		{Kind: "role", Selector: `role=button[name="Search"][exact]`, Count: 0, Index: -1},
+		{Kind: "text", Selector: `text="Search"`, Count: 0, Index: -1},
+	}}}
+	var warn []string
+	loc, _, err := locate(recorded{seq: 5, tool: "click", in: map[string]any{"ref": "e9"}}, []Target{tg}, 0, &warn)
+	if err != nil || loc.Selector != `role=button[name="Search"][exact]` || len(warn) != 1 || !strings.Contains(warn[0], "could not be checked") {
+		t.Fatalf("loc %+v err %v warn %v", loc, err, warn)
+	}
+	// With no role and name there is nothing durable: compiling refuses.
+	tg = Target{Element: browser.Element{Tag: "div", Candidates: []browser.Candidate{{Kind: "given", Selector: ".css-1abc23", Count: 1, Index: 0}}}}
+	if _, _, err := locate(recorded{seq: 6, tool: "click", in: map[string]any{"selector": ".css-1abc23"}}, []Target{tg}, 0, &warn); err == nil {
+		t.Fatal("a generated class was accepted")
+	}
+}
+
+// A click that loads a new page, then a read: the read is of the new page,
+// so a call the click made is not the function's output.
+func TestCompileNavigatingStepKeepsLaterReads(t *testing.T) {
+	run, steps := searchRun(t, searchCall())
+	steps[4].Output = raw(t, map[string]any{"capture": Capture{Targets: []Target{button("Search")}, Calls: []Call{searchCall()}, Nav: true}})
+	m, warn, err := Compile(run, steps, "")
+	if err != nil {
+		t.Fatal(err, warn)
+	}
+	last := m.Steps[len(m.Steps)-1]
+	if last.Action != ActExtract {
+		t.Fatalf("steps %s", raw(t, m.Steps))
+	}
+	for _, s := range m.Steps {
+		if s.Mode == ModeProtocol || s.Expect != nil {
+			t.Fatalf("the click's call was taken as the output: %s", raw(t, m.Steps))
+		}
 	}
 }

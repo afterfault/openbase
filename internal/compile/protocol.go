@@ -41,6 +41,11 @@ func (c *compiler) protocol(warn *[]string) {
 	at, pick := -1, -1
 	for i := len(c.steps) - 1; i >= 0 && at < 0; i-- {
 		calls := c.calls[i]
+		if c.navs[i] && i < len(c.steps)-1 {
+			// The step loaded a new page: the reads after it are of that
+			// page, not of this step's calls.
+			calls = nil
+		}
 		for j := len(calls) - 1; j >= 0; j-- {
 			if calls[j].Response != nil && calls[j].ok() && (calls[j].Response.Type == "object" || calls[j].Response.Type == "array") {
 				at, pick = i, j

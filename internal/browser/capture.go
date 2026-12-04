@@ -76,7 +76,11 @@ const elementJS = `function() {
   }
   if (!name && (tag === "textarea" || tag === "select")) name = norm(attr("placeholder")) || norm(e.title);
   const text = ["input", "textarea", "select"].includes(tag) ? "" : norm(e.innerText || e.textContent);
-  if (!name) name = text || norm(e.title);
+  // Only some roles take their name from their content (ARIA); a landmark
+  // or a list named by all its text would not be found again.
+  const fromContent = ["button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox",
+    "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem"];
+  if (!name) name = (!role || fromContent.includes(role) ? text : "") || norm(e.title);
   return {role, name: name.slice(0, 200), tag, type, id: e.id || "", nameAttr: attr("name"),
     testId: attr("data-testid") || attr("data-test-id") || attr("data-test") || attr("data-qa") || "",
     placeholder: norm(attr("placeholder")), label: label.slice(0, 200), text: text.slice(0, 200)};
@@ -93,6 +97,21 @@ func (b *Browser) Describe(ctx context.Context, tabID string, t Target) (Element
 	id, err := b.node(ctx, tab, t)
 	if err != nil {
 		return Element{}, err
+	}
+	if t.Ref != "" {
+		// A ref to an element the page has since replaced (a re-render):
+		// the action finds its replacement by role and name (retry), so
+		// the description is of that one too, under the same rule.
+		var connected bool
+		if err := b.callOn(ctx, tab, id, "function() { return this.isConnected; }", nil, &connected); err == nil && !connected {
+			// Bounded, so a large page still leaves time to describe the
+			// old element (its role and name hold) if this fails.
+			rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if next, _, err := b.relocate(rctx, tab, t.Ref); err == nil {
+				id = next
+			}
+			cancel()
+		}
 	}
 	var e Element
 	if err := b.callOn(ctx, tab, id, elementJS, nil, &e); err != nil {
@@ -145,6 +164,9 @@ func (b *Browser) Describe(ctx context.Context, tabID string, t Target) (Element
 // role and accessible name, placeholder, test id, visible text, the name
 // attribute and the id. Generated-looking ids and test ids are left out,
 // and CSS classes are never used.
+// soleRoles are the landmark roles a page usually has one of each of.
+var soleRoles = map[string]bool{"main": true, "banner": true, "contentinfo": true, "navigation": true, "complementary": true, "search": true}
+
 func ElementCandidates(e Element) []Candidate {
 	var out []Candidate
 	add := func(kind, sel string) {
@@ -157,6 +179,10 @@ func ElementCandidates(e Element) []Candidate {
 	}
 	if e.Role != "" && e.Name != "" && !Generated(e.Name) {
 		add("role", "role="+e.Role+"[name="+strconv.Quote(e.Name)+"][exact]")
+	}
+	if e.Name == "" && soleRoles[e.Role] {
+		// A landmark with no name: usually the page's only one.
+		add("role", "role="+e.Role)
 	}
 	if e.Label != "" && e.Role != "" && e.Label != e.Name {
 		add("label", "role="+e.Role+"[name="+strconv.Quote(e.Label)+"][exact]")
@@ -240,6 +266,30 @@ func (b *Browser) Calls(after int64) ([]Request, int64) {
 		}
 	}
 	return out, cursor
+}
+
+// KeepBodies has each tab's network log keep response bodies, at most
+// 8 MiB a tab and 2 MiB a response, so what a recorded step's calls
+// answered can be read (ResponseBodyOf). Tabs start keeping none.
+func (b *Browser) KeepBodies(ctx context.Context) {
+	b.mu.Lock()
+	var tabs []*Tab
+	for _, t := range b.tabs {
+		if !t.bodies && !t.unenabled {
+			tabs = append(tabs, t)
+		}
+	}
+	b.mu.Unlock()
+	for _, t := range tabs {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := b.c.call(cctx, t.session, "Network.enable", map[string]any{"maxTotalBufferSize": 8 << 20, "maxResourceBufferSize": 2 << 20}, nil)
+		cancel()
+		if err == nil {
+			b.mu.Lock()
+			t.bodies = true
+			b.mu.Unlock()
+		}
+	}
 }
 
 // ResponseBodyOf reads a finished request's response body, at most limit
