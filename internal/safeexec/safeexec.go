@@ -49,6 +49,8 @@ var ErrZero = errors.New("safeexec: no program was chosen")
 var fixed = map[string]bool{
 	"certutil": true, "git": true, "launchctl": true, "open": true, "rundll32": true,
 	"schtasks": true, "secret-tool": true, "security": true, "systemctl": true, "xdg-open": true,
+	// Local mode names the shared libraries a downloaded browser lacks.
+	"ldd": true,
 	// The session firewall loads its rules with these.
 	"iptables-nft-restore": true, "iptables-restore": true, "ip6tables-nft-restore": true, "ip6tables-restore": true,
 }

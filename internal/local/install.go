@@ -60,6 +60,7 @@ func Install(ctx context.Context, dir string, out io.Writer) (string, error) {
 	dest := filepath.Join(dir, version)
 	if p, ok := installed(dest); ok {
 		_, _ = fmt.Fprintf(out, "Chrome for Testing %s is already installed: %s\n", version, p)
+		warnLibs(ctx, out, p)
 		return p, nil
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -94,6 +95,7 @@ func Install(ctx context.Context, dir string, out io.Writer) (string, error) {
 		return "", fmt.Errorf("the download has no browser executable where expected under %s", dest)
 	}
 	_, _ = fmt.Fprintf(out, "Installed: %s\n", p)
+	warnLibs(ctx, out, p)
 	return p, nil
 }
 

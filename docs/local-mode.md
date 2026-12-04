@@ -89,8 +89,11 @@ Every result ends with one line naming what served it, `mode: local (this
 machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
 `_meta.openbase.mode` (`local` or `remote`). With no local browser, where every
 call goes to the server, only the first result and errors carry that line;
-`_meta.openbase.mode` is on all of them. `openbase_status` reports both
-sides and why the mode was chosen.
+`_meta.openbase.mode` is on all of them. Whenever the local browser serves page
+tools, `openbase_status` reports both sides and why the mode was chosen. When a
+server serves every tool (`remote`, or `auto` on a server box),
+`openbase_status` is listed only while that server does not answer
+([mcp.md](mcp.md)).
 
 ## Tools
 
@@ -296,4 +299,10 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   [browse commands](cli-browse.md).
 - `openbase browser status`: the browser found and the daemon's browsers and clients.
 - `openbase browser install`: downloads the current stable Chrome for Testing
-  into `~/.openbase/browsers`, for machines without Chrome or Edge.
+  into `~/.openbase/browsers`, for machines without Chrome or Edge. Chrome for
+  Testing does not bring the system libraries it needs, which a Linux server
+  often lacks: the install then names the missing libraries and prints the
+  command that installs them, on Debian and Ubuntu
+  `sudo apt-get satisfy -y "$(paste -sd, ~/.openbase/browsers/<version>/chrome-linux64/deb.deps)"`.
+  A browser that cannot start for that reason says the same on its first
+  page command.

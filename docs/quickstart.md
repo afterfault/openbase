@@ -39,7 +39,15 @@ repository is public, releases also carry a build provenance attestation:
 ## 2. Start OpenBase
 
 You need Docker: Docker Desktop, OrbStack or colima on macOS, Docker Engine with
-Compose v2 on Linux.
+Compose v2 on Linux. On a fresh Ubuntu or Debian machine, Docker's install
+script sets up both:
+
+```sh
+curl -fsSL https://get.docker.com | sh
+```
+
+As a user other than root, also run `sudo usermod -aG docker "$USER"` and log
+in again.
 
 ```sh
 openbase up
@@ -100,7 +108,11 @@ openbase login https://github.com/login
 
 This opens a session on a persistent context and a live-view link in your
 browser. Sign in there, press **Done**, and the CLI saves the context and
-prints the snippet that reuses it:
+prints the snippet that reuses it. On a server with no desktop the CLI prints
+the link instead (`could not open a browser; open the link above yourself`);
+the link is on `127.0.0.1`, so forward the port first, from your own machine:
+`ssh -L 8080:127.0.0.1:8080 <server>`, then open the link there.
+
 
 ```js
 const session = await bb.sessions.create({
@@ -266,6 +278,15 @@ the container:
 project=$(docker compose exec -T openbase openbase projects create --name first)
 export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
 export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+To stop it, run `docker compose down` in the same folder, then remove the
+browser containers and networks the server started for sessions, which
+Compose does not know about (`openbase down` does this for you):
+
+```sh
+docker ps -aq --filter label=openbase.network=openbase-sessions | xargs -r docker rm -f
+docker network ls -q --filter label=openbase.network=openbase-sessions | xargs -r docker network rm
 ```
 
 To build from source instead, run `make image` in a clone, set
