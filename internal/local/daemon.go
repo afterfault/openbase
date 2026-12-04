@@ -212,12 +212,18 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 	if err := ensureDir(o.Dir); err != nil {
 		return err
 	}
-	socket := SocketPath(o.Dir)
-	dialer := net.Dialer{Timeout: time.Second}
-	if c, err := dialer.DialContext(ctx, "unix", socket); err == nil {
-		_ = c.Close()
-		return ErrDaemonRunning
+	sockets, err := socketPaths(o.Dir)
+	if err != nil {
+		return err
 	}
+	dialer := net.Dialer{Timeout: time.Second}
+	for _, s := range sockets {
+		if c, err := dialer.DialContext(ctx, "unix", s); err == nil {
+			_ = c.Close()
+			return ErrDaemonRunning
+		}
+	}
+	socket := sockets[0]
 	// Nothing answers: a socket file left by a daemon that crashed.
 	_ = os.Remove(socket)
 	var lc net.ListenConfig

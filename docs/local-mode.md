@@ -46,6 +46,17 @@ daemon; it listens on a socket in `~/.openbase/local` that only you can open,
 runs one browser per profile, closes the browser 20 seconds after its last
 client leaves, and exits a minute after that.
 
+A socket path is limited to about 100 bytes. When the one in your local
+directory would be longer (a long home directory in CI, a container or a
+sandbox), the socket goes to a short place only you can open instead:
+`$XDG_RUNTIME_DIR/openbase-<hash>.sock` on Linux when that is set, else
+`/tmp/openbase-<uid>/<hash>.sock` on Linux and macOS, and
+`%LOCALAPPDATA%\openbase\<hash>.sock` on Windows. The hash names the local
+directory, so each directory keeps a daemon of its own. OpenBase refuses a
+`/tmp/openbase-<uid>` that another user owns or that is a symbolic link; if
+no short place works, the error says so: set `OPENBASE_LOCAL_DIR` to a
+shorter directory.
+
 - Every connection gets its own browser context: its own tabs, cookies,
   storage and cache. One agent cannot see, navigate or close another's tabs,
   and an agent whose process dies takes only its own context with it.
@@ -279,7 +290,7 @@ command then asks you to quit the browser, or to sign in with `handoff`.
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
-| `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket and log, profiles and saved screenshots. |
+| `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
 
 ## Commands
 
