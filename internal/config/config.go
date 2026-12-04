@@ -5,6 +5,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,8 +19,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/secret"
 )
+
+// safeActionsMinimum parses OPENBASE_SAFE_ACTIONS_MINIMUM: a JSON minimum
+// hold policy ({"mode":"hold"}), or empty for none. Unknown fields are
+// refused, so a misspelt setting is not silently left out.
+func safeActionsMinimum(raw string) (*contract.SafeActionsMinimum, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var m contract.SafeActionsMinimum
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil || dec.More() {
+		return nil, errors.New("OPENBASE_SAFE_ACTIONS_MINIMUM must be one JSON object such as {\"mode\":\"hold\"} with mode, rules, allowMcpApprove and allowOnTimeoutApprove")
+	}
+	n, err := safeaction.NormalizeMinimum(&m)
+	if err != nil {
+		return nil, fmt.Errorf("OPENBASE_SAFE_ACTIONS_MINIMUM: %w", err)
+	}
+	return n, nil
+}
 
 // Config holds validated settings. Internal addresses can depend on Docker IPAM.
 type Config struct {
@@ -66,6 +89,10 @@ type Config struct {
 	SharedSessionNetwork, SessionFirewallOff bool
 	// AdminKey enables the /v1/x/admin API for operators and the dashboard.
 	AdminKey string
+	// SafeActionsMinimum is the minimum hold policy of every project that
+	// has none of its own (OPENBASE_SAFE_ACTIONS_MINIMUM, JSON), normalized;
+	// nil leaves sessions to choose (docs/safe-actions.md, "Project minimum").
+	SafeActionsMinimum *contract.SafeActionsMinimum
 	// BotAuthDirectoryProject is the project whose Web Bot Auth key directory
 	// the control plane serves at /.well-known/http-message-signatures-directory.
 	BotAuthDirectoryProject string
@@ -396,6 +423,9 @@ func Load() (Config, error) {
 	}
 	if c.AdminKey = setting("ADMIN_KEY", ""); c.AdminKey != "" && len(c.AdminKey) < 32 {
 		return c, errors.New("OPENBASE_ADMIN_KEY requires at least 32 bytes")
+	}
+	if c.SafeActionsMinimum, err = safeActionsMinimum(setting("SAFE_ACTIONS_MINIMUM", "")); err != nil {
+		return c, err
 	}
 	cpus, err := strconv.ParseFloat(setting("SESSION_CPUS", "2"), 64)
 	if err != nil || math.IsNaN(cpus) || cpus < 0.001 || cpus >= float64(math.MaxInt64)/1e9 {

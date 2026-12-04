@@ -22,7 +22,7 @@ func TestCameraParams(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatal(err)
 		}
-		in, err := req.params(config.Config{}, store.Project{}, nil)
+		in, err := req.params(config.Config{}, store.Project{}, nil, nil)
 		if err != nil || in.Camera != want {
 			t.Errorf("%s: Camera = %v, %v; want %v", body, in.Camera, err, want)
 		}

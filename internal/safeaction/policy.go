@@ -56,16 +56,22 @@ type rule struct {
 
 // Policy is a compiled contract.SafeActions. A nil *Policy holds nothing.
 type Policy struct {
-	block     bool
-	rules     []rule
+	block bool
+	rules []rule
+	// floor is the compiled project minimum (contract.SafeActions.Minimum),
+	// nil when there is none. Classify takes the stricter verdict of the
+	// two.
+	floor     *Policy
 	Timeout   time.Duration
 	OnTimeout Verdict // Allow (approve) or Block (reject)
 	// Screenshots is whether each held request gets a screenshot.
 	Screenshots bool
 }
 
+const sessionField = "browserSettings.safeActions"
+
 func bad(format string, args ...any) error {
-	return fmt.Errorf("browserSettings.safeActions"+format, args...)
+	return fmt.Errorf(sessionField+format, args...)
 }
 
 // Normalize validates c and returns it in canonical form: mode lower case,
@@ -80,8 +86,8 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 	out.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
 	switch out.Mode {
 	case "", contract.SafeOff:
-		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" || c.MCPApprove || c.Screenshots != nil {
-			return nil, bad(".mode must be hold or block when rules, timeoutMs, onTimeout, mcpApprove or screenshots are set")
+		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" || c.MCPApprove || c.Screenshots != nil || c.Minimum != nil {
+			return nil, bad(".mode must be hold or block when rules, timeoutMs, onTimeout, mcpApprove, screenshots or minimum are set")
 		}
 		return nil, nil
 	case contract.SafeHold, contract.SafeBlock:
@@ -101,24 +107,42 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 	default:
 		return nil, bad(".onTimeout must be reject or approve")
 	}
-	if len(c.Rules) > MaxRules {
-		return nil, bad(".rules accepts at most %d rules", MaxRules)
+	var err error
+	if out.Rules, err = normalizeRules(sessionField, c.Rules); err != nil {
+		return nil, err
 	}
-	out.Rules = make([]contract.SafeRule, 0, len(c.Rules))
-	for i, r := range c.Rules {
+	if c.Minimum != nil {
+		if out.Minimum, err = NormalizeMinimum(c.Minimum); err != nil {
+			return nil, err
+		}
+		if out.Minimum.Mode == contract.SafeOff {
+			out.Minimum = nil
+		}
+	}
+	return &out, nil
+}
+
+// normalizeRules validates rules and returns them in canonical form; field
+// names the setting in error messages.
+func normalizeRules(field string, rules []contract.SafeRule) ([]contract.SafeRule, error) {
+	if len(rules) > MaxRules {
+		return nil, fmt.Errorf("%s.rules accepts at most %d rules", field, MaxRules)
+	}
+	out := make([]contract.SafeRule, 0, len(rules))
+	for i, r := range rules {
 		n := contract.SafeRule{Action: strings.ToLower(strings.TrimSpace(r.Action)), URL: strings.TrimSpace(r.URL)}
 		switch n.Action {
 		case "allow", "hold", "block":
 		default:
-			return nil, bad(".rules[%d].action must be allow, hold or block", i)
+			return nil, fmt.Errorf("%s.rules[%d].action must be allow, hold or block", field, i)
 		}
 		if len(r.Methods) > maxMethodsInRule {
-			return nil, bad(".rules[%d].methods accepts at most %d methods", i, maxMethodsInRule)
+			return nil, fmt.Errorf("%s.rules[%d].methods accepts at most %d methods", field, i, maxMethodsInRule)
 		}
 		for _, m := range r.Methods {
 			m = strings.ToUpper(strings.TrimSpace(m))
 			if !token(m) {
-				return nil, bad(".rules[%d].methods entry %q is not an HTTP method", i, m)
+				return nil, fmt.Errorf("%s.rules[%d].methods entry %q is not an HTTP method", field, i, m)
 			}
 			if !slices.Contains(n.Methods, m) {
 				n.Methods = append(n.Methods, m)
@@ -126,14 +150,94 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 		}
 		if n.URL != "" {
 			if _, err := navpolicy.ParseURLPattern(n.URL); err != nil {
-				return nil, bad(".rules[%d].url %s", i, err.Error())
+				return nil, fmt.Errorf("%s.rules[%d].url %s", field, i, err.Error())
 			}
 		}
 		if n.URL == "" && len(n.Methods) == 0 {
-			return nil, bad(".rules[%d] needs methods, a url, or both", i)
+			return nil, fmt.Errorf("%s.rules[%d] needs methods, a url, or both", field, i)
 		}
-		out.Rules = append(out.Rules, n)
+		out = append(out, n)
 	}
+	return out, nil
+}
+
+// minimumField names a project minimum in error messages.
+const minimumField = "minimum"
+
+// NormalizeMinimum validates a project's minimum hold policy and returns it
+// in canonical form. Mode is required: off, hold or block. A nil m returns
+// nil (no minimum: every session chooses its own holds).
+func NormalizeMinimum(m *contract.SafeActionsMinimum) (*contract.SafeActionsMinimum, error) {
+	if m == nil {
+		return nil, nil
+	}
+	out := *m
+	out.Mode = strings.ToLower(strings.TrimSpace(m.Mode))
+	switch out.Mode {
+	case contract.SafeOff:
+		if len(m.Rules) > 0 {
+			return nil, errors.New(minimumField + ".rules need mode hold or block")
+		}
+	case contract.SafeHold, contract.SafeBlock:
+	default:
+		return nil, errors.New(minimumField + ".mode must be off, hold or block")
+	}
+	var err error
+	if out.Rules, err = normalizeRules(minimumField, m.Rules); err != nil {
+		return nil, err
+	}
+	if len(out.Rules) == 0 {
+		out.Rules = nil
+	}
+	return &out, nil
+}
+
+// ErrBelowMinimum marks a session setting that the project's minimum hold
+// policy does not allow (errors.Is).
+var ErrBelowMinimum = errors.New("not allowed by the project's minimum hold policy")
+
+type belowMinimum string
+
+func (e belowMinimum) Error() string        { return string(e) }
+func (e belowMinimum) Is(target error) bool { return target == ErrBelowMinimum }
+
+// Effective layers a session's request s on its project's minimum m, both
+// normalized (Normalize, NormalizeMinimum), and returns the session's
+// policy. The session can only tighten the minimum:
+//
+//   - no minimum (nil) leaves s as it is: today's behaviour;
+//   - mcpApprove, and onTimeout approve, are refused (ErrBelowMinimum)
+//     unless the minimum allows them;
+//   - a minimum with mode hold or block applies whatever s asks: a session
+//     with no policy, or mode off, gets the minimum's, and a session with
+//     its own keeps it and carries the minimum in Minimum, so a request is
+//     decided by the stricter of the two (Policy.Classify). An allow rule of
+//     the session's cannot release what the minimum holds.
+//
+// A session request that sets Minimum itself is refused.
+func Effective(m *contract.SafeActionsMinimum, s *contract.SafeActions) (*contract.SafeActions, error) {
+	if s != nil && s.Minimum != nil {
+		return nil, bad(".minimum is the project's, set by the operator; a session cannot set it")
+	}
+	if m == nil {
+		return s, nil
+	}
+	if s != nil && s.MCPApprove && !m.AllowMCPApprove {
+		return nil, belowMinimum(sessionField + ".mcpApprove is not allowed: the project's minimum hold policy, set by the operator, does not let sessions approve their own held requests over MCP")
+	}
+	if s != nil && s.OnTimeout == "approve" && !m.AllowOnTimeoutApprove {
+		return nil, belowMinimum(sessionField + ".onTimeout approve is not allowed: the project's minimum hold policy, set by the operator, does not let held requests be sent without a decision")
+	}
+	if m.Mode == contract.SafeOff {
+		return s, nil
+	}
+	floor := *m
+	floor.Rules = slices.Clone(m.Rules)
+	if s == nil {
+		return &contract.SafeActions{Mode: m.Mode, Rules: slices.Clone(m.Rules), TimeoutMS: DefaultTimeout.Milliseconds(), OnTimeout: "reject", Minimum: &floor}, nil
+	}
+	out := *s
+	out.Minimum = &floor
 	return &out, nil
 }
 
@@ -160,6 +264,11 @@ func Compile(c *contract.SafeActions) (*Policy, error) {
 	p := &Policy{block: n.Mode == contract.SafeBlock, Timeout: time.Duration(n.TimeoutMS) * time.Millisecond, OnTimeout: Block, Screenshots: n.Screenshots == nil || *n.Screenshots}
 	if n.OnTimeout == "approve" {
 		p.OnTimeout = Allow
+	}
+	if m := n.Minimum; m != nil {
+		if p.floor, err = Compile(&contract.SafeActions{Mode: m.Mode, Rules: m.Rules}); err != nil {
+			return nil, err
+		}
 	}
 	for i, r := range n.Rules {
 		cr := rule{methods: r.Methods, label: fmt.Sprintf("rules[%d]", i)}
@@ -207,11 +316,27 @@ func Network(raw string) bool {
 // Classify decides one request: the first matching rule, else hold every
 // method but GET, HEAD and OPTIONS. In block mode a hold becomes a block.
 // rule names the rule that decided ("rules[2]"), empty for the built-in
-// classification.
+// classification. With a project minimum the stricter of the session's
+// verdict and the minimum's wins; rule is then "minimum" or
+// "minimum.rules[1]" when the minimum's is the stricter.
 func (p *Policy) Classify(method, raw string) (v Verdict, rule string) {
 	if p == nil || !Network(raw) {
 		return Allow, ""
 	}
+	v, rule = p.classify(method, raw)
+	if p.floor != nil {
+		if fv, frule := p.floor.classify(method, raw); fv > v {
+			v, rule = fv, minimumField
+			if frule != "" {
+				rule += "." + frule
+			}
+		}
+	}
+	return v, rule
+}
+
+// classify is Classify for this policy alone, without its floor.
+func (p *Policy) classify(method, raw string) (v Verdict, rule string) {
 	method = strings.ToUpper(method)
 	v = Hold
 	if slices.Contains(safeMethods, method) {
@@ -255,6 +380,9 @@ func (p *Policy) ClassifyRequest(method, raw string, h map[string]string) (v Ver
 func (p *Policy) HoldsSafeMethods() bool {
 	if p == nil {
 		return false
+	}
+	if p.floor.HoldsSafeMethods() {
+		return true
 	}
 	for _, r := range p.rules {
 		if r.verdict == Allow {

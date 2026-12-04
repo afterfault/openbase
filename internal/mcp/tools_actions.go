@@ -178,7 +178,7 @@ func (s *Server) decideAction(ctx context.Context, r store.Session, id string, d
 
 // errMCPApproveOff refuses approve_action: the MCP client is usually the
 // agent the hold guards against, and a page can write text it reads.
-var errMCPApproveOff = errors.New("approve_action is off for this session, so the agent cannot approve its own actions: ask a person to approve it in the live view, the API or the CLI (or create the session with browserSettings.safeActions.mcpApprove)")
+var errMCPApproveOff = errors.New("approve_action is off for this session, so the agent cannot approve its own actions: ask a person to approve it in the live view, the API or the CLI (or create the session with browserSettings.safeActions.mcpApprove, if the project's minimum hold policy allows it)")
 
 // actionText is one action as list_pending_actions shows it (safeaction.Text).
 func actionText(a contract.Action, now time.Time) string { return safeaction.Text(a, now) }

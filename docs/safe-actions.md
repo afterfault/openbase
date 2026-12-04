@@ -53,16 +53,90 @@ POST /v1/sessions
 | `mode` | `off` (default), `hold` (pause and wait for a decision) or `block` (fail every state-changing request at once, and record it). |
 | `rules` | Up to 100 rules, checked in order before the built-in classification; the first match wins. Each has `action` (`allow`, `hold` or `block`), optional `methods` (empty means any method) and an optional `url` pattern in the [navigation-policy pattern syntax](navigation-policies.md) (`*://host/path*`, `https://*.example.com/*`), matched after the same canonicalisation (case, trailing dot, escapes, dot segments). A pattern without a port matches every port of its host; write the port (`https://host:443/*`) to allow only that one. A rule needs a method list, a URL, or both. |
 | `timeoutMs` | How long a held request waits for a decision: 1000 to 3600000, default 120000. |
-| `onTimeout` | `reject` (default) or `approve`. Every pending record carries it, and the panel, MCP and CLI say which one will happen. |
+| `onTimeout` | `reject` (default) or `approve`. Every pending record carries it, and the panel, MCP and CLI say which one will happen. `approve` is refused with 403 when the project has a [minimum](#project-minimum) that does not allow it. |
 | `screenshots` | `true` (default) takes a screenshot of the page with each held request; `false` takes none (see [What a pending action shows](#what-a-pending-action-shows)). |
-| `mcpApprove` | `false` (default): MCP's `approve_action` refuses, so an agent driving the session over MCP cannot approve its own held requests; it can list and reject them. `true` lets it approve. |
+| `mcpApprove` | `false` (default): MCP's `approve_action` refuses, so an agent driving the session over MCP cannot approve its own held requests; it can list and reject them. `true` lets it approve, unless the project has a [minimum](#project-minimum) that does not allow it (403). |
 
 The same object is accepted by the SDK's `browserSettings` pass-through and MCP `session_create` (`safeActions`); `openbase term --safe-actions hold|block`
 sets the mode for a terminal session.
-Invalid settings are refused with 400 and a message that starts with
+Invalid settings are refused with 400, and settings the project's
+[minimum](#project-minimum) does not allow with 403; both messages start with
 `browserSettings.safeActions`. A session with safe actions never takes a warm
 browser from a pool (`WarmBypass` reason `safe_actions`): the interceptor is in place before
 Chromium is reported ready, so no client ever sees an unguarded browser.
+
+## Project minimum
+
+Everything above is chosen by whoever creates the session. That is usually the
+agent, holding the project API key, so on its own a session setting cannot be the
+line: the agent can create its next session with no `safeActions`, with `mode:
+off`, with an `allow` rule for every URL, with `onTimeout: approve`, or with
+`mcpApprove: true` and approve its own requests over MCP.
+
+A project's **minimum hold policy** is set by the operator, never with a project
+API key: with the [admin API](admin-api.md#minimum-hold-policy) for one project, or
+with `OPENBASE_SAFE_ACTIONS_MINIMUM` for every project that has no minimum of its
+own ([configuration](configuration.md)). Every session of the project gets the
+minimum merged with what its request asks for, and the request can only tighten it.
+
+| Field | Meaning |
+|---|---|
+| `mode` | Required. `off`: sessions choose their own holds (the two settings below still apply). `hold` or `block`: every session holds (or blocks) at least what this policy would, whatever its request says. |
+| `rules` | Optional, `hold` and `block` only: the minimum's own rules, in the [session rules' form](#turning-it-on). An `allow` rule here is the operator's exemption (an analytics endpoint, say). |
+| `allowMcpApprove` | `false` (default): a session created with `mcpApprove: true` is refused with 403. |
+| `allowOnTimeoutApprove` | `false` (default): a session created with `onTimeout: approve` is refused with 403. |
+
+How a session request meets a minimum in mode `hold` or `block`:
+
+| Session request | Result |
+|---|---|
+| No `safeActions`, or `mode: off` | The session gets the minimum: its mode and rules, timeout 120 s, `onTimeout: reject`. |
+| Its own policy | It keeps its policy, and every request gets the stricter verdict of the session's policy and the minimum's (block over hold over allow). Its rules can add holds and blocks, but an `allow` rule cannot release a request the minimum holds. The record's `rule` is `minimum` or `minimum.rules[N]` when the minimum decided. |
+| `mcpApprove: true` or `onTimeout: approve` | 403 unless the minimum allows it. |
+| A `minimum` field of its own | 400: only the operator sets it. |
+
+The minimum applies to every way a session starts: `POST /v1/sessions`, MCP
+`session_create`, the SDKs, live forks and checkpoint forks. A session keeps the
+policy it started with, so a changed minimum applies to sessions created after
+the change. A stored minimum that a later release no longer accepts stops new
+sessions of the project with 409 rather than letting them start without it.
+
+A checkpoint fork restores its source's browser, so it gets the source
+session's own policy with the project's current minimum on top, and the
+restored session agent enforces that from the fork's start. A fork that the
+restored browser cannot hold with is refused rather than started on the
+source's policy: 403 when the minimum holds and the source session held
+nothing, or when the source's own settings (`mcpApprove`, `onTimeout: approve`)
+fall below the minimum, and a failed fork when the minimum holds GET requests
+that the source's interceptor did not pause. Start a new session or a live fork
+instead.
+
+The session image enforces the minimum. One older than the control plane does
+not, so a session with a minimum does not start on it: the create fails with
+a reason saying to update the session image.
+
+**Default.** Without a minimum (no admin setting and no
+`OPENBASE_SAFE_ACTIONS_MINIMUM`), sessions choose their own holds exactly as
+before, so existing integrations keep working. `openbase up` says so when it
+starts a stack.
+
+**Locking it down.** To require holds in every session of a project and keep
+approvals with people:
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" \
+  -d '{"mode":"hold"}' http://127.0.0.1:8080/v1/x/admin/projects/$PROJECT/safe-actions
+```
+
+For every project of a server at once, start it with
+`OPENBASE_SAFE_ACTIONS_MINIMUM='{"mode":"hold"}'`. A minimum of `{"mode":"off"}`
+holds nothing itself but still stops sessions from approving their own requests
+over MCP or on timeout. In mode `hold` every form post, sign-in included, waits
+for a decision; exempt what needs no person with `allow` rules in the minimum.
+
+The minimum covers what a session is created with. It does not change who can
+decide: any API key of the project can still approve a held request through the
+API (`POST .../actions/{actionId}/approve`), so an agent that can make that call with its key can approve there.
 
 ## What counts as state-changing
 
@@ -371,6 +445,8 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
 | Client rewrites its own intercepted request | Refused by the CDP filter | `TestCDPFilterSafeActions` (unit) |
 | Double approve, approve racing timeout | One send, then 409 | `approve_is_idempotent`, `TestBookOneDecision`, `TestSafeHoldApproveOnce` (unit) |
 | WebSocket send | **Not held** (see above) | `bypasses/websocket_gap` |
+| Agent creates its next session with no holds, `mode: off`, an allow-everything rule, `onTimeout: approve` or `mcpApprove` | Held, or refused with 403, once the operator sets a [minimum](#project-minimum) | `TestSafeActionsMinimum`, `TestEffective`, `TestFloorIsTheStricterOfTwo` (unit) |
+| Agent changes the minimum with the project key | 401: admin key only | `TestSafeActionsMinimum` |
 
 ## Limits and costs
 

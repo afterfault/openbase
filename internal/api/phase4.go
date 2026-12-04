@@ -113,7 +113,11 @@ func (a *API) sessionParams(ctx context.Context, p store.Project, v createReques
 	if err != nil {
 		return store.CreateParams{}, err
 	}
-	in, err := v.params(a.cfg, p, nav)
+	hold, err := a.holdMinimum(ctx, p.ID)
+	if err != nil {
+		return store.CreateParams{}, err
+	}
+	in, err := v.params(a.cfg, p, nav, hold)
 	if err != nil {
 		return in, err
 	}
@@ -132,7 +136,7 @@ func (a *API) sessionParams(ctx context.Context, p store.Project, v createReques
 		// project's default ones.
 		v.Proxies = stealth.proxies
 		bot := in.BotAuth
-		if in, err = v.params(a.cfg, p, nav); err != nil {
+		if in, err = v.params(a.cfg, p, nav, hold); err != nil {
 			return in, err
 		}
 		in.BotAuth = bot

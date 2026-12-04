@@ -4,8 +4,11 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/safeaction"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -102,9 +105,20 @@ func (a *API) fork(w http.ResponseWriter, r *http.Request, p store.Project) erro
 	if err != nil {
 		return err
 	}
-	var req createRequest
-	in, err := req.params(a.cfg, p, nav)
+	// A fork gets the project's minimum hold policy like any new session.
+	hold, err := a.holdMinimum(r.Context(), p.ID)
 	if err != nil {
+		return err
+	}
+	var req createRequest
+	in, err := req.params(a.cfg, p, nav, hold)
+	if err != nil {
+		return err
+	}
+	// A fork's agent is its source's, restored with the source's own
+	// safe-action policy: the fork gets that policy with the project's
+	// current minimum on top, which the rebind gives the agent.
+	if in.Observe.SafeActions, err = forkHolds(hold, src.Observe.SafeActions); err != nil {
 		return err
 	}
 	// A fork keeps its source's browser: its viewport, lifetime settings and
@@ -127,4 +141,29 @@ func (a *API) fork(w http.ResponseWriter, r *http.Request, p store.Project) erro
 	}
 	write(w, 201, out)
 	return nil
+}
+
+// forkHolds is a checkpoint fork's safe-action policy: its source's own
+// (without the minimum the source was created under) layered on the
+// project's current minimum (safeaction.Effective), as for any new session.
+// A fork restores its source's browser, so it can only hold if the source
+// did: a minimum that holds refuses a fork of a source that held nothing,
+// and one that the source's own settings fall below refuses every fork.
+func forkHolds(hold *contract.SafeActionsMinimum, src *contract.SafeActions) (*contract.SafeActions, error) {
+	var own *contract.SafeActions
+	if src != nil {
+		c := *src
+		c.Minimum = nil
+		own = &c
+	}
+	out, err := safeaction.Effective(hold, own)
+	switch {
+	case errors.Is(err, safeaction.ErrBelowMinimum):
+		return nil, problem{http.StatusForbidden, "the checkpoint's session settings fall below the project's minimum hold policy, so it cannot be forked: " + err.Error()}
+	case err != nil:
+		return nil, err
+	case out != nil && own == nil:
+		return nil, problem{http.StatusForbidden, "the project's minimum hold policy holds requests, and the checkpoint's session held none: a fork restores that browser, which has nothing to hold with. Start a new session, or a live fork, instead"}
+	}
+	return out, nil
 }

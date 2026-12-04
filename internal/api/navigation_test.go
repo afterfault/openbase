@@ -37,17 +37,17 @@ func TestNavigationParams(t *testing.T) {
 	// The override reaches the sealed egress settings, and a server without
 	// the proxy refuses it rather than ignoring it.
 	req := createRequest{BrowserSettings: settings{NavigationPolicy: json.RawMessage(`{"blockedUrls":["https://a.test/x"]}`)}}
-	in, err := req.params(config.Config{SecretKey: "0123456789abcdef0123456789abcdef"}, store.Project{}, project)
+	in, err := req.params(config.Config{SecretKey: "0123456789abcdef0123456789abcdef"}, store.Project{}, project, nil)
 	if err != nil || len(in.Egress) == 0 {
 		t.Fatalf("egress not sealed: %v", err)
 	}
-	if _, err := req.params(config.Config{EgressDisabled: true}, store.Project{}, nil); err == nil || !strings.Contains(err.Error(), "navigation policies need the egress proxy") {
+	if _, err := req.params(config.Config{EgressDisabled: true}, store.Project{}, nil, nil); err == nil || !strings.Contains(err.Error(), "navigation policies need the egress proxy") {
 		t.Fatalf("egress disabled: %v", err)
 	}
-	if _, err := (createRequest{}).params(config.Config{EgressDisabled: true}, store.Project{}, project); err == nil {
+	if _, err := (createRequest{}).params(config.Config{EgressDisabled: true}, store.Project{}, project, nil); err == nil {
 		t.Fatal("a project policy was ignored without the proxy")
 	}
-	if _, err := (createRequest{}).params(config.Config{EgressDisabled: true}, store.Project{}, &contract.NavigationRules{}); err != nil {
+	if _, err := (createRequest{}).params(config.Config{EgressDisabled: true}, store.Project{}, &contract.NavigationRules{}, nil); err != nil {
 		t.Fatalf("an empty project policy needs no proxy: %v", err)
 	}
 }

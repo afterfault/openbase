@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -50,7 +51,9 @@ const (
 // side classifies paused requests, releases them with Fetch commands,
 // adds page details, reports records and serves the agent endpoints.
 type safeHold struct {
-	policy  *safeaction.Policy
+	// policy is the compiled policy: the session's at the start, a fork's
+	// from its rebind (adopt).
+	policy  atomic.Pointer[safeaction.Policy]
 	book    *safeaction.Book
 	st      *state
 	n       *navigator
@@ -100,11 +103,55 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 	if err != nil || p == nil {
 		return nil, err
 	}
-	h := &safeHold{policy: p, st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{}, fields: map[string]*pageFields{},
+	h := &safeHold{st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{}, fields: map[string]*pageFields{},
 		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, newest: map[string]uint64{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
+	h.policy.Store(p)
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
 	h.report = h.post
 	return h, nil
+}
+
+// errForkPolicy marks a fork's policy that the restored browser cannot
+// enforce: the rebind is refused (409) and the fork does not start.
+var errForkPolicy = errors.New("the restored browser cannot enforce the fork's safe-action policy")
+
+// adopt makes cfg the policy of a forked agent (a memory-snapshot restore of
+// another session's sandbox), at its rebind: the source's own policy with
+// the project's current minimum, which may hold more than the source did.
+// It is refused (errForkPolicy) when the browser cannot enforce it: a
+// sandbox checkpointed without holds has no interceptor to hold with (h is
+// nil), and one whose interceptor pauses only PausedTypes cannot hold a GET.
+// A policy that holds nothing is refused too: the source held, and the
+// fork does not silently drop that. Screenshots stay as the start set them,
+// since the page watchers that mask them were set up then.
+func (h *safeHold) adopt(cfg *contract.SafeActions) error {
+	p, err := safeaction.Compile(cfg)
+	if err != nil {
+		return err
+	}
+	switch {
+	case h == nil && p == nil:
+		return nil
+	case h == nil:
+		return fmt.Errorf("%w: it was checkpointed without safe-action holds, so a fork of it cannot hold requests", errForkPolicy)
+	case p == nil:
+		return fmt.Errorf("%w: it was checkpointed with safe-action holds, and a fork keeps them", errForkPolicy)
+	}
+	old := h.policy.Load()
+	if p.HoldsSafeMethods() && !old.HoldsSafeMethods() && !h.pausesAll() {
+		return fmt.Errorf("%w: the policy holds GET, HEAD or OPTIONS requests, which its interceptor, set up at the start, does not pause", errForkPolicy)
+	}
+	p.Screenshots = old.Screenshots
+	h.policy.Store(p)
+	h.book.SetPolicy(p)
+	return nil
+}
+
+// pausesAll reports whether the interceptor pauses every request, whatever
+// the hold policy (a navigation policy with URL rules, or a resource map).
+func (h *safeHold) pausesAll() bool {
+	n := h.nav()
+	return n != nil && (n.policy.URLRules() || n.pin.serving())
 }
 
 // bind connects the hold to the interceptor that pauses its requests.
@@ -370,7 +417,7 @@ func readable(size int, encoding string) bool {
 // intercept classifies one request-stage pause. It reports whether it took
 // the request (held or failed it); false sends it on.
 func (h *safeHold) intercept(session string, v pausedRequest) bool {
-	verdict, rule, warnings := h.policy.ClassifyRequest(v.Request.Method, v.Request.URL, v.Request.Headers)
+	verdict, rule, warnings := h.policy.Load().ClassifyRequest(v.Request.Method, v.Request.URL, v.Request.Headers)
 	if verdict == safeaction.Allow {
 		return false
 	}
@@ -434,7 +481,7 @@ func (h *safeHold) details(id, session, frame string) {
 			}
 		}()
 	}
-	if page != "" && h.policy.Screenshots {
+	if page != "" && h.policy.Load().Screenshots {
 		wg.Add(1)
 		go func() { defer wg.Done(); shot = h.screenshot(n, page) }()
 	}
@@ -559,7 +606,7 @@ func (h *safeHold) watch(n *navigator, session, target string) {
 	_ = m.call(ctx, w, "Runtime.enable", map[string]any{}, nil)
 	_ = m.call(ctx, w, "Runtime.addBinding", map[string]any{"name": safeBinding, "executionContextName": safeWorld}, nil)
 	_ = m.call(ctx, w, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": watchSource, "worldName": safeWorld, "runImmediately": true}, nil)
-	if h.policy.Screenshots && !h.strict {
+	if h.policy.Load().Screenshots && !h.strict {
 		_ = m.call(ctx, w, "Runtime.addBinding", map[string]any{"name": safeFieldsBinding, "executionContextName": safeWorld}, nil)
 		_ = m.call(ctx, w, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": safeFieldsSource, "worldName": safeWorld, "runImmediately": true}, nil)
 	}

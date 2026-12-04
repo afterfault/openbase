@@ -225,10 +225,10 @@ func (n *navigator) patterns() []map[string]string {
 		// A hold or block rule for GET can match any resource type, so it
 		// pauses every request.
 		switch {
-		case n.safe != nil && n.safe.policy.HoldsSafeMethods():
-			patterns = append(patterns, n.safe.policy.FetchPatterns()...)
+		case n.safe != nil && n.safe.policy.Load().HoldsSafeMethods():
+			patterns = append(patterns, n.safe.policy.Load().FetchPatterns()...)
 		case n.safe != nil:
-			patterns = append(patterns, n.safe.policy.FetchPatterns()...)
+			patterns = append(patterns, n.safe.policy.Load().FetchPatterns()...)
 			patterns = append(patterns, n.sign.patterns()...)
 		default:
 			patterns = append(patterns, n.sign.patterns()...)
