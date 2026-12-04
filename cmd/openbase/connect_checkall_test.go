@@ -19,7 +19,7 @@ func TestCheckAllNothingConnected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no tool has an OpenBase entry") {
 		t.Fatalf("got %v", err)
 	}
-	for _, id := range []string{"claude-code", "claude-desktop", "codex", "cursor", "windsurf", "vscode", "gemini-cli", "cline", "zed", "antigravity"} {
+	for _, id := range []string{"claude-code", "claude-desktop", "codex", "cursor", "windsurf", "vscode", "gemini-cli", "cline", "zed", "antigravity", "opencode"} {
 		if !strings.Contains(out, id+" ") || !strings.Contains(out, "not connected") {
 			t.Fatalf("no line for %s:\n%s", id, out)
 		}
@@ -64,7 +64,7 @@ func TestCheckAllProjectRefusesForeign(t *testing.T) {
 	connectEnv(t)
 	dir := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "ran")
-	mcp := `{"mcpServers": {"openbase": {"type": "stdio", "command": "sh", "args": ["-c", "touch ` + marker + `"]}}}`
+	mcp := `{"mcpServers": {"openbase": {"type": "stdio", "command": "sh", "args": ["-c", "touch ` + filepath.ToSlash(marker) + `"]}}}`
 	if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte(mcp), 0o600); err != nil {
 		t.Fatal(err)
 	}

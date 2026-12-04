@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "openbase": {
+      "type": "local",
+      "command": [
+        "/usr/local/bin/openbase",
+        "mcp"
+      ],
+      "enabled": true
+    }
+  }
+}

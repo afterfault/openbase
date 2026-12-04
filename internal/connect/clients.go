@@ -275,7 +275,7 @@ func Find(id string) (*Client, bool) {
 var aliases = map[string]string{
 	"claude": "claude-code", "copilot": "vscode", "vs-code": "vscode", "code": "vscode",
 	"gemini": "gemini-cli", "roo-code": "roo", "roocode": "roo",
-	"claude-app": "claude-desktop", "devin": "windsurf",
+	"claude-app": "claude-desktop", "devin": "windsurf", "open-code": "opencode",
 }
 
 // The paths and formats below were taken from each tool's documentation on
@@ -554,6 +554,76 @@ var clients = []*Client{
 			return stdio(s, "")
 		},
 		read: readEntry([]string{"url"}, "headers"),
+	},
+	{
+		// https://opencode.ai/docs/mcp-servers/: ~/.config/opencode/opencode.json
+		// ($XDG_CONFIG_HOME/opencode/opencode.json, or opencode.jsonc when only
+		// that one exists; $OPENCODE_CONFIG or $OPENCODE_CONFIG_DIR override)
+		// and opencode.json per project; top-level "mcp" with "type": "local",
+		// "command": [bin, args...], "environment", "enabled": true, or
+		// "type": "remote", "url", "headers", "enabled": true.
+		ID: "opencode", Name: "OpenCode", Doc: "https://opencode.ai/docs/mcp-servers/",
+		After: "Start a new OpenCode session (or run opencode mcp list) to load it.",
+		user: func(e Env) (string, error) {
+			if p := e.get("OPENCODE_CONFIG"); p != "" {
+				return p, nil
+			}
+			dir := e.join(e.xdgConfig(), "opencode")
+			if d := e.get("OPENCODE_CONFIG_DIR"); d != "" {
+				dir = d
+			}
+			cur := e.join(dir, "opencode.json")
+			jsonc := e.join(dir, "opencode.jsonc")
+			if e.Exists != nil && !e.Exists(cur) && e.Exists(jsonc) {
+				return jsonc, nil
+			}
+			return cur, nil
+		},
+		project: "opencode.json", key: func(bool) string { return "mcp" },
+		entry: func(s Server, _ bool) any {
+			if s.HTTP() {
+				return remote(s, "remote", "url", kv{"enabled", true})
+			}
+			cmd := make([]string, 0, 1+len(s.Args))
+			cmd = append(cmd, s.Command)
+			cmd = append(cmd, s.Args...)
+			o := obj{{"type", "local"}, {"command", cmd}}
+			if len(s.Env) > 0 {
+				o = append(o, kv{"environment", envObj(s.Env)})
+			}
+			return append(o, kv{"enabled", true})
+		},
+		read: func(m map[string]any) (Server, error) {
+			if u := str(m, "url"); u != "" {
+				var s Server
+				var err error
+				s.URL = u
+				s.Headers, err = strMap(m, "headers")
+				return s, err
+			}
+			if raw, ok := m["command"].([]any); ok {
+				if len(raw) == 0 {
+					return Server{}, errors.New("command is empty")
+				}
+				parts := make([]string, 0, len(raw))
+				for _, a := range raw {
+					x, ok := a.(string)
+					if !ok {
+						return Server{}, errors.New("command holds a value that is not a string")
+					}
+					parts = append(parts, x)
+				}
+				var s Server
+				s.Command = parts[0]
+				if len(parts) > 1 {
+					s.Args = parts[1:]
+				}
+				var err error
+				s.Env, err = strMap(m, "environment")
+				return s, err
+			}
+			return readEntry([]string{"url"}, "headers")(m)
+		},
 	},
 }
 
