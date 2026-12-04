@@ -198,9 +198,9 @@ no endpoints that act on the page, so there is nothing to hold off there.
   each renewal has the same scope and lasts 15 minutes, but never past that
   lifetime: a `ttlSeconds: 30` token stops working 30 seconds after it was
   minted, renewed or not, and its open streams and screens close then. A
-  live link from `openbase live` lasts 15 minutes and an open view can renew
-  it for up to 24 hours. Keep `ttlSeconds` short and mint a new token when a
-  page loads.
+  live-view link (from `GET /v1/sessions/{id}/debug`) lasts 15 minutes and an
+  open view can renew it for up to 24 hours. Keep `ttlSeconds` short and mint a
+  new token when a page loads.
 - **What events say.** `step.started` never carries typed or chosen values;
   `step.finished` masks secret values the call used.
 

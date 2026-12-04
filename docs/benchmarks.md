@@ -534,7 +534,7 @@ Measured by `bench/stealth/run.ts` at commit `534a7e5` on 2026-11-28, on the sam
 
 ```sh
 cd bench && bun install
-bench/scripts/stack.sh up
+scripts/stack.sh up
 STATE_ENV=.state/$BENCH_TAG/env BENCH_LOCALE=en-US BENCH_TIMEZONE=Asia/Kolkata node stealth/run.ts all
 ```
 
@@ -620,12 +620,12 @@ The same sessions, leaving from two places: the server's data-centre address, an
 
 ```sh
 cd bench && bun install
-bench/scripts/stack.sh up                      # OpenBase plus the fixture server, under BENCH_TAG
+scripts/stack.sh up                      # OpenBase plus the fixture server, under BENCH_TAG
 set -a; . .state/$BENCH_TAG/env; set +a
 bunx tsx src/cli.ts suite --provider openbase --out .results/run/suite-openbase.jsonl
 bunx tsx src/cli.ts perf  --provider openbase --out .results/run/perf-openbase.jsonl
 bunx tsx src/cli.ts report --results .results/run --out RESULTS.md
-bench/scripts/stack.sh down
+scripts/stack.sh down
 ```
 
 Use `--provider local` for the baseline. Agent runs: see [tasks.md](tasks.md); always pass `--budget-usd`.
@@ -721,7 +721,7 @@ fast parallel resolver) all 90 sessions answer CDP within 6.5 s of the first req
 
 ### Checkpoint, restore and fork (experimental)
 
-The checkpoint is a Modal memory snapshot of a running session ([runtimes/modal.md](runtimes/modal.md#checkpoint-and-fork-experimental)).
+The checkpoint is a Modal memory snapshot of a running session ([runtimes/modal.md](runtimes/modal.md#experimental-checkpoint-and-fork)).
 
 | what | samples | direct DNS (best case: fast parallel resolver) | host resolver |
 |---|---|---|---|
