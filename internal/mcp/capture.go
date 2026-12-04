@@ -122,7 +122,7 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 	k.c.mu.Lock()
 	rec.Cursor = max(rec.Cursor, cursor)
 	k.c.mu.Unlock()
-	capt := &compile.Capture{Targets: k.targets, Nav: k.navved || name == "navigate", URL: k.b.URL("")}
+	capt := &compile.Capture{Targets: k.targets, Nav: k.navved || name == "navigate", URL: scrub(k.b.URL(""), k.secrets)}
 	if capt.Nav {
 		if d, ok := k.b.Document(""); ok && d.Method != "" && !strings.EqualFold(d.Method, "GET") {
 			capt.NavMethod = strings.ToUpper(d.Method)
