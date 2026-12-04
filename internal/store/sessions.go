@@ -218,23 +218,29 @@ func (s *Store) Retry(ctx context.Context, project, key string) (Session, error)
 const admitLockWait = 100 * time.Millisecond
 
 // admitBegin starts an admission with admitLockWait as its lock timeout, in
-// the same round trip as BEGIN.
-var admitBegin = pgx.TxOptions{BeginQuery: fmt.Sprintf("BEGIN; SET LOCAL lock_timeout = %d", admitLockWait.Milliseconds())}
+// the same round trip as BEGIN; admitWait starts one that waits its turn.
+var (
+	admitBegin = pgx.TxOptions{BeginQuery: fmt.Sprintf("BEGIN; SET LOCAL lock_timeout = %d", admitLockWait.Milliseconds())}
+	admitWait  = pgx.TxOptions{BeginQuery: "BEGIN; SET LOCAL lock_timeout = 0"}
+)
 
 // Admit serializes retries and capacity checks on the project row. Both a
-// PENDING sandbox and a healthy one consume one slot. A create that waits
-// longer than admitLockWait for the locks while the committed sessions
-// already fill a limit is refused then, without waiting for its turn.
+// PENDING sandbox and a healthy one consume one slot. A create the
+// committed sessions already refuse is refused before it waits for the
+// locks, and so is one that waits longer than admitLockWait for them while
+// the limits have filled; with room, it then waits for its turn.
 func (s *Store) Admit(ctx context.Context, p CreateParams) (Session, bool, error) {
-	for {
-		record, fresh, err := s.admit(ctx, p)
-		if !lockTimedOut(err) {
-			return record, fresh, err
-		}
-		if err := s.refuseFull(ctx, p); err != nil {
-			return Session{}, false, err
-		}
+	if err := s.refuseFull(ctx, p); err != nil {
+		return Session{}, false, err
 	}
+	record, fresh, err := s.admit(ctx, p, admitBegin)
+	if !lockTimedOut(err) {
+		return record, fresh, err
+	}
+	if err := s.refuseFull(ctx, p); err != nil {
+		return Session{}, false, err
+	}
+	return s.admit(ctx, p, admitWait)
 }
 
 func lockTimedOut(err error) bool {
@@ -242,12 +248,12 @@ func lockTimedOut(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "55P03"
 }
 
-// refuseFull is the refusal the committed sessions already decide for a
-// create, read without a lock, or nil when the create must wait for its
-// turn: its project and the deployment have room, or it retries a create
-// that was admitted (its turn replays it). The creates queued ahead of it
-// can only take more slots, so a limit that is full now refuses it whatever
-// they do.
+// refuseFull is the refusal the committed sessions decide for a create,
+// read without a lock, or nil when the create must take its turn: its
+// project and the deployment have room, or it retries a create that was
+// admitted (its turn replays it). A refusal holds for the moment it was
+// read, like one from the locked path: a session ending later frees a slot
+// for the create's retry after Retry-After.
 func (s *Store) refuseFull(ctx context.Context, p CreateParams) error {
 	var (
 		limit, count, starting, live int
@@ -293,10 +299,10 @@ func deploymentBusy(p CreateParams, starting, live int) error {
 	return nil
 }
 
-// admit is one admission attempt; it fails with a lock timeout (55P03) when
-// it waited admitLockWait for a lock.
-func (s *Store) admit(ctx context.Context, p CreateParams) (record Session, fresh bool, err error) {
-	err = pgx.BeginTxFunc(ctx, s.db, admitBegin, func(tx pgx.Tx) error {
+// admit is one admission attempt; begun with admitBegin, it fails with a
+// lock timeout (55P03) when it waited admitLockWait for a lock.
+func (s *Store) admit(ctx context.Context, p CreateParams, begin pgx.TxOptions) (record Session, fresh bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.db, begin, func(tx pgx.Tx) error {
 		var limit, timeout int
 		if err := tx.QueryRow(ctx, "SELECT concurrency,default_timeout FROM projects WHERE id=$1 FOR UPDATE", p.ProjectID).Scan(&limit, &timeout); err != nil {
 			return missing(err)
