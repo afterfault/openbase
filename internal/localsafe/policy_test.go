@@ -16,8 +16,11 @@ import (
 func TestLoadPolicy(t *testing.T) {
 	dir := t.TempDir()
 	p, err := LoadPolicy(dir)
-	if err != nil || p == nil || p.Mode != contract.SafeHold || p.OnTimeout != "reject" || p.MCPApprove || p.TimeoutMS != safeaction.DefaultTimeout.Milliseconds() {
-		t.Fatalf("no file: %+v %v", p, err)
+	if err != nil || p != nil {
+		t.Fatalf("no file holds nothing: %+v %v", p, err)
+	}
+	if p := HoldPolicy(); p == nil || p.Mode != contract.SafeHold || p.OnTimeout != "reject" || p.MCPApprove || p.TimeoutMS != safeaction.DefaultTimeout.Milliseconds() {
+		t.Fatalf("hold: %+v", p)
 	}
 	write := func(s string) {
 		t.Helper()
@@ -44,7 +47,7 @@ func TestLoadPolicy(t *testing.T) {
 // A session only tightens the person's policy: mcpApprove, onTimeout
 // approve, allow rules and mode off from the session loosen nothing.
 func TestTighten(t *testing.T) {
-	def := DefaultPolicy()
+	def := HoldPolicy()
 	open, _ := safeaction.Normalize(&contract.SafeActions{Mode: "hold", MCPApprove: true, OnTimeout: "approve", TimeoutMS: 60000})
 	block, _ := safeaction.Normalize(&contract.SafeActions{Mode: "block"})
 	loose := &contract.SafeActions{Mode: "hold", MCPApprove: true, OnTimeout: "approve", TimeoutMS: 1000,

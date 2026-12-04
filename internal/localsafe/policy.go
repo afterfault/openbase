@@ -27,21 +27,23 @@ import (
 // required, and off holds nothing.
 const PolicyFile = "safe-actions.json"
 
-// DefaultPolicy is the policy when there is no file: hold what a server
-// session in safe-action mode holds (every method but GET, HEAD and
-// OPTIONS), for two minutes, then reject; approve_action cannot ask.
-func DefaultPolicy() *contract.SafeActions {
+// HoldPolicy is what {"mode": "hold"} holds: what a server session in
+// safe-action mode holds (every method but GET, HEAD and OPTIONS), for two
+// minutes, then reject; approve_action cannot ask.
+func HoldPolicy() *contract.SafeActions {
 	n, _ := safeaction.Normalize(&contract.SafeActions{Mode: contract.SafeHold})
 	return n
 }
 
-// LoadPolicy reads the person's policy in dir: DefaultPolicy without a
-// file, nil when it is off.
+// LoadPolicy reads the person's policy in dir: nil, which holds nothing,
+// without a file or when it is off. Holds are the person's to turn on, as
+// a server's safe-action mode is the project's: a session can still ask
+// for its own, which only tighten.
 func LoadPolicy(dir string) (*contract.SafeActions, error) {
 	p := filepath.Join(dir, PolicyFile)
 	b, err := os.ReadFile(p) //nolint:gosec // the daemon's own directory, which the person owns
 	if errors.Is(err, fs.ErrNotExist) {
-		return DefaultPolicy(), nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the safe-action policy %s: %w", p, err)

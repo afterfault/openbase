@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -26,6 +27,17 @@ import (
 // opened with a held URL does not fetch it.
 func TestLocalSafeActions(t *testing.T) {
 	e := newLocalEnv(t)
+	// Holds are the person's to turn on: without this file nothing is held.
+	for _, kv := range e.env {
+		if dir, ok := strings.CutPrefix(kv, "OPENBASE_LOCAL_DIR="); ok {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "safe-actions.json"), []byte(`{"mode":"hold"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	screen := os.Getenv("DISPLAY") != ""
 	var sent, heldGets atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
