@@ -87,7 +87,9 @@ answer it starts a local one and says why.
 
 Every result ends with one line naming what served it, `mode: local (this
 machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
-`_meta.openbase.mode` (`local` or `remote`). `openbase_status` reports both
+`_meta.openbase.mode` (`local` or `remote`). With no local browser, where every
+call goes to the server, only the first result and errors carry that line;
+`_meta.openbase.mode` is on all of them. `openbase_status` reports both
 sides and why the mode was chosen.
 
 ## Tools

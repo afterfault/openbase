@@ -86,6 +86,7 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 		k.notes = append(k.notes, notes...)
 		k.notes = append(k.notes, b.Recover(ctx)...)
 		k.b = b
+		k.armWatch()
 		return store.Session{ID: localSessionID}, b, nil, nil
 	}
 	r, err := k.sessionID(ctx, id)
@@ -113,6 +114,10 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 	// says so.
 	k.notes = append(k.notes, b.Recover(ctx)...)
 	k.b = b
+	if r.Observe.SafeActions == nil {
+		// A held action can wait for a person's decision: no page deadline.
+		k.armWatch()
+	}
 	return r, b, pending, nil
 }
 

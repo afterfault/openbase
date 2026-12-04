@@ -694,6 +694,8 @@ type call struct {
 	// halt stops a driving call, with a *humanInControl cause, when a
 	// person takes control while it runs.
 	halt context.CancelCauseFunc
+	// arm starts the call's page deadline (watch) once it has its browser.
+	arm func()
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -740,7 +742,10 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 					return result{}, fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
-			return h(ctx, k, in)
+			run, done := k.watch(ctx, raw)
+			defer done()
+			res, err := h(run, k, in)
+			return res, stuck(run, err)
 		})
 		return
 	}
@@ -759,11 +764,14 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 			defer halt(nil)
 			k.halt = halt
 		}
+		run, done := k.watch(run, req.Params.Arguments)
+		defer done()
 		res, err := h(run, k, in)
 		var hic *humanInControl
 		if cause := context.Cause(run); err != nil && errors.As(cause, &hic) {
 			err = hic
 		}
+		err = stuck(run, err)
 		if res.verdict.has {
 			k.verdict = res.verdict
 		}
@@ -826,7 +834,10 @@ func describe(err error) string {
 func describeErr(err error) string {
 	var ended *endedError
 	var start startFailed
+	var hung *pageStuck
 	switch {
+	case errors.As(err, &hung):
+		return hung.Error()
 	case errors.As(err, &ended):
 		return ended.Error()
 	case errors.As(err, &start):

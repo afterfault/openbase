@@ -20,7 +20,7 @@ import (
 
 type navigateIn struct {
 	URL       string `json:"url" jsonschema:"URL to open, or back, forward or reload"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty" jsonschema:"default the current session"`
 	Tab       string `json:"tab,omitempty" jsonschema:"tab id like t2; default the active tab"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"load timeout (default 30000)"`
@@ -46,7 +46,7 @@ type clickIn struct {
 	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
 	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -59,7 +59,7 @@ type dragIn struct {
 	DX             float64 `json:"dx,omitempty" jsonschema:"with no drop target: horizontal pixels to move (sliders, canvases)"`
 	DY             float64 `json:"dy,omitempty" jsonschema:"with no drop target: vertical pixels to move"`
 	Steps          int     `json:"steps,omitempty" jsonschema:"mouse moves between press and release (default 12)"`
-	Observe        string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe        string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID      string  `json:"sessionId,omitempty"`
 	Tab            string  `json:"tab,omitempty"`
 }
@@ -68,7 +68,7 @@ type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -79,7 +79,7 @@ type typeIn struct {
 	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
 	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -96,7 +96,7 @@ type fillIn struct {
 	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
 	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
 	TimeoutMs int     `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -106,7 +106,7 @@ type selectIn struct {
 	Selector  string   `json:"selector,omitempty"`
 	Values    []string `json:"values" jsonschema:"option values or labels to select"`
 	TimeoutMs int      `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string   `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string   `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string   `json:"sessionId,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
 }
@@ -115,7 +115,7 @@ type pressIn struct {
 	Key       string `json:"key" jsonschema:"key or chord: Enter, Escape, Tab, ArrowDown, Control+a, Meta+Shift+K"`
 	Ref       string `json:"ref,omitempty" jsonschema:"focus this element first"`
 	Selector  string `json:"selector,omitempty"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -125,7 +125,7 @@ type scrollIn struct {
 	Selector  string  `json:"selector,omitempty"`
 	DX        float64 `json:"dx,omitempty" jsonschema:"horizontal pixels"`
 	DY        float64 `json:"dy,omitempty" jsonschema:"vertical pixels (default one screen down when no target)"`
-	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next), none, or snapshot (a full snapshot)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -172,7 +172,7 @@ type waitIn struct {
 	URL          string `json:"url,omitempty" jsonschema:"until the URL contains it (after a navigation)"`
 	NetworkIdle  bool   `json:"networkIdle,omitempty" jsonschema:"until no requests for 500 ms; a page that stays busy (long polls, analytics) is reported, not an error, unless strict is set"`
 	Strict       bool   `json:"strict,omitempty" jsonschema:"fail when the network is still busy at the timeout"`
-	TimeMs       int    `json:"timeMs,omitempty" jsonschema:"just wait this long"`
+	TimeMs       int    `json:"timeMs,omitempty" jsonschema:"a fixed wait in ms (at most 120000); alone it just waits, with other conditions it comes first"`
 	TimeoutMs    int    `json:"timeoutMs,omitempty" jsonschema:"default 10000, at most 120000"`
 	SessionID    string `json:"sessionId,omitempty"`
 	Tab          string `json:"tab,omitempty"`
@@ -216,6 +216,20 @@ type networkIn struct {
 	Limit       int    `json:"limit,omitempty" jsonschema:"default 50, newest kept"`
 	Tab         string `json:"tab,omitempty"`
 	SessionID   string `json:"sessionId,omitempty"`
+}
+
+// waitedNote says how long wait_for waited. A timeMs wait comes before the
+// conditions are checked, so the browser's note alone ("condition met after
+// 0s") read as if the call had not waited at all.
+func waitedNote(in waitIn, delay time.Duration, note string) string {
+	if delay <= 0 {
+		return note
+	}
+	waited := "waited " + delay.String()
+	if in.Selector == "" && in.SelectorGone == "" && in.Text == "" && in.TextGone == "" && in.URL == "" && !in.NetworkIdle {
+		return waited
+	}
+	return waited + ", then " + note
 }
 
 // waitFor is an element tool's timeoutMs as a wait (zero: the default).
@@ -676,7 +690,7 @@ func (s *Server) pageTools() {
 			if err != nil {
 				return result{}, err
 			}
-			return result{text: withNote(pageLine(ctx, b, in.Tab), note), step: true}, nil
+			return result{text: withNote(pageLine(ctx, b, in.Tab), waitedNote(in, o.Delay, note)), step: true}, nil
 		})
 
 	add(s, &sdk.Tool{Name: "handle_dialog", Description: "Accept or dismiss the open alert, confirm or prompt dialog."},

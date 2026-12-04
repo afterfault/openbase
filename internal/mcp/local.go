@@ -412,13 +412,15 @@ func (l *localSide) remoteLine() string {
 	return "mode: remote (OpenBase server at " + l.o.Remote.BaseURL + ")"
 }
 
-// stamp adds the mode that served a result: a last line and
-// _meta.openbase.mode.
+// stamp adds the mode that served a result: a last line (none when line is
+// empty) and _meta.openbase.mode.
 func stamp(res *sdk.CallToolResult, mode, line string) *sdk.CallToolResult {
 	if res == nil {
 		res = &sdk.CallToolResult{}
 	}
-	res.Content = append(res.Content, &sdk.TextContent{Text: line})
+	if line != "" {
+		res.Content = append(res.Content, &sdk.TextContent{Text: line})
+	}
 	meta := sdk.Meta{}
 	maps.Copy(meta, res.Meta)
 	ob := map[string]any{}
