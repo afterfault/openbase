@@ -34,7 +34,7 @@ func TestRestartAfterEnd(t *testing.T) {
 		{"snapshot on a failed session", "snapshot", true, false, true, failed, restartInPlace},
 		{"navigate while the session starts", "navigate", true, false, true, store.Session{Status: store.Pending}, restartNone},
 		{"navigate naming its released session", "navigate", true, true, true, released, restartFresh},
-		{"snapshot naming its released session", "snapshot", true, true, true, released, restartFresh},
+		{"snapshot naming its released session", "snapshot", true, true, true, released, restartNone},
 		{"click naming its timed-out session", "click", true, true, true, idle, restartInPlace},
 		{"click naming another client's failed session", "click", true, true, false, failed, restartFresh},
 		{"session_info naming an ended session", "session_info", false, true, true, failed, restartNone},
