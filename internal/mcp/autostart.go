@@ -115,17 +115,18 @@ const (
 //
 // The connection's current session (named false) is replaced in place when
 // it failed or timed out; navigate also starts afresh after it ended any
-// other way (released). A session the call names is always replaced: in
-// place when it failed or timed out and this connection may use it (ours),
-// else afresh, so a session another client started never lends its context
-// and logins.
+// other way (released). A session the call names is replaced when it failed
+// or timed out: in place when this connection may use it (ours), else afresh,
+// so a session another client started never lends its context and logins. A
+// released session the call names is replaced only by navigate: a release is
+// deliberate, so other calls get the ended message.
 func restart(tool string, starts, named, ours bool, r store.Session) int {
 	switch {
 	case !starts || r.Status == store.Pending || r.Status == store.Running:
 		return restartNone
 	case replaceable(r) && (ours || !named):
 		return restartInPlace
-	case named || tool == "navigate":
+	case (named && replaceable(r)) || tool == "navigate":
 		return restartFresh
 	}
 	return restartNone
