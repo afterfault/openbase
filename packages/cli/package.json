@@ -1,6 +1,6 @@
 {
   "name": "@afterfault/openbase",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "AGPL-3.0-only",
   "type": "module",
   "description": "OpenBase CLI wrapper (npx @afterfault/openbase): downloads and SHA-256 verifies the official openbase binary for your platform.",

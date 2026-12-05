@@ -1,7 +1,0 @@
-### Local mode, performance and client setup
-
-- `openbase connect opencode` (alias `open-code`) adds first-class OpenCode support (user `~/.config/opencode/opencode.json` / `.jsonc`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`, and project `opencode.json`, both local stdio and remote HTTP).
-- Local mode now falls back to Brave and cached Playwright Chromium (`ms-playwright` / `PLAYWRIGHT_BROWSERS_PATH`) when Chrome, Chromium, Edge and Chrome for Testing are not installed, and fixes cross-OS candidate path resolution on Windows.
-- Faster, lighter local daemon and CDP multiplexer: eliminated per-connection goroutine leaks on short-lived daemon calls, zero-copy NUL-framed CDP envelope parsing and event pass-through, single-allocation outbound framing, coalesced socket writes, 1-byte read removal in `DialCDP`, in-memory `userAgentMetadata` caching, and faster daemon dial backoff (`10ms` start).
-- Faster, lighter browser driver: zero-copy `axValue` decoding and buffer reuse in snapshots and `observe` diffs, zero-retention `PostBytes` tracking and early-skip of ignored `Network.*` events, fixed-capacity ring buffers for logs and network history, smaller per-connection stream buffers (`64 KiB` vs `1 MiB`), 1-RTT pipelined tab domain enabling, event-driven `waitLoad` wakeups on `Page.loadEventFired`, and removal of a duplicate `Page.getLayoutMetrics` call on element screenshots.
-- `openbase b chain` reuses one daemon socket connection and one browser lookup across all chained commands.

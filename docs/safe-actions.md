@@ -544,6 +544,3 @@ The shop's analytics beacon is held too, because a beacon is a POST. Left alone
 it is rejected when `timeoutMs` runs out; a rule
 `{"action": "allow", "url": "*://shop.test/analytics*"}` would let it through
 without asking.
-
-
-[persisted C:\Users\gamin\.claude\projects\C--Users-gamin\7dbe2c4b-9751-4772-b762-bc8724f5cc28\tool-results\begc5joot.txt]
