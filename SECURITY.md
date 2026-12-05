@@ -7,12 +7,24 @@ bugs are the most serious class of defect we can ship. We treat them that way.
 
 Report vulnerabilities privately through GitHub's
 [private vulnerability reporting](https://github.com/afterfault/openbase/security/advisories/new)
-for this repository. Do not open a public issue.
+for this repository, or email SECURITY_CONTACT_EMAIL. Do not open a public
+issue.
 
 Please include the version or commit, your deployment shape (Docker Compose,
 Kubernetes, runtime class), steps to reproduce, and the impact you observed.
 We acknowledge reports within 3 business days and keep you informed until a fix
 ships. We credit reporters in the advisory unless you prefer otherwise.
+
+## Supported versions
+
+| Version | Security fixes |
+| --- | --- |
+| Latest release (0.2.x) | Yes |
+| `main` | Yes; fixes land here first |
+| Older releases (0.1.x) | No; upgrade to the latest release |
+
+Until 1.0, only the latest minor release gets security fixes, as a new patch
+release. Release notes name the advisories each release fixes.
 
 ## What is in scope
 
@@ -27,6 +39,15 @@ Chromium vulnerabilities themselves belong to the
 [Chromium project](https://www.chromium.org/Home/chromium-security/reporting-security-bugs/).
 Tell us too if OpenBase ships an affected version: we aim to publish a patched
 browser image within 72 hours of a Chromium stable security release.
+
+## Out of scope
+
+- Attacks that need control of the host, the Docker socket, the Kubernetes
+  cluster admin or the database, which the deployment guidance below treats as
+  trusted
+- Denial of service by an authenticated admin key against its own deployment
+- Vulnerabilities in the websites a session visits
+- Scanner output without a demonstrated impact on OpenBase
 
 ## Deployment guidance
 

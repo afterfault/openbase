@@ -257,7 +257,7 @@ export CONFORMANCE_TARGET=openbase CONFORMANCE_BASE_URL="$base_url" \
   CONFORMANCE_API_KEY="$OPENBASE_BOOTSTRAP_API_KEY" CONFORMANCE_API_KEY_B="$second_key"
 # Own session and process group (killed as a whole by cleanup), at most
 # $workers forked workers, and the time left before the deadline.
-setsid timeout --kill-after=30 "$left" bunx vitest run --pool=forks --maxWorkers="$workers" --minWorkers=1 &
+setsid timeout --kill-after=30 "$left" bunx vitest run --pool=forks --maxWorkers="$workers" &
 suite_pid=$!
 suite_rc=0
 wait "$suite_pid" || suite_rc=$?
