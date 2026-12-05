@@ -17,7 +17,7 @@ RUN --mount=type=tmpfs,target=/root/.cache/go-build \
     go run ./scripts/notices -pkgs ./cmd/openbase-agent -goos linux -o internal/agent/third_party_notices.txt && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /openbase-agent ./cmd/openbase-agent
 
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 # Chromium pin: the Debian trixie-security package version and an archive
 # snapshot that contains it for amd64 and arm64. Both architectures install
 # the same Debian package version from the same snapshot, so the image ships
