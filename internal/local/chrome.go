@@ -126,6 +126,9 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 	// at once.
 	stderr := &startLog{out: log}
 	cmd.Stdout, cmd.Stderr = log, stderr
+	// A helper the browser leaves behind can hold its stderr open: Wait
+	// stops waiting for it soon after the browser itself exits.
+	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Start()
 	// The browser holds its own ends now.
 	_, _ = inR.Close(), outW.Close()
