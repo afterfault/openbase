@@ -178,6 +178,23 @@ jobs:
       - run: bun run typecheck
       - run: bun run lint
 
+  cli-npm:
+    name: CLI npm wrapper tests (@afterfault/openbase)
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: packages/cli
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun test test/cli.test.mjs
+
   claude-code-plugin:
     name: Claude Code plugin validate, test and eval
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}

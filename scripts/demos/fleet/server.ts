@@ -3,7 +3,7 @@
 
 // fleet/server.ts: the agent app in the README hero. Four scripted agents
 // (no model) each drive their own OpenBase session over MCP, and this page
-// embeds every session live with @openbase/embed. One agent reaches a
+// embeds every session live with @afterfault/openbase-embed. One agent reaches a
 // sign-in and asks for a person; the person takes control, signs in and
 // gives the browser back; the agent finishes and the page shows the run's
 // steps and page snapshots as stored by OpenBase. hero.mjs records it.
@@ -19,7 +19,7 @@ const pause = Number(process.env.DEMOS_FLEET_PAUSE ?? 1100);
 const here = new URL(".", import.meta.url).pathname;
 
 const built = await Bun.build({ entrypoints: [here + "../../../packages/embed/src/index.ts"], minify: true, target: "browser" });
-if (!built.success || !built.outputs[0]) throw new Error("could not build @openbase/embed");
+if (!built.success || !built.outputs[0]) throw new Error("could not build @afterfault/openbase-embed");
 const embedJS = await built.outputs[0].text();
 const page = readFileSync(here + "index.html", "utf8");
 const fonts = {

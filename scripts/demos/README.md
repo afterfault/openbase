@@ -9,7 +9,7 @@ would.
 
 | Scene | Script | What it shows |
 |---|---|---|
-| README hero | `hero.mjs` + `fleet/` | An agent app: four scripted agents each drive their own session on a real site, and the app embeds all four live with `@openbase/embed`. One reaches a sign-in; the script, playing the person, takes control, signs in and gives the browser back; the app then shows the run's steps and page snapshots |
+| README hero | `hero.mjs` + `fleet/` | An agent app: four scripted agents each drive their own session on a real site, and the app embeds all four live with `@afterfault/openbase-embed`. One reaches a sign-in; the script, playing the person, takes control, signs in and gives the browser back; the app then shows the run's steps and page snapshots |
 | Terminal browser | `term.mjs`, `term-shot.mjs` | `openbase term` in kitty, on MDN by default (`terminal-mdn.mp4`) or Wikipedia (`terminal-wikipedia.mp4`) |
 | Coding agent | `mcp.mjs` + `mcp-flow.mjs` | A local dev server through `openbase tunnel`, then `check_page`, `visual_compare`, `record_flow` and a graded run |
 | Human handoff | `handoff.mjs` + `handoff-flow.mjs` | The agent hands the browser to a person, who signs in and presses Done; the agent carries on |

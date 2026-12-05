@@ -1,8 +1,10 @@
 # Quickstart
 
-Install the CLI, start OpenBase with Docker, sign in to a site once, and give
-your coding agent the browser. These are the same steps as the
-[README quickstart](../README.md#quickstart), with more detail.
+Install the CLI, connect an agent immediately in zero-Docker local mode, or
+start the full self-hosted OpenBase stack with Docker for warm pools, live
+view, `@afterfault/openbase-embed`, saved logins and Browserbase-compatible APIs. These
+are the same steps as the [README quickstart](../README.md#quickstart), with
+more detail.
 
 [![An agent app built on OpenBase: four agents, each in its own live Chromium session, embedded in the app; a person takes control of one to sign in, then gives it back](media/demos/hero.png)](media/demos/hero.mp4)
 
@@ -16,24 +18,46 @@ the network. How it was measured: [below](#how-the-time-was-measured).
 
 ## 1. Install
 
-macOS (Apple Silicon and Intel) and Linux (amd64, arm64):
+Pick any method — all download the same signed, SHA-256-verified binary:
 
 ```sh
+# macOS and Linux (Homebrew)
+brew install afterfault/tap/openbase
+
+# Node / npm (try with npx or install globally; zero runtime dependencies)
+npx @afterfault/openbase version
+npm install -g @afterfault/openbase
+
+# macOS and Linux (standalone installer, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
-Installed as a normal user, the binary goes to `~/.local/bin`; if that is not
+```powershell
+# Windows (PowerShell, no admin rights)
+irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
+```
+
+**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium, Edge or Brave already on your machine (or a cached Playwright Chromium) with zero server and zero API key ([local mode](local-mode.md)):
+
+```sh
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
+openbase connect --check claude-code
+```
+
+When you are ready for isolated Chromium sandboxes, warm 57 ms pools, `@afterfault/openbase-embed`, saved logins and CI `openbase verify`, continue to step 2 below.
+
+Installed via `install.sh` as a normal user, the binary goes to `~/.local/bin`; if that is not
 on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`
 fixes it for this shell.
 
-The script is a release asset, so it comes from the same release as the
-binaries. It downloads `openbase_<os>_<arch>.tar.gz` for your machine's
-own CPU (on an Apple Silicon Mac the arm64 build, also from a terminal running
-under Rosetta) over HTTPS (TLS 1.2 or later), checks it against the release's `SHA256SUMS` (it refuses to install
-on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
-otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
-must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
-repository is public, releases also carry a build provenance attestation:
+The shell and PowerShell scripts and `@afterfault/openbase` all come from the same
+release assets: each downloads `openbase_<os>_<arch>.tar.gz` (or `.zip` on Windows)
+for your machine's own CPU (on an Apple Silicon Mac the arm64 build, also from a
+terminal running under Rosetta) over HTTPS (TLS 1.2 or later), checks it against
+the release's `SHA256SUMS` (refusing to install on a mismatch), and installs
+without sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it must be a release tag)
+and `OPENBASE_INSTALL_DIR` picks the directory. Once the repository is public,
+releases also carry a build provenance attestation:
 `gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
 (`openbase_windows_<arch>.zip`) are on the release page.
 

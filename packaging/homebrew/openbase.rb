@@ -39,7 +39,11 @@ class Openbase < Formula
 
   def caveats
     <<~EOS
-      openbase up needs Docker (Docker Desktop, OrbStack or colima).
+      Try immediately with zero Docker (uses a browser already on this machine):
+        openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, ...
+
+      Or start the full self-hosted stack (needs Docker: Docker Desktop, OrbStack or colima):
+        openbase up
     EOS
   end
 
