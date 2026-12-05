@@ -5,7 +5,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,7 +253,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
 	l.s.registerTools()
 	if o.Remote != nil {
-		l.remote = &bridge{o: *o.Remote, id: rand.Text()[:8], tools: map[string]bool{}, ctx: context.Background(), tunnels: map[int]*bridgeTunnel{}}
+		l.remote = newBridge(context.Background(), *o.Remote)
 		if l.remote.o.Logger == nil {
 			l.remote.o.Logger = o.Logger
 		}
@@ -280,7 +279,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		l.srv.AddTool(t.t, l.handler(name))
 	}
 	sdk.AddTool(l.srv, localStatusTool(), l.status)
-	l.srv.AddReceivingMiddleware(l.unlisted)
+	l.srv.AddReceivingMiddleware(recovering(o.Logger), l.unlisted, aliasing(l.s.toolProps))
 	return l, nil
 }
 

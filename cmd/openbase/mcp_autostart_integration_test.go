@@ -18,7 +18,8 @@ var startedPattern = regexp.MustCompile(`Started session ([0-9a-f-]{36})`)
 
 // An agent never has to start or restart a session by hand: its first page
 // call starts one, and a session that dies under it is replaced on the next
-// call, with its tabs reopened. A session it released stays released.
+// call, with its tabs reopened, also when the call names the dead session.
+// A session it released stays released.
 func TestMCPSessionsStartThemselves(t *testing.T) {
 	f := newStack(t)
 	a := connectHTTP(t, f, f.key)
@@ -54,9 +55,17 @@ func TestMCPSessionsStartThemselves(t *testing.T) {
 		t.Fatalf("the replacement did not reopen the page: %s", snap)
 	}
 
-	// Naming the dead session still says it ended.
-	if msg := a.fail("snapshot", map[string]any{"sessionId": first}); !strings.Contains(msg, "ended") {
-		t.Fatalf("snapshot of the dead session: %s", msg)
+	// Naming the dead session reaches the session that replaced it.
+	if out, _ := a.call("snapshot", map[string]any{"sessionId": first}); startedPattern.MatchString(out) || !strings.Contains(out, "Heal me") {
+		t.Fatalf("snapshot naming the dead session: %s", out)
+	}
+	// An id the project has no session for gets a new session.
+	unknown := "0b0e8a52-2c43-4a2f-9a43-7d1e2f3c4b5a"
+	if out, _ := a.call("navigate", map[string]any{"url": page, "sessionId": unknown}); !strings.Contains(out, "does not exist in this project") || !startedPattern.MatchString(out) {
+		t.Fatalf("navigate naming an unknown session: %s", out)
+	}
+	if out, _ := a.call("snapshot", map[string]any{"sessionId": unknown}); startedPattern.MatchString(out) || !strings.Contains(out, "Heal me") {
+		t.Fatalf("snapshot naming the unknown session again: %s", out)
 	}
 
 	a.call("session_release", nil)

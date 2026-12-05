@@ -332,6 +332,14 @@ func (r *Registry) secured(fn func(http.ResponseWriter, *http.Request, string)) 
 	}
 }
 
+// Connected reports whether the exit with this id is connected to this
+// server now.
+func (r *Registry) Connected(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.live[id] != nil
+}
+
 // info describes e with its live state.
 func (r *Registry) info(e store.Exit) Info {
 	i := Info{ID: e.ID, Name: e.Name, Paired: e.Paired(), Paused: e.Paused, MaxConnections: e.MaxConnections, MaxBytesPerSec: e.MaxBytesPerSec,
