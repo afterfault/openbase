@@ -125,4 +125,4 @@ case ":$PATH:" in
 *":$dir:"*) ;;
 *) echo "Add $dir to your PATH:  export PATH=\"$dir:\$PATH\"" ;;
 esac
-echo "Next: openbase up"
+echo "Next: openbase connect claude-code --local (zero Docker, uses a browser on this machine), or openbase up (full stack with Docker)"

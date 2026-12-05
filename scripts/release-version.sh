@@ -12,10 +12,12 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 chart=deploy/helm/openbase/Chart.yaml
 operator=deploy/operator/operator.yaml
+cli_pkg=packages/cli/package.json
 tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
 fail() { printf 'release-version: %s\n' "$*" >&2; exit 1; }
 
 field() { sed -nE "s/^$1:[[:space:]]*\"?([^\"[:space:]]+)\"?[[:space:]]*$/\\1/p" "$chart"; }
+cli_version() { sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/\1/p' "$cli_pkg" | head -n 1; }
 
 case "${1:-}" in
   set)
@@ -23,6 +25,7 @@ case "${1:-}" in
     [[ "$tag" =~ $tag_pattern ]] || fail "usage: $0 set vX.Y.Z (got '$tag')"
     sed -i -E "s/^version:.*/version: ${tag#v}/; s/^appVersion:.*/appVersion: \"$tag\"/" "$chart"
     sed -i -E "s#(image: ghcr\.io/afterfault/openbase):[^[:space:]]+#\\1:$tag#" "$operator"
+    sed -i -E "s/^([[:space:]]*\"version\":[[:space:]]*\")[^\"]+(\")/\\1${tag#v}\\2/" "$cli_pkg"
     "$0" check
     ;;
   check)
@@ -30,6 +33,8 @@ case "${1:-}" in
     app="$(field appVersion)"
     [[ "$app" =~ $tag_pattern ]] || fail "$chart appVersion '$app' is not a release tag (vX.Y.Z)"
     [[ "v$version" == "$app" ]] || fail "$chart version '$version' does not match appVersion '$app'"
+    cli_ver="$(cli_version)"
+    [[ "$cli_ver" == "$version" ]] || fail "$cli_pkg version '$cli_ver' does not match $chart version '$version'"
     images="$(grep -E 'image: ghcr\.io/afterfault/' "$operator" | sed -E 's/.*image:[[:space:]]*//' | sort -u)"
     [[ -n "$images" ]] || fail "$operator has no OpenBase image"
     while IFS= read -r image; do

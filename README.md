@@ -13,7 +13,7 @@ every run leaves proof.
 [![Self-hosted: Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.2.0](https://img.shields.io/badge/early%20preview-v0.2.0-2448c8)](#early-preview)
 
-[Try it in Claude Code](#try-it-in-claude-code) · [Why OpenBase](#why-openbase) · [Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
+[Start in 15 seconds](#start-in-15-seconds) · [Why OpenBase](#why-openbase) · [Quickstart](#quickstart) · [Embed it](#put-the-browser-in-your-app) · [Use it from your agent](#use-it-from-your-agent) · [Docs](#docs) · [Self-hosting](#self-hosting)
 
 </div>
 
@@ -21,39 +21,51 @@ every run leaves proof.
 
 <sub>An agent app built on OpenBase, recorded on a live stack and played at 1.25x: four agents, each in its own Chromium on a real site, embedded with <code>@openbase/embed</code>. One needs a sign-in; a person takes control, signs in and hands the browser back, and the run's steps appear. The agents are scripted (no model); the app is <a href="scripts/demos/fleet">scripts/demos/fleet</a>. <a href="docs/media/demos/hero.mp4">MP4</a></sub>
 
-## Try it in Claude Code
+<a id="try-it-in-claude-code"></a>
 
-With Docker running, install the CLI and start OpenBase:
+## Start in 15 seconds
+
+### Step 1: Try it now (zero Docker, zero server, zero API key)
+
+Install the CLI with Homebrew, `npx`/`npm`, or the checksum-verified installer:
 
 ```sh
-# macOS and Linux
+# macOS and Linux (Homebrew)
+brew install afterfault/tap/openbase
+
+# Or run directly with Node / npm (downloads & SHA-256 verifies the binary)
+npx @openbase/cli connect claude-code --local
+# npm install -g @openbase/cli
+
+# Or standalone installer (macOS / Linux, SHA-256 verified, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows (PowerShell, SHA-256 verified, no admin rights)
 irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
 ```
 
+Connect your agent in [local mode](docs/local-mode.md) — it uses the Chrome, Chromium or Edge already on your machine, reaches `localhost:3000` directly, and needs no Docker or key:
+
 ```sh
-openbase up
+openbase connect claude-code --local    # or codex, cursor, gemini-cli, vscode, zed, ...
+openbase connect --check claude-code
 ```
 
-Then, in Claude Code:
+Or drive a local browser directly from your shell (`openbase b goto localhost:3000`, `openbase b snapshot -i`), or install the [Claude Code plugin](docs/claude-code.md) for skills and a live browser pane beside the chat (`/plugin marketplace add afterfault/openbase` then `/plugin install openbase@openbase`).
 
-```text
-/plugin marketplace add afterfault/openbase
-/plugin install openbase@openbase
-/reload-plugins
+### Step 2: Scale up to full browser infrastructure (Docker / Kubernetes)
+
+When you need isolated Chromium sandboxes, **57 ms warm pools**, parallel cloud agents, **`@openbase/embed`** live view and human takeover inside your own product, saved encrypted logins, Browserbase-compatible APIs, or CI **`openbase verify`** on pull requests:
+
+```sh
+openbase up                             # starts control plane, Postgres, warm Chromium pool and dashboard
+openbase demo                           # end-to-end session check (no internet or account)
+openbase connect claude-code            # point your agent at the full stack (or use REST / CDP / SDKs)
 ```
 
-Now ask for something that needs a browser, such as *"start the dev server
-and check the sign-up page on a phone and on a desktop"*. Claude opens its own
-browser, reaches your dev server through a tunnel it opens itself (no key in
-your shell, no second terminal), checks the page and keeps the browser live
-in a pane beside the chat. For Codex, Cursor, Gemini CLI and other MCP
-clients: `openbase connect <client>`. Without Docker, `openbase connect <client> --local`
-gives the tool a Chrome on your own machine instead ([local mode](docs/local-mode.md)).
+For production clusters, deploy the [Helm chart](docs/kubernetes.md#helm-chart) or Kubernetes operator with optional gVisor isolation.
 
 ## What you get
 
@@ -79,29 +91,23 @@ gives the tool a Chrome on your own machine instead ([local mode](docs/local-mod
 
 ## Why OpenBase
 
-Most agents browse through a developer tool pointed at one browser:
-Playwright MCP or agent-browser driving a Chromium on the machine the agent
-runs on. That is fine for one agent on one laptop. Agents now run in the
-cloud, many at once, for hours and for other people, and they need what a
-browser on a laptop cannot give them. OpenBase is the browser layer built for
-that.
+Today, teams running browser agents hit one of two walls:
 
-| What an agent needs | A local driver (Playwright MCP, agent-browser) | OpenBase |
-|---|---|---|
-| Its own browser | One Chromium on the host, shared by whatever runs there | A Chromium per session in its own container or Pod, ready in 57 ms from a warm pool |
-| To run where the agent runs | A desktop and Chromium installed next to every agent | Runs on your servers or Kubernetes; agents connect over MCP or CDP, and reach a local dev server through `openbase tunnel` |
-| A person in the loop | Someone sitting at that machine | Live view, take over and hand back, handoff links, all embeddable in your own app |
-| To know what a page really is | A page, to interpret alone | Every load gets a verdict: ok, error page, bot check, sign-in wall or rate limit (it waits out `Retry-After` and retries) |
-| To recover from wrong guesses | A failed selector or a 404 | A miss names the closest elements with refs; a 404 lists the pages other agents of the project reached on that site |
-| A small context | Page dumps the agent must re-read | Actions report what changed; the `browse` profile serves 21 tools in half the tool-list size |
-| To survive failures | A crashed browser ends the run | A failed sandbox is replaced, an out-of-memory tab reloads without ending the session, and an MCP client carries on when a server replica dies |
-| To be believed | The agent's own account | Every step saved with a page snapshot, recordings with MP4, signed receipts, `openbase verify` on pull requests |
-| To be let in | A headless default | Stealth sessions present as Chrome on Windows with Chrome's own brands, a desktop screen and the person's locale and time zone; a home exit gives them a home address: 26 of 30 retail, airline, hotel and bank sites load, against 18 from a data-centre address ([benchmarks](docs/benchmarks.md#real-sites)) |
+1. **What agents have right now (local drivers & lightweight engines):** Tools like Playwright MCP or `agent-browser` drive a single host Chromium on your laptop (or experimental non-Chromium engines that break on real SPAs, OAuth and cross-origin iframes). That breaks down the moment agents run in parallel, in cloud sandboxes, for hours, or for end users who need to watch and take over.
+2. **Hosted browser APIs & bare container farms:** Cloud browser services give you a remote Chromium over CDP, and stop there — leaving you to build page verdicts, site memory, human takeover, embeddable UI, safe-action approvals, home-exit networking, recovery and PR proof yourself, while sending sessions and logins through someone else's cloud.
 
-Hosted browser APIs give you a remote Chromium per session. OpenBase gives you
-that too, with a Browserbase-compatible API, on your own machines, and adds the
-layer agents need above the browser: verdicts, site memory, handoff, recovery
-and proof.
+OpenBase is **the browser infrastructure layer** that works from zero-Docker local mode up to Kubernetes fleets on your own machines, with the agent control layer built in:
+
+| What agents & apps need | Local drivers (Playwright MCP, agent-browser) | Hosted browser APIs | OpenBase |
+|---|---|---|---|
+| **Isolation & scale** | One Chromium on the host, shared by whatever runs there | Remote Chromium in a vendor's cloud | Zero-Docker `--local` on a laptop, or 1 hardened Chromium container/Pod per session on your infra (**57 ms warm pool**) |
+| **Real web compatibility** | Real host browser (or partial non-Chromium engines) | Real Chromium | Real Chromium with out-of-process iframe support, full Web APIs, audio/camera and stealth |
+| **Human in the loop & embed** | Someone sitting at that laptop | External debug URL | Live view, Take control / Hand back, handoff links, and **`@openbase/embed`** (~8.5 KB) inside your own app |
+| **Agent intelligence layer** | Raw page dumps; crashes or 404s derail the run | Raw CDP socket; you build the rest | Automatic load verdicts (ok / bot check / auth wall / rate limit), closest-ref recovery, site memory, compact diffs |
+| **Survival & continuity** | A crashed tab or host kills the run | Limited session persistence | Failed sandboxes replaced, OOM tabs reload in place, logins checkpointed every second, idle sleep/wake, live failover |
+| **Trust & proof** | The agent's own word | Session video only | Step-by-step snapshots, MP4 recordings, safe-action holds with signed receipts, CI `openbase verify` on PRs |
+| **Access to real sites & localhost** | Works on localhost; data-centre bots blocked elsewhere | Data-centre or paid vendor proxies | `openbase tunnel` reaches your localhost from cloud sessions; stealth + home exit loads 26/30 real retail/airline/bank sites ([benchmarks](docs/benchmarks.md#real-sites)) |
+| **Compatibility & lock-in** | MCP or Playwright only | Proprietary cloud; vendor pricing | Self-hosted (Docker / K8s) with MCP, raw CDP, Playwright, Puppeteer, Stagehand, and **Browserbase-compatible API** |
 
 ### Building an agentic development environment
 
@@ -145,22 +151,33 @@ the [changelog](CHANGELOG.md).
 
 ## Quickstart
 
-You need Docker (Docker Desktop, OrbStack or colima on macOS; Docker Engine with
-Compose v2 on Linux, which `curl -fsSL https://get.docker.com | sh` installs on
-Ubuntu and Debian).
+### Zero-Docker local mode (fastest way to start)
 
 ```sh
-# 1. Install the CLI (macOS, Linux; checksum-verified, no sudo)
-curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"   # if the installer asks you to
+# 1. Install (Homebrew, npm/npx, or checksum-verified shell script)
+brew install afterfault/tap/openbase
+# or: npm install -g @openbase/cli   (or run directly via: npx @openbase/cli ...)
+# or: curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 
-# 2. Start OpenBase; prints the API URL, an API key and the dashboard address
+# 2. Connect your coding agent with no server and no Docker
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, vscode, zed, ...
+openbase connect --check claude-code
+```
+
+### Full self-hosted stack (Docker / warm pools / dashboard / SDKs)
+
+Needs Docker (Docker Desktop, OrbStack or colima on macOS; Docker Engine with
+Compose v2 on Linux, which `curl -fsSL https://get.docker.com | sh` installs on
+Ubuntu and Debian):
+
+```sh
+# 1. Start OpenBase; prints the API URL, an API key and the dashboard address
 openbase up
 
-# 3. Watch a browser session act the way an agent does
+# 2. Watch a browser session act the way an agent does
 openbase demo
 
-# 4. Give your coding agent the browser (claude-code, codex, cursor, gemini-cli, ...)
+# 3. Point your coding agent at the stack (or use Playwright, Puppeteer, or Browserbase SDKs)
 openbase connect claude-code
 openbase connect --check claude-code
 ```
