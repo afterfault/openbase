@@ -5,7 +5,7 @@ package local
 
 import (
 	"errors"
-	"path/filepath"
+	"path"
 	"strings"
 	"testing"
 )
@@ -30,7 +30,9 @@ func fakeSys(goos string, files ...string) sys {
 		glob: func(pattern string) ([]string, error) {
 			var out []string
 			for f := range have {
-				if ok, _ := filepath.Match(filepath.ToSlash(pattern), filepath.ToSlash(f)); ok {
+				// path.Match on slash forms: filepath.ToSlash leaves backslashes
+				// alone off Windows, where filepath.Match reads them as escapes.
+				if ok, _ := path.Match(slash(pattern), slash(f)); ok {
 					out = append(out, f)
 				}
 			}
@@ -146,3 +148,5 @@ func TestValidProfile(t *testing.T) {
 		}
 	}
 }
+
+func slash(p string) string { return strings.ReplaceAll(p, `\`, "/") }
