@@ -163,6 +163,8 @@ jobs:
         env:
           GOTOOLCHAIN: auto
         run: |
+          # Self-hosted runners may lack zip; GitHub-hosted ones have it.
+          command -v zip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq zip; }
           set -eu
           mkdir -p dist/cli
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do

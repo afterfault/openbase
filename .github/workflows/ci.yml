@@ -97,6 +97,9 @@ jobs:
           HOME: ${{ runner.temp }}/lint-home
         with:
           version: v2.15.0
+          # Runners on one host share golangci-lint's lock in the temp dir:
+          # wait for it instead of failing.
+          args: --allow-serial-runners
       - name: Guardrails (host suffix matching; docs/guardrails.md)
         run: go run ./scripts/guardrails
       - name: Change notes collect into CHANGELOG.md (changes/README.md)
