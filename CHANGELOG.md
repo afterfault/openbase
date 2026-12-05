@@ -6,6 +6,40 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.1
+
+### MCP
+
+- When the OpenBase server, or the tunnel or VPN in front of it, stops answering, `openbase mcp` in remote mode tries it again for about 10 seconds, then serves the page and session tools on this machine's browser under the same names, says so once in the next result and reopens the page the agent was on. It goes back to the server at the next `session_create` that finds it answering. `OPENBASE_FALLBACK=off` turns this off.
+- A `navigate` that fails because the bridge's home exit is offline (the server reports it as not connected) runs on this machine's browser the same way. A paused exit, or one that refused the address, is never bypassed. Pages loaded there follow the exit's rules.
+- While the bridge serves on this machine, that browser opens only `http` and `https` pages, and never private, LAN, loopback or metadata addresses (except a port `tunnel_open` serves).
+- An HTTP status from the server (429, 413, 400, 500...) is reported as the server's answer instead of being read as an outage; only 502, 503 and 504 count as the server not answering. A call the server stops answering while it waits (pings get no answer) now fails over too.
+- The bridge no longer sends a call twice after a dropped connection unless the call never reached the server or only reads: an action that may have run is reported with an unknown outcome instead of being repeated. `navigate` to a `javascript:` or other non-web URL counts as an action.
+- A panic while serving a call becomes that call's error instead of ending `openbase mcp`, and each run logs to `~/.openbase/logs`, including the stack of a crash.
+- A page call that names a session that failed or timed out, or a well-formed id the project has no session for, gets a new session (with the old one's context and tabs when it was this connection's) instead of an error; later calls naming the old id reach the new session. A session the agent released stays ended for every call but `navigate`, and an id that is not a session id is still an error.
+- Tools accept the argument names agents commonly guess, such as `x`/`y` for `scroll`'s `dx`/`dy`, `href` for `navigate`'s `url` and `session_id` for `sessionId`; the documented schemas are unchanged. `evaluate`'s `function` is called (`(source)()`), and `type` does not read `keys` as text.
+
+### Install ergonomics and onboarding
+
+- Added the zero-dependency `@afterfault/openbase` npm/`npx` wrapper (`packages/cli`): downloads the platform's official `openbase` release archive over HTTPS (refusing TLS downgrade redirects), verifies SHA-256 against `SHA256SUMS`, and caches the verified binary in a persistent user cache path so `npx @afterfault/openbase connect <client> --local` works permanently.
+- Surfaced Homebrew (`brew install afterfault/tap/openbase`), `npx`/`npm`, shell, and PowerShell install options up front and updated `install.sh` and Homebrew caveats to highlight zero-Docker `--local` mode before Docker `openbase up`.
+- Reordered `README.md` and `docs/quickstart.md` so developers start in 15 seconds with zero Docker (`--local`) and scale up cleanly to Docker / Kubernetes infrastructure (`openbase up`), with a 3-way comparison of OpenBase vs local browser drivers vs hosted browser APIs.
+- Scoped the embed SDK package as `@afterfault/openbase-embed` (`packages/embed`, Apache-2.0) to match the `afterfault` npm organization alongside `@afterfault/openbase`.
+
+### Local mode, performance and client setup
+
+- `openbase connect opencode` (alias `open-code`) adds first-class OpenCode support (user `~/.config/opencode/opencode.json` / `.jsonc`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`, and project `opencode.json`, both local stdio and remote HTTP).
+- Local mode now falls back to Brave and cached Playwright Chromium (`ms-playwright` / `PLAYWRIGHT_BROWSERS_PATH`) when Chrome, Chromium, Edge and Chrome for Testing are not installed, and fixes cross-OS candidate path resolution on Windows.
+- Faster, lighter local daemon and CDP multiplexer: eliminated per-connection goroutine leaks on short-lived daemon calls, zero-copy NUL-framed CDP envelope parsing and event pass-through, single-allocation outbound framing, coalesced socket writes, 1-byte read removal in `DialCDP`, in-memory `userAgentMetadata` caching, and faster daemon dial backoff (`10ms` start).
+- Faster, lighter browser driver: zero-copy `axValue` decoding and buffer reuse in snapshots and `observe` diffs, zero-retention `PostBytes` tracking and early-skip of ignored `Network.*` events, fixed-capacity ring buffers for logs and network history, smaller per-connection stream buffers (`64 KiB` vs `1 MiB`), 1-RTT pipelined tab domain enabling, event-driven `waitLoad` wakeups on `Page.loadEventFired`, and removal of a duplicate `Page.getLayoutMetrics` call on element screenshots.
+- `openbase b chain` reuses one daemon socket connection and one browser lookup across all chained commands.
+
+### Stealth
+
+- The rest of a stealth session agrees with that identity, in pages, iframes and dedicated and shared workers alike: an Intel UHD 620 WebGL GPU (ANGLE, Direct3D 11) with that GPU's limits (never above what SwiftShader supports) and extensions in place of SwiftShader; the speech voices Chrome on Windows lists for the session's language; Windows font names (Calibri and Cambria through metric-compatible fonts) and none of the image's Linux font names; at most 8 cores; and no sign of a DevTools client in how logged errors are read.
+- A stealth session given no locale or time zone takes them from where its traffic leaves: it looks up its exit's country the way its traffic leaves (Cloudflare's trace page by default) and uses that country's locale, time zone and `Accept-Language`. `OPENBASE_STEALTH_GEO_URL` points the lookup elsewhere, or `off` turns it off. A failed lookup leaves the session as before. The lookup is never reported as one of the session's navigation violations, and it is skipped where the session's allowed domains or navigation policy would refuse it, where it is offline, and where its proxies are chosen per domain.
+- The stealth bench compares two stacks side by side (`BENCH_ARMS`), reads public bot-detection pages, and checks workers, iframes, fonts and voices against the page.
+
 ## v0.3.0
 
 ### Sessions
