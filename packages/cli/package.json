@@ -10,6 +10,9 @@
     "url": "https://github.com/afterfault/openbase.git",
     "directory": "packages/cli"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "openbase": "./bin/openbase.mjs"
   },

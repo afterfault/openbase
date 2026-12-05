@@ -19,7 +19,7 @@ every run leaves proof.
 
 <a href="docs/media/demos/hero.mp4"><img src="docs/media/demos/hero.gif" width="100%" alt="An agent app built on OpenBase. Four agents each drive their own live Chromium session on a real site, all four embedded in the app. One reaches a sign-in; a person takes control in the embedded view, signs in and gives the browser back; the agent finishes and the run's steps and page snapshots appear beside it."></a>
 
-<sub>An agent app built on OpenBase, recorded on a live stack and played at 1.25x: four agents, each in its own Chromium on a real site, embedded with <code>@openbase/embed</code>. One needs a sign-in; a person takes control, signs in and hands the browser back, and the run's steps appear. The agents are scripted (no model); the app is <a href="scripts/demos/fleet">scripts/demos/fleet</a>. <a href="docs/media/demos/hero.mp4">MP4</a></sub>
+<sub>An agent app built on OpenBase, recorded on a live stack and played at 1.25x: four agents, each in its own Chromium on a real site, embedded with <code>@afterfault/openbase-embed</code>. One needs a sign-in; a person takes control, signs in and hands the browser back, and the run's steps appear. The agents are scripted (no model); the app is <a href="scripts/demos/fleet">scripts/demos/fleet</a>. <a href="docs/media/demos/hero.mp4">MP4</a></sub>
 
 <a id="try-it-in-claude-code"></a>
 
@@ -57,7 +57,7 @@ Or drive a local browser directly from your shell (`openbase b goto localhost:30
 
 ### Step 2: Scale up to full browser infrastructure (Docker / Kubernetes)
 
-When you need isolated Chromium sandboxes, **57 ms warm pools**, parallel cloud agents, **`@openbase/embed`** live view and human takeover inside your own product, saved encrypted logins, Browserbase-compatible APIs, or CI **`openbase verify`** on pull requests:
+When you need isolated Chromium sandboxes, **57 ms warm pools**, parallel cloud agents, **`@afterfault/openbase-embed`** live view and human takeover inside your own product, saved encrypted logins, Browserbase-compatible APIs, or CI **`openbase verify`** on pull requests:
 
 ```sh
 openbase up                             # starts control plane, Postgres, warm Chromium pool and dashboard
@@ -77,7 +77,7 @@ For production clusters, deploy the [Helm chart](docs/kubernetes.md#helm-chart) 
   person can take control mid-task; the agent waits, then carries on from
   where they left the page ([live view](docs/observability.md#live-view),
   [control](docs/embed.md#control)).
-- **Put the browser in your own app.** `@openbase/embed` adds the live screen,
+- **Put the browser in your own app.** `@afterfault/openbase-embed` adds the live screen,
   the agent's cursor and steps, and a Take control button to any page, with
   scoped tokens so the page never sees your API key ([embed](docs/embed.md)).
 - **Proof of every run.** Every tool call is saved as a step with a snapshot of
@@ -102,7 +102,7 @@ OpenBase is **the browser infrastructure layer** that works from zero-Docker loc
 |---|---|---|---|
 | **Isolation & scale** | One Chromium on the host, shared by whatever runs there | Remote Chromium in a vendor's cloud | Zero-Docker `--local` on a laptop, or 1 hardened Chromium container/Pod per session on your infra (**57 ms warm pool**) |
 | **Real web compatibility** | Real host browser (or partial non-Chromium engines) | Real Chromium | Real Chromium with out-of-process iframe support, full Web APIs, audio/camera and stealth |
-| **Human in the loop & embed** | Someone sitting at that laptop | External debug URL | Live view, Take control / Hand back, handoff links, and **`@openbase/embed`** (~8.5 KB) inside your own app |
+| **Human in the loop & embed** | Someone sitting at that laptop | External debug URL | Live view, Take control / Hand back, handoff links, and **`@afterfault/openbase-embed`** (~8.5 KB) inside your own app |
 | **Agent intelligence layer** | Raw page dumps; crashes or 404s derail the run | Raw CDP socket; you build the rest | Automatic load verdicts (ok / bot check / auth wall / rate limit), closest-ref recovery, site memory, compact diffs |
 | **Survival & continuity** | A crashed tab or host kills the run | Limited session persistence | Failed sandboxes replaced, OOM tabs reload in place, logins checkpointed every second, idle sleep/wake, live failover |
 | **Trust & proof** | The agent's own word | Session video only | Step-by-step snapshots, MP4 recordings, safe-action holds with signed receipts, CI `openbase verify` on PRs |
@@ -115,7 +115,7 @@ An ADE runs many coding agents side by side, each on its own branch, and
 every one of them needs to open the app it is changing and show you the
 result. OpenBase gives each agent its own browser and each branch its own dev
 server through a tunnel, so agents never share a tab or a login. Your ADE
-embeds the live view with `@openbase/embed`, so people watch agents work and
+embeds the live view with `@afterfault/openbase-embed`, so people watch agents work and
 take control from inside your product. `check_page`, `visual_compare` and
 `openbase verify` turn "I think it works" into screenshots, recordings and
 receipts attached to the change. It speaks MCP and CDP, so it works with

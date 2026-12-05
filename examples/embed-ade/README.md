@@ -2,7 +2,7 @@
 
 A chat log on the left and the live OpenBase browser on the right, in about
 200 lines. A scripted agent (no model) drives the browser over MCP; the page
-embeds the session with [`@openbase/embed`](../../packages/embed) and a
+embeds the session with [`@afterfault/openbase-embed`](../../packages/embed) and a
 control token, so you can press **Take control**, use the page, and **Give
 back**. While you hold control the agent's clicks come back as
 `human_in_control`; it calls `wait_for_human` and carries on when you give

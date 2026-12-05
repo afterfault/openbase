@@ -2,7 +2,7 @@
 
 Install the CLI, connect an agent immediately in zero-Docker local mode, or
 start the full self-hosted OpenBase stack with Docker for warm pools, live
-view, `@openbase/embed`, saved logins and Browserbase-compatible APIs. These
+view, `@afterfault/openbase-embed`, saved logins and Browserbase-compatible APIs. These
 are the same steps as the [README quickstart](../README.md#quickstart), with
 more detail.
 
@@ -44,7 +44,7 @@ openbase connect claude-code --local   # or codex, cursor, gemini-cli, vscode, z
 openbase connect --check claude-code
 ```
 
-When you are ready for isolated Chromium sandboxes, warm 57 ms pools, `@openbase/embed`, saved logins and CI `openbase verify`, continue to step 2 below.
+When you are ready for isolated Chromium sandboxes, warm 57 ms pools, `@afterfault/openbase-embed`, saved logins and CI `openbase verify`, continue to step 2 below.
 
 Installed via `install.sh` as a normal user, the binary goes to `~/.local/bin`; if that is not
 on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`

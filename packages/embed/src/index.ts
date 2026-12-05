@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Afterfault
 // SPDX-License-Identifier: Apache-2.0
 
-// @openbase/embed: show a live OpenBase browser inside your app. Importing
+// @afterfault/openbase-embed: show a live OpenBase browser inside your app. Importing
 // this module defines <openbase-browser> and <openbase-connect>.
 
 import { defineBrowser } from "./browser";

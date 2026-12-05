@@ -3,7 +3,7 @@
 
 // hero.mjs: the README hero clip, 1600x1000. fleet/ is a small agent app:
 // four scripted agents (no model) each drive their own OpenBase session, and
-// the app embeds all four live with @openbase/embed. One agent reaches a
+// the app embeds all four live with @afterfault/openbase-embed. One agent reaches a
 // sign-in; a person takes control in the embedded view, signs in and gives
 // the browser back; the agent finishes and the app shows the run's steps
 // and page snapshots. This script plays the person and records the screen.

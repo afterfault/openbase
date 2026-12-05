@@ -1,4 +1,4 @@
-# @openbase/embed
+# @afterfault/openbase-embed
 
 Show an OpenBase session's live browser in your own page: the screen, the
 agent's cursor and clicks, its steps, banners, and Take control / Give back.
@@ -11,8 +11,8 @@ about 8.5 KB gzipped, no dependencies, no fonts loaded.
 ```
 
 ```tsx
-import { OpenBaseBrowser, OpenBaseConnect } from "@openbase/embed/react";
-import { connect } from "@openbase/embed";
+import { OpenBaseBrowser, OpenBaseConnect } from "@afterfault/openbase-embed/react";
+import { connect } from "@afterfault/openbase-embed";
 ```
 
 Your server mints `viewer-url` and `events-url` with
