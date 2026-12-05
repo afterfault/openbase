@@ -37,10 +37,10 @@ curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/insta
 irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
 ```
 
-**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium or Edge already on your machine with zero server and zero API key ([local mode](local-mode.md)):
+**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium, Edge or Brave already on your machine (or a cached Playwright Chromium) with zero server and zero API key ([local mode](local-mode.md)):
 
 ```sh
-openbase connect claude-code --local   # or codex, cursor, gemini-cli, vscode, zed, ...
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
 openbase connect --check claude-code
 ```
 

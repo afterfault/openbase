@@ -45,11 +45,12 @@ irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 
 ```
 
 Connect your agent in [local mode](docs/local-mode.md). It drives a Chrome,
-Chromium or Edge already on your machine, reaches `localhost:3000` directly,
+Chromium, Edge or Brave already on your machine (or a Playwright Chromium in
+its cache), reaches `localhost:3000` directly,
 and needs no Docker or API key:
 
 ```sh
-openbase connect claude-code --local   # or codex, cursor, gemini-cli, vscode, zed, ...
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
 openbase connect --check claude-code
 ```
 

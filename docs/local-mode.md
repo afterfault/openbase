@@ -26,6 +26,9 @@ once, without starting anything or touching the network.
 4. Microsoft Edge.
 5. A Chrome for Testing that `openbase browser install` put in
    `~/.openbase/browsers` (the newest one).
+6. Brave, then a Chromium that Playwright downloaded (`~/.cache/ms-playwright`
+   on Linux, `~/Library/Caches/ms-playwright` on macOS,
+   `%LOCALAPPDATA%\ms-playwright` on Windows, or `PLAYWRIGHT_BROWSERS_PATH`).
 
 `openbase browser status` prints the browser it found and the local daemon,
 if one runs. When no browser is found, every page tool answers with the

@@ -241,10 +241,10 @@ curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/insta
 irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
 ```
 
-**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium or Edge already on your machine with zero server and zero API key ([local mode](local-mode.md)):
+**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium, Edge or Brave already on your machine (or a cached Playwright Chromium) with zero server and zero API key ([local mode](local-mode.md)):
 
 ```sh
-openbase connect claude-code --local   # or codex, cursor, gemini-cli, vscode, zed, ...
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
 openbase connect --check claude-code
 ```
 
@@ -954,6 +954,9 @@ once, without starting anything or touching the network.
 4. Microsoft Edge.
 5. A Chrome for Testing that `openbase browser install` put in
    `~/.openbase/browsers` (the newest one).
+6. Brave, then a Chromium that Playwright downloaded (`~/.cache/ms-playwright`
+   on Linux, `~/Library/Caches/ms-playwright` on macOS,
+   `%LOCALAPPDATA%\ms-playwright` on Windows, or `PLAYWRIGHT_BROWSERS_PATH`).
 
 `openbase browser status` prints the browser it found and the local daemon,
 if one runs. When no browser is found, every page tool answers with the
