@@ -34,8 +34,8 @@ Install the CLI with Homebrew, `npx`/`npm`, or the checksum-verified installer:
 brew install afterfault/tap/openbase
 
 # Or run directly with Node / npm (downloads & SHA-256 verifies the binary)
-npx @openbase/cli connect claude-code --local
-# npm install -g @openbase/cli
+npx @afterfault/openbase connect claude-code --local
+# npm install -g @afterfault/openbase
 
 # Or standalone installer (macOS / Linux, SHA-256 verified, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
@@ -156,7 +156,7 @@ the [changelog](CHANGELOG.md).
 ```sh
 # 1. Install (Homebrew, npm/npx, or checksum-verified shell script)
 brew install afterfault/tap/openbase
-# or: npm install -g @openbase/cli   (or run directly via: npx @openbase/cli ...)
+# or: npm install -g @afterfault/openbase   (or run directly via: npx @afterfault/openbase ...)
 # or: curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 
 # 2. Connect your coding agent with no server and no Docker

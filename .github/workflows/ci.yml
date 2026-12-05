@@ -179,7 +179,7 @@ jobs:
       - run: bun run lint
 
   cli-npm:
-    name: CLI npm wrapper tests (@openbase/cli)
+    name: CLI npm wrapper tests (@afterfault/openbase)
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     permissions:
       contents: read

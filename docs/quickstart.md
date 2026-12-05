@@ -25,8 +25,8 @@ Pick any method — all download the same signed, SHA-256-verified binary:
 brew install afterfault/tap/openbase
 
 # Node / npm (try with npx or install globally; zero runtime dependencies)
-npx @openbase/cli version
-npm install -g @openbase/cli
+npx @afterfault/openbase version
+npm install -g @afterfault/openbase
 
 # macOS and Linux (standalone installer, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
@@ -50,7 +50,7 @@ Installed via `install.sh` as a normal user, the binary goes to `~/.local/bin`; 
 on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`
 fixes it for this shell.
 
-The shell and PowerShell scripts and `@openbase/cli` all come from the same
+The shell and PowerShell scripts and `@afterfault/openbase` all come from the same
 release assets: each downloads `openbase_<os>_<arch>.tar.gz` (or `.zip` on Windows)
 for your machine's own CPU (on an Apple Silicon Mac the arm64 build, also from a
 terminal running under Rosetta) over HTTPS (TLS 1.2 or later), checks it against
