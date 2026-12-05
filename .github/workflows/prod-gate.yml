@@ -26,7 +26,9 @@ concurrency:
 
 env:
   GOTOOLCHAIN: auto
-  OPENBASE_CI_GO_CACHE: /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
+  # The runner host's persistent Go cache directory, set as a repository
+  # variable; empty on hosts without one, where Go uses its defaults.
+  OPENBASE_CI_GO_CACHE: ${{ vars.OPENBASE_CI_GO_CACHE }}
   OPENBASE_GATE_OUT: ${{ github.workspace }}/gate-results
   OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:gate-${{ github.run_id }}
 
