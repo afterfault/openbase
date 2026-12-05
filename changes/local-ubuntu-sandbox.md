@@ -1,0 +1,3 @@
+### Local mode
+
+- A browser that exits as it starts because this Linux blocks unprivileged user namespaces with AppArmor (Ubuntu 23.10 and later), which a Chrome for Testing that `openbase browser install` downloaded has no profile for, no longer points at a profile in use or missing system libraries. The error names the cause and prints the fix: one command that writes and loads an AppArmor profile for that browser, or `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` for the whole machine. `openbase browser install` says the same when the browser it installed cannot start its sandbox. OpenBase never runs the browser without its sandbox. See [docs/local-mode.md](../docs/local-mode.md#the-browser-exits-as-it-starts-on-ubuntu-2310-or-later).
