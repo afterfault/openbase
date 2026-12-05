@@ -16,7 +16,7 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 On the machine where the tool runs, one command adds OpenBase to its config:
 
 ```sh
-openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed, opencode
 openbase connect --check claude-code
 openbase connect --check            # every tool: ok, FAILED (with the reason), not connected
 ```
@@ -96,6 +96,7 @@ Windows, `~/Library/Application Support/Code/User` on macOS and
 | `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
 | `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
 | `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
+| `opencode` (alias `open-code`) | `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`; `opencode.jsonc` when only that one exists) | `opencode.json` | `mcp` | [opencode.ai](https://opencode.ai/docs/mcp-servers/) |
 
 ### By hand
 

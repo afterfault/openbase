@@ -156,6 +156,9 @@ type Tab struct {
 	// opened is closed when a JavaScript dialog opens; nil until a call
 	// waits on it.
 	opened chan struct{}
+	// loaded is closed when Page.loadEventFired arrives; nil until waitLoad
+	// waits on it.
+	loaded chan struct{}
 	// doc is the main frame's latest document request; navSeq is the
 	// sequence number its navigation started at (the first request of a
 	// redirect chain), for "requests since the last navigation".
@@ -233,6 +236,10 @@ const (
 	maxRequests = 3000
 )
 
+type pendingKey struct {
+	session, id string
+}
+
 // Browser is a live CDP connection to one session's Chromium.
 type Browser struct {
 	SessionID string
@@ -248,9 +255,11 @@ type Browser struct {
 	tabSeq   int
 	seq      int64
 	logs     []LogEntry
+	logHead  int
 	requests []*Request
-	pending  map[string]*Request // session + requestId
-	attached map[string]bool     // targets attached or being attached
+	reqHead  int
+	pending  map[pendingKey]*Request // session + requestId
+	attached map[string]bool         // targets attached or being attached
 
 	// human paces input like a person (human.go); pointer is where the
 	// last move left the mouse.
@@ -325,7 +334,7 @@ func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *s
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv()}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv()}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -453,11 +462,12 @@ const enableTimeout = 5 * time.Second
 // little free memory (seen on Windows) that alone takes over 5 seconds.
 const createdEnableTimeout = 30 * time.Second
 
-// enable turns on the CDP domains the tools read. Each step has its own
-// short deadline, so a target that never answers costs seconds, not the
-// caller's whole context.
+// enable turns on the CDP domains the tools read. The six independent domain
+// enable calls are pipelined in FIFO order so attaching a tab takes one
+// round-trip instead of six; each wait still gets its own short deadline so a
+// target that never answers costs seconds, not the caller's whole context.
 func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) error {
-	for _, m := range []struct {
+	cmds := [...]struct {
 		method string
 		params any
 	}{
@@ -468,12 +478,27 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		{"Log.enable", nil},
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
-	} {
+	}
+	pending := make([]*pendingCall, 0, len(cmds))
+	for _, m := range cmds {
+		p, err := b.c.start(ctx, tab.session, m.method, m.params)
+		if err != nil {
+			for _, q := range pending {
+				q.forget()
+			}
+			return fmt.Errorf("%s: %w", m.method, err)
+		}
+		pending = append(pending, p)
+	}
+	for i, p := range pending {
 		cctx, cancel := context.WithTimeout(ctx, step)
-		err := b.c.call(cctx, tab.session, m.method, m.params, nil)
+		err := p.wait(cctx, nil, nil)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("%s: %w", m.method, err)
+			for _, q := range pending[i+1:] {
+				q.forget()
+			}
+			return fmt.Errorf("%s: %w", p.method, err)
 		}
 	}
 	if o, ok := b.overridesFor(); ok {
@@ -534,10 +559,12 @@ func (b *Browser) addLog(e LogEntry) {
 	if len(e.Text) > 2000 {
 		e.Text = e.Text[:2000] + "…"
 	}
-	b.logs = append(b.logs, e)
-	if len(b.logs) > maxLogs {
-		b.logs = b.logs[len(b.logs)-maxLogs:]
+	if len(b.logs) < maxLogs {
+		b.logs = append(b.logs, e)
+		return
 	}
+	b.logs[b.logHead] = e
+	b.logHead = (b.logHead + 1) % maxLogs
 }
 
 // handle runs on the connection's reader goroutine.
@@ -680,6 +707,11 @@ func (b *Browser) handle(e event) {
 				}
 				tab.refs = nil
 			}
+		}
+	case e.method == "Page.loadEventFired":
+		if tab.loaded != nil {
+			close(tab.loaded)
+			tab.loaded = nil
 		}
 	case e.method == "Page.javascriptDialogOpening":
 		var p struct {
@@ -953,11 +985,15 @@ func (b *Browser) Logs(after int64, levels map[string]bool, limit int) ([]LogEnt
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []LogEntry
-	for _, e := range b.logs {
-		if e.Seq > after && (levels == nil || levels[e.Level]) {
-			out = append(out, e)
+	visit := func(entries []LogEntry) {
+		for _, e := range entries {
+			if e.Seq > after && (levels == nil || levels[e.Level]) {
+				out = append(out, e)
+			}
 		}
 	}
+	visit(b.logs[b.logHead:])
+	visit(b.logs[:b.logHead])
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}

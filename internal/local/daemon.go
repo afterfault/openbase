@@ -406,10 +406,8 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 		}
 		d.mu.Unlock()
 	}()
-	go func() {
-		<-ctx.Done()
-		_ = c.Close()
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stopClose()
 	r := bufio.NewReader(c)
 	enc := json.NewEncoder(c)
 	for {
@@ -773,20 +771,24 @@ func DialCDP(ctx context.Context, endpoint string) (net.Conn, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	// Read the reply a byte at a time: what follows it is the stream.
+	// Read the single JSON reply line; any bytes buffered past '\n' belong to
+	// the NUL-terminated CDP stream and are served through bufferedConn.
+	br := bufio.NewReaderSize(c, 4096)
 	var line []byte
-	one := make([]byte, 1)
 	for {
-		if _, err := c.Read(one); err != nil {
-			_ = c.Close()
-			return nil, err
-		}
-		if one[0] == '\n' {
-			break
-		}
-		if line = append(line, one[0]); len(line) > 64<<10 {
+		part, err := br.ReadSlice('\n')
+		if len(line)+len(part) > 64<<10 {
 			_ = c.Close()
 			return nil, errors.New("the local browser daemon sent a reply too long")
+		}
+		line = append(line, part...)
+		if err == nil {
+			line = line[:len(line)-1]
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			_ = c.Close()
+			return nil, err
 		}
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -799,5 +801,23 @@ func DialCDP(ctx context.Context, endpoint string) (net.Conn, error) {
 		_ = c.Close()
 		return nil, errors.New(rep.Error)
 	}
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: c, r: br}, nil
+	}
 	return c, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	if b.r != nil {
+		if b.r.Buffered() > 0 {
+			return b.r.Read(p)
+		}
+		b.r = nil
+	}
+	return b.Conn.Read(p)
 }

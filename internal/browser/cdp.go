@@ -71,12 +71,22 @@ func (t wsTransport) Write(ctx context.Context, data []byte) error {
 
 func (t wsTransport) Close() error { return t.ws.Close(websocket.StatusNormalClosure, "") }
 
+const (
+	streamReadBuf      = 64 << 10
+	streamWriteMaxKeep = 256 << 10
+)
+
 // streamTransport is CDP over a byte stream, each message ended by a NUL,
 // as Chrome's --remote-debugging-pipe speaks it.
 type streamTransport struct {
-	c   net.Conn
-	r   *bufio.Reader
-	wmu sync.Mutex
+	c    net.Conn
+	r    *bufio.Reader
+	wmu  sync.Mutex
+	wbuf []byte
+}
+
+func newStreamTransport(c net.Conn) *streamTransport {
+	return &streamTransport{c: c, r: bufio.NewReaderSize(c, streamReadBuf)}
 }
 
 func (t *streamTransport) Read() ([]byte, error) {
@@ -94,7 +104,12 @@ func (t *streamTransport) Write(ctx context.Context, data []byte) error {
 		_ = t.c.SetWriteDeadline(dl)
 		defer func() { _ = t.c.SetWriteDeadline(time.Time{}) }()
 	}
-	_, err := t.c.Write(append(data, 0))
+	t.wbuf = append(t.wbuf[:0], data...)
+	t.wbuf = append(t.wbuf, 0)
+	_, err := t.c.Write(t.wbuf)
+	if cap(t.wbuf) > streamWriteMaxKeep {
+		t.wbuf = nil
+	}
 	return err
 }
 
@@ -130,7 +145,7 @@ func dialTransport(ctx context.Context, endpoint, token string) (transport, erro
 			if err != nil {
 				return nil, err
 			}
-			return &streamTransport{c: c, r: bufio.NewReaderSize(c, 1<<20)}, nil
+			return newStreamTransport(c), nil
 		}
 	}
 	ws, err := wsrelay.Dial(ctx, endpoint, token, nil)
@@ -216,15 +231,23 @@ func (c *conn) fail(err error) {
 	}
 }
 
+type cdpRequest struct {
+	ID        int64  `json:"id"`
+	SessionID string `json:"sessionId,omitempty"`
+	Method    string `json:"method"`
+	Params    any    `json:"params"`
+}
+
 func (c *conn) write(ctx context.Context, id int64, session, method string, params any) error {
 	if params == nil {
 		params = struct{}{}
 	}
-	msg := map[string]any{"id": id, "method": method, "params": params}
-	if session != "" {
-		msg["sessionId"] = session
-	}
-	data, err := json.Marshal(msg)
+	data, err := json.Marshal(cdpRequest{
+		ID:        id,
+		SessionID: session,
+		Method:    method,
+		Params:    params,
+	})
 	if err != nil {
 		return err
 	}
@@ -242,52 +265,77 @@ const writeTimeout = 10 * time.Second
 // errAborted is a call whose abort channel closed before the reply came.
 var errAborted = errors.New("call aborted")
 
-// callAbort is call that also stops waiting when abort closes. Neither ctx
-// nor abort cuts a write short: the websocket library closes the whole
-// connection when a write's context ends mid-write, so a write runs under its
-// own deadline and only the wait for the reply follows ctx and abort.
-func (c *conn) callAbort(ctx context.Context, abort <-chan struct{}, session, method string, params, out any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	id := c.next.Add(1)
-	ch := make(chan reply, 1)
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return c.err
-	}
-	c.pending[id] = ch
-	c.mu.Unlock()
-	forget := func() {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	err := c.write(wctx, id, session, method, params)
-	cancel()
-	if err != nil {
-		forget()
-		c.fail(ErrClosed)
-		return ErrClosed
-	}
+type pendingCall struct {
+	c      *conn
+	id     int64
+	method string
+	ch     chan reply
+}
+
+func (p *pendingCall) forget() {
+	p.c.mu.Lock()
+	delete(p.c.pending, p.id)
+	p.c.mu.Unlock()
+}
+
+func (p *pendingCall) wait(ctx context.Context, abort <-chan struct{}, out any) error {
 	select {
-	case r := <-ch:
+	case r := <-p.ch:
 		if r.err != nil {
-			return fmt.Errorf("%s: %w", method, r.err)
+			return fmt.Errorf("%s: %w", p.method, r.err)
 		}
 		if out != nil && len(r.result) > 0 {
 			return json.Unmarshal(r.result, out)
 		}
 		return nil
 	case <-ctx.Done():
-		forget()
+		p.forget()
 		return ctx.Err()
 	case <-abort:
-		forget()
+		p.forget()
 		return errAborted
 	}
+}
+
+// start registers and writes a CDP command without waiting for its reply,
+// allowing independent commands on a session to be pipelined in FIFO order.
+// Callers must wait on or forget the returned pendingCall.
+func (c *conn) start(ctx context.Context, session, method string, params any) (*pendingCall, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	id := c.next.Add(1)
+	ch := make(chan reply, 1)
+	c.mu.Lock()
+	if c.closed {
+		err := c.err
+		c.mu.Unlock()
+		return nil, err
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+	p := &pendingCall{c: c, id: id, method: method, ch: ch}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	err := c.write(wctx, id, session, method, params)
+	cancel()
+	if err != nil {
+		p.forget()
+		c.fail(ErrClosed)
+		return nil, ErrClosed
+	}
+	return p, nil
+}
+
+// callAbort is call that also stops waiting when abort closes. Neither ctx
+// nor abort cuts a write short: the websocket library closes the whole
+// connection when a write's context ends mid-write, so a write runs under its
+// own deadline and only the wait for the reply follows ctx and abort.
+func (c *conn) callAbort(ctx context.Context, abort <-chan struct{}, session, method string, params, out any) error {
+	p, err := c.start(ctx, session, method, params)
+	if err != nil {
+		return err
+	}
+	return p.wait(ctx, abort, out)
 }
 
 // send fires a command without waiting; its reply is discarded. Safe from

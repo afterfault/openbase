@@ -511,7 +511,7 @@ func setAt(src []byte, path []string, value any) ([]byte, error) {
 // replaces. It also writes defaults (Cline's "disabled", VS Code's "tools")
 // when they are missing, but keeps the user's own value; other keys
 // (autoApprove, timeouts and so on) are never touched.
-var jsonOwned = map[string]bool{"type": true, "command": true, "args": true, "env": true, "url": true, "serverUrl": true, "httpUrl": true, "headers": true}
+var jsonOwned = map[string]bool{"type": true, "command": true, "args": true, "env": true, "environment": true, "url": true, "serverUrl": true, "httpUrl": true, "headers": true}
 
 func asJSON(v any) (any, error) {
 	b, err := json.Marshal(v)

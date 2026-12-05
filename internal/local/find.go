@@ -6,6 +6,7 @@ package local
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -15,7 +16,7 @@ import (
 // Found is a browser Find found.
 type Found struct {
 	Path string
-	// Kind is chrome, chromium, edge, chrome-for-testing or custom
+	// Kind is chrome, chromium, edge, brave, chrome-for-testing or custom
 	// (OPENBASE_CHROME).
 	Kind string
 }
@@ -61,7 +62,8 @@ func hostSys() sys {
 
 // Find picks the browser local mode runs: OPENBASE_CHROME when set, else an
 // installed Google Chrome, then Chromium, then Microsoft Edge, then the
-// newest Chrome for Testing in ~/.openbase/browsers.
+// newest Chrome for Testing in ~/.openbase/browsers, then Brave or a cached
+// Playwright Chromium.
 func Find() (Found, error) { return find(hostSys()) }
 
 type candidate struct {
@@ -114,9 +116,9 @@ func snapped(p string) bool {
 }
 
 func candidates(s sys) []candidate {
-	cft := filepath.Join(s.home, ".openbase", "browsers", "*")
 	switch s.goos {
 	case "windows":
+		cft := winJoin(s.home, ".openbase", "browsers", "*")
 		var list []candidate
 		for _, root := range []string{s.getenv("ProgramFiles"), s.getenv("ProgramFiles(x86)"), s.getenv("LocalAppData")} {
 			if root != "" {
@@ -128,18 +130,48 @@ func candidates(s sys) []candidate {
 				list = append(list, candidate{kind: "edge", path: winJoin(root, "Microsoft", "Edge", "Application", "msedge.exe")})
 			}
 		}
-		return append(list, candidate{kind: "chrome-for-testing", path: winJoin(cft, "chrome-win*", "chrome.exe"), glob: true})
+		list = append(list, candidate{kind: "chrome-for-testing", path: winJoin(cft, "chrome-win*", "chrome.exe"), glob: true})
+		for _, root := range []string{s.getenv("ProgramFiles"), s.getenv("ProgramFiles(x86)"), s.getenv("LocalAppData")} {
+			if root != "" {
+				list = append(list, candidate{kind: "brave", path: winJoin(root, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")})
+			}
+		}
+		pwCache := s.getenv("PLAYWRIGHT_BROWSERS_PATH")
+		if pwCache == "" || pwCache == "0" {
+			if localApp := s.getenv("LocalAppData"); localApp != "" {
+				pwCache = winJoin(localApp, "ms-playwright")
+			} else {
+				pwCache = ""
+			}
+		}
+		if pwCache != "" {
+			list = append(list, candidate{kind: "chromium", path: winJoin(pwCache, "chromium-*", "chrome-win*", "chrome.exe"), glob: true})
+		}
+		return list
 	case "darwin":
+		cft := path.Join(s.home, ".openbase", "browsers", "*")
+		pwCache := s.getenv("PLAYWRIGHT_BROWSERS_PATH")
+		if pwCache == "" || pwCache == "0" {
+			pwCache = path.Join(s.home, "Library", "Caches", "ms-playwright")
+		}
 		var list []candidate
-		for _, root := range []string{"/Applications", filepath.Join(s.home, "Applications")} {
-			list = append(list, candidate{kind: "chrome", path: filepath.Join(root, "Google Chrome.app", "Contents", "MacOS", "Google Chrome")})
+		for _, root := range []string{"/Applications", path.Join(s.home, "Applications")} {
+			list = append(list, candidate{kind: "chrome", path: path.Join(root, "Google Chrome.app", "Contents", "MacOS", "Google Chrome")})
 		}
 		list = append(list,
 			candidate{kind: "chromium", path: "/Applications/Chromium.app/Contents/MacOS/Chromium"},
 			candidate{kind: "edge", path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"},
+			candidate{kind: "chrome-for-testing", path: path.Join(cft, "chrome-mac*", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"), glob: true},
+			candidate{kind: "brave", path: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+			candidate{kind: "chromium", path: path.Join(pwCache, "chromium-*", "chrome-mac*", "Chromium.app", "Contents", "MacOS", "Chromium"), glob: true},
 		)
-		return append(list, candidate{kind: "chrome-for-testing", path: filepath.Join(cft, "chrome-mac*", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"), glob: true})
+		return list
 	default:
+		cft := path.Join(s.home, ".openbase", "browsers", "*")
+		pwCache := s.getenv("PLAYWRIGHT_BROWSERS_PATH")
+		if pwCache == "" || pwCache == "0" {
+			pwCache = path.Join(s.home, ".cache", "ms-playwright")
+		}
 		return []candidate{
 			{kind: "chrome", path: "google-chrome", look: true},
 			{kind: "chrome", path: "google-chrome-stable", look: true},
@@ -148,7 +180,10 @@ func candidates(s sys) []candidate {
 			{kind: "chromium", path: "chromium-browser", look: true},
 			{kind: "edge", path: "microsoft-edge", look: true},
 			{kind: "edge", path: "microsoft-edge-stable", look: true},
-			{kind: "chrome-for-testing", path: filepath.Join(cft, "chrome-linux*", "chrome"), glob: true},
+			{kind: "chrome-for-testing", path: path.Join(cft, "chrome-linux*", "chrome"), glob: true},
+			{kind: "brave", path: "brave-browser", look: true},
+			{kind: "brave", path: "brave", look: true},
+			{kind: "chromium", path: path.Join(pwCache, "chromium-*", "chrome-linux*", "chrome"), glob: true},
 		}
 	}
 }

@@ -1253,7 +1253,16 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		timeout = 30 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
+	backoff := 20 * time.Millisecond
 	for {
+		b.mu.Lock()
+		if tab.loaded == nil {
+			tab.loaded = make(chan struct{})
+		}
+		loaded := tab.loaded
+		dead := tab.dead
+		b.mu.Unlock()
+
 		var state string
 		err := b.eval(ctx, tab, "document.readyState", &state)
 		if err == nil && state == "complete" {
@@ -1272,10 +1281,23 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		if errors.As(err, &dialog) {
 			return "note: " + dialog.Error(), nil
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		rem := time.Until(deadline)
+		if rem <= 0 || ctx.Err() != nil {
 			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		wait := min(backoff, rem)
+		t := time.NewTimer(wait)
+		select {
+		case <-loaded:
+			t.Stop()
+		case <-dead:
+			t.Stop()
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
+		case <-t.C:
+			backoff = min(backoff*2, 100*time.Millisecond)
+		}
 	}
 }
 
@@ -1457,11 +1479,6 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 	}
 	var m layoutMetrics
 	var clip *[3]float64 // x, y and width in the document, for a clipped capture
-	if o.FullPage || o.Target.Ref != "" || o.Target.Selector != "" {
-		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
-			return nil, err
-		}
-	}
 	switch {
 	case o.Target.Ref != "" || o.Target.Selector != "":
 		id, err := b.node(ctx, tab, o.Target)
@@ -1505,6 +1522,9 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 			defer func() { _ = b.eval(context.WithoutCancel(ctx), tab, restoreOverlaysJS, nil) }()
 		}
 	case o.FullPage:
+		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+			return nil, err
+		}
 		h := min(m.CSSContentSize.Height, 16000)
 		clip = &[3]float64{0, 0, m.CSSContentSize.Width}
 		p["clip"] = map[string]any{"x": 0, "y": 0, "width": m.CSSContentSize.Width, "height": h, "scale": 1}

@@ -305,7 +305,9 @@ func TestJSONCShapes(t *testing.T) {
 func TestUserPaths(t *testing.T) {
 	env := func(goos, home string, vars map[string]string) Env {
 		return Env{GOOS: goos, Home: home, Getenv: func(k string) string { return vars[k] }, Exists: func(p string) bool {
-			return strings.Contains(p, "saoudrizwan") && vars["CLINE_EXT"] != "" || strings.Contains(p, ".codeium") && vars["WINDSURF_LEGACY"] != ""
+			return strings.Contains(p, "saoudrizwan") && vars["CLINE_EXT"] != "" ||
+				strings.Contains(p, ".codeium") && vars["WINDSURF_LEGACY"] != "" ||
+				strings.HasSuffix(p, "opencode.jsonc") && vars["OPENCODE_JSONC"] != ""
 		}}
 	}
 	win := map[string]string{"APPDATA": `C:\Users\me\AppData\Roaming`}
@@ -340,6 +342,12 @@ func TestUserPaths(t *testing.T) {
 		{"roo", env("linux", "/home/me", map[string]string{"XDG_CONFIG_HOME": "/xdg"}), "/xdg/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"},
 		{"zed", env("darwin", "/Users/me", nil), "/Users/me/.config/zed/settings.json"},
 		{"zed", env("windows", `C:\Users\me`, win), `C:\Users\me\AppData\Roaming\Zed\settings.json`},
+		{"opencode", env("darwin", "/Users/me", nil), "/Users/me/.config/opencode/opencode.json"},
+		{"opencode", env("linux", "/home/me", map[string]string{"XDG_CONFIG_HOME": "/xdg"}), "/xdg/opencode/opencode.json"},
+		{"opencode", env("windows", `C:\Users\me`, win), `C:\Users\me\.config\opencode\opencode.json`},
+		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG": "/custom/oc.jsonc"}), "/custom/oc.jsonc"},
+		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG_DIR": "/ocdir"}), "/ocdir/opencode.json"},
+		{"open-code", env("linux", "/home/me", map[string]string{"OPENCODE_JSONC": "1"}), "/home/me/.config/opencode/opencode.jsonc"},
 	}
 	for _, tc := range cases {
 		c, ok := Find(tc.client)
@@ -361,7 +369,8 @@ func TestProjectScope(t *testing.T) {
 		}
 	}
 	for id, want := range map[string]string{"claude-code": ".mcp.json", "codex": ".codex/config.toml", "cursor": ".cursor/mcp.json",
-		"vscode": ".mcp.json", "gemini-cli": ".gemini/settings.json", "roo": ".roo/mcp.json", "zed": ".zed/settings.json", "antigravity": ".agents/mcp_config.json"} {
+		"vscode": ".mcp.json", "gemini-cli": ".gemini/settings.json", "roo": ".roo/mcp.json", "zed": ".zed/settings.json",
+		"antigravity": ".agents/mcp_config.json", "opencode": "opencode.json"} {
 		c, _ := Find(id)
 		dir := t.TempDir()
 		got, err := c.Path(testEnv(t), true, dir)
@@ -481,4 +490,40 @@ func TestFirstField(t *testing.T) {
 		t.Fatal("found one")
 	}
 	_ = errors.New
+}
+
+func TestOpenCodeMergeClearsOwnedEnvironmentAndKeepsUserFields(t *testing.T) {
+	c, ok := Find("opencode")
+	if !ok {
+		t.Fatal("opencode not found")
+	}
+	e := testEnv(t)
+	r := Request{Client: c, Env: e, Name: "openbase", Server: stdioServer}
+	p, err := c.Path(e, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initial := "{\n  \"mcp\": {\n    \"openbase\": {\n      \"type\": \"local\",\n      \"command\": [\"/old/openbase\", \"mcp\"],\n      \"environment\": {\"OPENBASE_API_KEY\": \"ob_old_key\"},\n      \"enabled\": false,\n      \"timeout\": 10000\n    }\n  }\n}\n"
+	if err := os.WriteFile(p, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch := plan(t, r)
+	if !ch.KeyInBefore {
+		t.Fatal("expected KeyInBefore to detect key in OpenCode environment")
+	}
+	after := string(ch.After)
+	if strings.Contains(after, "ob_old_key") || strings.Contains(after, "\"environment\"") {
+		t.Fatalf("stale environment was not removed:\n%s", after)
+	}
+	if !strings.Contains(after, "\"enabled\": false") || !strings.Contains(after, "\"timeout\": 10000") {
+		t.Fatalf("user fields were not preserved:\n%s", after)
+	}
+	apply(t, ch, false)
+	got, _, err := Lookup(r)
+	if err != nil || !reflect.DeepEqual(got, stdioServer) {
+		t.Fatalf("lookup = %+v %v, want %+v", got, err, stdioServer)
+	}
 }
