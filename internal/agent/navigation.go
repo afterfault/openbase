@@ -436,6 +436,9 @@ func (st *state) cdpFilter(onDownload func(string), timing *connTiming) wsrelay.
 		if forward != nil && name != "" && st.egress != nil {
 			st.egress.noteNavigation(name, forward)
 		}
+		if forward != nil && st != nil && st.cfg.Browser.Stealth != nil {
+			forward = scrubSourceURL(forward)
+		}
 		return forward, reply
 	}
 }

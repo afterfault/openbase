@@ -96,7 +96,26 @@ func childEnv(cfg config.Agent, dir string) []string {
 	if cfg.Browser.Timezone != "" {
 		env = append(env, "TZ="+cfg.Browser.Timezone)
 	}
-	return env
+	return append(env, stealthEnv(cfg.Browser)...)
+}
+
+// replaceEnv is env with each variable set in with replaced by with's value
+// (and added when env lacks it).
+func replaceEnv(env, with []string) []string {
+	if len(with) == 0 {
+		return env
+	}
+	out := slices.Clone(env)
+	for _, kv := range with {
+		name, _, _ := strings.Cut(kv, "=")
+		i := slices.IndexFunc(out, func(e string) bool { return strings.HasPrefix(e, name+"=") })
+		if i >= 0 {
+			out[i] = kv
+		} else {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func flags(cfg config.Agent, profile string, ext []string, extra ...string) []string {
@@ -266,6 +285,9 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		return contract.AgentExitConfigInvalid
 	}
 	env := childEnv(cfg, work)
+	// A stealth session given no locale or time zone takes its exit's,
+	// looked up while the display and the profile come up.
+	exit := startExitLookup(ctx, cfg.Browser, api.state.egress, logger.Warn)
 	// The display does not depend on the profile, so it starts first and comes
 	// up while the profile, extensions and certificates are prepared.
 	var displayDone <-chan struct{}
@@ -306,6 +328,15 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	if err := st.restoreProfile(ctx); err != nil {
 		logger.Error("saved context unavailable or invalid")
 		return contract.AgentExitConfigInvalid
+	}
+	var localeEnv []string
+	if exit != nil {
+		applyExitGeo(&cfg.Browser, <-exit)
+		for _, e := range childEnv(cfg, work) {
+			if strings.HasPrefix(e, "LANG=") || strings.HasPrefix(e, "LANGUAGE=") || strings.HasPrefix(e, "TZ=") {
+				localeEnv = append(localeEnv, e)
+			}
+		}
 	}
 	if err := st.preferences(acceptLanguages(cfg.Browser)); err != nil {
 		logger.Error("cannot initialize browser profile")
@@ -354,6 +385,15 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	}
 	// The work directory is Chromium's cwd so a relative CDP downloadPath such as
 	// "downloads" lands in the directory the agent collects from.
+	chromeEnv = replaceEnv(chromeEnv, localeEnv)
+	if cfg.Browser.Stealth != nil && cfg.Browser.UserAgent == "" {
+		ua, err := stealthUserAgent(startup, binary)
+		if err != nil {
+			logger.Error("stealth user agent unavailable", "error", err.Error())
+			return contract.AgentExitBrowserStart
+		}
+		cfg.Browser.UserAgent = ua
+	}
 	st.oomBase.Store(oomKills())
 	chrome, err := start(chromeEnv, work, binary, flags(cfg, profile, ext, extra...)...)
 	if err != nil {
@@ -440,7 +480,7 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 	}
 	if cfg.Browser.Stealth != nil {
-		if err := applyChromeBrand(ctx, ready.Endpoint, *ready); err != nil {
+		if err := applyChromeBrand(ctx, ready.Endpoint, *ready, identityScript(cfg.Browser.Locale)); err != nil {
 			logger.Error("stealth browser brand could not be applied", "error", err.Error())
 			return contract.AgentExitBrowserStart
 		}

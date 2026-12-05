@@ -32,22 +32,6 @@ var (
 	country   = regexp.MustCompile(`^[A-Za-z]{2}$`)
 )
 
-// countryDefaults are the locale and timezone a stealth session reports
-// when its proxy names only its exit country: the country's main language
-// and its most populous zone.
-var countryDefaults = map[string][2]string{
-	"US": {"en-US", "America/New_York"}, "CA": {"en-CA", "America/Toronto"}, "MX": {"es-MX", "America/Mexico_City"},
-	"BR": {"pt-BR", "America/Sao_Paulo"}, "AR": {"es-AR", "America/Argentina/Buenos_Aires"}, "GB": {"en-GB", "Europe/London"},
-	"IE": {"en-IE", "Europe/Dublin"}, "FR": {"fr-FR", "Europe/Paris"}, "DE": {"de-DE", "Europe/Berlin"},
-	"NL": {"nl-NL", "Europe/Amsterdam"}, "BE": {"nl-BE", "Europe/Brussels"}, "ES": {"es-ES", "Europe/Madrid"},
-	"IT": {"it-IT", "Europe/Rome"}, "PT": {"pt-PT", "Europe/Lisbon"}, "CH": {"de-CH", "Europe/Zurich"},
-	"AT": {"de-AT", "Europe/Vienna"}, "SE": {"sv-SE", "Europe/Stockholm"}, "NO": {"nb-NO", "Europe/Oslo"},
-	"DK": {"da-DK", "Europe/Copenhagen"}, "FI": {"fi-FI", "Europe/Helsinki"}, "PL": {"pl-PL", "Europe/Warsaw"},
-	"TR": {"tr-TR", "Europe/Istanbul"}, "IN": {"en-IN", "Asia/Kolkata"}, "JP": {"ja-JP", "Asia/Tokyo"},
-	"KR": {"ko-KR", "Asia/Seoul"}, "SG": {"en-SG", "Asia/Singapore"}, "AU": {"en-AU", "Australia/Sydney"},
-	"NZ": {"en-NZ", "Pacific/Auckland"}, "ZA": {"en-ZA", "Africa/Johannesburg"}, "AE": {"ar-AE", "Asia/Dubai"},
-}
-
 // proxyGeo is where an external proxy exits, as its owner states it.
 type proxyGeo struct {
 	Country, Timezone, Locale string
@@ -75,12 +59,12 @@ func parseGeo(raw json.RawMessage) (*proxyGeo, error) {
 	if g.Timezone != "" && !validZone(g.Timezone) {
 		return nil, bad("proxies geolocation.timezone must be an IANA zone such as Europe/Berlin")
 	}
-	if d, ok := countryDefaults[g.Country]; ok {
+	if locale, zone, ok := contract.CountryDefaults(g.Country); ok {
 		if g.Locale == "" {
-			g.Locale = d[0]
+			g.Locale = locale
 		}
 		if g.Timezone == "" {
-			g.Timezone = d[1]
+			g.Timezone = zone
 		}
 	}
 	return &g, nil

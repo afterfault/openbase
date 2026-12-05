@@ -65,7 +65,7 @@ func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Dura
 	if err := s.stateLaunch(ctx, r, &cfg); err != nil {
 		return runtime.Launch{}, err
 	}
-	stealthLaunch(r, &cfg)
+	stealthLaunch(r, &cfg, s.cfg.StealthGeoURL)
 	l := runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg, KeepAlive: r.KeepAlive}
 	if r.FunctionBridge {
 		l.Config.FunctionSocket = contract.FunctionSocketPath
