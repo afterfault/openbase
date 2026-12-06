@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//go:build linux
+
+package firecracker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime"
+)
+
+func TestIdentity(t *testing.T) {
+	for _, c := range []struct {
+		subnet       string
+		slot         int
+		addr, gw, mc string
+	}{
+		{"10.210.0.0/16", 0, "10.210.0.2", "10.210.0.1", "06:00:0a:d2:00:02"},
+		{"10.210.0.0/16", 300, "10.210.1.46", "10.210.0.1", "06:00:0a:d2:01:2e"},
+		{"10.210.7.9/16", 1, "10.210.0.3", "10.210.0.1", "06:00:0a:d2:00:03"},
+		{"192.168.4.0/29", 4, "192.168.4.6", "192.168.4.1", "06:00:c0:a8:04:06"},
+	} {
+		a, g, m, err := identity(netip.MustParsePrefix(c.subnet), c.slot)
+		if err != nil || a.String() != c.addr || g.String() != c.gw || m != c.mc {
+			t.Errorf("%s slot %d: %s %s %s %v", c.subnet, c.slot, a, g, m, err)
+		}
+	}
+	// A /29 has 8 addresses: network, gateway and broadcast leave 5 slots.
+	if _, _, _, err := identity(netip.MustParsePrefix("192.168.4.0/29"), 5); err == nil {
+		t.Error("slot past the subnet's last host was accepted")
+	}
+}
+
+func testBase() Base {
+	return Base{PoolToken: "pool", ControlURL: "http://10.210.0.1:8081",
+		Config: contract.SessionConfig{Viewport: contract.Viewport{Width: 1280, Height: 720}, Headless: true, Warm: true}}
+}
+
+func TestStartRefusesWhatTheSnapshotCannotBecome(t *testing.T) {
+	d := &Driver{base: testBase()}
+	ok := runtime.Launch{ControlURL: "http://10.210.0.1:8081", Config: contract.SessionConfig{Viewport: contract.Viewport{Width: 1280, Height: 720}, Headless: true}}
+	if err := d.startable(ok); err != nil {
+		t.Fatalf("matching launch refused: %v", err)
+	}
+	ca := ok
+	ca.Config.CACertificates = []string{"-----BEGIN CERTIFICATE-----"}
+	fn := ok
+	fn.FunctionVolume = "vol"
+	ctl := ok
+	ctl.ControlURL = "http://elsewhere:8081"
+	vp := ok
+	vp.Config.Viewport.Width = 800
+	for name, l := range map[string]runtime.Launch{"ca": ca, "function": fn, "control": ctl, "viewport": vp} {
+		if err := d.startable(l); !errors.Is(err, runtime.ErrUnsupported) {
+			t.Errorf("%s: err = %v, want ErrUnsupported", name, err)
+		}
+	}
+}
+
+func TestNew(t *testing.T) {
+	dir := t.TempDir()
+	snap := filepath.Join(dir, "snap")
+	if err := os.MkdirAll(snap, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Dir: filepath.Join(dir, "state"), Binary: "/usr/bin/firecracker", Snapshot: snap, Bridge: "fcbr0", Subnet: netip.MustParsePrefix("10.210.0.0/16")}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("no base.json, no error")
+	}
+	b, _ := json.Marshal(testBase())
+	if err := os.WriteFile(filepath.Join(snap, "base.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Policy() == "" || d.base.PoolToken != "pool" {
+		t.Fatalf("policy %q base %+v", d.Policy(), d.base)
+	}
+	other := cfg
+	other.Subnet = netip.MustParsePrefix("10.211.0.0/16")
+	if d2, err := New(other); err != nil || d2.Policy() == d.Policy() {
+		t.Fatalf("a different address plan keeps the policy: %v", err)
+	}
+	for _, s := range []string{"fd00::/64", "10.0.0.0/30"} {
+		bad := cfg
+		bad.Subnet = netip.MustParsePrefix(s)
+		if _, err := New(bad); err == nil {
+			t.Errorf("subnet %s accepted", s)
+		}
+	}
+}
+
+func TestRestoreRefusesForeignSnapshotIDs(t *testing.T) {
+	d := &Driver{cfg: Config{Dir: t.TempDir()}}
+	for _, id := range []string{"", "../../etc", "0123456789abcdef0123456X", strings.Repeat("a", 25)} {
+		if _, err := d.Restore(context.Background(), id, "s"); !errors.Is(err, contract.ErrNotFound) {
+			t.Errorf("%q: err = %v", id, err)
+		}
+	}
+}
+
+func TestAgentPostRetriesWhileUnavailable(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer pool" || r.URL.Path != contract.AgentPathClaim {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var c contract.ClaimRequest
+		if json.NewDecoder(r.Body).Decode(&c) != nil || c.SessionID != "s1" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := agentPost(ctx, srv.URL, "pool", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("calls = %d", calls.Load())
+	}
+	// Anything but 503 is final.
+	if err := agentPost(ctx, srv.URL, "wrong", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// fakeAPI records the requests a Machine sends to its API socket.
+func fakeAPI(t *testing.T) (*Machine, chan [3]string) {
+	t.Helper()
+	sock := filepath.Join(shortDir(t), "api.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan [3]string, 8)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // test
+		b, _ := io.ReadAll(r.Body)
+		got <- [3]string{r.Method, r.URL.Path, string(b)}
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return &Machine{API: NewClient(sock)}, got
+}
+
+func TestRestoreRequest(t *testing.T) {
+	m, got := fakeAPI(t)
+	ctx := context.Background()
+	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap", UffdSocket: "/v/uffd.sock", Tap: "obfc3", Vsock: "/v/v.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	r := <-got
+	var body struct {
+		SnapshotPath string `json:"snapshot_path"`
+		MemBackend   struct {
+			Type string `json:"backend_type"`
+			Path string `json:"backend_path"`
+		} `json:"mem_backend"`
+		ResumeVM bool `json:"resume_vm"`
+		Net      []struct {
+			IfaceID string `json:"iface_id"`
+			Dev     string `json:"host_dev_name"`
+		} `json:"network_overrides"`
+		Vsock struct {
+			Path string `json:"uds_path"`
+		} `json:"vsock_override"`
+	}
+	if err := json.Unmarshal([]byte(r[2]), &body); err != nil {
+		t.Fatal(err)
+	}
+	if r[0] != http.MethodPut || r[1] != "/snapshot/load" || body.SnapshotPath != "/s/vm.snap" || body.MemBackend.Type != "Uffd" ||
+		body.MemBackend.Path != "/v/uffd.sock" || !body.ResumeVM || len(body.Net) != 1 || body.Net[0].IfaceID != "eth0" ||
+		body.Net[0].Dev != "obfc3" || body.Vsock.Path != "/v/v.sock" {
+		t.Fatalf("%v %+v", r, body)
+	}
+	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; !strings.Contains(r[2], `"mem_backend":{"backend_path":"/s/mem.snap","backend_type":"File"}`) || strings.Contains(r[2], "overrides") {
+		t.Fatalf("file backend: %s", r[2])
+	}
+	if err := m.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; r[0] != http.MethodPatch || r[1] != "/vm" || r[2] != `{"state":"Paused"}` {
+		t.Fatalf("pause: %v", r)
+	}
+}
