@@ -265,15 +265,24 @@ func (e *answered) Unwrap() error { return e.err }
 // not 502, 503 or 504: a gateway that could not reach the server, or a
 // server that cannot serve, is an outage.
 func answer(err error, st *httpStatus) error {
-	if err == nil || lostSession(err) {
-		// The server forgot the MCP session (it restarted) or the
-		// connection broke: not an answer to the call.
+	if err == nil || errors.Is(err, sdk.ErrSessionMissing) {
+		// The server forgot the MCP session (it restarted): not an answer.
 		return err
 	}
-	switch c := int(st.code.Load()); c {
-	case 0, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	c := int(st.code.Load())
+	switch {
+	case c == 0, c == http.StatusBadGateway, c == http.StatusServiceUnavailable, c == http.StatusGatewayTimeout:
+		// No status, or a gateway with nothing behind it: the connection
+		// broke rather than the server answering.
+		return err
+	case c == http.StatusNotFound && errors.Is(err, sdk.ErrConnectionClosed):
+		// A closed connection after 404 is the server not knowing the
+		// session, as after a restart.
 		return err
 	default:
+		// The SDK closes the connection after an error status on a call,
+		// so a closed connection with a status the server sent is still
+		// the server's answer.
 		return &answered{status: c, err: err}
 	}
 }

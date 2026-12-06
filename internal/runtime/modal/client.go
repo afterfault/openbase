@@ -148,9 +148,9 @@ func (c *Client) Create(ctx context.Context, s Spec) (string, error) {
 	case s.Egress.Block:
 		p.BlockNetwork = true
 	case len(s.Egress.Domains) > 0:
-		p.OutboundDomainAllowlist = &sdk.Allowlist{Entries: s.Egress.Domains}
+		p.OutboundDomainAllowlist = &sdk.Allowlist{Entries: s.Egress.Domains} //nolint:staticcheck // SA1019: OutboundRouteTLS allows less (tcp/443 TLS only); migration in #173
 	case len(s.Egress.CIDRs) > 0:
-		p.OutboundCIDRAllowlist = &sdk.Allowlist{Entries: s.Egress.CIDRs}
+		p.OutboundCIDRAllowlist = &sdk.Allowlist{Entries: s.Egress.CIDRs} //nolint:staticcheck // SA1019: moves with the domain allowlist in #173
 	default:
 		return "", errors.New("modal: refusing a sandbox with unrestricted egress")
 	}
