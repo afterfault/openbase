@@ -24,28 +24,29 @@ jobs:
       - name: Host settings
         run: bash .github/crashdiag/host.sh
       - name: Build browser image
-        run: docker build -f images/browser/Dockerfile -t openbase/browser:diag .
-      - name: Crash, default container
-        run: bash .github/crashdiag/repro.sh openbase/browser:diag default
-      - name: Collectors after the default crash
-        run: bash .github/crashdiag/after.sh
-      - name: Crash, container with RLIMIT_CORE 0
-        run: bash .github/crashdiag/repro.sh openbase/browser:diag ulimit0 --ulimit core=0
-      - name: Crash, host core_pattern set to a plain file name
+        run: make image BROWSER_IMAGE=openbase/browser:diag
+      - name: Crash, Chromium alone, dumps on, classic apport pipe
         run: |
           old=$(cat /proc/sys/kernel/core_pattern)
-          sudo sysctl -w kernel.core_pattern=core
-          bash .github/crashdiag/repro.sh openbase/browser:diag patterncore
+          sudo sysctl -w 'kernel.core_pattern=|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -F%F -- %E'
+          bash .github/crashdiag/repro.sh openbase/browser:diag apportdumps
+          bash .github/crashdiag/repro.sh openbase/browser:diag apportoff --ulimit core=0
           sudo sysctl -w "kernel.core_pattern=$old"
-      - name: Build the test binary
-        run: go test -race -tags integration -c -o "$RUNNER_TEMP/openbase.test" ./cmd/openbase
-      - name: TestObserve renderer crash, stock host
+      - name: Collectors after the apport crashes
+        run: bash .github/crashdiag/after.sh
+      - name: Crash tests through the stack, stock host (systemd-coredump)
         continue-on-error: true
-        working-directory: cmd/openbase
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:diag
+        run: make test-integration INTEGRATION_PKGS=./cmd/openbase INTEGRATION_FLAGS=-v INTEGRATION_RUN='^TestObserve$/^renderer_crash$' 2>&1 | grep -v -E '"level":"(INFO|DEBUG)"' | tail -60
+      - name: Crash tests through the stack, classic apport pipe
+        continue-on-error: true
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:diag
         run: |
-          bash ../../.github/crashdiag/sample.sh /tmp/sample-test.txt &
-          OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:diag timeout 600 "$RUNNER_TEMP/openbase.test" -test.v -test.count=1 -test.timeout 9m -test.run 'TestObserve/renderer_crash' 2>&1 | tail -80
-          kill %1
-          grep -v '^---' /tmp/sample-test.txt | sort | uniq -c | sort -rn | head -30
-      - name: Collectors after the test
+          old=$(cat /proc/sys/kernel/core_pattern)
+          sudo sysctl -w 'kernel.core_pattern=|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -F%F -- %E'
+          make test-integration INTEGRATION_PKGS=./cmd/openbase INTEGRATION_FLAGS=-v INTEGRATION_RUN='^TestObserve$/^renderer_crash$' 2>&1 | grep -v -E '"level":"(INFO|DEBUG)"' | tail -60
+          sudo sysctl -w "kernel.core_pattern=$old"
+      - name: Collectors after the tests
         run: bash .github/crashdiag/after.sh

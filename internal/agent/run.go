@@ -176,6 +176,11 @@ func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bo
 
 // Run owns the listener, child processes, and private session directory until exit.
 func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
+	// First, before any child process exists (coredump.go).
+	if err := disableCoreDumps(); err != nil {
+		logger.Error("cannot turn off core dumps", "error", err.Error())
+		return contract.AgentExitBrowserStart
+	}
 	if cfg.Browser.Firewall {
 		if err := waitFirewall(ctx, contract.FirewallMarker, 30*time.Second); err != nil {
 			logger.Error("sandbox firewall unavailable", "error", err.Error())

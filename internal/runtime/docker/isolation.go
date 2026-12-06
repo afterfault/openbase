@@ -644,7 +644,7 @@ func (d *Driver) readHostAddresses(ctx context.Context) ([]string, error) {
 			Labels: map[string]string{hostAddressesLabel: "true", networkLabel: d.cfg.SessionNetwork}},
 		HostConfig: &container.HostConfig{
 			NetworkMode: network.NetworkHost, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
-			ReadonlyRootfs: true, Resources: container.Resources{Memory: 64 << 20, PidsLimit: new(int64(16))},
+			ReadonlyRootfs: true, Resources: container.Resources{Memory: 64 << 20, PidsLimit: new(int64(16)), Ulimits: noCoreDumps()},
 		},
 	})
 	if err != nil {

@@ -9,3 +9,4 @@ systemctl is-active apport 2>&1; systemctl is-enabled apport 2>&1; systemctl is-
 dpkg -l apport systemd-coredump 2>/dev/null | grep -E '^(ii|un|rc)'
 cat /etc/default/apport 2>/dev/null
 ls -la /var/crash 2>&1 | head
+cat /etc/os-release | head -4

@@ -120,7 +120,7 @@ func (d *Driver) Denials(ctx context.Context, notify func(runtime.Denial)) error
 		HostConfig: &container.HostConfig{
 			NetworkMode: "none", PidMode: "host", CapDrop: []string{"ALL"}, CapAdd: []string{"CAP_SYSLOG"},
 			SecurityOpt: []string{"no-new-privileges"}, ReadonlyRootfs: true, AutoRemove: true,
-			Resources: container.Resources{Memory: 64 << 20, PidsLimit: new(int64(16)),
+			Resources: container.Resources{Memory: 64 << 20, PidsLimit: new(int64(16)), Ulimits: noCoreDumps(),
 				Devices: []container.DeviceMapping{{PathOnHost: "/dev/kmsg", PathInContainer: "/dev/kmsg", CgroupPermissions: "r"}}},
 		},
 	})
