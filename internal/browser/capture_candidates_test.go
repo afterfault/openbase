@@ -3,7 +3,10 @@
 
 package browser
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestElementCandidatesLandmark(t *testing.T) {
 	// A main landmark with no name is found by its role alone.
@@ -20,6 +23,30 @@ func TestElementCandidatesLandmark(t *testing.T) {
 	for _, x := range ElementCandidates(Element{Role: "region", Name: "Family", Tag: "section"}) {
 		if x.Selector == "role=region" {
 			t.Fatalf("bare role for a named region: %+v", x)
+		}
+	}
+}
+
+func TestCallBodiesKeptOnlyWhereRecording(t *testing.T) {
+	ev := func(id, typ string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"requestId": id, "type": typ, "timestamp": 1.0,
+			"request": map[string]any{"url": "https://app.test/api/notes", "method": "POST", "headers": map[string]any{}, "postData": `{"title":"a note"}`}})
+		return raw
+	}
+	for _, keep := range []bool{false, true} {
+		b := &Browser{pending: map[pendingKey]*Request{}}
+		tab := &Tab{ID: "t1", TargetID: "T1", session: "s1", inflight: map[string]bool{}, bodies: keep}
+		b.network(tab, "Network.requestWillBeSent", ev("r1", "Fetch"))
+		b.network(tab, "Network.requestWillBeSent", ev("r2", "Document"))
+		for _, id := range []string{"r1", "r2"} {
+			r := b.pending[pendingKey{"s1", id}]
+			want := ""
+			if keep && id == "r1" {
+				want = `{"title":"a note"}`
+			}
+			if r == nil || r.PostData != want || r.PostBytes != 18 {
+				t.Errorf("keep=%v %s: %+v", keep, id, r)
+			}
 		}
 	}
 }

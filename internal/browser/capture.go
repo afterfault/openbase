@@ -272,7 +272,8 @@ func (b *Browser) Calls(after int64) ([]Request, int64) {
 
 // KeepBodies has each tab's network log keep response bodies, at most
 // 8 MiB a tab and 2 MiB a response, so what a recorded step's calls
-// answered can be read (ResponseBodyOf). Tabs start keeping none.
+// answered can be read (ResponseBodyOf), and the request bodies of its XHR
+// and fetch calls (callBody). Tabs start keeping none.
 func (b *Browser) KeepBodies(ctx context.Context) {
 	b.mu.Lock()
 	var tabs []*Tab
@@ -292,6 +293,24 @@ func (b *Browser) KeepBodies(ctx context.Context) {
 			b.mu.Unlock()
 		}
 	}
+}
+
+// callBody is an XHR or fetch call's request body, at most 64 KiB, for a
+// tab that keeps bodies (KeepBodies): compile makes the call's template from
+// it. Other requests keep only the body's size (PostBytes).
+func callBody(raw json.RawMessage) string {
+	var p struct {
+		Request struct {
+			PostData string `json:"postData"`
+		} `json:"request"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	if len(p.Request.PostData) > 64<<10 {
+		return p.Request.PostData[:64<<10]
+	}
+	return p.Request.PostData
 }
 
 // ResponseBodyOf reads a finished request's response body, at most limit
