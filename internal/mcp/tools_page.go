@@ -393,7 +393,8 @@ func observePage(ctx context.Context, b *browser.Browser, tab, observe string, s
 func (s *Server) pageTools() {
 	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. With no current session, or after the current one was released, it starts one with the defaults and says so. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
-			r, b, pending, err := k.browserSession(ctx, in.SessionID)
+			// The tab's page is replaced: a crashed one is not reloaded first.
+			r, b, pending, err := k.browserSession(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
 			if err != nil {
 				return result{}, err
 			}

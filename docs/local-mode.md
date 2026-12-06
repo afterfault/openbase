@@ -126,6 +126,11 @@ shorter directory.
   rest.
 - When the browser crashes, the next page call starts it again and says so
   in its result. Tabs and refs from before do not carry over.
+- When a tab's page crashes, the next page call reloads it and says so; a
+  call that opens another page in that tab (`navigate`, `back`, `forward`)
+  opens it without reloading the crashed page first, and a page that crashes
+  again within 30 seconds of being reloaded is left on `about:blank`
+  instead of being reloaded again ([mcp.md](mcp.md#session-lifetime)).
 
 ## Which mode serves a call
 

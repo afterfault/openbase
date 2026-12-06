@@ -157,7 +157,11 @@ func (s *Server) devTools() {
 			if err != nil {
 				return result{}, err
 			}
-			b, err := k.browser(ctx, in.SessionID)
+			var opening browser.Opening // a check in the tab itself loads the page there
+			if in.InTab {
+				opening = browser.Opening{Tab: in.Tab, URL: in.URL}
+			}
+			b, err := k.browser(ctx, in.SessionID, opening)
 			if err != nil {
 				return result{}, err
 			}
@@ -218,7 +222,7 @@ func (s *Server) devTools() {
 			if err != nil {
 				return result{}, err
 			}
-			b, err := k.browser(ctx, in.SessionID)
+			b, err := k.browser(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
 			if err != nil {
 				return result{}, err
 			}
@@ -309,7 +313,7 @@ func (s *Server) devTools() {
 			if err := s.openable(ctx, k, in.URL); err != nil {
 				return result{}, err
 			}
-			b, err := k.browser(ctx, in.SessionID)
+			b, err := k.browser(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
 			if err != nil {
 				return result{}, err
 			}
@@ -448,7 +452,7 @@ func (s *Server) devTools() {
 
 	add(s, &sdk.Tool{Name: "perf_trace", Description: "Load a page and measure TTFB, FCP, LCP, CLS, long tasks and transfer size; saves a HAR file of every request (no request bodies; timings only under the strict privacy setting)."},
 		func(ctx context.Context, k *call, in perfIn) (result, error) {
-			b, err := k.browser(ctx, in.SessionID)
+			b, err := k.browser(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
 			if err != nil {
 				return result{}, err
 			}
@@ -603,7 +607,11 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 	if len(in.Steps) == 0 || len(in.Steps) > 60 {
 		return result{}, errors.New("pass 1-60 steps")
 	}
-	r, b, pending, err := k.browserSession(ctx, in.SessionID)
+	var opening browser.Opening // a flow that starts by opening a page replaces the tab's
+	if in.Steps[0].Action == "navigate" {
+		opening = browser.Opening{Tab: in.Tab, URL: in.Steps[0].URL}
+	}
+	r, b, pending, err := k.browserSession(ctx, in.SessionID, opening)
 	if err != nil {
 		return result{}, err
 	}

@@ -1060,9 +1060,10 @@ func (k *call) use(ctx context.Context, id string) {
 	k.started()
 }
 
-// browser returns the session's browser connection.
-func (k *call) browser(ctx context.Context, id string) (*browser.Browser, error) {
-	_, b, _, err := k.browserSession(ctx, id)
+// browser returns the session's browser connection; opening is as in
+// browserSession.
+func (k *call) browser(ctx context.Context, id string, opening ...browser.Opening) (*browser.Browser, error) {
+	_, b, _, err := k.browserSession(ctx, id, opening...)
 	return b, err
 }
 

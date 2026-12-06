@@ -73,6 +73,11 @@ func TestTabOutOfMemoryKeepsSession(t *testing.T) {
 		t.Fatalf("after a tab ran out of memory the session is %s, want RUNNING", s)
 	}
 	out, _ := a.call("navigate", map[string]any{"url": "data:text/html,<title>after</title><h1>Still here</h1>"})
+	// The navigate replaces the tab's page: reloading the page that ran out
+	// of memory first would crash the tab again during the call.
+	if strings.Contains(out, "reloaded "+hog) {
+		t.Fatalf("navigate reloaded the page it replaces: %s", out)
+	}
 	if snap, _ := a.call("snapshot", nil); !strings.Contains(snap, "Still here") {
 		t.Fatalf("the session does not browse after the out-of-memory tab: %s / %s", out, snap)
 	}

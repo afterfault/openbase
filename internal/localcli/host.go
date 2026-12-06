@@ -447,13 +447,25 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 	return notes, nil
 }
 
+// opening is the page a command loads into the active tab in place of its
+// own, so that a crashed page there is not reloaded first.
+func opening(args []string) browser.Opening {
+	switch {
+	case args[0] == "goto" && len(args) == 2:
+		return browser.Opening{URL: NormalizeURL(args[1])}
+	case args[0] == "back" || args[0] == "forward":
+		return browser.Opening{URL: args[0]}
+	}
+	return browser.Opening{}
+}
+
 // run runs a page command.
 func (s *session) run(ctx context.Context, r *local.RunRequest) (result, error) {
 	notes, err := s.ensure(ctx, r)
 	if err != nil {
 		return result{notes: notes}, err
 	}
-	for _, n := range s.b.Recover(ctx) {
+	for _, n := range s.b.Recover(ctx, opening(r.Args)) {
 		notes = append(notes, "note: "+n)
 	}
 	mark := s.b.DialogSeq()

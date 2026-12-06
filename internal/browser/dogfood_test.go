@@ -277,6 +277,9 @@ func TestRecoverReloadsCrashedTabs(t *testing.T) {
 	if navs := f.commands("Page.navigate "); len(navs) != 1 || !strings.Contains(navs[0], "https://news.test/item?id=1") {
 		t.Fatalf("navigations = %v", navs)
 	}
+	// Chromium reports the same crash on the page's own session too: that
+	// is not a second crash.
+	b.handle(event{session: "S1", method: "Inspector.targetCrashed", params: json.RawMessage("{}")})
 	if again := b.Recover(ctx); len(again) != 0 {
 		t.Fatalf("a crash was reported twice: %v", again)
 	}
@@ -284,6 +287,47 @@ func TestRecoverReloadsCrashedTabs(t *testing.T) {
 	b.handle(event{session: "S1", method: "Inspector.targetCrashed", params: json.RawMessage("{}")})
 	if notes := b.Recover(ctx); len(notes) != 1 || !strings.Contains(notes[0], "crashed (crashed)") {
 		t.Fatalf("inspector crash: %v", notes)
+	}
+}
+
+// Chromium reports one renderer death twice, with Inspector.targetCrashed
+// and Target.targetCrashed, in either order and on a busy machine far
+// enough apart that a call can run in between. The later event is the same
+// crash: after Recover handled the first, it does not mark the tab crashed
+// again, which would end the next call on a renderer that works.
+func TestCrashReportedTwiceCountsOnce(t *testing.T) {
+	crash, _ := json.Marshal(map[string]any{"targetId": "T1", "status": "crashed", "errorCode": 5})
+	events := map[string]event{
+		"Inspector": {session: "S1", method: "Inspector.targetCrashed", params: json.RawMessage("{}")},
+		"Target":    {method: "Target.targetCrashed", params: crash},
+	}
+	for _, order := range [][2]string{{"Inspector", "Target"}, {"Target", "Inspector"}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			f := newRecordingCDP(t)
+			endpoint := "ws" + strings.TrimPrefix(f.srv.URL, "http")
+			d := NewDriver(func(context.Context, string) (string, string, error) { return endpoint, "token", nil }, nil)
+			defer d.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			b, err := d.Get(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, _ := json.Marshal(map[string]any{"targetInfo": map[string]any{"targetId": "T1", "type": "page", "url": "https://news.test/hog", "title": "Hog"}})
+			b.handle(event{method: "Target.targetInfoChanged", params: info})
+			b.handle(events[order[0]])
+			next := "https://news.test/next"
+			if notes := b.Recover(ctx, Opening{URL: next}); len(notes) != 1 || !strings.Contains(notes[0], "not reloaded, since this call opens "+next) {
+				t.Fatalf("notes = %q", notes)
+			}
+			b.handle(events[order[1]])
+			if _, err := b.Navigate(ctx, "", next, 5*time.Second); err != nil {
+				t.Fatalf("navigate after the crash's second event: %v", err)
+			}
+			if again := b.Recover(ctx); len(again) != 0 {
+				t.Fatalf("the crash was reported twice: %q", again)
+			}
+		})
 	}
 }
 
