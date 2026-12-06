@@ -121,7 +121,10 @@ func TestSiteAtlas(t *testing.T) {
 		t.Fatal("verified a missing skill")
 	}
 
-	// Expiry and forgetting.
+	// Expiry and forgetting. Every entry is made older than the 1 ms
+	// retention first: on a fast host the skill verified just above can
+	// still be inside it, survive the expiry and be forgotten below too.
+	time.Sleep(20 * time.Millisecond)
 	if n, err := s.ExpireSiteAtlas(ctx, time.Millisecond); err != nil || n == 0 {
 		t.Fatalf("retention expiry: %d %v", n, err)
 	}
