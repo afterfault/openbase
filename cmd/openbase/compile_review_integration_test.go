@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,8 +39,9 @@ func TestCompileReview(t *testing.T) {
 
 	// A recording made without asking for compile capture keeps no value
 	// the page sent in its capture: not the search typed, nor the values
-	// the page put in its call's query itself. (A step's own output text is redacted by
-	// the run recorder, not here.)
+	// the page put in its call's query itself. No other part of a step
+	// keeps the typed search either: its input, nor the change report in
+	// its output, which shows the field's new value.
 	recordAs := func(key, name string, steps func(a agent)) {
 		a := connectHTTP(t, f, key)
 		a.call("session_create", map[string]any{})
@@ -58,12 +60,16 @@ func TestCompileReview(t *testing.T) {
 	} else if steps, err := f.db.Steps(t.Context(), f.project, fn.SourceRun, 0, 100); err != nil {
 		t.Error(err)
 	} else {
-		var stored strings.Builder
+		var stored, whole strings.Builder
 		for _, s := range steps {
 			var out struct{ Capture json.RawMessage }
 			if json.Unmarshal(s.Output, &out) == nil {
 				stored.Write(out.Capture)
 			}
+			fmt.Fprintf(&whole, "%s %s %s %s\n", s.Name, s.Input, s.Output, s.Error)
+		}
+		if i := strings.Index(whole.String(), "zebrafish"); i >= 0 {
+			t.Errorf("a step kept the typed search: ...%s...", whole.String()[max(0, i-160):min(whole.Len(), i+40)])
 		}
 		// The page adds page=1 to the query itself: a value nobody typed,
 		// which a template keeps as it is.
