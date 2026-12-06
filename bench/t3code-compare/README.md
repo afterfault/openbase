@@ -37,20 +37,20 @@ from it. Neither arm takes screenshots.
 T3 Code `400ee5fe` (Dec 6 2026), OpenBase `9d4992f` (v0.3.2 + main), Chrome for Testing 158,
 4 vCPU Linux VM, 5 runs per arm, all passed. Latency is the median.
 
-| | T3 Code preview | OpenBase default | OpenBase interactive | OpenBase compact |
-| --- | --- | --- | --- | --- |
-| Tool calls | 15 | 12 | 12 | 12 |
-| Tool-result tokens for the task | 16.3k | 6.3k | 3.1k | 3.7k |
-| Listing page snapshot | 8.2k | 3.4k | 1.1k | 1.7k |
-| Action call (click, type, select) | 64 ms | 364 ms | 363 ms | 364 ms |
-| Snapshot call | 50 ms | 9 ms | 8 ms | 8 ms |
-| Whole task, wall time | 0.8 s | 2.1 s | 2.1 s | 2.1 s |
+|                                   | T3 Code preview | OpenBase default | OpenBase interactive | OpenBase compact |
+| --------------------------------- | --------------- | ---------------- | -------------------- | ---------------- |
+| Tool calls                        | 15              | 12               | 12                   | 12               |
+| Tool-result tokens for the task   | 16.3k           | 6.3k             | 3.1k                 | 3.7k             |
+| Listing page snapshot             | 8.2k            | 3.4k             | 1.1k                 | 1.7k             |
+| Action call (click, type, select) | 64 ms           | 364 ms           | 363 ms               | 364 ms           |
+| Snapshot call                     | 50 ms           | 9 ms             | 8 ms                 | 8 ms             |
+| Whole task, wall time             | 0.8 s           | 2.1 s            | 2.1 s                | 2.1 s            |
 
-| Tool list | Tools | Tokens |
-| --- | --- | --- |
-| T3 Code browser tools | 14 | 3.1k |
-| OpenBase `--profile browse` | 22 | 5.5k |
-| OpenBase full | 32 | 6.9k |
+| Tool list                   | Tools | Tokens |
+| --------------------------- | ----- | ------ |
+| T3 Code browser tools       | 14    | 3.1k   |
+| OpenBase `--profile browse` | 22    | 5.5k   |
+| OpenBase full               | 32    | 6.9k   |
 
 Where T3 Code's snapshot tokens go: on the four snapshots of this task, the accessibility tree is
 13.7k tokens with `[box=x,y,w,h]` on every node, 10.0k without the boxes and 9.3k without
