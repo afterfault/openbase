@@ -3,8 +3,8 @@
 
 // Package search answers the Search API from a pluggable backend. The free
 // default is SearXNG, a self-hosted metasearch engine that needs no paid
-// keys; Exa, Parallel, Brave Search and Tavily are optional providers that
-// use the operator's own key (provider.go).
+// keys; Exa, Parallel, Brave Search, Tavily and Search1API are optional
+// providers that use the operator's own key (provider.go).
 package search
 
 import (

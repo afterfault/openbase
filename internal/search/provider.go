@@ -21,13 +21,14 @@ import (
 
 // Providers are the hosted search APIs OpenBase can use with the operator's
 // own key, in place of or in front of the built-in engines.
-var Providers = []string{"exa", "parallel", "brave", "tavily"}
+var Providers = []string{"exa", "parallel", "brave", "tavily", "search1api"}
 
 var endpoints = map[string]string{
-	"exa":      "https://api.exa.ai/search",
-	"parallel": "https://api.parallel.ai/v1/search",
-	"brave":    "https://api.search.brave.com/res/v1/web/search",
-	"tavily":   "https://api.tavily.com/search",
+	"exa":        "https://api.exa.ai/search",
+	"parallel":   "https://api.parallel.ai/v1/search",
+	"brave":      "https://api.search.brave.com/res/v1/web/search",
+	"tavily":     "https://api.tavily.com/search",
+	"search1api": "https://api.search1api.com/search",
 }
 
 // Provider queries a hosted search API.
@@ -120,6 +121,16 @@ func (p *Provider) call(ctx context.Context, req Request) ([]Hit, error) {
 		}
 		body = b
 		headerName, headerValue = "Authorization", "Bearer "+p.Key
+	case "search1api":
+		b := map[string]any{"query": req.Query, "max_results": min(n, 50)}
+		if len(req.IncludeDomains) > 0 {
+			b["include_sites"] = req.IncludeDomains
+		}
+		if len(req.ExcludeDomains) > 0 {
+			b["exclude_sites"] = req.ExcludeDomains
+		}
+		body = b
+		headerName, headerValue = "Authorization", "Bearer "+p.Key
 	case "brave":
 		method, headerName = http.MethodGet, "X-Subscription-Token"
 		q := url.Values{"q": {req.Query}, "count": {strconv.Itoa(min(n, 20))}, "extra_snippets": {"true"}}
@@ -177,6 +188,9 @@ type providerResult struct {
 	Thumbnail     struct {
 		Src string `json:"src"`
 	} `json:"thumbnail"`
+	// Search1API
+	Link    string `json:"link"`
+	Snippet string `json:"snippet"`
 }
 
 type providerBody struct {
@@ -208,6 +222,8 @@ func (d providerBody) hits(name string) []Hit {
 			h.Excerpts, date = r.Excerpts, r.PublishDate
 		case "tavily":
 			h.Snippet, date = r.Content, r.PublishedTime
+		case "search1api":
+			h.URL, h.Snippet = r.Link, plain(r.Snippet)
 		case "brave":
 			h.Snippet, h.Image, date = plain(r.Description), r.Thumbnail.Src, r.PageAge
 			for _, x := range r.ExtraSnippets {
