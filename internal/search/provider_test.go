@@ -31,10 +31,11 @@ func TestNewProvider(t *testing.T) {
 
 func TestProviders(t *testing.T) {
 	answers := map[string]string{
-		"exa":      `{"results":[{"url":"https://a.test/","title":"A","highlights":["one","two"],"publishedDate":"2026-01-02T00:00:00.000Z"}]}`,
-		"parallel": `{"results":[{"url":"https://a.test/","title":"A","excerpts":["one","two"],"publish_date":"2026-01-02"}]}`,
-		"tavily":   `{"results":[{"url":"https://a.test/","title":"A","content":"one"}]}`,
-		"brave":    `{"web":{"results":[{"url":"https://a.test/","title":"<strong>A</strong>","description":"one &amp; <strong>only</strong>","extra_snippets":["two"]}]}}`,
+		"exa":        `{"results":[{"url":"https://a.test/","title":"A","highlights":["one","two"],"publishedDate":"2026-01-02T00:00:00.000Z"}]}`,
+		"parallel":   `{"results":[{"url":"https://a.test/","title":"A","excerpts":["one","two"],"publish_date":"2026-01-02"}]}`,
+		"tavily":     `{"results":[{"url":"https://a.test/","title":"A","content":"one"}]}`,
+		"search1api": `{"searchParameters":{"query":"who"},"results":[{"title":"A","link":"https://a.test/","snippet":"one &amp; only"}]}`,
+		"brave":      `{"web":{"results":[{"url":"https://a.test/","title":"<strong>A</strong>","description":"one &amp; <strong>only</strong>","extra_snippets":["two"]}]}}`,
 	}
 	for _, name := range Providers {
 		t.Run(name, func(t *testing.T) {
@@ -68,6 +69,13 @@ func TestProviders(t *testing.T) {
 			case "tavily":
 				if got.Header.Get("Authorization") != "Bearer secret" || body["include_domains"] == nil {
 					t.Fatalf("request %v %v", got.Header, body)
+				}
+			case "search1api":
+				if got.Header.Get("Authorization") != "Bearer secret" || body["query"] != "who" || body["max_results"] != float64(3) || body["include_sites"] == nil {
+					t.Fatalf("request %v %v", got.Header, body)
+				}
+				if res[0].Snippet != "one & only" {
+					t.Fatalf("result %+v", res[0])
 				}
 			case "brave":
 				if got.Method != http.MethodGet || got.Header.Get("X-Subscription-Token") != "secret" || got.URL.Query().Get("q") != "who" || got.URL.Query().Get("count") != "3" {

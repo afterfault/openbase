@@ -40,7 +40,8 @@ type Platform struct {
 	FetchMaxBytes int64
 	// SearchURL is the SearXNG instance behind POST /v1/search.
 	SearchURL string
-	// SearchProvider is a hosted search API (exa, parallel, brave, tavily)
+	// SearchProvider is a hosted search API (exa, parallel, brave, tavily,
+	// search1api)
 	// used with SearchAPIKey; with SearchURL set too, SearXNG answers when
 	// the provider fails. Search is off when neither is set.
 	SearchProvider, SearchAPIKey string
@@ -68,7 +69,7 @@ type Platform struct {
 
 // searchProviderKeys names each search provider's own key variable, read
 // when OPENBASE_SEARCH_API_KEY is not set.
-var searchProviderKeys = map[string]string{"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY", "brave": "BRAVE_API_KEY", "tavily": "TAVILY_API_KEY"}
+var searchProviderKeys = map[string]string{"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY", "brave": "BRAVE_API_KEY", "tavily": "TAVILY_API_KEY", "search1api": "SEARCH1API_KEY"}
 
 func duration(name, fallback string) (time.Duration, error) {
 	d, err := time.ParseDuration(setting(name, fallback))
@@ -146,7 +147,7 @@ func platformSettings(c *Config) error {
 	if p.SearchProvider = strings.ToLower(setting("SEARCH_PROVIDER", "")); p.SearchProvider != "" {
 		keyVar, ok := searchProviderKeys[p.SearchProvider]
 		if !ok {
-			return errors.New("OPENBASE_SEARCH_PROVIDER must be exa, parallel, brave or tavily")
+			return errors.New("OPENBASE_SEARCH_PROVIDER must be exa, parallel, brave, tavily or search1api")
 		}
 		if p.SearchAPIKey = setting("SEARCH_API_KEY", os.Getenv(keyVar)); p.SearchAPIKey == "" {
 			return fmt.Errorf("OPENBASE_SEARCH_PROVIDER=%s needs a key: set OPENBASE_SEARCH_API_KEY or %s", p.SearchProvider, keyVar)

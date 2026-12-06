@@ -4,7 +4,7 @@
 default needs no paid keys: OpenBase queries a [SearXNG](https://docs.searxng.org)
 instance, set with `OPENBASE_SEARCH_URL`, which the compose file and
 `openbase up` run and point at by default. A hosted search
-provider (Exa, Parallel, Brave Search or Tavily) can answer instead, with the
+provider (Exa, Parallel, Brave Search, Tavily or Search1API) can answer instead, with the
 operator's own key, and SearXNG behind it as the fallback. With neither set the
 endpoint answers `501`.
 
@@ -105,6 +105,7 @@ answer changes over time. When `/healthz` shows most engines blocked:
 | `parallel` | `PARALLEL_API_KEY` | count; results carry excerpts |
 | `brave` | `BRAVE_API_KEY` | count (at most 20); description and extra snippets as excerpts |
 | `tavily` | `TAVILY_API_KEY` | count (at most 20), domains |
+| `search1api` | `SEARCH1API_KEY` | count (at most 50), domains |
 
 ```bash
 OPENBASE_SEARCH_PROVIDER=exa OPENBASE_SEARCH_API_KEY=... docker compose up -d

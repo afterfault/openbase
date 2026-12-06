@@ -10,7 +10,7 @@ import (
 )
 
 func TestSearchProviderSettings(t *testing.T) {
-	for _, k := range []string{"OPENBASE_SEARCH_PROVIDER", "OPENBASE_SEARCH_API_KEY", "EXA_API_KEY", "BRAVE_API_KEY"} {
+	for _, k := range []string{"OPENBASE_SEARCH_PROVIDER", "OPENBASE_SEARCH_API_KEY", "EXA_API_KEY", "BRAVE_API_KEY", "SEARCH1API_KEY"} {
 		t.Setenv(k, "")
 	}
 	var c Config
@@ -25,6 +25,12 @@ func TestSearchProviderSettings(t *testing.T) {
 	t.Setenv("OPENBASE_SEARCH_API_KEY", "from-openbase")
 	if err := platformSettings(&c); err != nil || c.SearchAPIKey != "from-openbase" {
 		t.Fatalf("OPENBASE_SEARCH_API_KEY wins: %v %q", err, c.SearchAPIKey)
+	}
+	t.Setenv("OPENBASE_SEARCH_PROVIDER", "search1api")
+	t.Setenv("OPENBASE_SEARCH_API_KEY", "")
+	t.Setenv("SEARCH1API_KEY", "from-search1api")
+	if err := platformSettings(&c); err != nil || c.SearchProvider != "search1api" || c.SearchAPIKey != "from-search1api" {
+		t.Fatalf("search1api key: %v %q %q", err, c.SearchProvider, c.SearchAPIKey)
 	}
 	t.Setenv("OPENBASE_SEARCH_PROVIDER", "brave")
 	t.Setenv("OPENBASE_SEARCH_API_KEY", "")
