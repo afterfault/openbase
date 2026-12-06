@@ -167,7 +167,7 @@ func TestPasskeyRelayEndToEnd(t *testing.T) {
 		if err := a.AnswerPasskey(ctx, id+1, []byte(res.Response)); !errors.Is(err, ErrPasskeyGone) {
 			t.Fatalf("answer to an unknown request: %v", err)
 		}
-		if err := a.AnswerPasskey(ctx, id, []byte(res.Response)); err != nil {
+		if err := a.AnswerPasskey(ctx, id, []byte(res.Response), app); err != nil {
 			t.Fatal("answer:", err)
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
@@ -282,6 +283,12 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 	return record, access, nil
 }
 
+// humanControl reports whether a person holds control of a session.
+func (a *API) humanControl(ctx context.Context, session string) (bool, error) {
+	c, err := a.db.Control(ctx, session)
+	return c.Holder == store.HolderHuman, err
+}
+
 // agentLink reports whether the credential is a link minted for the agent
 // (auth.LiveAgent): it sends input but may not act as the person.
 func (l liveAccess) agentLink() bool { return l.link && l.input && !l.person }
@@ -488,6 +495,13 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	if access.link {
 		wg.Go(func() { a.endLink(ctx, record.ID, access, client) })
 	}
+	// A link minted for the agent (live_view) drives the page only during
+	// the agent's turn: while a person holds control it may only watch, as
+	// the agent's CDP clients on the gateway may (the same gate).
+	var gate *gateway.ControlGate
+	if access.agentLink() {
+		gate = gateway.NewControlGate(record.ID, a.humanControl)
+	}
 	wg.Go(func() {
 		defer cancel()
 		for {
@@ -516,6 +530,14 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			continue
+		}
+		if gate != nil && !watchMethods[msg.Method] {
+			if reply := gate.RefuseCommand(ctx, json.RawMessage(strconv.FormatInt(msg.ID, 10)), "", msg.Method); reply != nil {
+				if client.Write(ctx, websocket.MessageText, reply) != nil {
+					break
+				}
+				continue
+			}
 		}
 		if len(msg.Params) == 0 {
 			msg.Params = json.RawMessage("{}")

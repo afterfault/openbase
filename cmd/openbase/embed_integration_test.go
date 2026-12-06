@@ -553,6 +553,47 @@ func TestEmbed(t *testing.T) {
 			holder("agent")
 		})
 
+		t.Run("it only watches while a person holds control", func(t *testing.T) {
+			defer toAgent()
+			agentView := openLive(t, f, base+live)
+			defer func() { _ = agentView.CloseNow() }()
+			personView := openLive(t, f, base+"?live="+url.QueryEscape(ctl.Token))
+			defer func() { _ = personView.CloseNow() }()
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			// The agent's link cannot drive the page the person is using:
+			// no navigation to a sign-in page, no click on its passkey
+			// button.
+			for i, m := range []struct {
+				method string
+				params map[string]any
+			}{
+				{"Page.navigate", map[string]any{"url": site + "/login"}},
+				{"Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": 10, "y": 10, "button": "left", "clickCount": 1}},
+				{"Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}},
+				{"Page.reload", map[string]any{}},
+			} {
+				if _, msg := cdpTry(t, agentView, 100+i, m.method, m.params, ""); !strings.HasPrefix(msg, "human_in_control") {
+					t.Fatalf("the agent's link sent %s while a person holds control: %q", m.method, msg)
+				}
+			}
+			// It still watches.
+			if _, msg := cdpTry(t, agentView, 110, "Page.startScreencast", map[string]any{"format": "jpeg", "everyNthFrame": 30}, ""); msg != "" {
+				t.Fatalf("the agent's link cannot watch while a person holds control: %s", msg)
+			}
+			_, _ = cdpTry(t, agentView, 111, "Page.stopScreencast", map[string]any{}, "")
+			// The person's link drives it.
+			if _, msg := cdpTry(t, personView, 112, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}, ""); msg != "" {
+				t.Fatalf("the person's link could not send input: %s", msg)
+			}
+			// Back in the agent's turn, its link drives the page again.
+			toAgent()
+			time.Sleep(500 * time.Millisecond)
+			if _, msg := cdpTry(t, agentView, 113, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}, ""); msg != "" {
+				t.Fatalf("the agent's link could not send input in its turn: %s", msg)
+			}
+		})
+
 		t.Run("it cannot read or answer passkey requests", func(t *testing.T) {
 			defer toAgent()
 			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
@@ -632,9 +673,49 @@ func TestEmbed(t *testing.T) {
 			}
 			break
 		}
+		// Nor run code in the page, rewrite what the network returns or
+		// attach to a target, nor hide an acting command behind a second
+		// "Method" key that only a case-insensitive reader would take.
+		var targets struct {
+			TargetInfos []struct{ TargetID, Type string }
+		}
+		cdp(t, c, "Target.getTargets", map[string]any{}, "", &targets)
+		page := ""
+		for _, ti := range targets.TargetInfos {
+			if ti.Type == "page" {
+				page = ti.TargetID
+			}
+		}
+		gated := []struct {
+			method string
+			params map[string]any
+		}{
+			{"Fetch.enable", map[string]any{"patterns": []map[string]any{{"urlPattern": "*openbase-test-matches-nothing*"}}}},
+			{"Fetch.fulfillRequest", map[string]any{"requestId": "1", "responseCode": 200}},
+			{"Target.attachToTarget", map[string]any{"targetId": page, "flatten": true}},
+			{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": "document.title = 'x'"}},
+			{"Debugger.setScriptSource", map[string]any{"scriptId": "1", "scriptSource": "x"}},
+			{"Debugger.evaluateOnCallFrame", map[string]any{"callFrameId": "1", "expression": "1"}},
+		}
+		for i, g := range gated {
+			if _, msg := cdpTry(t, c, 200+i, g.method, g.params, ""); !strings.HasPrefix(msg, "human_in_control") {
+				t.Fatalf("%s while a person holds control: %q", g.method, msg)
+			}
+		}
+		if msg := rawTry(t, c, 230, `{"id":230,"method":"Target.createTarget","Method":"Target.getTargets","params":{"url":"about:blank"}}`); !strings.HasPrefix(msg, "human_in_control") {
+			t.Fatalf("Target.createTarget behind a second Method key while a person holds control: %q", msg)
+		}
 		control("agent")
 		time.Sleep(500 * time.Millisecond)
 		cdp(t, c, "Target.createTarget", map[string]any{"url": "about:blank"}, "", nil)
+		// In the agent's turn they reach the browser (which may still
+		// refuse a made-up request or script id).
+		for i, g := range gated {
+			if _, msg := cdpTry(t, c, 240+i, g.method, g.params, ""); strings.HasPrefix(msg, "human_in_control") {
+				t.Fatalf("%s refused in the agent's turn: %q", g.method, msg)
+			}
+		}
+		cdp(t, c, "Fetch.disable", map[string]any{}, "", nil)
 
 		// A person taking control stops a long driving call at its next
 		// step, with human_in_control.
@@ -719,6 +800,12 @@ func TestEmbed(t *testing.T) {
 		var view embedLinks
 		f.json(t.Context(), "POST", "/v1/x/sessions/"+c.SessionID+"/embed-tokens", f.key, `{"scope":"view"}`).expect(t, 201, &view)
 		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/done?token="+url.QueryEscape(view.Token), "", `{}`).expect(t, 403, nil)
+		// The agent's live_view link sends input, but finishing or
+		// abandoning the person's sign-in is the person's.
+		agentTok := agentLiveToken(t, f, c.SessionID)
+		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/done?token="+url.QueryEscape(agentTok), "", `{}`).expect(t, 403, nil)
+		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/cancel?token="+url.QueryEscape(agentTok), "", "").expect(t, 403, nil)
+		f.json(t.Context(), "GET", "/v1/x/accounts/connect/"+c.ConnectID+"?token="+url.QueryEscape(agentTok), "", "").expect(t, 200, nil)
 		f.json(t.Context(), "GET", "/v1/x/accounts/connect/"+c.ConnectID, f.otherKey, "").expect(t, 404, nil)
 		u, _ := url.Parse(c.DoneURL)
 		done := f.json(t.Context(), "POST", u.Path+"?"+u.RawQuery, "", `{}`)
@@ -789,4 +876,49 @@ func TestEmbed(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	})
+}
+
+// agentLiveToken returns the live token of the control link the MCP
+// live_view tool gives the agent for session.
+func agentLiveToken(t *testing.T, f *stack, session string) string {
+	t.Helper()
+	a := connectHTTP(t, f, f.key)
+	a.call("session_use", map[string]any{"sessionId": session, "force": true})
+	out, _ := a.call("live_view", map[string]any{"sessionId": session})
+	for line := range strings.SplitSeq(out, "\n") {
+		if l, ok := strings.CutPrefix(line, "watch and control: "); ok {
+			if u, err := url.Parse(l); err == nil && u.Query().Get("live") != "" {
+				return u.Query().Get("live")
+			}
+		}
+	}
+	t.Fatalf("live_view gave no control link: %s", out)
+	return ""
+}
+
+// rawTry sends raw, a CDP command as written, and returns the error
+// message of the reply to id ("" when it succeeded).
+func rawTry(t *testing.T, c *websocket.Conn, id int, raw string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var reply struct {
+			ID    int
+			Error *struct{ Message string }
+		}
+		if err := wsjson.Read(ctx, c, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.ID != id {
+			continue
+		}
+		if reply.Error == nil {
+			return ""
+		}
+		return reply.Error.Message
+	}
 }

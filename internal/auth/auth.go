@@ -135,7 +135,9 @@ type LiveGrant struct {
 
 // VerifyLiveGrant checks a live-view token for a session in constant time.
 // It refuses the token once now is past its expiry or the session's links
-// were revoked (a newer epoch).
+// were revoked (a newer epoch). It is the only verifier of live tokens: a
+// handler that acts for the person checks the grant's Person, not Control
+// (an agent's live_view link has Control too).
 func (s Signer) VerifyLiveGrant(id, token string, epoch int64, now time.Time) (LiveGrant, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 4 || id == "" || len(parts[1]) != 1 {
@@ -154,13 +156,6 @@ func (s Signer) VerifyLiveGrant(id, token string, epoch int64, now time.Time) (L
 		return LiveGrant{}, false
 	}
 	return LiveGrant{Scope: scope, Control: scope != LiveView, Person: scope == LivePerson, Expires: expires, Until: until}, true
-}
-
-// VerifyLive is VerifyLiveGrant that says only whether the token may send
-// input (an agent link may; only a person link may act as the person).
-func (s Signer) VerifyLive(id, token string, epoch int64, now time.Time) (control, ok bool) {
-	g, ok := s.VerifyLiveGrant(id, token, epoch, now)
-	return g.Control, ok
 }
 
 // MediaToken signs a session's recording segment and MP4 download URLs

@@ -5,11 +5,13 @@ package browser
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,10 +39,13 @@ func createOptions(rp, origin, challenge, user string) string {
 	return string(b)
 }
 
+// getResponse is a sign-in answer made on origin, for its host as the RP ID.
 func getResponse(challenge, origin string) []byte {
 	cd, _ := json.Marshal(map[string]string{"type": "webauthn.get", "challenge": challenge, "origin": origin})
+	u, _ := url.Parse(origin)
+	h := sha256.Sum256([]byte(u.Hostname()))
 	resp, _ := json.Marshal(map[string]any{"id": "x", "rawId": "x", "type": "public-key", "response": map[string]string{
-		"clientDataJSON": base64.RawURLEncoding.EncodeToString(cd), "authenticatorData": "AA", "signature": "AA"}})
+		"clientDataJSON": base64.RawURLEncoding.EncodeToString(cd), "authenticatorData": base64.RawURLEncoding.EncodeToString(append(h[:], 5, 0, 0, 0, 0)), "signature": "AA"}})
 	return resp
 }
 

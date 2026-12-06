@@ -150,9 +150,12 @@ refused:
   passkeys it cannot hand control to a person either;
 - the control link the MCP `live_view` tool returns. The agent can open it
   itself, so it watches and sends input but never takes control as a person,
-  reads or answers a passkey request, or approves a held action its own
-  `decide_action` could not. The scope is signed into the link, so editing
-  it breaks the link.
+  reads or answers a passkey request, approves a held action its own
+  `decide_action` could not, or presses Done on (or cancels) a connected
+  account's sign-in. While a person holds control it only watches: its
+  input and navigation are refused with `human_in_control` until the person
+  gives control back. The scope is signed into the link, so editing it
+  breaks the link.
 
 | Status | Meaning |
 |---|---|
@@ -160,7 +163,7 @@ refused:
 | `404` | the session runs without `passkeys` |
 | `409` | the agent holds control: take control first |
 | `410` | the request has ended: answered, cancelled by the page or out of time |
-| `400` | the answer is not a credential for this request (wrong kind or challenge) |
+| `400` | the answer is not a credential for this request (wrong kind or challenge, made for another site or origin) |
 | `503` | the session's browser did not answer, or another server replica holds the request: retry |
 
 A page inside a cross-origin iframe needs
@@ -180,7 +183,15 @@ iframe to call `navigator.credentials`.
 - **Checked both ways.** OpenBase answers only requests whose origin is a
   page the session's browser shows (its main frame, or one of its frames for
   a request from an iframe), and only with a credential of the request's kind
-  for its challenge.
+  for its challenge, made for the relying party the card shows (the
+  authenticator data's `rpIdHash` is SHA-256 of the request's `rpId`) on
+  the request's origin, or on your app's origin with related origins (the
+  public URL or an `OPENBASE_LIVE_ALLOWED_ORIGINS` origin).
+- **Read as the browser reads it.** Options and answers are read by exact
+  key, as browsers read them. Options with a key repeated, or one that
+  differs from a field OpenBase reads only by case (`RPID` next to `rpId`),
+  are refused, so the card cannot show one site while the browser signs for
+  another.
 - **Shown is what is signed.** The connection that claims a request keeps
   its options as claimed. Only those are served to the person and checked
   against the answer, and a request whose options change in the browser
@@ -189,12 +200,27 @@ iframe to call `navigator.credentials`.
 - **Bound and short-lived.** A request belongs to one session and one tab and
   lasts at most two minutes. Its options never go into the activity stream,
   and OpenBase keeps no passkey data: it passes the answer to the page.
+- **The person's turn is theirs.** While a person holds control, CDP
+  clients on the session's `connectUrl` and the agent's `live_view` link
+  may only watch. The gateway lets through only commands that read the page
+  and the browser, and the bookkeeping a client does to keep watching
+  (enabling events, attaching to tabs as they open, letting a paused tab
+  start, passing an intercepted request on unchanged). Everything else is
+  refused with `human_in_control`: input, navigation, running code
+  (`Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, the
+  `Debugger` domain beyond `enable` and `disable`), rewriting network
+  responses (`Fetch` beyond passing requests on), `Target.attachToTarget`,
+  writing cookies or storage, and any command the gateway does not know.
 - **What it cannot prevent.** A CDP client with the session's `connectUrl`
-  can run code in the session's browser while the agent holds control,
-  including in the relay extension. Such code could set a request's challenge
-  before it is claimed, and so obtain a sign-in to the site the card shows.
-  Give a session's CDP access only to code you would trust with the sign-ins
-  a person completes in that session.
+  can run code in the session's browser while the agent holds control, and
+  what it sets up then can outlast the hand-over: a script added with
+  `Page.addScriptToEvaluateOnNewDocument` runs on every page loaded later,
+  including the sign-in page the person opens in their turn, and code in the
+  relay extension could set a request's challenge before it is claimed.
+  Either could obtain a sign-in to the site the card shows. So the caveat
+  holds at any time, not only during the agent's turn: give a session's CDP
+  access only to code you would trust with the sign-ins a person completes
+  in that session.
 - **Any person's control link sees the card.** The card goes to every view
   opened with a control link minted for a person while a person holds
   control, not only to the view that took control.

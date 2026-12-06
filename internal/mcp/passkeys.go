@@ -30,12 +30,12 @@ func (p passkeyRelay) Passkey(ctx context.Context, session string, id int64) (pa
 	return b.Passkey(ctx, id)
 }
 
-func (p passkeyRelay) AnswerPasskey(ctx context.Context, session string, id int64, response []byte) error {
+func (p passkeyRelay) AnswerPasskey(ctx context.Context, session string, id int64, response []byte, appOrigins []string) error {
 	b, err := p.d.Get(ctx, session)
 	if err != nil {
 		return err
 	}
-	return b.AnswerPasskey(ctx, id, response)
+	return b.AnswerPasskey(ctx, id, response, appOrigins...)
 }
 
 func (p passkeyRelay) RefusePasskeys(ctx context.Context, session string) error {

@@ -9,6 +9,7 @@ package passkey
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +21,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/fxamacker/cbor/v2"
+
+	"github.com/afterfault/openbase/internal/exactjson"
 )
 
 // ExtensionID is the relay extension's ID, fixed by the key in its manifest.
@@ -88,49 +93,63 @@ type Request struct {
 // ParseOptions reads a request's relying party, origin, user and
 // challenge from its options JSON. The browser sets the origin itself (the
 // remoteDesktopClientOverride extension), so a request without one is not
-// a browser's and is refused.
+// a browser's and is refused. Keys are read exactly, as the browsers that
+// run the ceremony read them (package exactjson): options with a repeated
+// key, or a key that differs from a field this reads only by case, are
+// refused, so the card never shows another site than the one signed for.
 func ParseOptions(kind string, raw []byte) (Request, error) {
-	var o struct {
-		RP *struct {
-			ID string `json:"id"`
-		} `json:"rp"`
-		RPID string `json:"rpId"`
-		User *struct {
-			Name string `json:"name"`
-		} `json:"user"`
-		Challenge  string `json:"challenge"`
-		Extensions struct {
-			Override *struct {
-				Origin                  string `json:"origin"`
-				SameOriginWithAncestors bool   `json:"sameOriginWithAncestors"`
-			} `json:"remoteDesktopClientOverride"`
-		} `json:"extensions"`
-	}
 	r := Request{Kind: kind, Options: raw}
 	if kind != "create" && kind != "get" {
 		return r, errors.New("unknown passkey request kind")
 	}
-	if err := json.Unmarshal(raw, &o); err != nil {
+	o, err := exactjson.Object(raw)
+	if err != nil {
 		return r, errors.New("unreadable passkey request")
 	}
-	ov := o.Extensions.Override
-	if ov == nil || ov.Origin == "" {
+	ext, err := o.Object("extensions")
+	if err != nil {
+		return r, err
+	}
+	ov, err := ext.Object("remoteDesktopClientOverride")
+	if err != nil {
+		return r, err
+	}
+	origin, err := ov.String("origin")
+	if err != nil {
+		return r, err
+	}
+	if origin == "" {
 		return r, errors.New("the passkey request carries no origin")
 	}
-	u, err := url.Parse(ov.Origin)
+	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return r, errors.New("the passkey request's origin is not a web origin")
 	}
-	r.Origin, r.CrossOrigin, r.Challenge = ov.Origin, !ov.SameOriginWithAncestors, o.Challenge
+	same, err := ov.Bool("sameOriginWithAncestors")
+	if err != nil {
+		return r, err
+	}
+	if r.Challenge, err = o.String("challenge"); err != nil {
+		return r, err
+	}
+	r.Origin, r.CrossOrigin = origin, !same
 	if kind == "create" {
-		if o.RP != nil {
-			r.RPID = o.RP.ID
+		rp, err := o.Object("rp")
+		if err != nil {
+			return r, err
 		}
-		if o.User != nil {
-			r.UserName = o.User.Name
+		if r.RPID, err = rp.String("id"); err != nil {
+			return r, err
 		}
-	} else {
-		r.RPID = o.RPID
+		user, err := o.Object("user")
+		if err != nil {
+			return r, err
+		}
+		if r.UserName, err = user.String("name"); err != nil {
+			return r, err
+		}
+	} else if r.RPID, err = o.String("rpId"); err != nil {
+		return r, err
 	}
 	if r.RPID == "" {
 		// The default RP ID is the origin's host.
@@ -141,46 +160,142 @@ func ParseOptions(kind string, raw []byte) (Request, error) {
 
 // CheckResponse checks that response, a PublicKeyCredential's toJSON(),
 // answers the request: a public-key credential whose client data is of the
-// request's kind and carries its challenge.
-func CheckResponse(r Request, response []byte) error {
-	var c struct {
-		ID       string `json:"id"`
-		RawID    string `json:"rawId"`
-		Type     string `json:"type"`
-		Response struct {
-			ClientDataJSON    string `json:"clientDataJSON"`
-			AttestationObject string `json:"attestationObject"`
-			AuthenticatorData string `json:"authenticatorData"`
-			Signature         string `json:"signature"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(response, &c) != nil || c.Type != "public-key" || c.ID == "" || c.RawID == "" {
-		return errors.New("response must be the JSON of a public-key credential (PublicKeyCredential.toJSON())")
-	}
-	if r.Kind == "create" && c.Response.AttestationObject == "" {
-		return errors.New("a create response needs response.attestationObject")
-	}
-	if r.Kind == "get" && (c.Response.AuthenticatorData == "" || c.Response.Signature == "") {
-		return errors.New("a get response needs response.authenticatorData and response.signature")
-	}
-	cd, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(c.Response.ClientDataJSON, "="))
+// request's kind, carries its challenge and comes from the request's origin
+// or one of appOrigins (the app pages a person answers from with related
+// origins, docs/passkeys.md), and whose authenticator data is for the
+// request's relying party (its rpIdHash is SHA-256 of the RP ID).
+func CheckResponse(r Request, response []byte, appOrigins ...string) error {
+	notCredential := errors.New("response must be the JSON of a public-key credential (PublicKeyCredential.toJSON())")
+	c, err := exactjson.Object(response)
 	if err != nil {
-		return errors.New("response.clientDataJSON must be base64url")
+		return notCredential
 	}
-	var d struct {
-		Type      string `json:"type"`
-		Challenge string `json:"challenge"`
+	id, err1 := c.String("id")
+	rawID, err2 := c.String("rawId")
+	typ, err3 := c.String("type")
+	res, err4 := c.Object("response")
+	if err := errors.Join(err1, err2, err3, err4); err != nil || typ != "public-key" || id == "" || rawID == "" || res == nil {
+		return notCredential
 	}
-	if json.Unmarshal(cd, &d) != nil {
+	field := func(name string) ([]byte, error) {
+		s, err := res.String(name)
+		if err != nil {
+			return nil, err
+		}
+		if s == "" {
+			return nil, nil
+		}
+		b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+		if err != nil {
+			return nil, errors.New("response." + name + " must be base64url")
+		}
+		return b, nil
+	}
+	cd, err := field("clientDataJSON")
+	if err != nil {
+		return err
+	}
+	authData, err := field("authenticatorData")
+	if err != nil {
+		return err
+	}
+	switch r.Kind {
+	case "create":
+		att, err := field("attestationObject")
+		if err != nil {
+			return err
+		}
+		if len(att) == 0 {
+			return errors.New("a create response needs response.attestationObject")
+		}
+		fromAtt, err := attestedAuthData(att)
+		if err != nil {
+			return err
+		}
+		if authData != nil && !bytes.Equal(authData, fromAtt) {
+			return errors.New("response.authenticatorData differs from the attestation object's")
+		}
+		authData = fromAtt
+	case "get":
+		sig, err := field("signature")
+		if err != nil {
+			return err
+		}
+		if len(authData) == 0 || len(sig) == 0 {
+			return errors.New("a get response needs response.authenticatorData and response.signature")
+		}
+	default:
+		return errors.New("unknown passkey request kind")
+	}
+	d, err := exactjson.Object(cd)
+	if err != nil {
 		return errors.New("response.clientDataJSON is not JSON")
 	}
-	if d.Type != "webauthn."+r.Kind {
+	dType, err1 := d.String("type")
+	challenge, err2 := d.String("challenge")
+	origin, err3 := d.String("origin")
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return errors.New("response.clientDataJSON: " + err.Error())
+	}
+	if dType != "webauthn."+r.Kind {
 		return errors.New("the response is not for a " + r.Kind + " request")
 	}
-	if r.Challenge == "" || strings.TrimRight(d.Challenge, "=") != strings.TrimRight(r.Challenge, "=") {
+	if r.Challenge == "" || strings.TrimRight(challenge, "=") != strings.TrimRight(r.Challenge, "=") {
 		return errors.New("the response answers another request's challenge")
 	}
+	if !sameOrigin(origin, r.Origin) && !slices.ContainsFunc(appOrigins, func(o string) bool { return sameOrigin(origin, o) }) {
+		return errors.New("the response was made for another origin than the request's")
+	}
+	want := sha256.Sum256([]byte(r.RPID))
+	if r.RPID == "" || len(authData) < 37 || !bytes.Equal(authData[:32], want[:]) {
+		return errors.New("the response's authenticator data is for another site than the request's (" + r.RPID + ")")
+	}
 	return nil
+}
+
+// attestedAuthData returns the authenticator data inside a create
+// response's attestation object (CBOR: {fmt, attStmt, authData}), read with
+// exact, unrepeated keys.
+func attestedAuthData(att []byte) ([]byte, error) {
+	var o struct {
+		AuthData []byte `cbor:"authData"`
+	}
+	if err := attestationCBOR.Unmarshal(att, &o); err != nil || len(o.AuthData) == 0 {
+		return nil, errors.New("response.attestationObject is not an attestation object with authData")
+	}
+	return o.AuthData, nil
+}
+
+var attestationCBOR = func() cbor.DecMode {
+	m, err := cbor.DecOptions{
+		DupMapKey:         cbor.DupMapKeyEnforcedAPF,
+		FieldNameMatching: cbor.FieldNameMatchingCaseSensitive,
+		MaxNestedLevels:   16,
+		MaxArrayElements:  1024,
+		MaxMapPairs:       1024,
+	}.DecMode()
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
+
+// sameOrigin reports whether a and b are the same web origin: scheme, host
+// (case-insensitively) and port, a default port matching none.
+func sameOrigin(a, b string) bool {
+	norm := func(s string) string {
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+			return ""
+		}
+		host, port := strings.ToLower(u.Hostname()), u.Port()
+		if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+			port = ""
+		}
+		return u.Scheme + "://" + host + ":" + port
+	}
+	na := norm(a)
+	return na != "" && na == norm(b)
 }
 
 // ErrConflict is an extension that asks to proxy WebAuthn requests in a

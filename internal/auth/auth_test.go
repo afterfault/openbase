@@ -132,10 +132,10 @@ func TestLiveAndMediaTokens(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	exp := now.Add(15 * time.Minute).Unix()
 	view, ctl := s.LiveToken("a", 0, exp, LiveView), s.LiveToken("a", 0, exp, LivePerson)
-	if c, ok := s.VerifyLive("a", view, 0, now); !ok || c {
+	if g, ok := s.VerifyLiveGrant("a", view, 0, now); !ok || g.Control {
 		t.Fatal("view token does not verify as view-only")
 	}
-	if c, ok := s.VerifyLive("a", ctl, 0, now); !ok || !c {
+	if g, ok := s.VerifyLiveGrant("a", ctl, 0, now); !ok || !g.Control {
 		t.Fatal("control token does not verify as control")
 	}
 	upgraded := strings.Replace(view, ".v.", ".c.", 1)
@@ -149,7 +149,7 @@ func TestLiveAndMediaTokens(t *testing.T) {
 		"view made control": {"a", upgraded, 0, now}, "expiry extended": {"a", longer, 0, now}, "empty": {"a", "", 0, now},
 		"signing key": {"a", s.SigningKey("a"), 0, now}, "media token": {"a", s.MediaToken("a", 0, exp), 0, now},
 	} {
-		if _, ok := s.VerifyLive(tc.id, tc.token, tc.epoch, tc.at); ok {
+		if _, ok := s.VerifyLiveGrant(tc.id, tc.token, tc.epoch, tc.at); ok {
 			t.Errorf("%s: live token accepted", name)
 		}
 	}

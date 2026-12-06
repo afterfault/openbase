@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -140,15 +141,15 @@ func TestEmbedTokenScopes(t *testing.T) {
 		if l.Scope != scope || l.SessionID != rec.ID {
 			t.Fatalf("links %+v", l)
 		}
-		got, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch, time.Now())
-		if !ok || got != control {
-			t.Fatalf("%s token: ok %v control %v", scope, ok, got)
+		got, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, time.Now())
+		if !ok || got.Control != control || got.Person != control {
+			t.Fatalf("%s token: ok %v grant %+v", scope, ok, got)
 		}
 		// Revoking links bumps the epoch, which retires every token.
-		if _, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch+1, time.Now()); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch+1, time.Now()); ok {
 			t.Fatal("a token outlived its epoch")
 		}
-		if _, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch, time.Now().Add(6*time.Minute)); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, time.Now().Add(6*time.Minute)); ok {
 			t.Fatal("a token outlived its ttl")
 		}
 		raw, _ := json.Marshal(l)
@@ -189,7 +190,7 @@ func TestRenewalStopsAtTheMintedLifetime(t *testing.T) {
 			t.Fatalf("renewal %+v of %+v", next, g)
 		}
 	}
-	if _, ok := a.signer.VerifyLive(rec.ID, tok, rec.LinkEpoch, time.Now().Add(32*time.Second)); ok {
+	if _, ok := a.signer.VerifyLiveGrant(rec.ID, tok, rec.LinkEpoch, time.Now().Add(32*time.Second)); ok {
 		t.Fatal("a renewed token outlived the 30 s it was minted with")
 	}
 	// A live link renews for 15 min at a time, up to liveLinkMaxAge.
@@ -218,7 +219,7 @@ func TestExplicitTTLIsTheRenewalLimit(t *testing.T) {
 		if !ok || next.Until != g.Until || next.Expires > g.Until {
 			t.Fatalf("ttl %s: renewed grant %+v of %+v", ttl, next, g)
 		}
-		if _, ok := a.signer.VerifyLive(rec.ID, renewed, rec.LinkEpoch, time.Unix(g.Until+1, 0)); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, renewed, rec.LinkEpoch, time.Unix(g.Until+1, 0)); ok {
 			t.Fatalf("ttl %s: renewed token works past its ttl", ttl)
 		}
 		// Raising the lifetime inside the token breaks its signature.
@@ -285,6 +286,47 @@ func TestAgentLinksAreNotAPerson(t *testing.T) {
 	}
 	if (liveAccess{input: true, key: true}).agentLink() || !(liveAccess{input: true, person: true, hand: &store.Handoff{}}).person {
 		t.Fatal("the signing key and handoff links have their own rules")
+	}
+}
+
+// TestAgentLinkCannotFinishThePersonsSignIn: pressing Done on, or
+// cancelling, a connected-account sign-in is the person's: an agent's
+// live_view link (which may send input) and a watch link are refused; the
+// sign-in's own control token and an embed control token work.
+func TestAgentLinkCannotFinishThePersonsSignIn(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000005", LinkEpoch: 3, Status: store.Running}
+	exp := time.Now().Add(time.Minute).Unix()
+	tok := func(s auth.LiveScope) string { return a.signer.LiveToken(rec.ID, rec.LinkEpoch, exp, s) }
+	for name, c := range map[string]struct {
+		token          string
+		change, status int
+	}{
+		"agent link":  {tok(auth.LiveAgent), http.StatusForbidden, 0},
+		"watch link":  {tok(auth.LiveView), http.StatusForbidden, 0},
+		"person link": {tok(auth.LivePerson), 0, 0},
+		"other epoch": {a.signer.LiveToken(rec.ID, rec.LinkEpoch+1, exp, auth.LivePerson), http.StatusUnauthorized, http.StatusUnauthorized},
+	} {
+		code := func(change bool) int {
+			err := a.connectLink(rec.ID, c.token, rec.LinkEpoch, change)
+			var p problem
+			switch {
+			case err == nil:
+				return 0
+			case errors.As(err, &p):
+				return p.code
+			case errors.Is(err, contract.ErrUnauthorized):
+				return http.StatusUnauthorized
+			}
+			t.Fatalf("%s: %v", name, err)
+			return -1
+		}
+		if got := code(true); got != c.change {
+			t.Errorf("%s: Done/cancel gave %d, want %d", name, got, c.change)
+		}
+		if got := code(false); got != c.status {
+			t.Errorf("%s: reading the sign-in gave %d, want %d", name, got, c.status)
+		}
 	}
 }
 

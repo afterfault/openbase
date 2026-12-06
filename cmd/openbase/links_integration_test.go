@@ -64,12 +64,12 @@ func TestLiveAndMediaLinks(t *testing.T) {
 		var v debug
 		f.json(t.Context(), "GET", "/v1/sessions/"+a.ID+"/debug?access=view", f.key, "").expect(t, 200, &v)
 		for _, l := range []string{v.DebuggerURL, v.DebuggerFullscreenURL, v.Pages[0].DebuggerFullscreenURL} {
-			if c, ok := signer.VerifyLive(a.ID, tok(l), 0, time.Now()); !ok || c {
-				t.Fatalf("link %s: valid %v, control %v", l, ok, c)
+			if g, ok := signer.VerifyLiveGrant(a.ID, tok(l), 0, time.Now()); !ok || g.Control {
+				t.Fatalf("link %s: valid %v, grant %+v", l, ok, g)
 			}
 		}
-		if c, ok := signer.VerifyLive(a.ID, tok(da.DebuggerURL), 0, time.Now()); !ok || !c {
-			t.Fatalf("the default links are not control links: valid %v, control %v", ok, c)
+		if g, ok := signer.VerifyLiveGrant(a.ID, tok(da.DebuggerURL), 0, time.Now()); !ok || !g.Control {
+			t.Fatalf("the default links are not control links: valid %v, grant %+v", ok, g)
 		}
 		f.json(t.Context(), "GET", "/v1/sessions/"+a.ID+"/debug?access=admin", f.key, "").expect(t, 400, nil)
 	})
@@ -90,7 +90,7 @@ func TestLiveAndMediaLinks(t *testing.T) {
 		r := f.json(t.Context(), "GET", strings.Replace(path(da.DebuggerViewURL), "?", "/pages?", 1), "", "")
 		r.expect(t, 200, nil)
 		next := r.header.Get("X-OpenBase-Live")
-		if c, ok := signer.VerifyLive(a.ID, next, 0, time.Now()); !ok || c {
+		if g, ok := signer.VerifyLiveGrant(a.ID, next, 0, time.Now()); !ok || g.Control {
 			t.Fatalf("renewed token %q is not a view token of A", next)
 		}
 	})

@@ -60,7 +60,7 @@ cannot load.
 | Connect URL | Drive the browser over CDP | Until the session ends | Release the session. |
 | Live view, control (`debuggerUrl`, `debuggerFullscreenUrl`) | Watch and send input; no scripts, cookies, storage or downloads | Opens a view for 15 minutes after it was issued | `POST /v1/x/sessions/{id}/links/revoke` |
 | Live view, watch (`/debug?access=view`) | Watch only | 15 minutes | Same |
-| MCP `live_view` control link | Watch and send input, but never act as the person: it cannot take control as a person, answer passkey requests or approve a held action the agent's own `decide_action` could not | 15 minutes | Same |
+| MCP `live_view` control link | Watch and send input during the agent's turn, but never act as the person: it cannot take control as a person, answer passkey requests, finish or cancel a connected account's sign-in, or approve a held action the agent's own `decide_action` could not; while a person holds control it only watches | 15 minutes | Same |
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
 | Handoff links | Let a person finish one step | At most one hour | Same |
 
@@ -161,8 +161,12 @@ browser bug, and a weak one against a kernel exploit.
 
 A session created with `browserSettings.passkeys` relays its pages' passkey
 requests to the person holding control, one approval per request, and
-refuses them while the agent holds control. The limits, including what a
-CDP client of the session can still do, are in [passkeys](passkeys.md#security).
+refuses them while the agent holds control. While a person holds control,
+CDP clients and the agent's `live_view` link may only watch: the gateway
+lets through an allowlist of reading and bookkeeping commands and refuses
+everything else with `human_in_control`. The limits, including what a CDP
+client of the session can set up during the agent's turn, are in
+[passkeys](passkeys.md#security).
 
 ## What is outside this model
 

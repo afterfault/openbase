@@ -9,10 +9,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/passkey"
 	"github.com/afterfault/openbase/internal/store"
@@ -28,7 +31,9 @@ const (
 type PasskeyRelay interface {
 	Passkeys(ctx context.Context, session string) ([]passkey.Request, error)
 	Passkey(ctx context.Context, session string, id int64) (passkey.Request, error)
-	AnswerPasskey(ctx context.Context, session string, id int64, response []byte) error
+	// AnswerPasskey answers a request with a credential made for it: on
+	// its origin or one of appOrigins (related origins).
+	AnswerPasskey(ctx context.Context, session string, id int64, response []byte, appOrigins []string) error
 	DeclinePasskey(ctx context.Context, session string, id int64) error
 	// RefusePasskeys refuses the requests waiting, when the person gives
 	// control back.
@@ -132,7 +137,7 @@ func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 	if v.Decline {
 		err = a.passkeys.DeclinePasskey(ctx, rec.ID, id)
 	} else {
-		err = a.passkeys.AnswerPasskey(ctx, rec.ID, id, v.Response)
+		err = a.passkeys.AnswerPasskey(ctx, rec.ID, id, v.Response, a.appOrigins())
 	}
 	if err != nil {
 		fail(w, passkeyProblem(err))
@@ -143,6 +148,20 @@ func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 		outcome = "declined"
 	}
 	write(w, http.StatusOK, map[string]any{"requestId": raw, "outcome": outcome})
+}
+
+// appOrigins are the origins a person's page may answer a passkey request
+// from with related origins (docs/passkeys.md): the public URL, where the
+// live viewer is served, and the origins allowed to embed it
+// (OPENBASE_LIVE_ALLOWED_ORIGINS).
+func (a *API) appOrigins() []string {
+	out := slices.Clone(a.cfg.LiveOrigins)
+	if u, err := url.Parse(a.cfg.PublicURL); err == nil {
+		if own, err := config.Origin(u.Scheme + "://" + u.Host); err == nil {
+			out = append(out, own)
+		}
+	}
+	return out
 }
 
 func passkeyProblem(err error) error {

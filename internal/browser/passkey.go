@@ -498,13 +498,15 @@ func (b *Browser) Passkey(ctx context.Context, id int64) (passkey.Request, error
 }
 
 // AnswerPasskey completes a request with the person's credential, checked
-// against the request first (passkey.CheckResponse).
-func (b *Browser) AnswerPasskey(ctx context.Context, id int64, response []byte) error {
+// against the request first (passkey.CheckResponse): made for the
+// request's relying party, on its origin or one of appOrigins, the app
+// pages a person may answer from.
+func (b *Browser) AnswerPasskey(ctx context.Context, id int64, response []byte, appOrigins ...string) error {
 	r, err := b.Passkey(ctx, id)
 	if err != nil {
 		return err
 	}
-	if err := passkey.CheckResponse(r, response); err != nil {
+	if err := passkey.CheckResponse(r, response, appOrigins...); err != nil {
 		return &PasskeyResponseError{err}
 	}
 	arg, _ := json.Marshal(string(response))
