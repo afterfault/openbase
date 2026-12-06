@@ -230,6 +230,9 @@ func (b *Browser) network(tab *Tab, method string, raw json.RawMessage) {
 			Seq: b.seq, Tab: tab.ID, ID: p.RequestID, Method: p.Request.Method, URL: p.Request.URL, Type: p.Type,
 			Started: started, monoStart: p.Timestamp, ReqHeaders: map[string]string(p.Request.Headers), PostBytes: int(p.Request.PostData),
 		}
+		if tab.bodies && p.Request.PostData > 0 && (strings.EqualFold(p.Type, "XHR") || strings.EqualFold(p.Type, "Fetch")) {
+			req.PostData = callBody(raw)
+		}
 		b.pending[key] = req
 		tab.inflight[p.RequestID] = true
 		if p.Type == "Document" && p.FrameID == tab.TargetID {

@@ -142,6 +142,14 @@ type Config struct {
 	InboxSMTPAddr, InboxDomain string
 	// InboxMaxBytes caps one received message.
 	InboxMaxBytes int64
+	// CompileRepairCommand, when set, is the program that repairs a step of a
+	// compiled function for runs that ask for repair "command"
+	// (docs/compile.md); CompileRepairArgs are its arguments.
+	CompileRepairCommand string
+	CompileRepairArgs    []string
+	// CompileRepairEnv names server environment variables the repair
+	// command also gets (it gets only PATH, HOME and the like otherwise).
+	CompileRepairEnv []string
 	// Runtime selects the session driver (docker, kubernetes or modal); Kubernetes
 	// holds that driver's settings.
 	Runtime    string
@@ -479,6 +487,9 @@ func Load() (Config, error) {
 	if err = c.LogLevel.UnmarshalText([]byte(setting("LOG_LEVEL", "info"))); err != nil {
 		return c, errors.New("invalid OPENBASE_LOG_LEVEL")
 	}
+	c.CompileRepairCommand = setting("COMPILE_REPAIR_COMMAND", "")
+	c.CompileRepairArgs = strings.Fields(setting("COMPILE_REPAIR_ARGS", ""))
+	c.CompileRepairEnv = strings.FieldsFunc(setting("COMPILE_REPAIR_ENV", ""), func(r rune) bool { return r == ',' || r == ' ' })
 	if err = inboxSettings(&c); err != nil {
 		return c, err
 	}
