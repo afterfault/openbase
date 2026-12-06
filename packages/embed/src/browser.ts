@@ -3,6 +3,7 @@
 
 import { connect, type Connection } from "./client";
 import type { Holder, OpenBaseEvent } from "./events";
+import { answerPasskey, type PasskeyRequest } from "./passkey";
 import { css } from "./style";
 
 /** Where the viewer token points: the server, session and token. */
@@ -63,6 +64,26 @@ function argText(args: Record<string, unknown>): string {
  * Events: "openbase-event" (detail: the activity event), "openbase-state"
  * (detail: {state}), "openbase-control" (detail: {holder, by}).
  */
+interface PasskeyCard {
+  req: PasskeyRequest;
+  box: HTMLElement;
+  count: HTMLElement;
+  status: HTMLElement;
+  yes: HTMLButtonElement;
+  no: HTMLButtonElement;
+  busy: boolean;
+  loaded?: Promise<PasskeyRequest | null>;
+}
+
+async function problemText(res: Response): Promise<string> {
+  try {
+    const p = (await res.json()) as { message?: string; error?: string };
+    return p.message ?? p.error ?? "HTTP " + res.status;
+  } catch {
+    return "HTTP " + res.status;
+  }
+}
+
 export class OpenBaseBrowser extends HTMLElement {
   static observedAttributes = ["viewer-url", "events-url", "steps", "control", "theme"];
 
@@ -84,6 +105,7 @@ export class OpenBaseBrowser extends HTMLElement {
   private lastMove = 0;
   private readonly banners = new Map<string, HTMLElement>();
   private readonly steps = new Map<string, HTMLElement>();
+  private readonly passkeys = new Map<string, PasskeyCard>();
 
   private readonly root: ShadowRoot;
   private readonly tabsEl: HTMLElement;
@@ -199,7 +221,10 @@ export class OpenBaseBrowser extends HTMLElement {
     void this.refreshPages();
     void this.readControl();
     this.poll = setInterval(() => void this.refreshPages(), 10000);
-    this.tick = setInterval(() => this.renderExpiry(), 1000);
+    this.tick = setInterval(() => {
+      this.renderExpiry();
+      this.renderPasskeys();
+    }, 1000);
   }
 
   private stop(): void {
@@ -291,6 +316,8 @@ export class OpenBaseBrowser extends HTMLElement {
     this.holderBy = by;
     this.renderControl();
     if (changed) this.dispatchEvent(new CustomEvent("openbase-control", { detail: { holder, by } }));
+    if (this.inputOn) void this.loadPasskeys();
+    else this.clearPasskeys();
   }
 
   private renderControl(): void {
@@ -308,7 +335,7 @@ export class OpenBaseBrowser extends HTMLElement {
   /** Handles one activity event; exposed for hosts that bring their own stream. */
   onEvent(e: OpenBaseEvent): void {
     // Tabs are keyed by the live view's page id; events name it as pageId.
-    const page = "tab" in e.data ? (e.data.pageId ?? e.data.tab) : "";
+    const page = ("tab" in e.data ? (e.data.pageId ?? e.data.tab) : "") ?? "";
     switch (e.type) {
       case "pointer":
         if (!page || page === this.activeTab) this.pointer(e.data.action, e.data.x, e.data.y);
@@ -357,12 +384,19 @@ export class OpenBaseBrowser extends HTMLElement {
       case "step.finished":
         this.step(e);
         break;
+      case "passkey.requested":
+        if (this.inputOn) this.showPasskey(e.data);
+        break;
+      case "passkey.ended":
+        this.endPasskey(e.data.requestId);
+        break;
     }
     this.dispatchEvent(new CustomEvent("openbase-event", { detail: e }));
   }
 
   private end(text: string): void {
     this.ended = true;
+    this.clearPasskeys();
     this.expiresAt = 0;
     this.clearBanner("expiring");
     this.banner("ended", "ended", text);
@@ -392,6 +426,140 @@ export class OpenBaseBrowser extends HTMLElement {
   clearBanner(key: string): void {
     this.banners.get(key)?.remove();
     this.banners.delete(key);
+  }
+
+  /** The passkey requests waiting for the person's answer. */
+  get passkeyRequests(): PasskeyRequest[] {
+    return [...this.passkeys.values()].map((c) => c.req);
+  }
+
+  /** Reads the requests already waiting, for a person who takes control after a page asked. */
+  private async loadPasskeys(): Promise<void> {
+    if (!this.viewer) return;
+    try {
+      const res = await fetch(this.url("/passkeys"), { headers: this.auth(), cache: "no-store" });
+      if (!res.ok) return;
+      this.renew(res);
+      const v = (await res.json()) as { requests?: PasskeyRequest[] };
+      for (const r of v.requests ?? []) if (this.inputOn) this.showPasskey(r);
+    } catch {
+      // No relay, or not reachable now: requests still arrive as events.
+    }
+  }
+
+  /** Shows the consent card for one request: who asks, for which site, until when. */
+  private showPasskey(req: PasskeyRequest): void {
+    if (this.passkeys.has(req.requestId)) return;
+    const box = el("div", "passkey");
+    box.dataset.kind = req.kind;
+    box.setAttribute("role", "alertdialog");
+    const head = el("strong", "", req.kind === "create" ? "Create a passkey?" : "Sign in with a passkey?");
+    const what = el("dl");
+    const row = (k: string, v: string) => what.append(el("dt", "", k), el("dd", "", v));
+    row("Site", req.rpId);
+    row("Page", req.origin + (req.crossOrigin ? " (in a frame)" : ""));
+    if (req.userName) row("Account", req.userName);
+    const tab = req.pageId ? this.tabs.get(req.pageId) : undefined;
+    if (tab?.title) row("Tab", tab.title);
+    const note = el("p", "note", "Your own passkey answers this request, as if you were on " + req.rpId + ".");
+    if (this.hasAttribute("passkey-app-origin")) note.textContent += " If your browser will not answer as that page, it answers as this page (" + location.origin + ").";
+    const count = el("span", "count");
+    const status = el("p", "status");
+    const yes = el("button", "act", req.kind === "create" ? "Create passkey" : "Use my passkey");
+    const no = el("button", "act quiet", "Deny");
+    yes.type = no.type = "button";
+    const buttons = el("div", "row");
+    buttons.append(yes, no, count);
+    box.append(head, what, note, buttons, status);
+    const card: PasskeyCard = { req, box, count, status, yes, no, busy: false };
+    // The options are read now so the click goes straight to the authenticator.
+    card.loaded = this.readPasskey(req.requestId);
+    // The account name is not in the activity stream; it comes with the request.
+    card.loaded.then((full) => {
+      if (full?.userName && !req.userName) what.append(el("dt", "", "Account"), el("dd", "", full.userName));
+    }, () => {});
+    yes.addEventListener("click", () => void this.answerPasskey(req.requestId));
+    no.addEventListener("click", () => void this.declinePasskey(req.requestId));
+    this.passkeys.set(req.requestId, card);
+    this.bannerBox.append(box);
+    // No focus moves to the card: a keystroke meant for the live view never
+    // answers a request.
+    this.renderPasskeys();
+  }
+
+  private async readPasskey(id: string): Promise<PasskeyRequest | null> {
+    const res = await fetch(this.url("/passkeys/" + encodeURIComponent(id)), { headers: this.auth(), cache: "no-store" });
+    if (res.status === 410) {
+      this.endPasskey(id);
+      return null;
+    }
+    if (!res.ok) throw new Error(await problemText(res));
+    this.renew(res);
+    return (await res.json()) as PasskeyRequest;
+  }
+
+  /** Answers a request with the person's passkey (the card's first button). */
+  async answerPasskey(id: string): Promise<boolean> {
+    const card = this.passkeys.get(id);
+    if (!card || card.busy) return false;
+    this.busy(card, true, "Waiting for your passkey");
+    try {
+      const req = await (card.loaded ?? this.readPasskey(id)).catch(() => this.readPasskey(id));
+      if (!req) return false;
+      const { response } = await answerPasskey(req, undefined, undefined, { appOrigin: this.hasAttribute("passkey-app-origin") });
+      const res = await this.postPasskey(id, { response });
+      if (!res.ok) throw new Error(await problemText(res));
+      this.endPasskey(id);
+      return true;
+    } catch (e) {
+      card.loaded = undefined;
+      this.busy(card, false, (e as Error).message || "The passkey could not be used");
+      return false;
+    }
+  }
+
+  /** Refuses a request: the page gets NotAllowedError, as when a person closes a passkey prompt. */
+  async declinePasskey(id: string): Promise<boolean> {
+    const card = this.passkeys.get(id);
+    if (card) this.busy(card, true, "");
+    const res = await this.postPasskey(id, { decline: true }).catch(() => null);
+    if (res && (res.ok || res.status === 410)) {
+      this.endPasskey(id);
+      return true;
+    }
+    if (card) this.busy(card, false, "Could not send the answer; try again");
+    return false;
+  }
+
+  private postPasskey(id: string, body: unknown): Promise<Response> {
+    return fetch(this.url("/passkeys/" + encodeURIComponent(id)), {
+      method: "POST",
+      headers: { ...this.auth(), "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  private busy(card: PasskeyCard, on: boolean, text: string): void {
+    card.busy = on;
+    card.yes.disabled = card.no.disabled = on;
+    card.status.textContent = text;
+  }
+
+  private endPasskey(id: string): void {
+    this.passkeys.get(id)?.box.remove();
+    this.passkeys.delete(id);
+  }
+
+  private clearPasskeys(): void {
+    for (const id of [...this.passkeys.keys()]) this.endPasskey(id);
+  }
+
+  private renderPasskeys(): void {
+    for (const [id, c] of this.passkeys) {
+      const left = Math.ceil((Date.parse(c.req.expiresAt) - Date.now()) / 1000);
+      if (left <= 0) this.endPasskey(id);
+      else c.count.textContent = left + " s left";
+    }
   }
 
   /** The text of the banners showing now, top first. */

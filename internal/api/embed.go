@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -70,7 +71,7 @@ const (
 // EventTypes are every activity event type, as spec/events documents them.
 var EventTypes = []string{EventStepStarted, EventStepFinished, EventPointer, EventNavigation, EventTabOpened, EventTabClosed,
 	EventTabActivated, EventDialogOpened, EventDialogClosed, EventHoldPending, EventHoldResolved, EventControlChanged,
-	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel}
+	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel, EventPasskeyRequested, EventPasskeyEnded}
 
 // eventHub orders and stores published events and wakes the streams of
 // their session on this replica.
@@ -178,11 +179,13 @@ func (a *API) Embed(r store.Session, control bool, ttl time.Duration) EmbedLinks
 	exp := time.Now().Add(ttl)
 	// Renewing the token (an open view does, as it polls its pages) never
 	// takes it past this expiry.
-	tok := a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, exp.Unix(), exp.Unix(), control)
-	scope := "view"
+	// An embed token is for the person using the embedding app: its
+	// control scope may act as the person in control.
+	live, scope := auth.LiveView, "view"
 	if control {
-		scope = "control"
+		live, scope = auth.LivePerson, "control"
 	}
+	tok := a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, exp.Unix(), exp.Unix(), live)
 	q := url.Values{"token": {tok}}.Encode()
 	base := a.cfg.PublicURL + "/v1/x/sessions/" + r.ID + "/events"
 	ws := "ws" + strings.TrimPrefix(base, "http") + "/ws?" + q
@@ -203,7 +206,10 @@ func (a *API) embedRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/x/sessions/{id}/events/ws", a.eventsWS)
 	m.HandleFunc("GET /live/{id}/control", a.liveControl)
 	m.HandleFunc("POST /live/{id}/control", a.liveControl)
-	for _, p := range []string{"/v1/x/sessions/{id}/events", "/v1/x/sessions/{id}/events/ws", "/live/{id}/control", "/live/{id}/pages"} {
+	m.HandleFunc("GET /live/{id}/passkeys", a.livePasskeys)
+	m.HandleFunc("GET /live/{id}/passkeys/{req}", a.livePasskeys)
+	m.HandleFunc("POST /live/{id}/passkeys/{req}", a.livePasskeys)
+	for _, p := range []string{"/v1/x/sessions/{id}/events", "/v1/x/sessions/{id}/events/ws", "/live/{id}/control", "/live/{id}/pages", "/live/{id}/passkeys", "/live/{id}/passkeys/{req}"} {
 		m.HandleFunc("OPTIONS "+p, a.preflight)
 	}
 }
@@ -313,6 +319,19 @@ func (a *API) SetControl(ctx context.Context, rec store.Session, holder, by stri
 	if changed {
 		a.Publish(rec.ID, EventControlChanged, map[string]any{"holder": cur.Holder, "by": cur.By, "previous": prev.Holder})
 	}
+	if cur.Holder == store.HolderHuman && rec.Observe.Passkeys && a.watch != nil {
+		// The person may need the passkey relay: keep the browser watched
+		// so its requests reach them.
+		go a.watch(context.WithoutCancel(ctx), rec.ID)
+	}
+	if changed && cur.Holder == store.HolderAgent && prev.Holder == store.HolderHuman && rec.Observe.Passkeys && a.passkeys != nil {
+		// Requests are answered only while a person holds control.
+		go func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = a.passkeys.RefusePasskeys(rctx, rec.ID)
+		}()
+	}
 	return cur, nil
 }
 
@@ -370,6 +389,19 @@ func (a *API) liveControl(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		if v.Holder == store.HolderHuman && access.agentLink() {
+			// A link the agent minted (live_view) is the agent's: whoever
+			// holds it cannot claim to be a person, who could then answer
+			// passkey requests and decide what the agent may not.
+			fail(w, problem{http.StatusForbidden, "this link was made for the agent (live_view): it can send input but not take control as a person; a person takes control from an embed control link or a handoff link"})
+			return
+		}
+		if access.key && v.Holder == store.HolderHuman && rec.Observe.Passkeys {
+			// Passkey requests go to a person in control: in a session with
+			// the relay, the agent's credential cannot claim to be one.
+			fail(w, problem{http.StatusForbidden, "in a session with passkeys, a person takes control from a control link, not with the session's signing key"})
+			return
+		}
 		if v.By == "" {
 			v.By = "viewer"
 			if access.hand != nil {
@@ -412,7 +444,7 @@ func (a *API) eventAccess(r *http.Request) (store.Session, liveAccess, error) {
 		if !ok {
 			return store.Session{}, liveAccess{}, contract.ErrUnauthorized
 		}
-		return rec, liveAccess{input: grant.Control, link: true, epoch: rec.LinkEpoch, until: grant.Until}, nil
+		return rec, liveAccess{input: grant.Control, person: grant.Person, link: true, epoch: rec.LinkEpoch, until: grant.Until}, nil
 	}
 	p, err := a.Authenticate(r)
 	if err != nil {

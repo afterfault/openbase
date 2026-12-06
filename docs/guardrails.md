@@ -20,6 +20,8 @@ or CI check stops new code from doing it another way.
 | Secrets printed in output, logs, errors or JSON | `internal/secret` | the type: a `secret.Value` only prints `[redacted]` |
 | Unsafe file writes (symlinks, races, loose modes) | `internal/safefile` | forbidigo bans `os.WriteFile`, `os.Create`, `os.OpenFile`, `ioutil.WriteFile` and `syscall.Open` |
 | Docker cleanup races failing tests | `internal/dockertest` | tests use it for every container and network removal |
+| Two parsers disagreeing about a JSON message (`RPID` next to `rpId`, `Method` next to `method`, a key repeated): Go's `encoding/json` matches keys without case and keeps the last, browsers and Chromium match exactly | `internal/exactjson`, tested against `encoding/json` | passkey options and answers and the CDP control gate read through it: `TestGetRefusesWhatEncodingJSONWouldReadAsTheName`, `TestParseOptionsReadsKeysAsTheBrowserDoes`, `TestControlGateRefusesWhatCouldChangeThePersonsPage` |
+| An agent link accepted where a person is meant (the MCP `live_view` link is a control link the agent can open itself) | `auth.VerifyLiveGrant` is the only way to read a live token, and its grant says `Person`; the check that ignored the scope (`VerifyLive`) is gone. Person-only actions check `Person`, never `Control`; while a person holds control an agent link only watches | `TestAgentLinkCannotFinishThePersonsSignIn`, `TestAgentLinksAreNotAPerson`, and the `TestEmbed` subtests "an agent's live_view link is not a person" and "connected accounts" |
 | Workflow mistakes (unpinned actions, persisted credentials, cancelled or replaced main runs) | pinned actions, per-run concurrency groups outside pull requests | the `workflow-lint` job (actionlint and zizmor) |
 
 ## Files: `internal/safefile`

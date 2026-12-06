@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "OpenBase passkey relay",
+  "version": "1.0.0",
+  "description": "Hands this browser's passkey requests to the person in control of the session.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA04EpHF1Sg8VZHNbQpwUo670D9851Wqtu4eb1hL3TP2zmICy3FxZ6sOO/xfvJriHTg4WBt1rarTwuiZ8IJuo2ql8SfhXM3VpCPAV1A/vAl3JIEAe9JdL9l8tuiUpQPEI2PbmoUCyDGUMYz57LRlsEKEhcJTOhRn0ZmV+ued9LPfOHV+EfqzGChE7XLC0Wa2eUpIg05EtQs5mcFGW8w7uV61c79XuOY9y5T8zrGksYbN1S5Ms3hoPB0wKrZ+hKRjcnMDAzV91ZrpSAdEHAa+WalUI0y/+YePEl+LmnhiqTvfZ10jTjfBXmVnT7MBrFc48xD6kYuIpUbmMLx8VpzQc/AQIDAQAB",
+  "minimum_chrome_version": "115",
+  "permissions": [
+    "webAuthenticationProxy"
+  ],
+  "background": {
+    "service_worker": "relay.js"
+  }
+}

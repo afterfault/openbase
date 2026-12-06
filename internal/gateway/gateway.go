@@ -314,10 +314,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 502, "Invalid session navigation policy")
 		return
 	}
-	gate := &controlGate{session: target.SessionID, human: g.opts.HumanControl}
+	gate := NewControlGate(target.SessionID, g.opts.HumanControl)
 	ctx := r.Context()
 	filter := func(msg []byte) ([]byte, []byte) {
-		if reply := gate.refuse(ctx, msg); reply != nil {
+		if reply := gate.Refuse(ctx, msg); reply != nil {
 			return nil, reply
 		}
 		forward, reply, _ := nav.Message(msg)
