@@ -84,6 +84,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: ${{ !github.event.repository.private }}
+      # GitHub-hosted runners get the Chrome for Testing build the self-hosted
+      # runners use as OPENBASE_TEST_CHROME, pinned by version and SHA-256.
+      - name: Chrome for Testing (GitHub-hosted runners)
+        if: ${{ !github.event.repository.private }}
+        env:
+          CFT_VERSION: 156.0.8078.80
+          CFT_SHA256: b711c720f774be355197f32edf37e0651418ba036d92446ee2da19ac017540a7
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/cft.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/linux64/chrome-linux64.zip"
+          echo "$CFT_SHA256  $RUNNER_TEMP/cft.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cft.zip" -d "$RUNNER_TEMP"
+          echo "OPENBASE_TEST_CHROME=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
       - name: gofmt
         run: test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
       - name: License headers and boundaries
