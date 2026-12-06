@@ -49,7 +49,7 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 		r.SetURL(&url.URL{Scheme: "http", Host: "docker"})
 	}}
 	var creates atomic.Int32
-	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: timed(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/create") && creates.Add(1) == 1 {
 			http.Error(w, `{"message":"transient daemon error"}`, http.StatusInternalServerError)
 			return
@@ -58,7 +58,7 @@ func TestAbandonSparesTheRetriedContainer(t *testing.T) {
 			time.Sleep(3 * time.Second) // a loaded daemon
 		}
 		proxy.ServeHTTP(w, r)
-	})}
+	}))}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	c, err := client.New(client.WithHost("unix://" + sock))

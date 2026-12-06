@@ -51,18 +51,21 @@ func lateCreates(t *testing.T) (string, *atomic.Int32) {
 	proxy := &httputil.ReverseProxy{Transport: daemon, Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(&url.URL{Scheme: "http", Host: "docker"})
 	}}
-	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: timed(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/containers/create") {
 			proxy.ServeHTTP(w, r)
 			return
 		}
 		out := r.Clone(context.WithoutCancel(r.Context()))
 		out.URL.Scheme, out.URL.Host, out.RequestURI = "http", "docker", ""
+		began := time.Now()
 		resp, err := daemon.RoundTrip(out)
 		if err != nil {
+			debugAnswer("late create (error "+err.Error()+")", began, 0)
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
+		debugAnswer("late create", began, resp.StatusCode)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusCreated {
@@ -71,7 +74,7 @@ func lateCreates(t *testing.T) (string, *atomic.Int32) {
 			t.Logf("create answered %d: %s", resp.StatusCode, body)
 		}
 		<-r.Context().Done() // the answer never reaches the caller
-	})}
+	}))}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "unix://" + sock, &created

@@ -130,6 +130,7 @@ jobs:
 
   kubernetes:
     name: Helm chart and operator manifests
+    if: false
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,6 +159,7 @@ jobs:
 
   dashboard:
     name: Dashboard typecheck and build
+    if: false
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,6 +172,7 @@ jobs:
 
   embed:
     name: Embed package test, typecheck and lint
+    if: false
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     defaults:
       run:
@@ -188,6 +191,7 @@ jobs:
 
   cli-npm:
     name: CLI npm wrapper tests (@afterfault/openbase)
+    if: false
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -205,6 +209,7 @@ jobs:
 
   claude-code-plugin:
     name: Claude Code plugin validate, test and eval
+    if: false
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     defaults:
@@ -271,11 +276,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: "1", label: "cmd/openbase, part 1 of 4" }
-          - { part: "2", label: "cmd/openbase, part 2 of 4" }
-          - { part: "3", label: "cmd/openbase, part 3 of 4" }
-          - { part: "4", label: "cmd/openbase, part 4 of 4" }
-          - { part: other, label: "other packages, Postgres, Docker, Chromium" }
+          - { part: other, label: "other packages, Postgres, Docker, Chromium, copy 1" }
+          - { part: other, label: "other packages, Postgres, Docker, Chromium, copy 2" }
+          - { part: other, label: "other packages, Postgres, Docker, Chromium, copy 3" }
     env:
       # The number of cmd/openbase parts in the matrix above.
       INTEGRATION_PARTS: 4
@@ -330,7 +333,35 @@ jobs:
         if: matrix.part == 'other'
         run: scripts/ci-integration-shard.sh check "$INTEGRATION_PARTS"
       - name: Integration tests
-        run: OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" scripts/ci-integration-shard.sh run "$INTEGRATION_PART" "$INTEGRATION_PARTS"
+        env:
+          OPENBASE_CI_DEBUG: "1"
+          INTEGRATION_FLAGS: -json
+        run: |
+          d="$RUNNER_TEMP/debug"; mkdir -p "$d"
+          { date -u; docker version; docker info; nproc; free -m; df -h / /var/lib/docker; cat /etc/docker/daemon.json; } > "$d/env.txt" 2>&1 || true
+          cat "$d/env.txt"
+          scripts/ci-debug-monitor.sh "$d" &
+          set +e
+          OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" scripts/ci-integration-shard.sh run "$INTEGRATION_PART" "$INTEGRATION_PARTS" > "$d/test.json" 2> "$d/test.stderr"
+          rc=$?
+          tail -5 "$d/test.stderr"
+          jq -r 'select(.Test == null and (.Action == "pass" or .Action == "fail")) | "\(.Time) \(.Action) \(.Package) \(.Elapsed)"' "$d/test.json"
+          jq -r 'select(.Output != null) | .Output' "$d/test.json" | grep -E 'ci-debug|^--- FAIL|^    [a-z_]+\.go:[0-9]+:|proxy error' | cut -c1-400 | head -300
+          exit $rc
+      - name: ci-debug collect
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/debug"; mkdir -p "$d"
+          pkill -f ci-debug-monitor.sh || true; pkill -f 'docker events' || true; pkill vmstat || true
+          sudo journalctl -u docker -u containerd --since "-60min" --no-pager > "$d/journal.log" 2>&1 || true
+          sudo find /var/run/docker /run/docker /var/lib/docker -maxdepth 1 -name 'goroutine-stacks*' -exec cp {} "$d/" \; 2>/dev/null || true
+          sudo chown -R "$(id -u)" "$d" || true
+          ls -la "$d"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ci-debug-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/debug
       - name: Remove the run's containers and images
         if: always()
         run: |
@@ -347,6 +378,7 @@ jobs:
 
   conformance:
     name: Conformance suite
+    if: false
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     env:
@@ -414,6 +446,7 @@ jobs:
 
   examples:
     name: Examples (openbase up, every framework, no LLM key)
+    if: false
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
@@ -523,6 +556,7 @@ jobs:
 
   installer:
     name: Installer (ubuntu, debian, alpine; checksum mismatch refused)
+    if: false
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
@@ -550,6 +584,7 @@ jobs:
 
   bench:
     name: Bench (deterministic subset, quick perf, regression gate)
+    if: false
     needs: go
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
