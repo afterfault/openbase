@@ -217,7 +217,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 			NetworkMode: container.NetworkMode(netName), CapDrop: []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
 			Tmpfs:   map[string]string{"/tmp": "rw,nosuid,nodev,mode=1777", "/home/openbase": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000"},
-			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts,
+			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts, OomScoreAdj: sessionOOMScoreAdj,
 			Resources: container.Resources{Memory: cfg.Memory, MemorySwap: cfg.Memory, NanoCPUs: cfg.NanoCPUs, PidsLimit: &cfg.PIDs, Ulimits: noCoreDumps()},
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: {}}},
@@ -254,6 +254,27 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 	}
 	return state, nil
 }
+
+// sessionOOMScoreAdj is the oom_score_adj every process in a session sandbox
+// starts with, so that a page that runs out of memory costs its tab and not
+// the session. The kernel's OOM killer kills the process with the most
+// resident memory plus oom_score_adj thousandths of the sandbox's memory
+// limit. Chromium raises its renderers to 300 and its utility and GPU
+// processes to 200 (raising needs no capability); the agent, tini, the
+// display and audio servers and Chromium's crash handler keep this value, and
+// the agent puts the browser process and its zygotes, which Chromium sets to
+// 0 as they start, back at it (internal/agent/oomscore.go). At 0, Docker's
+// default, the browser process, whose resident memory is mostly the Chromium
+// binary it maps, ranked right after the renderers at a small limit, and an
+// out-of-memory page killed it when the killer took more than one victim (it
+// does not wait for a dying victim whose threads have all exited, so several
+// kills can land within milliseconds). With a gap of at least 1000 every
+// renderer and utility process ranks above every process the session needs.
+// Only the runtime can set the floor: lowering oom_score_adj below the value
+// a process started with needs CAP_SYS_RESOURCE, which the sandbox does not
+// have. -999, not -1000: those processes stay killable as a last resort, when
+// nothing else is left to free memory.
+const sessionOOMScoreAdj = -999
 
 // noCoreDumps is the core size limit of every container the driver starts:
 // zero, soft and hard. Docker otherwise gives containers dockerd's own limit,

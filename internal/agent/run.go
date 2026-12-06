@@ -437,6 +437,11 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		logger.Error("Chromium failed its startup probe")
 		return contract.AgentExitBrowserStart
 	}
+	// Chromium has put its browser process and zygotes at oom_score_adj 0;
+	// back to the sandbox's floor, below every tab (oomscore.go).
+	if _, err := restoreOOMFloor("/proc"); err != nil {
+		logger.Warn("some sandbox processes still rank with the tabs for the out-of-memory killer", "error", err.Error())
+	}
 	if err := restoreSessionCookies(startup, ready.Endpoint, profile); err != nil {
 		logger.Warn("saved session cookies could not be restored")
 	}
