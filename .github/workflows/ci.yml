@@ -95,6 +95,9 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/cft.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/linux64/chrome-linux64.zip"
           echo "$CFT_SHA256  $RUNNER_TEMP/cft.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/cft.zip" -d "$RUNNER_TEMP"
+          # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
+          # and Chromium's sandbox needs them; the self-hosted runners allow them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           echo "OPENBASE_TEST_CHROME=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
       - name: gofmt
         run: test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
