@@ -37,7 +37,7 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 	t.Cleanup(api.Close)
 	shop := strings.Replace(longPage(), "/api/count", api.URL+"/count", 1)
 	late := strings.Replace(shop, "cheap.onchange = async () => {", "cheap.onchange = () => setTimeout(async () => {", 1)
-	late = strings.Replace(late, "count.textContent = await r.text(); };", "count.textContent = await r.text(); }, 100);", 1)
+	late = strings.Replace(late, "count.textContent = await r.text(); };", "count.textContent = await r.text(); }, 40);", 1)
 	b, base := realBrowser(t, map[string]string{"/shop": shop, "/late": late})
 	open(t, b, base+"/shop")
 	found, _, err := b.Snapshot(t.Context(), "", SnapshotOptions{Find: "under \\$500", MaxChars: 12000})
@@ -72,7 +72,7 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, `text: "12 results"`) {
-		t.Fatalf("a fetch started 100 ms after the click is not in the report:\n%s", out)
+		t.Fatalf("a fetch started 40 ms after the click is not in the report:\n%s", out)
 	}
 	open(t, b, base+"/shop")
 	for range 3 {

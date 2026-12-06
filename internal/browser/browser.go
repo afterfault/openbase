@@ -135,12 +135,21 @@ func (d *Driver) Close() {
 
 // Tab is one page target.
 type Tab struct {
-	ID        string // short, stable for the connection: t1, t2...
-	TargetID  string
-	session   string
-	URL       string
-	Title     string
-	navs      int // main-frame navigations started
+	ID       string // short, stable for the connection: t1, t2...
+	TargetID string
+	session  string
+	URL      string
+	Title    string
+	navs     int // main-frame navigations started
+	// settleCtx is the isolated world Settle watches the DOM from, made
+	// for document settleDoc (see docs).
+	settleCtx int
+	settleDoc int
+	// loading is set while the main frame navigates: from the request or
+	// start of a navigation until it stops loading.
+	loading bool
+	// actedAt is when Settle last saw an action end, for quiet's grace.
+	actedAt   time.Time
 	dialog    *Dialog
 	inflight  map[string]bool
 	idleSince time.Time
@@ -771,6 +780,14 @@ func (b *Browser) handle(e event) {
 		}
 		if json.Unmarshal(e.params, &p) == nil && p.FrameID == tab.TargetID {
 			tab.navs++
+			tab.loading = true
+		}
+	case e.method == "Page.frameStoppedLoading":
+		var p struct {
+			FrameID string `json:"frameId"`
+		}
+		if json.Unmarshal(e.params, &p) == nil && p.FrameID == tab.TargetID {
+			tab.loading = false
 		}
 	case e.method == "Page.frameNavigated":
 		var p struct {

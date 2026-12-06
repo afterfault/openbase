@@ -244,8 +244,10 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `tunnel_attach` | server only | tunnels bring a port to a cloud browser; the local browser reaches localhost directly |
 | `tunnel_open` | server only | opens a tunnel from this machine to a server session (remote mode); the local browser reaches localhost directly |
 
-`--profile browse` limits local mode to the browse tools, as it does on a
-server. `--tunnel` is ignored in local mode (with a warning): the local
+Local mode lists the core profile's dozen page tools by default, as
+`openbase mcp` does everywhere; `--profile browse` or `--profile full` lists
+more, as on a server, and `openbase_status` answers by name in every
+profile. `--tunnel` is ignored in local mode (with a warning): the local
 browser reaches your ports directly.
 
 ## Handoff

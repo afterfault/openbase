@@ -169,7 +169,7 @@ func (c *conn) load(m store.MCPSession) {
 var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const instructions = `OpenBase runs real Chromium sessions for you to see, test and prove web UIs.
-Start with session_create (it becomes the current session; tools also take sessionId). Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press, scroll and screenshot accept. After that, each action reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text> or ref=<landmark> instead of raising maxChars. To reach a dev server on your machine, call tunnel_open with its port when it is listed (the openbase mcp bridge serves it on that machine); otherwise run "openbase tunnel <port>" there and call tunnel_attach. Then open http://localhost:<port>.
+Start with session_create (it becomes the current session; tools also take sessionId). Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press, scroll and screenshot accept. After that, each action reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text> or ref=<landmark> instead of raising maxChars. To reach a dev server on your machine, call tunnel_open with its port when it is listed (the openbase mcp bridge serves it on that machine); otherwise run "openbase tunnel <port>" there and call tunnel_attach. Then open http://localhost:<port>.
 check_page audits a URL at mobile, tablet and desktop. visual_baseline_save and visual_compare catch visual regressions. record_flow makes an MP4 and GIF of a flow. handoff plus wait_for_human lets a person finish a step (logins, CAPTCHAs).%s verify_run runs a check file (docs/verify.md) at several viewports and saves the proof: video, HAR, trace, screenshots and SHA-256 digests. Every tool call is recorded as a step of an eval run; name the task with run_start and grade it with run_end.`
 
 // serverInstructions are the instructions with the inbox sentence that fits
@@ -317,14 +317,14 @@ func (s *Server) listTools(next sdk.MethodHandler) sdk.MethodHandler {
 			project = p.ID
 		}
 		hidden := s.hiddenTools(ctx, project)
-		if len(hidden) == 0 && profile != ProfileBrowse {
+		if len(hidden) == 0 && profile != ProfileBrowse && profile != ProfileCore {
 			return res, nil
 		}
 		out := *list
 		out.Tools = make([]*sdk.Tool, 0, len(list.Tools))
 		for _, t := range list.Tools {
 			if !hidden[t.Name] && inProfile(profile, t.Name) {
-				out.Tools = append(out.Tools, t)
+				out.Tools = append(out.Tools, listed(profile, t))
 			}
 		}
 		return &out, nil
@@ -474,7 +474,7 @@ func (s *Server) Handler() http.Handler {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 		profile := r.URL.Query().Get("profile")
 		if !validProfile(profile) {
-			http.Error(w, "profile must be full or browse", http.StatusBadRequest)
+			http.Error(w, "profile must be core, browse or full", http.StatusBadRequest)
 			return
 		}
 		ctx := context.WithValue(r.Context(), projectKey{}, p)

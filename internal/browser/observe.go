@@ -6,6 +6,7 @@ package browser
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -528,6 +529,32 @@ func pageOutline(t *axTree, limit int) string {
 	return strings.TrimRight(head+outlineText(entries, nil, limit-len(head)), "\n")
 }
 
+// smallPageMax is the most a new document's compact view may take for a
+// change report to show it whole instead of an outline: a sign-in form or a
+// confirmation page then needs no snapshot call.
+const smallPageMax = 2000
+
+// smallPage renders a new document's compact view when it fits in limit
+// bytes.
+func (b *Browser) smallPage(ctx context.Context, t *Tab, tree *axTree, limit int) (string, bool) {
+	if tree.root == nil {
+		return "", false
+	}
+	b.mu.Lock()
+	base, _ := url.Parse(t.URL)
+	b.mu.Unlock()
+	r := &renderer{b: b, ctx: ctx, tab: t, max: limit, compact: true, hrefs: true, base: base, marks: map[int64]int{}}
+	for _, id := range tree.root.ChildIDs {
+		r.walk(tree, tree.nodes[id], 0, "")
+	}
+	r.flush()
+	if r.truncated || r.sb.Len() == 0 {
+		return "", false
+	}
+	_, total := outline(tree, tree.root)
+	return "new page, " + elements(total) + ":\n" + strings.TrimRight(r.sb.String(), "\n"), true
+}
+
 // keep makes tree the page the tab's next change report is measured
 // against, and returns the one it replaces.
 func (b *Browser) keep(t *Tab, tree *axTree) (old, now *pageState) {
@@ -574,6 +601,14 @@ func (b *Browser) Baseline(ctx context.Context, tabID string) {
 func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Duration) {
 	start := time.Now()
 	deadline := start.Add(limit)
+	// The grace counts from the end of the action when Settle saw it: the
+	// time Settle spent watching the DOM is part of it.
+	graceFrom := start
+	b.mu.Lock()
+	if a := t.actedAt; !a.IsZero() && start.Sub(a) < settleCap+quietGrace {
+		graceFrom = a
+	}
+	b.mu.Unlock()
 	waited := false
 	for {
 		b.mu.Lock()
@@ -589,20 +624,23 @@ func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Durat
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			break
 		}
-		if !busy && (waited || started || time.Since(start) >= quietGrace) {
+		if !busy && (waited || started || time.Since(graceFrom) >= quietGrace) {
 			break
 		}
 		waited = waited || busy
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if waited {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// quietGrace is how long a change report waits for a request to start after
-// an action that has started none yet.
-const quietGrace = 200 * time.Millisecond
+// quietGrace is how long after an action a change report waits for a
+// request to start when the action has started none yet: pages often fetch
+// from a timer a moment after a click. Every action that starts no request
+// pays it, so it is short; a debounced search box (hundreds of ms) is not
+// waited for.
+const quietGrace = 60 * time.Millisecond
 
 // Changes reports, in at most limit bytes, what changed on a tab since its
 // last snapshot or change report, after waiting for the fetches started
@@ -622,6 +660,9 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 	b.remember(t, treeRefs(tree))
 	old, now := b.keep(t, tree)
 	if old == nil || old.doc != now.doc {
+		if page, ok := b.smallPage(ctx, t, tree, max(limit, smallPageMax)); ok {
+			return page, nil
+		}
 		return pageOutline(tree, limit), nil
 	}
 	report := now.changes(old, limit)
