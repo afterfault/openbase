@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
 # TEMPORARY diagnostics: the host settings that decide what a crashing process does.
 for k in kernel.core_pattern kernel.core_pipe_limit fs.suid_dumpable kernel.yama.ptrace_scope kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone kernel.core_uses_pid; do echo "$k = $(sysctl -n $k 2>&1)"; done
 uname -a; nproc; free -m | head -2; ulimit -c

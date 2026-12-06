@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
 # TEMPORARY diagnostics for renderer crashes on hosted runners.
 set -u
 img=$1; label=$2; shift 2

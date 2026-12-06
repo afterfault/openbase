@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
 // TEMPORARY diagnostics: crash a renderer over CDP and time what the browser reports.
 const base = process.argv[2] || "http://127.0.0.1:9222";
 const limit = Number(process.argv[3] || 120000);
