@@ -16,7 +16,7 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 On the machine where the tool runs, one command adds OpenBase to its config:
 
 ```sh
-openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed, opencode
+openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed, opencode, freehand
 openbase connect --check claude-code
 openbase connect --check            # every tool: ok, FAILED (with the reason), not connected
 ```
@@ -97,6 +97,7 @@ Windows, `~/Library/Application Support/Code/User` on macOS and
 | `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
 | `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
 | `opencode` (alias `open-code`) | `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`; `opencode.jsonc` when only that one exists) | `opencode.json` | `mcp` | [opencode.ai](https://opencode.ai/docs/mcp-servers/) |
+| `freehand` | `~/.freehand/config.json` (`$FREEHAND_HOME` when set); the stdio entry has `"persistent": true`, so one bridge keeps the session between calls | none | `mcp_servers` | [microsoft/FreeHand](https://github.com/microsoft/FreeHand/blob/main/docs/usage.md#mcp-servers) |
 
 ### By hand
 

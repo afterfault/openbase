@@ -348,6 +348,8 @@ func TestUserPaths(t *testing.T) {
 		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG": "/custom/oc.jsonc"}), "/custom/oc.jsonc"},
 		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG_DIR": "/ocdir"}), "/ocdir/opencode.json"},
 		{"open-code", env("linux", "/home/me", map[string]string{"OPENCODE_JSONC": "1"}), "/home/me/.config/opencode/opencode.jsonc"},
+		{"freehand", env("darwin", "/Users/me", nil), "/Users/me/.freehand/config.json"},
+		{"freehand", env("linux", "/home/me", map[string]string{"FREEHAND_HOME": "/fh"}), "/fh/config.json"},
 	}
 	for _, tc := range cases {
 		c, ok := Find(tc.client)

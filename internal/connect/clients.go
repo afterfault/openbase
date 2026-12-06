@@ -625,6 +625,36 @@ var clients = []*Client{
 			return readEntry([]string{"url"}, "headers")(m)
 		},
 	},
+	{
+		// https://github.com/microsoft/FreeHand/blob/main/docs/usage.md#mcp-servers:
+		// $FREEHAND_HOME/config.json (~/.freehand/config.json); "mcp_servers"
+		// with command/args/env, or url with headers. No project file: a
+		// repository cannot add servers. Freehand starts a stdio server for
+		// every call unless "persistent": true keeps one running, and the
+		// bridge holds the current session and tunnels per connection, so
+		// the stdio entry asks for it.
+		ID: "freehand", Name: "Freehand", Doc: "https://github.com/microsoft/FreeHand/blob/main/docs/usage.md#mcp-servers",
+		After: "Start a new Freehand session (freehand mcp lists it).",
+		user: func(e Env) (string, error) {
+			return e.join(freehandHome(e), "config.json"), nil
+		},
+		key: func(bool) string { return "mcp_servers" },
+		entry: func(s Server, _ bool) any {
+			if s.HTTP() {
+				return remote(s, "", "url")
+			}
+			return stdio(s, "", kv{"persistent", true})
+		},
+		read: readEntry([]string{"url"}, "headers"),
+	},
+}
+
+// freehandHome is $FREEHAND_HOME or ~/.freehand.
+func freehandHome(e Env) string {
+	if d := e.get("FREEHAND_HOME"); d != "" {
+		return d
+	}
+	return e.join(e.Home, ".freehand")
 }
 
 // Generic is the plain mcpServers shape most other MCP clients accept.

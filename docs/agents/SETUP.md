@@ -75,6 +75,7 @@ Pick the tool the agent runs in:
 | `roo` | Roo Code |
 | `zed` | Zed |
 | `opencode` | OpenCode |
+| `freehand` | Freehand |
 
 ```sh
 CLIENT=claude-code
