@@ -139,7 +139,7 @@
   // does not use safe-action mode (the endpoint answers 404).
   const acts = document.getElementById("acts");
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-  let canDecide = false, seen = "";
+  let canDecide = false, canApprove = false, seen = "";
   function card(a) {
     if (a.status !== "pending") {
       const d = el("div", "act done");
@@ -187,7 +187,8 @@
         seen = ""; poll(0);
       };
       ok.onclick = () => decide("approve"); no.onclick = () => decide("reject");
-      row.append(ok, no); c.append(row, err);
+      if (canApprove) row.append(ok);
+      row.append(no); c.append(row, err);
     }
     return c;
   }
@@ -197,7 +198,7 @@
     if (res && res.status === 404) { acts.hidden = true; return; }
     if (res && res.ok) {
       const v = await res.json();
-      canDecide = v.canDecide;
+      canDecide = v.canDecide; canApprove = v.canApprove !== false && canDecide;
       const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status + (a.shownDigest || "")));
       if (key !== seen) {
         seen = key;

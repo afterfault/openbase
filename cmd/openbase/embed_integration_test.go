@@ -479,6 +479,107 @@ func TestEmbed(t *testing.T) {
 		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"agent"}`).expect(t, 200, nil)
 	})
 
+	t.Run("an agent's live_view link is not a person", func(t *testing.T) {
+		b := f.create(t, f.key, `{"browserSettings":{"passkeys":true,"safeActions":{"mode":"hold"}}}`)
+		defer f.release(t, f.key, b.ID)
+		a := connectHTTP(t, f, f.key)
+		a.call("session_use", map[string]any{"sessionId": b.ID})
+		out, _ := a.call("live_view", map[string]any{"sessionId": b.ID})
+		var agentLink string
+		for line := range strings.SplitSeq(out, "\n") {
+			if l, ok := strings.CutPrefix(line, "watch and control: "); ok {
+				agentLink = l
+			}
+		}
+		u, err := url.Parse(agentLink)
+		if err != nil || u.Query().Get("live") == "" {
+			t.Fatalf("live_view gave no control link: %s", out)
+		}
+		live := "?live=" + url.QueryEscape(u.Query().Get("live"))
+		base := "/live/" + b.ID
+		var ctl embedLinks
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/embed-tokens", f.key, `{"scope":"control"}`).expect(t, 201, &ctl)
+		person := map[string]string{"X-OpenBase-Embed-Token": ctl.Token}
+		holder := func(want string) {
+			t.Helper()
+			var c struct{ Holder string }
+			f.json(t.Context(), "GET", "/v1/x/sessions/"+b.ID+"/control", f.key, "").expect(t, 200, &c)
+			if c.Holder != want {
+				t.Fatalf("holder %q, want %q", c.Holder, want)
+			}
+		}
+
+		toAgent := func() {
+			t.Helper()
+			f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"agent"}`).expect(t, 200, nil)
+		}
+
+		t.Run("it still watches and sends input", func(t *testing.T) {
+			f.json(t.Context(), "GET", base+"/pages"+live, "", "").expect(t, 200, nil)
+			f.json(t.Context(), "GET", base+"/control"+live, "", "").expect(t, 200, nil)
+			c := openLive(t, f, base+live)
+			defer func() { _ = c.CloseNow() }()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			if err := wsjson.Write(ctx, c, map[string]any{"id": 7, "method": "Input.dispatchKeyEvent", "params": map[string]any{"type": "keyDown", "key": "a"}}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				var reply struct {
+					ID    int64
+					Error *struct{ Message string }
+				}
+				if err := wsjson.Read(ctx, c, &reply); err != nil {
+					t.Fatal(err)
+				}
+				if reply.ID == 7 {
+					if reply.Error != nil {
+						t.Fatalf("the agent's control link could not send input: %s", reply.Error.Message)
+					}
+					return
+				}
+			}
+		})
+
+		t.Run("it cannot take control as a person", func(t *testing.T) {
+			defer toAgent()
+			f.call(t.Context(), "POST", base+"/control"+live, "", strings.NewReader(`{"holder":"human","by":"Alice"}`), nil).expect(t, 403, nil)
+			holder("agent")
+			// The person's embed control link can.
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			// The agent's link gives control back.
+			f.call(t.Context(), "POST", base+"/control"+live, "", strings.NewReader(`{"holder":"agent"}`), nil).expect(t, 200, nil)
+			holder("agent")
+		})
+
+		t.Run("it cannot read or answer passkey requests", func(t *testing.T) {
+			defer toAgent()
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			f.call(t.Context(), "GET", base+"/passkeys"+live, "", nil, nil).expect(t, 403, nil)
+			f.call(t.Context(), "GET", base+"/passkeys/5"+live, "", nil, nil).expect(t, 403, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5"+live, "", strings.NewReader(`{"response":{"id":"a"}}`), nil).expect(t, 403, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5"+live, "", strings.NewReader(`{"decline":true}`), nil).expect(t, 403, nil)
+			// The person's link reads and answers them.
+			f.call(t.Context(), "GET", base+"/passkeys", "", nil, person).expect(t, 200, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5", "", strings.NewReader(`{"decline":true}`), person).expect(t, 410, nil)
+		})
+
+		t.Run("it approves only what decide_action may", func(t *testing.T) {
+			// mcpApprove is off: the agent's link may reject but not approve;
+			// the person's link may approve.
+			var acts struct{ CanDecide, CanApprove bool }
+			f.json(t.Context(), "GET", base+"/actions"+live, "", "").expect(t, 200, &acts)
+			if !acts.CanDecide || acts.CanApprove {
+				t.Errorf("agent link actions panel %+v", acts)
+			}
+			f.json(t.Context(), "POST", base+"/actions/x/approve"+live, "", "{}").expect(t, 403, nil)
+			f.json(t.Context(), "POST", base+"/actions/x/reject"+live, "", "{}").expect(t, 404, nil)
+			f.call(t.Context(), "POST", base+"/actions/x/approve", "", strings.NewReader("{}"), person).expect(t, 404, nil)
+		})
+	})
+
 	t.Run("hand-over limits", func(t *testing.T) {
 		b := f.create(t, f.key, `{}`)
 		defer f.release(t, f.key, b.ID)

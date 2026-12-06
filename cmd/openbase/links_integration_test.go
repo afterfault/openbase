@@ -131,7 +131,7 @@ func TestLiveAndMediaLinks(t *testing.T) {
 	})
 
 	t.Run("links expire", func(t *testing.T) {
-		old := signer.LiveToken(a.ID, 0, time.Now().Add(-time.Second).Unix(), true)
+		old := signer.LiveToken(a.ID, 0, time.Now().Add(-time.Second).Unix(), auth.LivePerson)
 		f.json(t.Context(), "GET", "/live/"+a.ID+"/pages?live="+url.QueryEscape(old), "", "").expect(t, 401, nil)
 		exp := time.Now().Add(-time.Second).Unix()
 		media := fmt.Sprintf("/v1/sessions/%s/replays/0/segments/0?expires=%d&token=%s", a.ID, exp, signer.MediaToken(a.ID, 0, exp))

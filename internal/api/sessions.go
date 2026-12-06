@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/resmap"
@@ -454,12 +455,17 @@ func (a *API) debug(w http.ResponseWriter, r *http.Request, p store.Project) err
 	links := a.response(record, false)
 	// Signed links that open a view for liveLinkTTL: control links may
 	// control the browser, view links only watch. None carries the signing
-	// key.
-	top := a.liveLink(record, control, "")
+	// key. These are the links an app shows the person (Browserbase's live
+	// view), so a control link acts as the person.
+	scope := auth.LiveView
+	if control {
+		scope = auth.LivePerson
+	}
+	top := a.liveLink(record, scope, "")
 	pages := make([]debugPage, 0, len(info.Pages))
 	for _, target := range info.Pages {
 		target.FaviconURL = favicon(target.URL, target.FaviconURL)
-		page := a.liveLink(record, control, target.ID)
+		page := a.liveLink(record, scope, target.ID)
 		pages = append(pages, debugPage{target, page, page})
 	}
 	write(w, 200, map[string]any{"debuggerUrl": top, "debuggerFullscreenUrl": top, "wsUrl": links.ConnectURL, "pages": pages})

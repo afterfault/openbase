@@ -20,6 +20,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -192,7 +193,7 @@ func TestRenewalStopsAtTheMintedLifetime(t *testing.T) {
 		t.Fatal("a renewed token outlived the 30 s it was minted with")
 	}
 	// A live link renews for 15 min at a time, up to liveLinkMaxAge.
-	u, _ := url.Parse(a.liveLink(rec, false, ""))
+	u, _ := url.Parse(a.liveLink(rec, auth.LiveView, ""))
 	g, ok = a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
 	if !ok || time.Until(time.Unix(g.Expires, 0)) > liveLinkTTL || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
 		t.Fatalf("live link grant %+v", g)
@@ -230,10 +231,73 @@ func TestExplicitTTLIsTheRenewalLimit(t *testing.T) {
 			t.Fatalf("ttl %s: a token with an edited lifetime verifies", ttl)
 		}
 	}
-	u, _ := url.Parse(a.liveLink(rec, true, ""))
+	u, _ := url.Parse(a.liveLink(rec, auth.LivePerson, ""))
 	g, ok := a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
 	if !ok || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
 		t.Fatalf("a live link without a ttl renews only to %s", time.Unix(g.Until, 0))
+	}
+}
+
+// The control link the MCP live_view tool hands the agent sends input but
+// never acts as the person, and an open view renewing it keeps it so; the
+// links minted for a person (embed control tokens, the API's debug links)
+// do act as the person.
+func TestAgentLinksAreNotAPerson(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000004", LinkEpoch: 1, Status: store.Running}
+	grant := func(link string) auth.LiveGrant {
+		t.Helper()
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, ok := a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
+		if !ok {
+			t.Fatalf("link %s does not verify", link)
+		}
+		return g
+	}
+	_, watch, control := a.Links(rec)
+	if g := grant(watch); g.Control || g.Person {
+		t.Fatalf("live_view watch link %+v", g)
+	}
+	g := grant(control)
+	if !g.Control || g.Person || g.Scope != auth.LiveAgent {
+		t.Fatalf("live_view control link %+v: want input without person authority", g)
+	}
+	access := liveAccess{input: g.Control, person: g.Person, link: true, epoch: rec.LinkEpoch, until: g.Until}
+	if !access.agentLink() {
+		t.Fatal("a live_view control link is not seen as the agent's")
+	}
+	renewed, ok := a.signer.VerifyLiveGrant(rec.ID, a.renewedLive(rec.ID, access), rec.LinkEpoch, time.Now())
+	if !ok || !renewed.Control || renewed.Person {
+		t.Fatalf("renewing an agent link gave %+v", renewed)
+	}
+	for name, l := range map[string]string{"embed control token": a.Embed(rec, true, time.Minute).ViewerURL, "debug control link": a.liveLink(rec, auth.LivePerson, "")} {
+		g := grant(l)
+		access := liveAccess{input: g.Control, person: g.Person, link: true, epoch: rec.LinkEpoch, until: g.Until}
+		if !g.Person || access.agentLink() {
+			t.Fatalf("%s %+v is not a person's", name, g)
+		}
+		if r, _ := a.signer.VerifyLiveGrant(rec.ID, a.renewedLive(rec.ID, access), rec.LinkEpoch, time.Now()); !r.Person {
+			t.Fatalf("renewing the %s dropped the person scope", name)
+		}
+	}
+	if (liveAccess{input: true, key: true}).agentLink() || !(liveAccess{input: true, person: true, hand: &store.Handoff{}}).person {
+		t.Fatal("the signing key and handoff links have their own rules")
+	}
+}
+
+// A link the agent minted approves a held action only where the agent's
+// own decide_action could (safeActions.mcpApprove); a person's link always
+// may.
+func TestAgentLinkApprovesOnlyWhatTheAgentMay(t *testing.T) {
+	agent := liveAccess{input: true, link: true}
+	person := liveAccess{input: true, person: true, link: true}
+	off := store.Session{Observe: store.ObserveOptions{SafeActions: &contract.SafeActions{Mode: "hold"}}}
+	on := store.Session{Observe: store.ObserveOptions{SafeActions: &contract.SafeActions{Mode: "hold", MCPApprove: true}}}
+	if !agentApproveOff(off, agent) || agentApproveOff(on, agent) || agentApproveOff(off, person) || agentApproveOff(off, liveAccess{input: true, key: true}) {
+		t.Fatal("agentApproveOff")
 	}
 }
 

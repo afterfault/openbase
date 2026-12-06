@@ -46,7 +46,8 @@ const passkeyResponseLimit = 64 << 10
 // /live/{id}/passkeys), reads one with its options (GET
 // /live/{id}/passkeys/{req}) or answers it (POST): {"response": the
 // credential's toJSON()} or {"decline": true}. Every call needs a control
-// link and a person holding control; the agent alone never reaches them.
+// link minted for a person (not the agent's live_view link or signing key)
+// and a person holding control; the agent alone never reaches them.
 func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 	if !a.cors(w, r) {
 		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
@@ -65,6 +66,11 @@ func (a *API) livePasskeys(w http.ResponseWriter, r *http.Request) {
 	if access.key {
 		// The signing key is the agent's credential: never a person's.
 		fail(w, problem{http.StatusForbidden, "passkey requests are answered from a control link a person opened, not with the session's signing key"})
+		return
+	}
+	if !access.person {
+		// Nor is a link the agent minted with live_view.
+		fail(w, problem{http.StatusForbidden, "this link was made for the agent (live_view): passkey requests are answered from an embed control link or a handoff link"})
 		return
 	}
 	if a.passkeys == nil || !rec.Observe.Passkeys {

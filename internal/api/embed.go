@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
 )
@@ -178,11 +179,13 @@ func (a *API) Embed(r store.Session, control bool, ttl time.Duration) EmbedLinks
 	exp := time.Now().Add(ttl)
 	// Renewing the token (an open view does, as it polls its pages) never
 	// takes it past this expiry.
-	tok := a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, exp.Unix(), exp.Unix(), control)
-	scope := "view"
+	// An embed token is for the person using the embedding app: its
+	// control scope may act as the person in control.
+	live, scope := auth.LiveView, "view"
 	if control {
-		scope = "control"
+		live, scope = auth.LivePerson, "control"
 	}
+	tok := a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, exp.Unix(), exp.Unix(), live)
 	q := url.Values{"token": {tok}}.Encode()
 	base := a.cfg.PublicURL + "/v1/x/sessions/" + r.ID + "/events"
 	ws := "ws" + strings.TrimPrefix(base, "http") + "/ws?" + q
@@ -386,6 +389,13 @@ func (a *API) liveControl(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		if v.Holder == store.HolderHuman && access.agentLink() {
+			// A link the agent minted (live_view) is the agent's: whoever
+			// holds it cannot claim to be a person, who could then answer
+			// passkey requests and decide what the agent may not.
+			fail(w, problem{http.StatusForbidden, "this link was made for the agent (live_view): it can send input but not take control as a person; a person takes control from an embed control link or a handoff link"})
+			return
+		}
 		if access.key && v.Holder == store.HolderHuman && rec.Observe.Passkeys {
 			// Passkey requests go to a person in control: in a session with
 			// the relay, the agent's credential cannot claim to be one.
@@ -434,7 +444,7 @@ func (a *API) eventAccess(r *http.Request) (store.Session, liveAccess, error) {
 		if !ok {
 			return store.Session{}, liveAccess{}, contract.ErrUnauthorized
 		}
-		return rec, liveAccess{input: grant.Control, link: true, epoch: rec.LinkEpoch, until: grant.Until}, nil
+		return rec, liveAccess{input: grant.Control, person: grant.Person, link: true, epoch: rec.LinkEpoch, until: grant.Until}, nil
 	}
 	p, err := a.Authenticate(r)
 	if err != nil {

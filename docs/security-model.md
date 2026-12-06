@@ -60,6 +60,7 @@ cannot load.
 | Connect URL | Drive the browser over CDP | Until the session ends | Release the session. |
 | Live view, control (`debuggerUrl`, `debuggerFullscreenUrl`) | Watch and send input; no scripts, cookies, storage or downloads | Opens a view for 15 minutes after it was issued | `POST /v1/x/sessions/{id}/links/revoke` |
 | Live view, watch (`/debug?access=view`) | Watch only | 15 minutes | Same |
+| MCP `live_view` control link | Watch and send input, but never act as the person: it cannot take control as a person, answer passkey requests or approve a held action the agent's own `decide_action` could not | 15 minutes | Same |
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
 | Handoff links | Let a person finish one step | At most one hour | Same |
 

@@ -62,15 +62,18 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	return a.service.Create(ctx, in)
 }
 
-// Links returns a running session's CDP connect URL and signed live-view
-// links: watch only watches, control may also send input. Both open a view
-// for liveLinkTTL.
+// Links returns a running session's CDP connect URL and the signed
+// live-view links the MCP live_view tool gives the agent: watch only
+// watches, control may also send input. Both open a view for liveLinkTTL.
+// The agent can open them itself, so control is an agent link
+// (auth.LiveAgent): it never takes control as a person, answers passkey
+// requests or approves what decide_action may not.
 func (a *API) Links(r store.Session) (connect, watch, control string) {
 	v := a.response(r, false)
 	if v.SigningKey == "" {
 		return "", "", ""
 	}
-	return v.ConnectURL, a.liveLink(r, false, ""), a.liveLink(r, true, "")
+	return v.ConnectURL, a.liveLink(r, auth.LiveView, ""), a.liveLink(r, auth.LiveAgent, "")
 }
 
 // artifactLinkTTL is how long a signed artifact link works. Afterwards the

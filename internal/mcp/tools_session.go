@@ -297,7 +297,7 @@ func (s *Server) sessionTools() {
 			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s (or call recording sessionId=%s)", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID), r.ID), nil
 		})
 
-	add(s, &sdk.Tool{Name: "live_view", Description: "Get live-view links for a person: one that only watches and one that can also control the session. Each opens a view for 15 minutes. For a link that waits for the person to finish, use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "live_view", Description: "Get live-view links: one that only watches and one that can also send input. Each opens a view for 15 minutes. The control link cannot take control as a person, answer passkey requests or approve held actions; for a person to do those, use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in sessionIn) (result, error) {
 			r, err := k.sessionID(ctx, in.SessionID)
 			if err != nil {

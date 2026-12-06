@@ -22,6 +22,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
@@ -211,6 +212,14 @@ func (a *API) observeEntries(kind string) endpoint {
 type liveAccess struct {
 	// input: the viewer may send input and decide held actions.
 	input bool
+	// person: the credential was minted for a person, so it may act as
+	// the person in control: take control as a person, answer passkey
+	// requests and approve held actions. A control link (an embed token,
+	// the API's debug links) or a handoff link that allows input is one.
+	// The agent's credentials never are: a link minted with the MCP
+	// live_view tool (auth.LiveAgent) sends input only, and the signing
+	// key has its own rules.
+	person bool
 	// hand is the handoff of a handoff link; it bounds how long the view
 	// may stay open.
 	hand *store.Handoff
@@ -239,7 +248,7 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 		if err != nil || h.SessionID != id || h.DoneAt != nil {
 			return store.Session{}, access, contract.ErrUnauthorized
 		}
-		access = liveAccess{input: h.AllowInput, hand: &h}
+		access = liveAccess{input: h.AllowInput, person: h.AllowInput, hand: &h}
 	case linkToken(r, "live") != "":
 		// The epoch lives in the session row, so look it up first; an
 		// unknown session is as unauthorized as a bad token.
@@ -253,7 +262,7 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 		if !ok {
 			return store.Session{}, access, contract.ErrUnauthorized
 		}
-		access = liveAccess{input: grant.Control, link: true, epoch: record.LinkEpoch, until: grant.Until}
+		access = liveAccess{input: grant.Control, person: grant.Person, link: true, epoch: record.LinkEpoch, until: grant.Until}
 	default:
 		if got, err := a.signer.VerifySigningKey(q.Get("signingKey")); err != nil || got != id {
 			return store.Session{}, access, contract.ErrUnauthorized
@@ -271,6 +280,21 @@ func (a *API) live(r *http.Request) (store.Session, liveAccess, error) {
 		return store.Session{}, access, contract.ErrUnauthorized
 	}
 	return record, access, nil
+}
+
+// agentLink reports whether the credential is a link minted for the agent
+// (auth.LiveAgent): it sends input but may not act as the person.
+func (l liveAccess) agentLink() bool { return l.link && l.input && !l.person }
+
+// scope is the scope a renewal of a live link keeps.
+func (l liveAccess) scope() auth.LiveScope {
+	switch {
+	case l.input && l.person:
+		return auth.LivePerson
+	case l.input:
+		return auth.LiveAgent
+	}
+	return auth.LiveView
 }
 
 // endLink closes a live-link viewer's socket once the session's links are

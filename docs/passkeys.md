@@ -141,15 +141,22 @@ can deny the request.
 - `POST /live/{id}/passkeys/{requestId}` with `{"response": credential.toJSON()}`
   answers, or with `{"decline": true}` refuses.
 
-Each call takes a control token (`X-OpenBase-Embed-Token`, a control live
-link or a handoff link that allows input) and a person holding control. The
-session's signing key is refused: it is the CDP client's credential, not a
-person's. In a session with passkeys it cannot hand control to a person
-either.
+Each call takes a control token minted for a person (`X-OpenBase-Embed-Token`,
+a control link from `GET /v1/sessions/{id}/debug` or a handoff link that
+allows input) and a person holding control. The agent's credentials are
+refused:
+
+- the session's signing key, the CDP client's credential. In a session with
+  passkeys it cannot hand control to a person either;
+- the control link the MCP `live_view` tool returns. The agent can open it
+  itself, so it watches and sends input but never takes control as a person,
+  reads or answers a passkey request, or approves a held action its own
+  `decide_action` could not. The scope is signed into the link, so editing
+  it breaks the link.
 
 | Status | Meaning |
 |---|---|
-| `403` | a view link or the signing key: only a control link answers passkeys |
+| `403` | a view link, the signing key or the agent's `live_view` link: only a control link minted for a person answers passkeys |
 | `404` | the session runs without `passkeys` |
 | `409` | the agent holds control: take control first |
 | `410` | the request has ended: answered, cancelled by the page or out of time |
@@ -163,9 +170,10 @@ iframe to call `navigator.credentials`.
 ## Security
 
 - **Never the agent alone.** A request reaches someone only while a person
-  holds control, and every passkey endpoint checks for a control link and a
-  person in control. The agent's tools have no way to answer one, and the
-  session's signing key can neither answer one nor take control as a person.
+  holds control, and every passkey endpoint checks for a control link minted
+  for a person and a person in control. The agent's tools have no way to
+  answer one, and neither the session's signing key nor the control link the
+  agent gets from `live_view` can answer one or take control as a person.
 - **One ceremony, one decision.** The person approves each request on its
   own, with the site and page in front of them. Their browser checks the
   site against the page as it does for any passkey.
@@ -187,6 +195,6 @@ iframe to call `navigator.credentials`.
   before it is claimed, and so obtain a sign-in to the site the card shows.
   Give a session's CDP access only to code you would trust with the sign-ins
   a person completes in that session.
-- **Any control link sees the card.** The card goes to every view opened
-  with a control link while a person holds control, not only to the view
-  that took control.
+- **Any person's control link sees the card.** The card goes to every view
+  opened with a control link minted for a person while a person holds
+  control, not only to the view that took control.
