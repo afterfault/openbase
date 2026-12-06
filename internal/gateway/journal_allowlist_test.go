@@ -59,9 +59,7 @@ func TestJournalLogsOnlyKnownCommands(t *testing.T) {
 			t.Errorf("an entry lost its method or reply: %+v", e)
 		}
 	}
-	if q.bytes.Load() != 0 {
-		t.Errorf("capture budget leaked %d bytes", q.bytes.Load())
-	}
+	budgetReleased(t, q)
 }
 
 // TestJournalKeepsIDsAndScrubsURLs checks what the log keeps of commands it
@@ -117,7 +115,5 @@ func TestJournalKeepsIDsAndScrubsURLs(t *testing.T) {
 	if !strings.Contains(string(got[3].ResponseRaw), "Cannot navigate") {
 		t.Errorf("error message dropped: %s", got[3].ResponseRaw)
 	}
-	if q.bytes.Load() != 0 {
-		t.Errorf("capture budget leaked %d bytes", q.bytes.Load())
-	}
+	budgetReleased(t, q)
 }

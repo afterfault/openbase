@@ -195,30 +195,43 @@ async function fetchWithRetry(urlStr, requireHTTPS, fetchImpl = globalThis.fetch
   throw lastErr;
 }
 
+export function windowsTar(env = process.env) {
+  const root = env.SystemRoot || env.SYSTEMROOT;
+  if (root) {
+    const bsdtar = path.join(root, "System32", "tar.exe");
+    if (fs.existsSync(bsdtar)) return bsdtar;
+  }
+  return "tar";
+}
+
 function extractArchive(archivePath, target, outDir) {
   if (target.ext === "tar.gz") {
     execFileSync("tar", ["-xzf", archivePath, "-C", outDir, target.exeName], {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } else {
-    // Windows 10+ ships bsdtar which extracts .zip directly; fall back to
-    // PowerShell Expand-Archive if bsdtar is unavailable.
+    // Windows 10+ ships bsdtar, which extracts .zip directly. Call it by its
+    // full path: in Git Bash or MSYS2 a plain "tar" is GNU tar, which cannot
+    // read .zip. Fall back to PowerShell's Expand-Archive without bsdtar.
     try {
-      execFileSync("tar", ["-xf", archivePath, "-C", outDir, target.exeName], {
+      execFileSync(windowsTar(), ["-xf", archivePath, "-C", outDir, target.exeName], {
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch {
+      // -Command does not bind trailing arguments to $args, so the paths go
+      // in through the environment.
       execFileSync(
         "powershell.exe",
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
-          archivePath,
-          outDir,
+          "Expand-Archive -LiteralPath $env:OPENBASE_ZIP -DestinationPath $env:OPENBASE_DEST -Force",
         ],
-        { stdio: ["ignore", "pipe", "pipe"] },
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, OPENBASE_ZIP: archivePath, OPENBASE_DEST: outDir },
+        },
       );
     }
   }

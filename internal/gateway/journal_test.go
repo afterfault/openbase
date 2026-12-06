@@ -16,6 +16,21 @@ import (
 type collect chan contract.CDPLogEntry
 
 func (s collect) AppendCDP(e contract.CDPLogEntry) { s <- e }
+
+// budgetReleased waits for the queue to give back every captured byte. The
+// drain goroutine hands an entry to the sink before it releases the entry's
+// bytes, so a test that has just received the last entry can be ahead of it.
+func budgetReleased(t *testing.T, q *logQueue) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for q.bytes.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Errorf("capture budget leaked %d bytes", q.bytes.Load())
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 func frame(j *journal, client bool, msg string) {
 	tap := j.tap(client)()
 	_, _ = tap.Write([]byte(msg))
