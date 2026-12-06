@@ -6,6 +6,78 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.2
+
+### CLI npm wrapper
+
+- `npx @afterfault/openbase` installs on Windows from Git Bash and MSYS2 shells too. It calls Windows' own `tar.exe` by full path, since GNU tar there cannot read the .zip, and its PowerShell fallback now receives the archive path.
+
+### Client setup
+
+- `openbase connect CLIENT` now also installs the `openbase` Agent Skill (`skills/openbase/SKILL.md`) into the tool's skills folder (`~/.claude/skills`, `~/.agents/skills`, `~/.gemini/config/skills`, `~/.copilot/skills`, `~/.cline/skills`, or the project's folder with `--project`) and adds a short marked section telling the agent to use OpenBase for browser work to the instructions file the tool always loads (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `global_rules.md`, `.roo/rules/openbase.md`). Text outside the section is kept byte for byte, an older section is replaced in place, and a same-named skill OpenBase did not write, or a linked one, is left alone. `--no-skill` and `--no-rule` leave them out; `--remove` takes them out with the MCP entry.
+- The skill lives in `skills/` (Apache-2.0), so `npx skills add afterfault/openbase` and other skill installers find it too.
+
+### Local mode
+
+- `OPENBASE_LOCAL_HEADED` takes two more values: `offscreen` runs the local browser headed with its windows off the screen, for sites whose bot checks turn away headless Chrome; `auto` picks `offscreen` on Windows and X11 desktops and headless elsewhere. Unset still means headless.
+
+### Local mode
+
+- A browser that exits as it starts because this Linux blocks unprivileged user namespaces with AppArmor (Ubuntu 23.10 and later), which a Chrome for Testing that `openbase browser install` downloaded has no profile for, no longer points at a profile in use or missing system libraries. The error names the cause and prints the fix: one command that writes and loads an AppArmor profile for that browser, or `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` for the whole machine. `openbase browser install` says the same when the browser it installed cannot start its sandbox. OpenBase never runs the browser without its sandbox. See [docs/local-mode.md](docs/local-mode.md#the-browser-exits-as-it-starts-on-ubuntu-2310-or-later).
+
+### Browser
+
+- With out-of-process iframes on (`OPENBASE_OOPIF`), a click or hover on an element inside a cross-site frame waits until the page has drawn after scrolling the element into view. On a busy machine such a click used to be sent before the page redrew, landed where the frame had been, and was lost without an error.
+
+### Passkeys
+
+- `browserSettings.passkeys: true` (and `passkeys` on `session_create`) relays
+  the passkey requests of a session's pages to the person in control, who
+  answers each one with their own authenticator from `<openbase-browser>` or
+  the handoff page. A request made while the agent holds control is refused
+  at once. New events `passkey.requested` and `passkey.ended`, endpoints
+  `/live/{id}/passkeys`, and `answerPasskey` in `@openbase/embed`
+  ([docs/passkeys.md](docs/passkeys.md)).
+- The control link the MCP `live_view` tool returns is now the agent's: it
+  still watches and sends input, but it cannot take control as a person,
+  answer passkey requests, or approve a held action unless
+  `safeActions.mcpApprove` lets the agent approve (`403`). Embed control
+  tokens, the control links of `GET /v1/sessions/{id}/debug` and handoff
+  links work as before. The live view's actions list adds `canApprove`.
+
+### Sandboxes
+
+- Core dumps are off for every process in a session sandbox and function container. On hosts whose `kernel.core_pattern` pipes to a handler such as `systemd-coredump`, a renderer crash was reported minutes late (the crashed process stayed alive while the host read its memory) and its dump, holding the page's memory, was kept on the host's disk; the crash is now reported within milliseconds and no core dump is written.
+
+### Sandboxes
+
+- A page that runs out of memory now costs only its tab. Before, on a small sandbox such a page could kill the browser process too, ending the session and every other tab with it. The Docker runtime now starts every sandbox process at `oom_score_adj` -999, and once Chromium is up the agent puts its browser process and zygotes, which Chromium sets to 0, back there; the kernel now kills Chromium's renderers, then its restartable utility and GPU processes, before the browser, the agent or the display and audio servers. On Kubernetes this holds only for Pods with the Guaranteed QoS class (`OPENBASE_K8S_CPU_REQUEST` equal to `OPENBASE_SESSION_CPUS`).
+
+### Sessions
+
+- `GET /v1/x/sessions/{id}/audio/stream` is a duplex audio WebSocket for voice agents: the session's speaker out in 10 or 20 ms PCM frames, each with a sequence number, a dropped count and a capture time, and PCM in to its microphone, with `ping` (server clock, microphone audio queued) and `clear` (barge-in). A client that reads slowly loses the oldest frames, never the newest, and gets at most `queueMs` plus a round trip of old audio. The server reads up to two minutes of microphone audio ahead, so `ping` and `clear` sent behind a whole text-to-speech reply act at once, and a connection that drops without a close message stops its queued audio at once and frees its slots. Measured medians: page tone to client 51 ms, client audio to the page's `getUserMedia` 100 to 350 ms on a busy host, steady within a stream. See [docs/audio.md](docs/audio.md#duplex-stream) and [examples/audio-stream](examples/audio-stream/main.go).
+
+### MCP
+
+- Site atlas: each run on a site teaches OpenBase its affordances (search box, login form, pagination, filters, with durable locators), the endpoints its pages call (method, path template, auth kind, response shape hash), the rate limits and blocks it showed and the pace to keep, and compiled skills registered for it. navigate to a known origin adds a note of at most five lines saying what the site offers; the new `site_atlas` tool lists everything with provenance, confidence and expiry. Structure only: no page text, values, header values, cookies or anything that looks like a secret or personal data. Per project; admins can put projects in a share group. Nothing is learned in strict-privacy or stealth sessions. See [site-atlas.md](docs/site-atlas.md).
+
+### API
+
+- `GET`/`DELETE /v1/x/site-atlas`, `GET /v1/x/site-atlas/origins`, `GET /v1/x/site-atlas/sharing`, `PUT /v1/x/site-atlas/skills`, `POST /v1/x/site-atlas/skills/verify`, `DELETE /v1/x/site-atlas/skills`, and `GET`/`PUT /v1/x/admin/projects/{id}/site-atlas` for share groups.
+
+### MCP
+
+- `verify_run` works on a server whose public URL names another port or host
+  than the one it listens on, such as a stack started with
+  `openbase up --port 9090`. It used to fail with "could not reach OpenBase";
+  it now calls its own API and sessions on its listen address. Proofs and
+  dashboard links still show the public URL.
+
+### MCP
+
+- New tools `site_tools` and `site_tool_call`: when a page declares tools through WebMCP (`document.modelContext`), agents can list them, with their input schemas, and call them instead of clicking through the page. `navigate` says when a page offers tools. Everything the page writes about its tools is capped and labelled page-provided. Requests a tool makes go through safe-action holds like a click's. See [docs/webmcp.md](docs/webmcp.md).
+- New setting `OPENBASE_BROWSER_WEBMCP` (default `false`) runs non-stealth sessions, and local-mode browsers, with Chromium's WebMCP feature, so every page can declare tools; without it only sites in Chrome's WebMCP origin trial can.
+
 ## v0.3.1
 
 ### MCP
