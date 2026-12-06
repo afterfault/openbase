@@ -118,6 +118,7 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 		// A held action can wait for a person's decision: no page deadline.
 		k.armWatch()
 	}
+	k.keepBodies(ctx, b)
 	return r, b, pending, nil
 }
 

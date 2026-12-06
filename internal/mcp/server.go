@@ -34,6 +34,7 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/inbox"
@@ -56,7 +57,13 @@ type Deps struct {
 	Inbox    *inbox.Service   // nil disables the inbox tools
 	// Exits says which home exits are connected; nil leaves an exit's
 	// navigation errors without its state (exitreach.go).
-	Exits  ExitLinks
+	Exits ExitLinks
+	// Compile compiles runs and runs compiled functions; nil disables
+	// its tools.
+	Compile *compile.Service
+	// Driver, when set, is the browser driver to share (compile uses the
+	// same connections).
+	Driver *browser.Driver
 	Logger *slog.Logger
 }
 
@@ -113,6 +120,7 @@ type conn struct {
 	owned   map[string]bool // sessions this connection created or chose to use, all in the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
+	compile bool            // the run records calls for compile with their values (run_start compile:true)
 	// tabs are the URLs each session had open after its last browser call,
 	// to name them when the session dies.
 	tabs map[string][]string
@@ -125,6 +133,9 @@ type conn struct {
 	// replaced maps an ended or unknown session a call named to the session
 	// started in its place, which later calls naming it get (replace).
 	replaced map[string]string
+	// rec keeps, per session, what recording for compile needs between
+	// calls (capture.go). Memory only: typed values are never stored.
+	rec map[string]*compile.Recorder
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -144,7 +155,7 @@ func (c *conn) saved(v int64, err error) error {
 // load replaces the copy with stored state newer than it. c.mu is held.
 func (c *conn) load(m store.MCPSession) {
 	if m.Version > c.version {
-		c.client, c.key, c.label, c.session, c.run, c.shots, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Version
+		c.client, c.key, c.label, c.session, c.run, c.shots, c.compile, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Capture, m.Version
 		c.owned = make(map[string]bool, len(m.Owned))
 		for _, id := range m.Owned {
 			c.owned[id] = true
@@ -204,7 +215,10 @@ func New(d Deps) *Server {
 	}
 	s := &Server{d: d, log: d.Logger, conns: map[string]*conn{}}
 	s.evaluateOn = d.DB.MCPEvaluate
-	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	s.driver = d.Driver
+	if s.driver == nil {
+		s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	}
 	if d.Config.WebMCP {
 		// Sessions run with Chromium's WebMCP feature; a browser without it
 		// gets the polyfill (docs/webmcp.md).
@@ -268,6 +282,7 @@ func (s *Server) registerTools() {
 	s.embedTools()
 	s.audioTools()
 	s.cameraTools()
+	s.compileTools()
 }
 
 // hiddenTools are the tools a project's settings turn off. They are left out
@@ -364,6 +379,9 @@ func (s *Server) sweepRuns(ctx context.Context) {
 			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			if _, err := s.d.DB.ExpireSitePages(sctx, time.Duration(days)*24*time.Hour); err != nil && ctx.Err() == nil {
 				s.log.Warn("could not expire remembered pages; will retry", "error", err.Error())
+			}
+			if _, err := s.d.DB.ExpireCompiledRuns(sctx, time.Duration(days)*24*time.Hour); err != nil && ctx.Err() == nil {
+				s.log.Warn("could not expire compiled-function runs; will retry", "error", err.Error())
 			}
 			cancel()
 		}
@@ -740,6 +758,12 @@ type call struct {
 	halt context.CancelCauseFunc
 	// arm starts the call's page deadline (watch) once it has its browser.
 	arm func()
+	// targets are the elements the call acted on, navved whether it loaded
+	// a new document, capturing whether recording for compile is on
+	// (capture.go).
+	targets   []compile.Target
+	navved    bool
+	capturing *bool
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -1079,7 +1103,15 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 	if callErr != nil {
 		st.Error = clip(scrub(describe(callErr), k.secrets), 2000)
 	} else {
-		st.Output, _ = json.Marshal(map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)})
+		out := map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)}
+		if c := s.capture(ctx, k, name); c != nil {
+			if raw, err := json.Marshal(c); err == nil {
+				if hid, ok := hideSecrets(raw, k.secrets); ok {
+					out["capture"] = json.RawMessage(hid)
+				}
+			}
+		}
+		st.Output, _ = json.Marshal(out)
 	}
 	shot := k.shot
 	k.c.mu.Lock()
@@ -1101,7 +1133,7 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		if errors.Is(err, store.ErrRunEnded) {
 			k.c.mu.Lock()
 			if k.c.run == run {
-				k.c.run = ""
+				k.c.run, k.c.compile = "", false
 				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, run))
 			}
 			k.c.mu.Unlock()
@@ -1190,7 +1222,7 @@ var secretKeys = []string{"password", "secret", "token", "contentbase64", "conte
 
 // typedKeys hold values a tool types into a field or selects; a step keeps
 // only their length, whatever the field.
-var typedKeys = []string{"value", "text", "values"}
+var typedKeys = []string{"value", "text", "values", "params"}
 
 // secretParam matches a URL query parameter that carries a credential:
 // signing keys of CDP links, live-view, handoff, artifact and grader
@@ -1239,6 +1271,13 @@ func mask(v any) any {
 		for i := range x {
 			x[i] = mask(x[i])
 		}
+	case map[string]any:
+		// A compiled function's params: every value, at any depth.
+		for k, val := range x {
+			x[k] = mask(val)
+		}
+	case float64, bool:
+		return fmt.Sprintf("[%d chars]", len(fmt.Sprint(x)))
 	}
 	return v
 }

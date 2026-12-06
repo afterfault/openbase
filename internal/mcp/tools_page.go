@@ -336,6 +336,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 		// An action that loaded a new document reports its verdict, and a GET
 		// that hit a rate limit is loaded again like navigate does.
 		if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
+			k.navved = true
 			var again func() error
 			if strings.EqualFold(after.Method, "GET") {
 				again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
@@ -499,6 +500,7 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
 			})
 		})
@@ -523,6 +525,7 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Hover(ctx, in.Tab, t)
 			})
 		})
@@ -536,6 +539,7 @@ func (s *Server) pageTools() {
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				k.typed(ctx, b, in.Tab, t, in.Text)
+				k.describeTarget(ctx, b, in.Tab, t, &in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
 			})
 		})
@@ -554,6 +558,7 @@ func (s *Server) pageTools() {
 					}
 					t.Wait = waitFor(in.TimeoutMs)
 					k.typed(ctx, b, in.Tab, t, f.Value)
+					k.describeTarget(ctx, b, in.Tab, t, &f.Value)
 					if err := b.Fill(ctx, in.Tab, t, f.Value); err != nil {
 						return "", fmt.Errorf("field %d (%s): %w", i+1, t, err)
 					}
@@ -570,6 +575,8 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				chosen := strings.Join(in.Values, "\n")
+				k.describeTarget(ctx, b, in.Tab, t, &chosen)
 				got, err := b.Select(ctx, in.Tab, t, in.Values)
 				if err != nil {
 					return "", err
@@ -585,6 +592,7 @@ func (s *Server) pageTools() {
 				t = browser.Target{Ref: in.Ref, Selector: in.Selector}
 			}
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Press(ctx, in.Tab, t, in.Key)
 			})
 		})
@@ -666,6 +674,7 @@ func (s *Server) pageTools() {
 			// Main mode picks the page's main content. An element the agent
 			// named is read whole: it may be a footer or a sidebar on purpose.
 			named := in.Ref != "" || in.Selector != ""
+			k.describeTarget(ctx, b, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, nil)
 			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", in.Mode != "full" && !named, maxChars)
 			if nm := (*browser.NoMatchError)(nil); errors.As(err, &nm) {
 				return result{}, fmt.Errorf("%w; or leave out selector to read the page's main content", err)

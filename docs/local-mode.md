@@ -212,6 +212,9 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
 | `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
 | `check_page` | server only | page audits store their screenshots as server artifacts |
+| `compile_run` | server only | compiling reads the run's recorded steps, which the server stores |
+| `run_function` | server only | compiled functions run in server sessions |
+| `repair_step` | server only | answers a compiled-function run on the server |
 | `visual_baseline_save` | server only | visual baselines are stored by the server |
 | `visual_compare` | server only | visual baselines are stored by the server |
 | `wait_for_human` | server only | waits on a server handoff link; a local `handoff` already waits for Done |
