@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Afterfault
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Runs the T3 Code preview vs OpenBase comparison and prints the summary.
 #   T3CODE=/path/to/t3code  (a checkout with `pnpm install --filter "t3..." --ignore-scripts` done)
 #   OPENBASE_BIN=openbase   (the binary under test)

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Drives T3 Code's own preview code path (ServerBrowserPage.ts) on the bench fixture and
 // records each tool result as T3 would return it (JSON), with wall time per call.
 import { chromium } from "playwright-core";

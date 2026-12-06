@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { PreviewToolkit } from "./src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./src/mcp/toolkits/previewControls/tools.ts";

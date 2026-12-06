@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Aggregates runs: tokens (o200k) of every tool result the model reads, plus tool-list tokens, and median latency.
 import { readFileSync, readdirSync } from "node:fs";
 import { getEncoding } from "js-tiktoken";

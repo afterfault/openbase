@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import http from "node:http";
 const names = ["Trail Runner 3","Summit Shell Jacket","Basecamp Tent 2P","Ridge Daypack 24L","Alpine Gloves","Canyon Water Filter","Glacier Sunglasses","Peak Headlamp 400","Forest Hammock","River Dry Bag 20L","Ember Camp Stove","Coastline Fleece","Talus Trekking Poles","Ridgeline Socks 3-pack","Granite Climbing Shoes","Drift Sleeping Bag","Meadow Camp Chair","Cirrus Rain Pants","Solstice Beanie","Quarry Chalk Bag","Harbor Windbreaker","Mesa Sun Hoodie","Tundra Mittens","Boulder Crash Pad"];
 const products = names.map((n, i) => ({ id: i + 1, name: n, price: (19 + i * 7.5).toFixed(2), desc: `${n} built for long days outside. Recycled materials, lifetime repairs, ships in 2 days.` }));
