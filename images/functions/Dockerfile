@@ -9,7 +9,7 @@
 FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS bun
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS bun-build
 
-FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS deps
+FROM --platform=$BUILDPLATFORM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS deps
 COPY --from=bun-build /usr/local/bin/bun /usr/local/bin/bun
 RUN apk add --no-cache libstdc++ libgcc
 WORKDIR /opt/openbase
@@ -18,7 +18,7 @@ COPY images/functions/shim/ shim/
 RUN bun install --frozen-lockfile --production && cp -rL shim node_modules/@browserbasehq/sdk-functions.tmp \
  && rm -rf node_modules/@browserbasehq/sdk-functions && mv node_modules/@browserbasehq/sdk-functions.tmp node_modules/@browserbasehq/sdk-functions
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4
 RUN apk upgrade --no-cache && apk add --no-cache libstdc++ libgcc tini \
  && adduser -D -H -u 10001 -h /tmp -s /sbin/nologin fn \
  && mkdir -p /usr/share/doc/openbase
