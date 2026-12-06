@@ -25,6 +25,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/afterfault/openbase/internal/exactjson"
+	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // ExtensionID is the relay extension's ID, fixed by the key in its manifest.
@@ -57,7 +58,7 @@ func Write(dir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dest, filepath.Base(name)), data, 0o600)
+		return safefile.WriteAtomic(filepath.Join(dest, filepath.Base(name)), data, 0o600)
 	})
 	if err != nil {
 		return "", err
@@ -306,7 +307,7 @@ var ErrConflict = errors.New("an extension asks for webAuthenticationProxy, whic
 // the WebAuthn proxy.
 func Conflicts(dirs []string) error {
 	for _, d := range dirs {
-		raw, err := os.ReadFile(filepath.Join(d, "manifest.json"))
+		raw, err := os.ReadFile(filepath.Join(d, "manifest.json")) // #nosec G304 -- the operator's extension directories
 		if err != nil {
 			continue
 		}

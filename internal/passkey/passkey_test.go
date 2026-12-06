@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,7 +218,7 @@ func TestWriteAndConflicts(t *testing.T) {
 	}
 	// The relay itself conflicts: so does any other extension that asks
 	// for the proxy, even optionally or in a manifest JSON cannot read.
-	if err := Conflicts([]string{dir}); err != ErrConflict {
+	if err := Conflicts([]string{dir}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	other := func(manifest string) string {
@@ -230,10 +231,10 @@ func TestWriteAndConflicts(t *testing.T) {
 	if err := Conflicts([]string{other(`{"permissions":["storage",{"x":1}]}`), t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Conflicts([]string{other(`{"optional_permissions":["webAuthenticationProxy"]}`)}); err != ErrConflict {
+	if err := Conflicts([]string{other(`{"optional_permissions":["webAuthenticationProxy"]}`)}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
-	if err := Conflicts([]string{other("{ // comment\n \"permissions\": [\"webAuthenticationProxy\"] }")}); err != ErrConflict {
+	if err := Conflicts([]string{other("{ // comment\n \"permissions\": [\"webAuthenticationProxy\"] }")}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 }
