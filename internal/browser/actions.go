@@ -309,6 +309,9 @@ func (b *Browser) pointBy(ctx context.Context, tab *Tab, t Target, deadline time
 		return 0, 0, 0, deadline, err
 	}
 	x, y, err := b.box(ctx, tab, t, id, deadline)
+	if err == nil {
+		b.framePainted(ctx, tab, id)
+	}
 	return id, x, y, deadline, err
 }
 
