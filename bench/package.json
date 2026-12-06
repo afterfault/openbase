@@ -18,7 +18,7 @@
   "devDependencies": {
     "@biomejs/biome": "latest",
     "@types/node": "^22",
-    "gpt-tokenizer": "^3",
+    "gpt-tokenizer": "^4",
     "tsx": "latest",
     "typescript": "^5",
     "vitest": "4.1.12"
