@@ -19,6 +19,7 @@ or CI check stops new code from doing it another way.
 | Allowlists that fail open or cover a public suffix | `hostmatch.List` and `hostmatch.ParseRule` | `scripts/guardrails`; allowlists use `ParseRule` |
 | Secrets printed in output, logs, errors or JSON | `internal/secret` | the type: a `secret.Value` only prints `[redacted]` |
 | Unsafe file writes (symlinks, races, loose modes) | `internal/safefile` | forbidigo bans `os.WriteFile`, `os.Create`, `os.OpenFile`, `ioutil.WriteFile` and `syscall.Open` |
+| A page that runs out of memory killing the browser or the agent | the Docker runtime starts sandboxes at `oom_score_adj` -999, and the agent puts Chromium's browser process and zygotes back there after Chromium sets them to 0, below its renderers (300) and utility processes (200) | `internal/runtime/docker` test `TestSessionContainersRankBelowTabs`, `internal/agent` test `TestRestoreOOMFloor`; the integration test `TestTabOutOfMemoryKeepsSession` checks the order in a running sandbox (`cmd/openbase/oomorder_test.go`) |
 | Docker cleanup races failing tests | `internal/dockertest` | tests use it for every container and network removal |
 | Workflow mistakes (unpinned actions, persisted credentials, cancelled or replaced main runs) | pinned actions, per-run concurrency groups outside pull requests | the `workflow-lint` job (actionlint and zizmor) |
 

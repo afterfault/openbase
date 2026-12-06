@@ -159,6 +159,36 @@ took three and a half minutes to be reported with dumps on, and under 200 ms
 with them off. Chromium's own crash handler (crashpad, inside the sandbox)
 does not use core dumps.
 
+A page that runs out of memory costs its tab, not the session. The kernel's
+OOM killer kills the process with the most resident memory plus
+`oom_score_adj` thousandths of the sandbox's memory limit. The Docker runtime
+starts every process in the sandbox at `oom_score_adj` -999; Chromium raises
+its renderers to 300 and its utility and GPU processes (which it restarts) to
+200 itself. Chromium also sets its browser process and zygotes to 0 as each
+starts (and the zygote in its own PID namespace writes that 0 to the sandbox's
+PID 1, `tini`), so once Chromium is up the agent puts every process other
+than renderer, utility and GPU processes back at -999. Every renderer, utility
+and GPU process therefore ranks at least a whole memory limit above the
+browser process, its zygotes and crash handler, the agent, `tini` and the
+display and audio servers, which stay killable only as a last resort.
+At Docker's default of 0 the browser process, whose resident memory is mostly
+the Chromium binary it maps, ranked right after the renderers at a 384 MiB
+limit. The killer can take several victims within milliseconds (it does not
+wait for a dying victim whose threads have all exited), and on a GitHub-hosted
+runner about one out-of-memory page in ten killed the browser, and with it
+the session. Lowering `oom_score_adj` below the value the runtime started a
+process at needs `CAP_SYS_RESOURCE`, which the sandbox does not have, so only
+the runtime can set the floor; the agent restores it and changes nothing when
+the runtime set none. On the host, the
+sandbox's renderers stay as easy to kill as before, and its browser and agent
+rank below host processes left at 0. On Kubernetes the kubelet sets the value
+from the Pod's QoS class: Guaranteed Pods (CPU request equal to the limit)
+start at -997 and get the same order, while Burstable Pods, the default with
+`OPENBASE_K8S_CPU_REQUEST` below `OPENBASE_SESSION_CPUS`, start between 2
+and 999 (from the memory request's share of the node). Where that is above
+300, the kernel refuses Chromium's lower renderer value, and the browser ranks
+with the renderers by memory alone.
+
 Chromium reads a managed policy from
 `/etc/chromium/policies/managed/openbase.json` (`images/browser/policy.json`)
 that blocks `file://` URLs. The gateway's and the agent's CDP filter also
