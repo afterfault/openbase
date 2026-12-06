@@ -184,7 +184,7 @@ func TestLaunchExplainsABlockedSandbox(t *testing.T) {
 		t.Skip("a POSIX shell")
 	}
 	path := stubBrowser(t, "echo "+shellQuote(fatalNoSandbox)+" >&2; kill -ABRT $$")
-	_, err := Launch(context.Background(), path, "default", filepath.Join(t.TempDir(), "profile"), false, io.Discard)
+	_, err := Launch(context.Background(), path, "default", filepath.Join(t.TempDir(), "profile"), false, false, io.Discard)
 	if err == nil || !strings.HasPrefix(err.Error(), path+" cannot start its sandbox (") || !strings.HasSuffix(err.Error(), "): "+sandboxHint(path)) {
 		t.Fatalf("Launch of a browser with no usable sandbox:\n got %v", err)
 	}

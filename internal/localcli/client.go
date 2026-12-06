@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/safefile"
 )
 
@@ -102,12 +103,13 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "%v", err)
 	}
-	headed, err := headedSetting()
+	display, err := localdisplay.FromEnv()
 	if err != nil {
 		return fail(2, "%v", err)
 	}
+	headed, offscreen := display != localdisplay.Headless, display == localdisplay.Offscreen
 	base := local.RunRequest{Session: caller.Session, Why: caller.Why, Anchor: caller.Anchor, JSON: jsonOut,
-		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, Login: login, TestClick: os.Getenv("OPENBASE_TEST_CLICK")}
+		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, Offscreen: offscreen, Login: login, TestClick: os.Getenv("OPENBASE_TEST_CLICK")}
 	if rest[0] == "chain" {
 		return runChain(ctx, base, caller, rest[1:], stdout, stderr)
 	}
@@ -358,17 +360,6 @@ func notRunning(cmd string, caller Caller, out io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(out, "daemon: not running (the first page command starts it)")
 	return 0
-}
-
-func headedSetting() (bool, error) {
-	switch v := os.Getenv("OPENBASE_LOCAL_HEADED"); v {
-	case "", "0", "false", "no":
-		return false, nil
-	case "1", "true", "yes":
-		return true, nil
-	default:
-		return false, fmt.Errorf("OPENBASE_LOCAL_HEADED must be true or false, not %q", v)
-	}
 }
 
 // imageExt reports a path that names an image file.

@@ -207,7 +207,7 @@ func (h *Host) session(r *local.RunRequest) (*session, error) {
 			return nil, err
 		}
 	}
-	s := &session{h: h, name: r.Session, why: r.Why, anchor: r.Anchor, profile: profile, headed: r.Headed, login: r.Login,
+	s := &session{h: h, name: r.Session, why: r.Why, anchor: r.Anchor, profile: profile, headed: r.Headed || r.Offscreen, offscreen: r.Offscreen, login: r.Login,
 		used: time.Now(), refs: map[string]*refTable{}, prev: map[string]string{}, dialog: browser.DialogAnswer{Accept: true}}
 	h.sessions[r.Session] = s
 	return s, nil
@@ -312,12 +312,13 @@ func (h *Host) statusText(r *local.RunRequest, s *session) string {
 // session is one caller's browser context and what its commands remember:
 // refs, the last snapshot, and the console and network marks.
 type session struct {
-	h       *Host
-	name    string
-	why     string
-	anchor  int
-	profile string
-	headed  bool
+	h         *Host
+	name      string
+	why       string
+	anchor    int
+	profile   string
+	headed    bool
+	offscreen bool // headed, with its windows off the screen
 	// login is the saved login profile (--profile) the session keeps its
 	// cookies and storage in, or ""; synced is what the session last read
 	// from or wrote to it.
@@ -397,7 +398,7 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 			s.client = c
 		}
 		var err error
-		rep, err = s.client.Lease(ctx, s.profile, s.headed, r.Browser)
+		rep, err = s.client.LeaseOffscreen(ctx, s.profile, s.headed, s.offscreen, r.Browser)
 		if err == nil {
 			break
 		}

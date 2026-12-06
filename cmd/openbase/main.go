@@ -34,6 +34,7 @@ import (
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/localcli"
+	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
@@ -340,14 +341,14 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		return merr
 	}
 	if mode == mcp.ModeLocal {
-		headed, herr := headedSetting()
+		display, herr := localdisplay.FromEnv()
 		if herr != nil {
 			return herr
 		}
 		if *port > 0 {
 			logger.Warn("--tunnel is for a server's browser; the local browser reaches localhost directly", "port", *port)
 		}
-		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 		if os.Getenv("OPENBASE_MODE") == mcp.ModeLocal {
 			o.Mode = mcp.ModeLocal
 		} else if remote != nil {
@@ -377,11 +378,11 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	}
 	o := mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit, Profile: *profile}
 	if fallback {
-		headed, herr := headedSetting()
+		display, herr := localdisplay.FromEnv()
 		if herr != nil {
 			return herr
 		}
-		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 	}
 	return mcp.Bridge(ctx, o)
 }

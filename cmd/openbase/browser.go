@@ -136,15 +136,3 @@ func answers(base string) bool {
 	_ = res.Body.Close()
 	return res.StatusCode < 500
 }
-
-// headedSetting reads OPENBASE_LOCAL_HEADED.
-func headedSetting() (bool, error) {
-	switch v := os.Getenv("OPENBASE_LOCAL_HEADED"); v {
-	case "", "0", "false", "no":
-		return false, nil
-	case "1", "true", "yes":
-		return true, nil
-	default:
-		return false, fmt.Errorf("OPENBASE_LOCAL_HEADED must be true or false, not %q", v)
-	}
-}

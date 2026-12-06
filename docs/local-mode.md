@@ -35,8 +35,9 @@ if one runs. When no browser is found, every page tool answers with the
 places it looked and the fix: install Chrome, run `openbase browser install`,
 or set `OPENBASE_CHROME`.
 
-The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
-window), with its own profile under `~/.openbase/local/<profile>`. A
+The browser runs headless by default, with its own profile under
+`~/.openbase/local/<profile>`. `OPENBASE_LOCAL_HEADED` changes how it shows
+itself (see [Headless, headed or off-screen](#headless-headed-or-off-screen)). A
 headless browser presents to sites as the same browser with a window does:
 it never says `HeadlessChrome` in its user agent or client hints (it keeps
 the browser's own brands, versions and platform), `navigator.webdriver` is
@@ -48,6 +49,52 @@ the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
 agents reach it only through the daemon's socket, which only you can open.
 No other program on the machine, and no other user, can connect to it
 through a port.
+
+## Headless, headed or off-screen
+
+`OPENBASE_LOCAL_HEADED` takes four values:
+
+| Value | Browser |
+|---|---|
+| unset, `false` | headless (`--headless=new`): no window |
+| `true` | headed, its windows on the screen |
+| `offscreen` | headed, its windows off the screen |
+| `auto` | `offscreen` on Windows and on Linux or BSD under X11 (`DISPLAY` set, no `WAYLAND_DISPLAY`); headless elsewhere |
+
+A headless browser hides the plain signs of headless Chrome (see above), but
+some edge bot checks still tell it from a browser with a window and answer
+with "Access Denied" pages or CAPTCHAs where the same Chrome with a window
+gets through. An off-screen
+browser is the full, headed Chrome, so a site sees the same browser you use:
+your installed Chrome (local mode prefers it over a downloaded Chrome for
+Testing, see [Which browser](#which-browser)), your GPU, fonts and screen.
+
+How an off-screen browser behaves:
+
+- Its windows open at a position off every screen at 1280x800 (on Windows,
+  Chrome moves them to the furthest it allows, about -26000,-26000), so
+  nothing appears on your desktop.
+- On Windows a new window does not take the keyboard focus: what you are
+  typing in keeps it. Under X11, focus for new windows is the window
+  manager's choice.
+- Pages behave as in a window you look at: Chrome's occlusion tracking is off
+  for this browser, so `document.visibilityState` is `visible` and animation
+  frames and timers run at full rate. Screenshots work as in headless mode.
+- Like any open window, it can have a taskbar entry.
+- `pdf` needs a headless browser: Chrome prints to PDF only when headless.
+
+`auto` runs headless on macOS, which moves windows back onto a screen, and in
+Wayland sessions, where a program cannot choose its window's position; set
+`true` there to see the window instead. On a machine with no display `auto`
+runs headless, and `offscreen` refuses to start, naming `auto` as the fix.
+
+The handoff window (where a person takes over a page) is always on the
+screen, whatever this setting says.
+
+One browser runs per profile. When a profile's browser already runs in
+another mode for another session, the new session shares it and its result
+says so; use another profile (`OPENBASE_LOCAL_PROFILE`) for a browser in a
+different mode.
 
 ## One browser for many agents
 

@@ -204,7 +204,13 @@ func (c *Client) Alive() bool {
 // and holds it until Release or Close. Asking again for a profile the
 // client holds does not add a lease; it restarts a browser that exited.
 func (c *Client) Lease(ctx context.Context, profile string, headed bool, browserPath string) (Reply, error) {
-	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed, Browser: browserPath})
+	return c.LeaseOffscreen(ctx, profile, headed, false, browserPath)
+}
+
+// LeaseOffscreen is Lease that can ask for a headed browser with its
+// windows off the screen (localdisplay.Offscreen).
+func (c *Client) LeaseOffscreen(ctx context.Context, profile string, headed, offscreen bool, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed || offscreen, Offscreen: offscreen, Browser: browserPath})
 }
 
 // LeaseWindow returns the profile's on-screen browser: headed, with a
