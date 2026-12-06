@@ -148,8 +148,8 @@ Core dumps are off for every process in the sandbox: the Docker runtime
 starts each sandbox and function container with a core size limit of 0, and
 the agent sets the same limit, soft and hard, before it starts Chromium, for
 runtimes where the container's limits cannot be set. A core dump is written by
-the host's kernel, outside the sandbox. Where `kernel.core_pattern` pipes to
-`systemd-coredump` or `apport` (the default wherever they are installed), a
+the host's kernel, outside the sandbox. Where `kernel.core_pattern` pipes to a
+handler such as `systemd-coredump` (the default wherever it is installed), a
 crashed renderer otherwise stays alive until the host has read its whole
 memory, so the crash reaches CDP clients (`Inspector.targetCrashed`) and
 crash reports minutes late, and the dump, which holds the page's memory, is

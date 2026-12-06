@@ -258,11 +258,11 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 // noCoreDumps is the core size limit of every container the driver starts:
 // zero, soft and hard. Docker otherwise gives containers dockerd's own limit,
 // unlimited under its systemd unit, and a crashing process then dumps core
-// through the host's kernel.core_pattern: piped to systemd-coredump or
-// apport, the crashed process (a Chromium renderer, a function's runtime)
-// stays alive until its whole memory has been streamed to the host, and the
-// dump, which holds session data, is kept on the host's disk. Both handlers
-// skip the dump at once when the limit is zero. The agent sets the same
+// through the host's kernel.core_pattern: piped to a handler such as
+// systemd-coredump, the crashed process (a Chromium renderer, a function's
+// runtime) stays alive until its whole memory has been streamed to the host,
+// and the dump, which holds session data, is kept on the host's disk. The
+// handler skips the dump at once when the limit is zero. The agent sets the same
 // limit itself, for runtimes where the container's limits cannot be set.
 func noCoreDumps() []*container.Ulimit {
 	return []*container.Ulimit{{Name: "core", Soft: 0, Hard: 0}}
