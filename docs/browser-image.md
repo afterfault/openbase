@@ -145,6 +145,20 @@ On a host that restricts user namespaces through AppArmor, verify the local
 profile permits the browser's user namespace before admitting sessions. A
 startup failure leaves the agent unhealthy and the sandbox stays enabled.
 
+Core dumps are off for every process in the sandbox: the Docker runtime
+starts each sandbox and function container with a core size limit of 0, and
+the agent sets the same limit, soft and hard, before it starts Chromium, for
+runtimes where the container's limits cannot be set. A core dump is written by
+the host's kernel, outside the sandbox. Where `kernel.core_pattern` pipes to a
+handler such as `systemd-coredump` (the default wherever it is installed), a
+crashed renderer otherwise stays alive until the host has read its whole
+memory, so the crash reaches CDP clients (`Inspector.targetCrashed`) and
+crash reports minutes late, and the dump, which holds the page's memory, is
+kept on the host's disk. On a GitHub-hosted Ubuntu runner one renderer crash
+took three and a half minutes to be reported with dumps on, and under 200 ms
+with them off. Chromium's own crash handler (crashpad, inside the sandbox)
+does not use core dumps.
+
 Chromium reads a managed policy from
 `/etc/chromium/policies/managed/openbase.json` (`images/browser/policy.json`)
 that blocks `file://` URLs. The gateway's and the agent's CDP filter also

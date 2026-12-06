@@ -111,7 +111,7 @@ func (d *Driver) RunJob(ctx context.Context, j runtime.Job, onLine func([]byte, 
 		LogConfig: container.LogConfig{Type: "none"},
 		Tmpfs:     map[string]string{"/tmp": "rw,nosuid,nodev,size=256m,mode=1777"},
 		Runtime:   d.cfg.DockerRuntime,
-		Resources: container.Resources{Memory: j.Memory, MemorySwap: j.Memory, NanoCPUs: j.NanoCPUs, PidsLimit: &j.PIDs},
+		Resources: container.Resources{Memory: j.Memory, MemorySwap: j.Memory, NanoCPUs: j.NanoCPUs, PidsLimit: &j.PIDs, Ulimits: noCoreDumps()},
 	}
 	if j.Volume != "" {
 		hc.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: j.Volume, Target: contract.FunctionMount}}
