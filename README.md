@@ -379,6 +379,7 @@ the [changelog](CHANGELOG.md).
 | Topic | Read |
 |---|---|
 | **Start** | [Quickstart](docs/quickstart.md) · [Local mode](docs/local-mode.md) · [Setup for agents](docs/agents/SETUP.md) · [Demos](docs/demos.md) · [Demo boot log](docs/demo/README.md) |
+| **Guides** | [All guides](docs/guides/README.md) · [T3 Code](docs/guides/t3-code.md) · [Coding agents](docs/guides/coding-agents.md) · [Your personal agent](docs/guides/personal-agent.md) · [Your agent product or ADE](docs/guides/agent-product.md) · [AgentRun](docs/guides/agentrun.md) · [A team server](docs/guides/self-hosting.md) |
 | **Coding agents** | [MCP server and tools](docs/mcp.md) · [Browse commands](docs/cli-browse.md) · [Claude Code plugin](docs/claude-code.md) · [Verify a pull request](docs/verify.md) · [Terminal client](docs/terminal.md) |
 | **Agent apps** | [Embed a live browser](docs/embed.md) · [Embed example](examples/embed-ade) · [Connected accounts](docs/embed.md#connected-accounts) |
 | **Logins and people** | [Saved logins](docs/quickstart.md#3-sign-in-to-a-site-once) · [Stealth](docs/stealth.md) · [Safe actions](docs/safe-actions.md) · [Receipts](docs/receipts.md) · [Web Bot Auth](docs/web-bot-auth.md) · [Audio](docs/audio.md) · [Camera](docs/camera.md) |
