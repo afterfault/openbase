@@ -52,6 +52,12 @@ openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode,
 openbase connect --check claude-code
 ```
 
+`connect` also installs the `openbase` skill and adds a short "use OpenBase for
+browser work" section to the agent's instructions file (`CLAUDE.md`,
+`AGENTS.md`, `GEMINI.md`), so the agent reaches for it without being told.
+`--no-skill` and `--no-rule` leave them out; `--remove` takes everything out.
+The skill alone installs with `npx skills add afterfault/openbase`.
+
 Or drive a local browser straight from the shell (`openbase b goto localhost:3000`,
 `openbase b snapshot -i`). In Claude Code, the [OpenBase plugin](docs/claude-code.md)
 adds skills, a status line and a live browser pane beside the chat

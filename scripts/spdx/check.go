@@ -40,6 +40,7 @@ var apacheTrees = []string{
 	"examples/",              // sample code people copy into their own programs
 	"images/functions/shim/", // the Functions SDK that user function code imports
 	"packages/embed/",        // the embed kit apps ship in their own pages
+	"skills/",                // Agent Skills people copy into their own agent setups
 }
 
 // LicenseFor returns the license a repository path is under, or ok=false for

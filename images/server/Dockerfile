@@ -22,6 +22,7 @@ COPY --from=web /src/internal/web/dist ./internal/web/dist
 COPY deploy/compose/embed.go deploy/compose/docker-compose.yml ./deploy/compose/
 COPY deploy/compose/searxng/settings.yml ./deploy/compose/searxng/
 COPY docs/llms/embed.go docs/llms/llms.txt docs/llms/llms-full.txt ./docs/llms/
+COPY skills ./skills
 COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
 COPY scripts/notices ./scripts/notices

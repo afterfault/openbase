@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,9 +25,9 @@ import (
 	"github.com/afterfault/openbase/internal/connect"
 )
 
-const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--dry-run]\n" +
-	"       openbase connect CLIENT --local [--name NAME] [--command PATH] [--dry-run]\n" +
-	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--dry-run]\n" +
+const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--no-skill] [--no-rule] [--dry-run]\n" +
+	"       openbase connect CLIENT --local [--name NAME] [--command PATH] [--no-skill] [--no-rule] [--dry-run]\n" +
+	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--no-skill] [--no-rule] [--dry-run]\n" +
 	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key] [--local]\n" +
 	"       openbase connect --check [CLIENT] [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
 	"       openbase connect --list"
@@ -50,7 +51,7 @@ func connectClients(out io.Writer, e connect.Env, dir string) error {
 
 func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f := cliFlags("connect")
-	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups, local bool
+	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups, local, noSkill, noRule bool
 	var dir, name, transport, command string
 	f.BoolVar(&project, "project", false, "write the project's file instead of the user's")
 	f.StringVar(&dir, "dir", "", "project root (default: the current directory)")
@@ -65,6 +66,8 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f.BoolVar(&showKey, "show-key", false, "with --print, show the API key instead of <OPENBASE_API_KEY>")
 	f.BoolVar(&deleteBackups, "delete-backups", false, "with --remove, delete this file's backups that hold an API key")
 	f.BoolVar(&local, "local", false, "drive a Chrome on this machine (local mode): needs no server and no API key")
+	f.BoolVar(&noSkill, "no-skill", false, "do not install (or remove) the openbase skill in the tool's skills folder")
+	f.BoolVar(&noRule, "no-rule", false, "do not add (or remove) the OpenBase section in the tool's instructions file")
 	pos, err := parseArgs(f, args)
 	if err != nil {
 		return errors.New(connectUsage)
@@ -92,6 +95,9 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if local && (project || transport != "stdio" || remove || check) {
 		return errors.New("--local writes a user-scope stdio entry: it does not go with --project, --transport http, --remove or --check (check a local entry with openbase connect --check CLIENT)")
+	}
+	if (noSkill || noRule) && (printOnly || check) {
+		return errors.New("--no-skill and --no-rule go with writing or removing an entry, not with --print or --check")
 	}
 	if check && len(pos) == 0 && !printOnly && !remove && !dryRun {
 		if !connect.ValidName(name) {
@@ -125,7 +131,10 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 		return connectCheck(ctx, req, command, out)
 	}
 	if remove {
-		return connectWrite(req, dryRun, false, deleteBackups, out)
+		if err := connectWrite(req, dryRun, false, deleteBackups, out); err != nil {
+			return err
+		}
+		return connectGuide(req, dryRun, !noSkill, !noRule, out)
 	}
 	var srv connect.Server
 	var secret bool
@@ -159,7 +168,79 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "# %s: merge into %s (key %q)\n%s", c.Name, where, c.Key(project), snippet)
 		return err
 	}
-	return connectWrite(req, dryRun, secret, false, out)
+	if err := connectWrite(req, dryRun, secret, false, out); err != nil {
+		return err
+	}
+	return connectGuide(req, dryRun, !noSkill, !noRule, out)
+}
+
+// connectGuide installs (or, for --remove, takes out) the two things that
+// tell the agent when to use OpenBase: the openbase skill in the tool's
+// skills folder and a short section in the instructions file it always
+// loads. Each is skipped, with the reason, where the tool has no such file.
+func connectGuide(req connect.Request, dryRun, skill, rule bool, out io.Writer) error {
+	parts := []struct {
+		on   bool
+		name string
+		plan func(connect.Request) (connect.FileChange, error)
+	}{{skill, "Skill", connect.PlanSkill}, {rule, "Rule", connect.PlanRule}}
+	for _, p := range parts {
+		if !p.on {
+			continue
+		}
+		f, err := p.plan(req)
+		if err != nil {
+			return err
+		}
+		if dryRun && f.Changed() && p.name == "Rule" {
+			if _, err = fmt.Fprint(out, connect.Diff(connect.Change{Path: f.Path, Before: f.Before, After: f.After})); err != nil {
+				return err
+			}
+		}
+		if !dryRun {
+			if err = connect.ApplyFile(f); err != nil {
+				return err
+			}
+		}
+		if _, err = fmt.Fprintf(out, "%s: %s\n", p.name, guideMessage(p.name == "Skill", f, req.Remove, dryRun)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func guideMessage(skill bool, f connect.FileChange, remove, dryRun bool) string {
+	if f.Skip != "" {
+		return "skipped: " + f.Skip
+	}
+	if !f.Changed() {
+		switch {
+		case remove && skill:
+			return "no openbase skill at " + f.Path
+		case remove:
+			return f.Path + " has no OpenBase section"
+		}
+		return f.Path + " is up to date"
+	}
+	var msg string
+	switch {
+	case f.Delete:
+		msg = "removed " + f.Path
+	case skill && f.Existed:
+		msg = "updated " + f.Path
+	case skill:
+		msg = "installed " + f.Path + " (the agent loads it for browser work; --no-skill leaves it out)"
+	case remove:
+		msg = "removed the OpenBase section from " + f.Path
+	case bytes.Contains(f.Before, []byte("<!-- openbase:begin")):
+		msg = "updated the OpenBase section in " + f.Path
+	default:
+		msg = "added a section telling the agent to use OpenBase for browser work to " + f.Path + " (--no-rule leaves it out)"
+	}
+	if dryRun {
+		return "dry run, would have " + msg
+	}
+	return msg
 }
 
 func boolCount(b ...bool) int {
