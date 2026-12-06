@@ -82,7 +82,13 @@ type CommandRepairer struct {
 	// Env names server environment variables the command also gets; it
 	// otherwise gets only those a program needs to run (repairEnv).
 	Env []string
+	// Slots, when set, bounds how many repairs run at once: a repair waits
+	// up to slotWait for one.
+	Slots chan struct{}
 }
+
+// slotWait is how long a repair waits for a free slot.
+const slotWait = 30 * time.Second
 
 // repairEnv are the variables a repair command gets: page text goes into
 // its prompt, so it never sees the server's keys or database address.
@@ -114,9 +120,29 @@ func (c CommandRepairer) Repair(ctx context.Context, n Need) (Fix, error) {
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
+	if c.Slots != nil {
+		t := time.NewTimer(slotWait)
+		select {
+		case c.Slots <- struct{}{}:
+			t.Stop()
+			defer func() { <-c.Slots }()
+		case <-t.C:
+			return Fix{}, errors.New("the server is running as many repairs as it allows; try again later")
+		case <-ctx.Done():
+			t.Stop()
+			return Fix{}, ctx.Err()
+		}
+	}
+	// It runs in an empty directory of its own, removed after.
+	dir, err := os.MkdirTemp("", "openbase-repair-")
+	if err != nil {
+		return Fix{}, fmt.Errorf("the repair command's directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := c.Program.Command(ctx, c.Args...)
+	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(Prompt(n))
 	var out limited
 	out.max = maxRepairOutput

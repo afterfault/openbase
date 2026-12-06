@@ -111,6 +111,13 @@ func (s *Service) Handler(auth func(*http.Request) (store.Project, error)) http.
 		_, _ = io.WriteString(w, Playwright(c.Manifest))
 		return nil, nil
 	})
+	h("POST /v1/x/compiled/{id}/versions/{v}/promote", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
+		v, err := version(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.Promote(r.Context(), p, r.PathValue("id"), v)
+	})
 	h("POST /v1/x/compiled/{id}/run", func(_ http.ResponseWriter, r *http.Request, p store.Project) (any, error) {
 		var o RunOptions
 		if err := decode(r, &o); err != nil {
@@ -174,7 +181,7 @@ func fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrBad), errors.Is(err, ErrInputs):
 		code, msg = http.StatusBadRequest, err.Error()
-	case errors.Is(err, store.ErrCompiledExists), errors.Is(err, store.ErrNotPaused):
+	case errors.Is(err, store.ErrCompiledExists), errors.Is(err, store.ErrNotPaused), errors.Is(err, store.ErrNotCandidate), errors.Is(err, store.ErrCompiledMoved):
 		code, msg = http.StatusConflict, err.Error()
 	}
 	w.Header().Set("Content-Type", "application/json")

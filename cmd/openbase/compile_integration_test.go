@@ -206,13 +206,14 @@ func compileAPIAs(t *testing.T, f *stack, key, method, path string, body any, ou
 }
 
 type compiledRun struct {
-	ID       string          `json:"id"`
-	Status   string          `json:"status"`
-	Version  int             `json:"version"`
-	Promoted int             `json:"promoted"`
-	Error    string          `json:"error"`
-	Output   json.RawMessage `json:"output"`
-	Need     struct {
+	ID        string          `json:"id"`
+	Status    string          `json:"status"`
+	Version   int             `json:"version"`
+	Promoted  int             `json:"promoted"`
+	Candidate int             `json:"candidate"`
+	Error     string          `json:"error"`
+	Output    json.RawMessage `json:"output"`
+	Need      struct {
 		Kind     string   `json:"kind"`
 		Step     string   `json:"step"`
 		Selector string   `json:"selector"`
@@ -252,6 +253,7 @@ func dumpRun(t *testing.T, f *stack, name string) {
 func record(t *testing.T, f *stack, name string, steps func(a agent)) string {
 	t.Helper()
 	a := connectHTTP(t, f, f.key)
+	a.call("run_start", map[string]any{"task": "record " + name, "compile": true})
 	a.call("session_create", map[string]any{})
 	steps(a)
 	out, _ := a.call("compile_run", map[string]any{"name": name})
@@ -271,7 +273,8 @@ func TestCompile(t *testing.T) {
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32")
 	repairer := filepath.Join(t.TempDir(), "repair.sh")
 	// The repair command reads the need on stdin and answers with a map.
-	script := "#!/bin/sh\ncat > \"$0.need\"\necho 'the price field is now cost:'\necho '{\"map\": {\"items[].price\": \"items[].cost\"}}'\n"
+	// It notes where it ran: an empty directory of its own.
+	script := "#!/bin/sh\ncat > \"$0.need\"\n{ pwd; ls -A; } > \"$0.pwd\"\necho 'the price field is now cost:'\necho '{\"map\": {\"items[].price\": \"items[].cost\"}}'\n"
 	if err := os.WriteFile(repairer, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -324,19 +327,47 @@ func TestCompile(t *testing.T) {
 	}
 
 	// The API field changes: the repair command maps it, the run re-checks
-	// the output shape and promotes version 2.
+	// the output shape and keeps the repair as candidate version 2, which
+	// runs use once it is promoted.
 	site.costField.Store(true)
 	r, _ = runCompiled(t, f, "search", map[string]any{"searchProducts": "chair"}, "none")
 	if r.Status != "failed" || !strings.Contains(r.Error, "price") {
 		t.Fatalf("a changed field without repair: %+v", r)
 	}
+	// The repair command runs only for the projects the operator lists.
+	if code := compileAPI(t, f, "POST", "/v1/x/compiled/search/run", map[string]any{"repair": "command"}, &bad); code != http.StatusBadRequest || !strings.Contains(bad.Message, "OPENBASE_COMPILE_REPAIR_PROJECTS") {
+		t.Fatalf("a repair command for a project not listed: %d %s", code, bad.Message)
+	}
+	f.stop()
+	t.Setenv("OPENBASE_COMPILE_REPAIR_PROJECTS", f.project)
+	f.start(t)
+	if code := compileAPIAs(t, f, f.otherKey, "POST", "/v1/x/compiled/search/run", map[string]any{"repair": "command"}, &bad); code != http.StatusBadRequest || !strings.Contains(bad.Message, "OPENBASE_COMPILE_REPAIR_PROJECTS") {
+		t.Fatalf("another project's repair command: %d %s", code, bad.Message)
+	}
 	r, _ = runCompiled(t, f, "search", map[string]any{"searchProducts": "chair"}, "command")
-	if r.Status != "succeeded" || r.Promoted != 2 || !strings.Contains(string(r.Output), `"price":10.5`) {
+	if r.Status != "succeeded" || r.Promoted != 0 || r.Candidate != 2 || !strings.Contains(string(r.Output), `"price":10.5`) {
 		t.Fatalf("shape repair: %+v", r)
 	}
 	need, _ := os.ReadFile(repairer + ".need")
 	if !strings.Contains(string(need), "items[].cost") || strings.Contains(string(need), f.key) {
 		t.Fatalf("the repair command was asked:\n%s", need)
+	}
+	ran, _ := os.ReadFile(repairer + ".pwd")
+	if dir := strings.Fields(string(ran)); len(dir) != 1 || !strings.Contains(dir[0], "openbase-repair-") {
+		t.Fatalf("the repair command ran in %q, want an empty directory of its own", ran)
+	} else if _, err := os.Stat(dir[0]); !os.IsNotExist(err) {
+		t.Fatalf("the repair command's directory was left behind: %v", err)
+	}
+	r, _ = runCompiled(t, f, "search", map[string]any{"searchProducts": "chair"}, "none")
+	if r.Status != "failed" || r.Version != 1 {
+		t.Fatalf("a candidate was used before it was promoted: %+v", r)
+	}
+	var promoted struct{ Manifest struct{ Version int } }
+	if code := compileAPI(t, f, "POST", "/v1/x/compiled/search/versions/2/promote", nil, &promoted); code != http.StatusOK || promoted.Manifest.Version != 2 {
+		t.Fatalf("promote: %d %+v", code, promoted)
+	}
+	if code := compileAPI(t, f, "POST", "/v1/x/compiled/search/versions/2/promote", nil, &bad); code != http.StatusConflict {
+		t.Fatalf("promote twice: %d %s", code, bad.Message)
 	}
 	r, _ = runCompiled(t, f, "search", map[string]any{"searchProducts": "chair"}, "none")
 	if r.Status != "succeeded" || r.Version != 2 {

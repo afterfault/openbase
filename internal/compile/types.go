@@ -99,8 +99,11 @@ type Step struct {
 // browser tools accept (role=button[name="Save"][exact], text="Sign in",
 // input[placeholder="Search"]); Kind says which durable property it uses.
 type Locator struct {
-	Kind      string    `json:"kind"`
-	Selector  string    `json:"selector"`
+	Kind     string `json:"kind"`
+	Selector string `json:"selector"`
+	// Role is the role of the element the step was recorded on: a
+	// repaired selector must find an element of the same role.
+	Role      string    `json:"role,omitempty"`
 	Fallbacks []Locator `json:"fallbacks,omitempty"`
 	// Was lists the selectors earlier versions used, newest first.
 	Was []string `json:"was,omitempty"`
@@ -170,4 +173,7 @@ type Call struct {
 	// credential header, a personal value); such a call stays a page step.
 	Opaque   []string `json:"opaque,omitempty"`
 	Response *Schema  `json:"response,omitempty"`
+	// BodyShape is the request body's field types, kept in place of the
+	// body by a run recorded without compile capture (ShapeCall).
+	BodyShape *Schema `json:"bodyShape,omitempty"`
 }

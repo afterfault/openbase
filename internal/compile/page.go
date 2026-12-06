@@ -183,6 +183,14 @@ func (p BrowserPage) Calls(after int64) []browser.Request {
 	return r
 }
 
+// Sent implements Page.
+func (p BrowserPage) Sent(after int64) []browser.Request { return p.B.Sent(after) }
+
+// Describe implements Page.
+func (p BrowserPage) Describe(ctx context.Context, sel string) (browser.Element, error) {
+	return p.B.Describe(ctx, p.Tab, p.target(ctx, sel))
+}
+
 // Body implements Page.
 func (p BrowserPage) Body(ctx context.Context, r browser.Request) ([]byte, error) {
 	return p.B.ResponseBodyOf(ctx, r, maxAnswer)

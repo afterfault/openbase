@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -38,7 +39,12 @@ type Page interface {
 	// that finished after it; Body a call's response body.
 	Mark() int64
 	Calls(after int64) []browser.Request
+	// Sent is every request the page sent after the mark, of any type,
+	// answered or not.
+	Sent(after int64) []browser.Request
 	Body(ctx context.Context, r browser.Request) ([]byte, error)
+	// Describe is the role and name of the element sel finds.
+	Describe(ctx context.Context, sel string) (browser.Element, error)
 	Snapshot(ctx context.Context) (string, error)
 	URL() string
 }
@@ -208,7 +214,26 @@ func Inputs(s *Schema, params map[string]any) (map[string]any, error) {
 	return vals, nil
 }
 
-var placeholder = regexp.MustCompile(`\{\{([A-Za-z][A-Za-z0-9]*|fresh:(?:meta|input|cookie):[^}]{1,100})(\|num)?\}\}`)
+var placeholder = regexp.MustCompile(`\{\{([A-Za-z][A-Za-z0-9]*|fresh:(?:meta|input|cookie):[^}]{1,100}|!)(\|num)?\}\}`)
+
+// openBraces is what a recorded "{{" is stored as, so text the site sent
+// is never read as a placeholder.
+const openBraces = "{{!}}"
+
+// escapeBraces makes recorded text safe to put in a template.
+func escapeBraces(s string) string { return strings.ReplaceAll(s, "{{", openBraces) }
+
+// finite is a number as JSON writes it: a finite decimal.
+var finite = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// IsFinite says s is a finite decimal number that fits a float64.
+func IsFinite(s string) bool {
+	if !finite.MatchString(s) {
+		return false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
+}
 
 // expand fills a template's placeholders. how is url, form, json or raw:
 // how a value is written where it goes.
@@ -217,6 +242,9 @@ func expand(tmpl string, vals map[string]any, fresh []browser.PageValue, how str
 	out := placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
 		sub := placeholder.FindStringSubmatch(m)
 		name, num := sub[1], sub[2] != ""
+		if name == "!" {
+			return "{{"
+		}
 		var s string
 		if rest, ok := strings.CutPrefix(name, "fresh:"); ok {
 			kind, key, _ := strings.Cut(rest, ":")
@@ -235,7 +263,7 @@ func expand(tmpl string, vals map[string]any, fresh []browser.PageValue, how str
 			s = text(v)
 			if num {
 				// Written bare into a JSON body: only a number may go there.
-				if _, err := strconv.ParseFloat(s, 64); err != nil || strings.ContainsAny(s, "xXpP_") {
+				if !IsFinite(s) {
 					missing = fmt.Errorf("%s must be a number", name)
 					return m
 				}
@@ -377,7 +405,26 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 	do := func(sel string) (any, bool, error) {
 		data, got, err := r.attempt(ctx, s, sel, value, values)
 		if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("no element matching %s answered within %s", sel, r.wait())
+			e := fmt.Errorf("no element matching %s answered within %s", sel, r.wait())
+			if wasSent(err) {
+				err = sent{e}
+			} else {
+				err = e
+			}
+		}
+		return data, got, err
+	}
+	// found acts on an element found by something other than the recorded
+	// selector. A step that only reads must still only read: if the
+	// element it found sent a state-changing request, the step fails and
+	// nothing is kept (the element is not the one recorded).
+	found := func(sel string) (any, bool, error) {
+		mark := r.Page.Mark()
+		data, got, err := do(sel)
+		if !s.Mutating {
+			if c, ok := r.widened(s, mark); ok {
+				return nil, false, fmt.Errorf("%w: the element found in place of the recorded one sent %s %s", errWidened, c.Method, pathOf(c.URL))
+			}
 		}
 		return data, got, err
 	}
@@ -396,9 +443,12 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 			tried = append(tried, fb.Selector)
 			continue
 		}
-		data, got, err = do(fb.Selector)
+		data, got, err = found(fb.Selector)
 		if err == nil {
 			return data, got, "found by fallback " + fb.Selector, nil
+		}
+		if errors.Is(err, errWidened) || (s.Mutating && wasSent(err)) {
+			return nil, false, "", fmt.Errorf("%w; by fallback %s: %w", first, fb.Selector, err)
 		}
 		tried = append(tried, fb.Selector)
 	}
@@ -410,15 +460,25 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 	if err != nil {
 		return nil, false, "", fmt.Errorf("%w; %w", first, err)
 	}
+	// The repair's selector is not echoed: whoever reads the run's error
+	// did not write it.
 	if err := ValidSelector(fix.Selector); err != nil {
 		return nil, false, "", fmt.Errorf("%w; the repair's selector: %w", first, err)
 	}
-	if n, err := r.Page.Count(ctx, fix.Selector); err != nil || n == 0 {
-		return nil, false, "", fmt.Errorf("%w; the repair's selector %q matches nothing", first, fix.Selector)
+	if n, err := r.Page.Count(ctx, fix.Selector); err != nil || n != 1 {
+		return nil, false, "", fmt.Errorf("%w; the repair's selector does not match exactly one element", first)
 	}
-	data, got, err = do(fix.Selector)
+	if role := recordedRole(s.Locator); role != "" {
+		if el, err := r.Page.Describe(ctx, fix.Selector); err != nil || !strings.EqualFold(el.Role, role) {
+			return nil, false, "", fmt.Errorf("%w; the repair's selector does not find a %s, the role the step was recorded on", first, role)
+		}
+	}
+	data, got, err = found(fix.Selector)
 	if err != nil {
-		return nil, false, "", fmt.Errorf("%w; with the repair's selector %q: %w", first, fix.Selector, err)
+		if errors.Is(err, errWidened) {
+			return nil, false, "", fmt.Errorf("%w; with the repair's selector: %w", first, err)
+		}
+		return nil, false, "", fmt.Errorf("%w; with the repair's selector the step failed", first)
 	}
 	old := s.Locator.Selector
 	s.Locator.Was = append([]string{old}, s.Locator.Was...)
@@ -429,6 +489,80 @@ func (r *Runner) ui(ctx context.Context, m *Manifest, s *Step, vals map[string]a
 	note := fmt.Sprintf("repaired: %s -> %s", old, fix.Selector)
 	out.Repairs = append(out.Repairs, s.ID+" "+note)
 	return data, got, note, nil
+}
+
+// errWidened is an element found by a fallback or a repair that sent a
+// state-changing request on a step that only reads.
+var errWidened = errors.New("this step only reads, and it changed data")
+
+// widened is the first state-changing request the page sent after mark
+// that is not the call the step expects.
+func (r *Runner) widened(s *Step, mark int64) (browser.Request, bool) {
+	page := siteOf(r.Page.URL())
+	for _, c := range r.Page.Sent(mark) {
+		// Beacons, images and scripts report or load; a page's
+		// documents, forms and calls to its own site act.
+		switch strings.ToLower(c.Type) {
+		case "ping", "image", "stylesheet", "script", "font", "media", "manifest", "cspviolationreport", "preflight", "texttrack":
+			continue
+		}
+		if page != "" && siteOf(c.URL) != page {
+			continue
+		}
+		if s.Expect != nil && strings.EqualFold(c.Method, s.Expect.Method) && stripQuery(c.URL) == s.Expect.URL {
+			continue
+		}
+		if Changes(c) {
+			return c, true
+		}
+	}
+	return browser.Request{}, false
+}
+
+// siteOf is a URL's host without its first labels: shop.example.com and
+// api.example.com are one site.
+func siteOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	labels := strings.Split(strings.ToLower(u.Hostname()), ".")
+	if len(labels) > 2 {
+		labels = labels[len(labels)-2:]
+	}
+	return strings.Join(labels, ".")
+}
+
+// Changes says a request may change data: any method but GET, HEAD and
+// OPTIONS, except a GraphQL query (not a mutation) sent by POST.
+func Changes(c browser.Request) bool {
+	switch strings.ToUpper(c.Method) {
+	case "GET", "HEAD", "OPTIONS", "":
+		return false
+	case "POST":
+		var q struct {
+			Query string `json:"query"`
+		}
+		if json.Unmarshal([]byte(c.PostData), &q) == nil && q.Query != "" {
+			op := strings.TrimSpace(q.Query)
+			return !strings.HasPrefix(op, "{") && !strings.HasPrefix(op, "query")
+		}
+	}
+	return true
+}
+
+// recordedRole is the role of the element a step was recorded on.
+func recordedRole(l *Locator) string {
+	if l.Role != "" {
+		return l.Role
+	}
+	for _, sel := range append([]string{l.Selector}, l.Was...) {
+		if rest, ok := strings.CutPrefix(sel, "role="); ok {
+			role, _, _ := strings.Cut(rest, "[")
+			return strings.TrimSpace(role)
+		}
+	}
+	return ""
 }
 
 func lookup(tmpl string, vals map[string]any) any {
@@ -480,8 +614,19 @@ func (r *Runner) ask(ctx context.Context, m *Manifest, s *Step, n Need, vals map
 var cssClass = regexp.MustCompile(`(^|[\s>+,)\]a-zA-Z0-9*~])\.[_a-zA-Z-]`)
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
 
-// ValidSelector checks a repair's selector: one selector, at most 500
-// characters, that uses no CSS class names and no generated ids.
+// The kinds of selector a repair may answer, with quoted text replaced by
+// "": a role with a name, text, a label, or one element by its
+// attributes; each may end in ">> nth=N".
+var (
+	nthSuffix  = regexp.MustCompile(`\s*>>\s*nth=[0-9]{1,3}$`)
+	repairRole = regexp.MustCompile(`^role=[a-z]+(\[[a-z-]+(=("")|=(true|false))?( [is])?\])+$`)
+	repairText = regexp.MustCompile(`^(text|label)=""( [is])?$`)
+	repairAttr = regexp.MustCompile(`^([a-z][a-z0-9-]*)?(\[[a-zA-Z_][-a-zA-Z0-9_:.]*([~|^$*]?=("")|[~|^$*]?=[A-Za-z0-9_-]+)?( [is])?\])+$`)
+)
+
+// ValidSelector checks a repair's selector: one selector of a durable kind
+// (role= with a name, text=, label=, or an element by its attributes), at
+// most 500 characters, that uses no CSS class names and no generated ids.
 func ValidSelector(sel string) error {
 	sel = strings.TrimSpace(sel)
 	switch {
@@ -498,6 +643,16 @@ func ValidSelector(sel string) error {
 	}
 	if GeneratedSelector(sel) {
 		return errors.New("it uses an id that looks generated")
+	}
+	one := nthSuffix.ReplaceAllString(bare, "")
+	switch {
+	case repairRole.MatchString(one):
+		if !strings.Contains(one, `[name=""`) {
+			return errors.New("a role= selector must name the element: role=button[name=\"Save\"]")
+		}
+	case repairText.MatchString(one), repairAttr.MatchString(one):
+	default:
+		return errors.New("use one selector: role= with a name, text=, label=, or an element by its attributes such as input[placeholder=\"Search\"]")
 	}
 	return nil
 }
@@ -657,6 +812,13 @@ func (r *Runner) attempt(ctx context.Context, s *Step, sel, value string, values
 		}
 	default:
 		if err := r.Page.Act(sctx, *s, sel, value, values); err != nil {
+			// Unless no element was found, the action may have been done
+			// (a dialog blocked the click, its navigation timed out): a
+			// step that changes data is not done again.
+			var none *browser.NoMatchError
+			if s.Mutating && !errors.As(err, &none) {
+				return nil, false, sent{err}
+			}
 			return nil, false, err
 		}
 	}

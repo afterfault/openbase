@@ -34,7 +34,12 @@ type CompiledVersion struct {
 	Manifest   json.RawMessage `json:"manifest"`
 	Hash       string          `json:"hash"`
 	Reason     string          `json:"reason,omitempty"`
-	CreatedAt  time.Time       `json:"createdAt"`
+	// Candidate is a repair kept for review: runs use it only when asked
+	// for by number, until PromoteCompiledCandidate makes it the latest.
+	// Base is the version it repaired.
+	Candidate bool      `json:"candidate,omitempty"`
+	Base      int       `json:"base,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Compiled run states.
@@ -60,6 +65,9 @@ type CompiledRun struct {
 	Output     json.RawMessage `json:"output,omitempty"`
 	Error      string          `json:"error,omitempty"`
 	Promoted   int             `json:"promoted,omitempty"`
+	// Candidate is the version a repair by the server's repair command
+	// was kept as, for review before it is promoted.
+	Candidate  int             `json:"candidate,omitempty"`
 	Steps      json.RawMessage `json:"steps,omitempty"`
 	StartedAt  time.Time       `json:"startedAt"`
 	UpdatedAt  time.Time       `json:"updatedAt"`
@@ -142,10 +150,10 @@ func (s *Store) DeleteCompiled(ctx context.Context, project, id string) error {
 func (s *Store) CompiledVersion(ctx context.Context, project, fnID string, version int) (CompiledVersion, error) {
 	var v CompiledVersion
 	var manifest string
-	err := s.db.QueryRow(ctx, `SELECT v.function_id,v.version,v.manifest::text,v.hash,v.reason,v.created_at
+	err := s.db.QueryRow(ctx, `SELECT v.function_id,v.version,v.manifest::text,v.hash,v.reason,v.candidate,v.base,v.created_at
 		FROM compiled_versions v JOIN compiled_functions f ON f.id=v.function_id
 		WHERE f.project_id=$1 AND f.id=$2 AND v.version=CASE WHEN $3=0 THEN f.latest ELSE $3 END`, project, fnID, version).
-		Scan(&v.FunctionID, &v.Version, &manifest, &v.Hash, &v.Reason, &v.CreatedAt)
+		Scan(&v.FunctionID, &v.Version, &manifest, &v.Hash, &v.Reason, &v.Candidate, &v.Base, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, contract.ErrNotFound
 	}
@@ -156,7 +164,7 @@ func (s *Store) CompiledVersion(ctx context.Context, project, fnID string, versi
 // CompiledVersions lists a compiled function's versions, newest first,
 // without their manifests.
 func (s *Store) CompiledVersions(ctx context.Context, project, fnID string) ([]CompiledVersion, error) {
-	rows, err := s.db.Query(ctx, `SELECT v.function_id,v.version,v.hash,v.reason,v.created_at
+	rows, err := s.db.Query(ctx, `SELECT v.function_id,v.version,v.hash,v.reason,v.candidate,v.base,v.created_at
 		FROM compiled_versions v JOIN compiled_functions f ON f.id=v.function_id
 		WHERE f.project_id=$1 AND f.id=$2 ORDER BY v.version DESC LIMIT 200`, project, fnID)
 	if err != nil {
@@ -166,7 +174,7 @@ func (s *Store) CompiledVersions(ctx context.Context, project, fnID string) ([]C
 	var out []CompiledVersion
 	for rows.Next() {
 		var v CompiledVersion
-		if err := rows.Scan(&v.FunctionID, &v.Version, &v.Hash, &v.Reason, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.FunctionID, &v.Version, &v.Hash, &v.Reason, &v.Candidate, &v.Base, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -174,33 +182,100 @@ func (s *Store) CompiledVersions(ctx context.Context, project, fnID string) ([]C
 	return out, rows.Err()
 }
 
-// PromoteCompiled adds the version after from and makes it the latest. It
-// fails with ErrCompiledMoved when from is no longer the latest version.
-func (s *Store) PromoteCompiled(ctx context.Context, project, fnID string, from int, manifest json.RawMessage, hash, reason string) (int, error) {
+// Build makes a version's manifest and hash once its number is known.
+type Build func(version int) (manifest json.RawMessage, hash string, err error)
+
+// PromoteCompiled adds a version repaired from version from and makes it
+// the latest. It fails with ErrCompiledMoved when from is no longer the
+// latest version.
+func (s *Store) PromoteCompiled(ctx context.Context, project, fnID string, from int, build Build, reason string) (int, error) {
+	return s.addCompiledVersion(ctx, project, fnID, from, build, reason, false)
+}
+
+// AddCompiledCandidate keeps a version repaired from version from as a
+// candidate: the latest version does not change.
+func (s *Store) AddCompiledCandidate(ctx context.Context, project, fnID string, from int, build Build, reason string) (int, error) {
+	return s.addCompiledVersion(ctx, project, fnID, from, build, reason, true)
+}
+
+func (s *Store) addCompiledVersion(ctx context.Context, project, fnID string, from int, build Build, reason string, candidate bool) (int, error) {
 	var version int
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE compiled_functions SET latest=latest+1, updated_at=now()
-			WHERE project_id=$1 AND id=$2 AND latest=$3 RETURNING latest`, project, fnID, from).Scan(&version)
+		var latest int
+		err := tx.QueryRow(ctx, "SELECT latest FROM compiled_functions WHERE project_id=$1 AND id=$2 FOR UPDATE", project, fnID).Scan(&latest)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrCompiledMoved
+			return contract.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "INSERT INTO compiled_versions(function_id,version,manifest,hash,reason) VALUES($1,$2,$3::text::jsonb,$4,$5)",
-			fnID, version, string(manifest), hash, reason)
+		if !candidate && latest != from {
+			return ErrCompiledMoved
+		}
+		if err := tx.QueryRow(ctx, "SELECT coalesce(max(version),0)+1 FROM compiled_versions WHERE function_id=$1", fnID).Scan(&version); err != nil {
+			return err
+		}
+		manifest, hash, err := build(version)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO compiled_versions(function_id,version,manifest,hash,reason,candidate,base) VALUES($1,$2,$3::text::jsonb,$4,$5,$6,$7)",
+			fnID, version, string(manifest), hash, reason, candidate, from); err != nil {
+			return err
+		}
+		if !candidate {
+			_, err = tx.Exec(ctx, "UPDATE compiled_functions SET latest=$2, updated_at=now() WHERE id=$1", fnID, version)
+		}
 		return err
 	})
 	return version, err
 }
 
-const compiledRunCols = `id,project_id,function_id,version,session_id,status,step,need::text,answer::text,output::text,error,promoted,steps::text,started_at,updated_at,finished_at`
+// ErrNotCandidate is a promotion of a version that is not a candidate.
+var ErrNotCandidate = errors.New("the version is not a candidate: it was promoted already or is the compiled one")
+
+// PromoteCompiledCandidate makes a candidate version the latest. It fails
+// with ErrCompiledMoved when the version it repaired is no longer the
+// latest (another repair was promoted first).
+func (s *Store) PromoteCompiledCandidate(ctx context.Context, project, fnID string, version int) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var latest int
+		err := tx.QueryRow(ctx, "SELECT latest FROM compiled_functions WHERE project_id=$1 AND id=$2 FOR UPDATE", project, fnID).Scan(&latest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return contract.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var candidate bool
+		var base int
+		err = tx.QueryRow(ctx, "SELECT candidate,base FROM compiled_versions WHERE function_id=$1 AND version=$2", fnID, version).Scan(&candidate, &base)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return contract.ErrNotFound
+		}
+		switch {
+		case err != nil:
+			return err
+		case !candidate:
+			return ErrNotCandidate
+		case base != latest:
+			return ErrCompiledMoved
+		}
+		if _, err := tx.Exec(ctx, "UPDATE compiled_versions SET candidate=false WHERE function_id=$1 AND version=$2", fnID, version); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE compiled_functions SET latest=$2, updated_at=now() WHERE id=$1", fnID, version)
+		return err
+	})
+}
+
+const compiledRunCols = `id,project_id,function_id,version,session_id,status,step,need::text,answer::text,output::text,error,promoted,candidate,steps::text,started_at,updated_at,finished_at`
 
 func scanCompiledRun(row pgx.Row) (CompiledRun, error) {
 	var r CompiledRun
 	var need, answer, output, steps *string
 	err := row.Scan(&r.ID, &r.ProjectID, &r.FunctionID, &r.Version, &r.SessionID, &r.Status, &r.Step, &need, &answer, &output,
-		&r.Error, &r.Promoted, &steps, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt)
+		&r.Error, &r.Promoted, &r.Candidate, &steps, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, contract.ErrNotFound
 	}
@@ -292,10 +367,31 @@ func (s *Store) ResumeCompiledRun(ctx context.Context, project, id string) error
 }
 
 // FinishCompiledRun records how a run ended.
-func (s *Store) FinishCompiledRun(ctx context.Context, project, id, status string, output json.RawMessage, errText string, promoted int, steps json.RawMessage) error {
-	_, err := s.db.Exec(ctx, `UPDATE compiled_runs SET status=$3, output=$4::text::jsonb, error=$5, promoted=$6, steps=$7::text::jsonb,
-		updated_at=now(), finished_at=now() WHERE project_id=$1 AND id=$2`, project, id, status, jsonText(output), errText, promoted, jsonText(steps))
+func (s *Store) FinishCompiledRun(ctx context.Context, project, id, status string, output json.RawMessage, errText string, promoted, candidate int, steps json.RawMessage) error {
+	_, err := s.db.Exec(ctx, `UPDATE compiled_runs SET status=$3, output=$4::text::jsonb, error=$5, promoted=$6, candidate=$7, steps=$8::text::jsonb,
+		updated_at=now(), finished_at=now() WHERE project_id=$1 AND id=$2 AND status IN ('running','paused')`, project, id, status, jsonText(output), errText, promoted, candidate, jsonText(steps))
 	return err
+}
+
+// TouchCompiledRun records that the server running a run is still alive.
+func (s *Store) TouchCompiledRun(ctx context.Context, project, id string) error {
+	_, err := s.db.Exec(ctx, "UPDATE compiled_runs SET updated_at=now() WHERE project_id=$1 AND id=$2 AND status IN ('running','paused')", project, id)
+	return err
+}
+
+// ErrCompiledRunLost is the error a run gets when the server running it
+// stopped.
+const ErrCompiledRunLost = "the server that ran it stopped"
+
+// FailStaleCompiledRuns fails running and paused runs that no server has
+// touched for idle: the server running them stopped.
+func (s *Store) FailStaleCompiledRuns(ctx context.Context, idle time.Duration) (int64, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE compiled_runs SET status='failed', error=$2, updated_at=now(), finished_at=now()
+		WHERE status IN ('running','paused') AND updated_at<now()-$1*interval '1 millisecond'`, idle.Milliseconds(), ErrCompiledRunLost)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ExpireCompiledRuns deletes runs that started before now minus retention.

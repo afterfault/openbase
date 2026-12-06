@@ -4,10 +4,12 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -268,6 +270,26 @@ func (b *Browser) Calls(after int64) ([]Request, int64) {
 		}
 	}
 	return out, cursor
+}
+
+// Sent returns every request with a sequence number above after, of any
+// type, answered or still running, oldest first.
+func (b *Browser) Sent(after int64) []Request {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []Request
+	for _, r := range b.requests {
+		if r.Seq > after {
+			out = append(out, *r)
+		}
+	}
+	for _, r := range b.pending {
+		if r.Seq > after {
+			out = append(out, *r)
+		}
+	}
+	slices.SortFunc(out, func(x, y Request) int { return cmp.Compare(x.Seq, y.Seq) })
+	return out
 }
 
 // KeepBodies has each tab's network log keep response bodies, at most

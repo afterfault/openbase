@@ -51,8 +51,7 @@ func isNumber(v string) bool {
 	if len(v) > 1 && v[0] == '0' && v[1] != '.' {
 		return false // a code with a leading zero is text
 	}
-	_, err := strconv.ParseFloat(v, 64)
-	return err == nil && len(v) <= 15
+	return IsFinite(v) && len(v) <= 15
 }
 
 func validEmail(v string) bool {
@@ -73,6 +72,47 @@ const (
 	minFreshValue = 8
 	numMark       = "@@openbase-num:"
 )
+
+// NoCapture is why a call recorded without compile capture is opaque.
+const NoCapture = "the run was recorded without compile capture (run_start compile:true), so only the call's shape was kept"
+
+// ShapeCall is what a run recorded without compile capture keeps of a
+// call: its method, the address without query or fragment, its type and
+// status, and its body's field names and types. No value is kept.
+func ShapeCall(r browser.Request) Call {
+	c := Call{At: r.Started, Method: strings.ToUpper(r.Method), Type: r.Type, Status: r.Status, Mime: r.MimeType, Opaque: []string{NoCapture}}
+	if u, err := url.Parse(r.URL); err == nil {
+		c.URL = u.Scheme + "://" + u.Host + u.EscapedPath()
+	}
+	ct := ""
+	for k, v := range r.ReqHeaders {
+		if strings.EqualFold(k, "content-type") {
+			ct = strings.ToLower(v)
+		}
+	}
+	switch {
+	case r.PostData == "" || len(r.PostData) > maxCallBody:
+	case strings.Contains(ct, "json") || (ct == "" && json.Valid([]byte(r.PostData))):
+		c.BodyKind = "json"
+		dec := json.NewDecoder(strings.NewReader(r.PostData))
+		dec.UseNumber()
+		var v any
+		if dec.Decode(&v) == nil {
+			c.BodyShape = Infer(v)
+		}
+	case strings.Contains(ct, "x-www-form-urlencoded"):
+		c.BodyKind = "form"
+		if q, err := url.ParseQuery(r.PostData); err == nil {
+			c.BodyShape = &Schema{Type: "object", Properties: map[string]*Schema{}}
+			for k := range q {
+				c.BodyShape.Properties[k] = &Schema{Type: "string"}
+			}
+		}
+	default:
+		c.BodyKind = "text"
+	}
+	return c
+}
 
 // TemplateCall turns a request the page made into a call template:
 // values from typed become {{tN}} placeholders, values the page holds for
@@ -115,7 +155,9 @@ func TemplateCall(r browser.Request, typed []Typed, page []browser.PageValue, re
 					val = v
 				}
 				if tv, ok := t.value(name, val); ok {
-					parts[i] = k + "=" + tv
+					parts[i] = escapeBraces(k) + "=" + tv
+				} else {
+					parts[i] = escapeBraces(p)
 				}
 			}
 			u.RawQuery = strings.Join(parts, "&")
@@ -145,7 +187,7 @@ func TemplateCall(r browser.Request, typed []Typed, page []browser.PageValue, re
 			c.Headers[lk] = tv
 			continue
 		}
-		c.Headers[lk] = v
+		c.Headers[lk] = escapeBraces(v)
 	}
 	switch {
 	case r.PostData == "":
@@ -182,7 +224,9 @@ func TemplateCall(r browser.Request, typed []Typed, page []browser.PageValue, re
 				val = v
 			}
 			if tv, ok := t.value(name, val); ok {
-				parts[i] = k + "=" + tv
+				parts[i] = escapeBraces(k) + "=" + tv
+			} else {
+				parts[i] = escapeBraces(p)
 			}
 		}
 		c.Body = strings.Join(parts, "&")
@@ -282,10 +326,11 @@ func (t *templater) note(s string) {
 func (t *templater) walk(name string, v any) any {
 	switch x := v.(type) {
 	case map[string]any:
+		out := make(map[string]any, len(x))
 		for k, val := range x {
-			x[k] = t.walk(k, val)
+			out[escapeBraces(k)] = t.walk(k, val)
 		}
-		return x
+		return out
 	case []any:
 		for i, val := range x {
 			x[i] = t.walk(name, val)
@@ -295,7 +340,7 @@ func (t *templater) walk(name string, v any) any {
 		if tv, ok := t.value(name, x); ok {
 			return tv
 		}
-		return x
+		return escapeBraces(x)
 	case json.Number:
 		for _, ty := range t.typed {
 			if ty.Secret && ty.Value != "" && (ty.Value == x.String() || (len(ty.Value) >= 4 && strings.Contains(x.String(), ty.Value))) {

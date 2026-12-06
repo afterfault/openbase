@@ -120,6 +120,7 @@ type conn struct {
 	owned   map[string]bool // sessions this connection created or chose to use, all in the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
+	compile bool            // the run records calls for compile with their values (run_start compile:true)
 	// tabs are the URLs each session had open after its last browser call,
 	// to name them when the session dies.
 	tabs map[string][]string
@@ -154,7 +155,7 @@ func (c *conn) saved(v int64, err error) error {
 // load replaces the copy with stored state newer than it. c.mu is held.
 func (c *conn) load(m store.MCPSession) {
 	if m.Version > c.version {
-		c.client, c.key, c.label, c.session, c.run, c.shots, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Version
+		c.client, c.key, c.label, c.session, c.run, c.shots, c.compile, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Capture, m.Version
 		c.owned = make(map[string]bool, len(m.Owned))
 		for _, id := range m.Owned {
 			c.owned[id] = true
@@ -1131,7 +1132,7 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		if errors.Is(err, store.ErrRunEnded) {
 			k.c.mu.Lock()
 			if k.c.run == run {
-				k.c.run = ""
+				k.c.run, k.c.compile = "", false
 				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, run))
 			}
 			k.c.mu.Unlock()
@@ -1220,7 +1221,7 @@ var secretKeys = []string{"password", "secret", "token", "contentbase64", "conte
 
 // typedKeys hold values a tool types into a field or selects; a step keeps
 // only their length, whatever the field.
-var typedKeys = []string{"value", "text", "values"}
+var typedKeys = []string{"value", "text", "values", "params"}
 
 // secretParam matches a URL query parameter that carries a credential:
 // signing keys of CDP links, live-view, handoff, artifact and grader
@@ -1269,6 +1270,13 @@ func mask(v any) any {
 		for i := range x {
 			x[i] = mask(x[i])
 		}
+	case map[string]any:
+		// A compiled function's params: every value, at any depth.
+		for k, val := range x {
+			x[k] = mask(val)
+		}
+	case float64, bool:
+		return fmt.Sprintf("[%d chars]", len(fmt.Sprint(x)))
 	}
 	return v
 }

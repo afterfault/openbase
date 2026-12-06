@@ -179,6 +179,14 @@ type fakePage struct {
 	bodies  map[string]string
 	// onAct, when set, is called for every action and may add calls.
 	onAct func(p *fakePage, sel, value string)
+	// actErr, when set, is the error an action returns after it was done
+	// (a dialog blocked the click, the navigation it started timed out).
+	actErr func(sel string) error
+	// onFetch, when set, gets the headers of every call made.
+	onFetch func(headers map[string]string)
+	// roles are the roles of the elements selectors find, where they are
+	// not role= selectors.
+	roles map[string]string
 	url   string
 	snap  string
 }
@@ -190,14 +198,28 @@ func (p *fakePage) Goto(_ context.Context, u string) error {
 }
 func (p *fakePage) Act(_ context.Context, s Step, sel, value string, _ []string) error {
 	if sel != "" && p.elems[sel] == 0 {
-		return errors.New("no element matches")
+		return &browser.NoMatchError{Selector: sel}
 	}
 	p.acts = append(p.acts, s.Action+" "+sel+" "+value)
 	if p.onAct != nil {
 		p.onAct(p, sel, value)
 	}
+	if p.actErr != nil {
+		return p.actErr(sel)
+	}
 	return nil
 }
+func (p *fakePage) Describe(_ context.Context, sel string) (browser.Element, error) {
+	if r, ok := p.roles[sel]; ok {
+		return browser.Element{Role: r}, nil
+	}
+	if rest, ok := strings.CutPrefix(sel, "role="); ok {
+		role, _, _ := strings.Cut(rest, "[")
+		return browser.Element{Role: role}, nil
+	}
+	return browser.Element{}, nil
+}
+func (p *fakePage) Sent(after int64) []browser.Request               { return p.calls[after:] }
 func (p *fakePage) Count(_ context.Context, sel string) (int, error) { return p.elems[sel], nil }
 func (p *fakePage) Extract(_ context.Context, sel, _, _ string) (string, error) {
 	if sel != "" && p.elems[sel] == 0 {
@@ -214,8 +236,11 @@ func (p *fakePage) Wait(_ context.Context, sel, _ string) error {
 	}
 	return nil
 }
-func (p *fakePage) Fetch(_ context.Context, method, u string, _ map[string]string, body string) (int, []byte, error) {
+func (p *fakePage) Fetch(_ context.Context, method, u string, headers map[string]string, body string) (int, []byte, error) {
 	p.fetches = append(p.fetches, method+" "+u+" "+body)
+	if p.onFetch != nil {
+		p.onFetch(headers)
+	}
 	st, b := p.fetch(method, u, body)
 	return st, []byte(b), nil
 }
@@ -481,7 +506,7 @@ func TestTemplateCall(t *testing.T) {
 }
 
 func TestValidSelector(t *testing.T) {
-	good := []string{`role=button[name="Save .draft"][exact]`, `text="a.b"`, `input[placeholder="Search"]`, `[data-testid="go"]`, `label="E-mail"`, `button >> nth=2`}
+	good := []string{`role=button[name="Save .draft"][exact]`, `text="a.b"`, `input[placeholder="Search"]`, `[data-testid="go"]`, `label="E-mail"`, `[data-testid="go"] >> nth=2`}
 	bad := []string{"", ".btn", "div.card > a", "//div", "xpath=//a", `[id="ember1234"]`, strings.Repeat("a", 501)}
 	for _, s := range good {
 		if err := ValidSelector(s); err != nil {

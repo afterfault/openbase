@@ -295,6 +295,7 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	go compiler.Sweep(ctx)
 	for _, route := range compile.Routes {
 		public.Handle(route, compiler.Handler(a.Authenticate))
 	}

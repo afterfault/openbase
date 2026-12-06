@@ -55,9 +55,13 @@ type Service struct {
 	Create   func(ctx context.Context, p store.Project, hold bool) (store.Session, error)
 	Release  func(ctx context.Context, project, id string)
 	Registry Registry
-	// Command, when set, repairs steps for runs that ask for it.
-	Command *CommandRepairer
-	Log     *slog.Logger
+	// Command, when set, repairs steps for runs that ask for it, in the
+	// projects CommandProjects lists ("*" for all). What it repairs is kept
+	// as a candidate version until promoted, unless the run held
+	// state-changing requests for approval.
+	Command         *CommandRepairer
+	CommandProjects []string
+	Log             *slog.Logger
 
 	mu      sync.Mutex
 	running map[string]chan struct{} // run id: closed when it ends
@@ -103,7 +107,10 @@ func (s *Service) Compile(ctx context.Context, p store.Project, runID, name stri
 	if err != nil {
 		return Compiled{}, fmt.Errorf("%w: %w", ErrBad, err)
 	}
-	raw, hash := Hash(m)
+	raw, hash, err := Hash(m)
+	if err != nil {
+		return Compiled{}, fmt.Errorf("%w: %w", ErrBad, err)
+	}
 	f, err := s.DB.CreateCompiled(ctx, store.CompiledFunction{ProjectID: p.ID, Name: m.Name, Origin: m.Origin, SourceRun: run.ID}, raw, hash)
 	if err != nil {
 		return Compiled{}, err
@@ -152,7 +159,7 @@ type RunOptions struct {
 	// command) or none.
 	Repair string `json:"repair,omitempty"`
 	// Hold starts the session in safe-action hold mode, so mutating steps
-	// may be repaired.
+	// may be repaired. With SessionID, the session must be in that mode.
 	Hold bool `json:"hold,omitempty"`
 	// WaitMs is how long the call waits for the run to end or pause
 	// (default 60000, at most 300000).
@@ -162,18 +169,21 @@ type RunOptions struct {
 // Run starts a run of a compiled function and waits for it to end or
 // pause, or for the wait to pass.
 func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o RunOptions) (store.CompiledRun, error) {
-	c, err := s.Get(ctx, p, idOrName, o.Version)
-	if err != nil {
-		return store.CompiledRun{}, err
-	}
 	switch o.Repair {
 	case "", "caller", "none":
 	case "command":
 		if s.Command == nil {
 			return store.CompiledRun{}, fmt.Errorf("%w: repair command: this server has no repair command (OPENBASE_COMPILE_REPAIR_COMMAND)", ErrBad)
 		}
+		if !slices.Contains(s.CommandProjects, "*") && !slices.Contains(s.CommandProjects, p.ID) {
+			return store.CompiledRun{}, fmt.Errorf("%w: repair command: this server's repair command is not enabled for this project (OPENBASE_COMPILE_REPAIR_PROJECTS)", ErrBad)
+		}
 	default:
 		return store.CompiledRun{}, fmt.Errorf("%w: repair must be caller, command or none", ErrBad)
+	}
+	c, err := s.Get(ctx, p, idOrName, o.Version)
+	if err != nil {
+		return store.CompiledRun{}, err
 	}
 	vals, err := Inputs(c.Manifest.Inputs, o.Params)
 	if err != nil {
@@ -185,6 +195,9 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 	if o.SessionID != "" {
 		if sess, err = s.DB.Get(ctx, p.ID, o.SessionID); err != nil {
 			return store.CompiledRun{}, err
+		}
+		if o.Hold && !holds(sess) {
+			return store.CompiledRun{}, fmt.Errorf("%w: hold: session %s does not hold state-changing requests for approval; create it with safeActions mode hold, or leave out sessionId", ErrBad, sess.ID)
 		}
 	} else {
 		if sess, err = s.Create(ctx, p, o.Hold); err != nil {
@@ -207,7 +220,7 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 		release()
 		return store.CompiledRun{}, err
 	}
-	hold := sess.Observe.SafeActions != nil && sess.Observe.SafeActions.Mode == contract.SafeHold
+	hold := holds(sess)
 	r := &Runner{Page: BrowserPage{B: b}, Hold: hold}
 	switch o.Repair {
 	case "", "caller":
@@ -232,7 +245,8 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 		defer release()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 		defer cancel()
-		s.finish(rctx, p, c, run, sess.ID, r.Run(rctx, c.Manifest, o.Params))
+		go s.heartbeat(rctx, p.ID, run.ID)
+		s.finish(rctx, p, c, run, sess.ID, o.Repair == "command" && !hold, r.Run(rctx, c.Manifest, o.Params))
 	}()
 	wait := time.Duration(o.WaitMs) * time.Millisecond
 	if wait <= 0 {
@@ -244,9 +258,79 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 // maxOutput bounds a run's stored output.
 const maxOutput = 1 << 20
 
-func (s *Service) finish(ctx context.Context, p store.Project, c Compiled, run store.CompiledRun, session string, out Outcome) {
+func holds(sess store.Session) bool {
+	return sess.Observe.SafeActions != nil && sess.Observe.SafeActions.Mode == contract.SafeHold
+}
+
+// A run's server touches it every heartbeat while it runs or waits for a
+// repair; one left untouched for staleAfter lost its server and is failed.
+const (
+	heartbeat  = 30 * time.Second
+	staleAfter = 2 * time.Minute
+)
+
+func (s *Service) heartbeat(ctx context.Context, project, id string) {
+	t := time.NewTicker(heartbeat)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := s.DB.TouchCompiledRun(ctx, project, id); err != nil && ctx.Err() == nil && s.Log != nil {
+				s.Log.Warn("could not record that a compiled function run is alive", "run", id, "error", err.Error())
+			}
+		}
+	}
+}
+
+// Sweep fails runs whose server stopped (a restart, a crash), at start and
+// then every heartbeat, until ctx ends. Runs other servers still run are
+// left alone: they keep touching theirs.
+func (s *Service) Sweep(ctx context.Context) {
+	t := time.NewTicker(heartbeat)
+	defer t.Stop()
+	for {
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		n, err := s.DB.FailStaleCompiledRuns(sctx, staleAfter)
+		cancel()
+		switch {
+		case err != nil && ctx.Err() == nil && s.Log != nil:
+			s.Log.Warn("could not sweep compiled function runs; will retry", "error", err.Error())
+		case n > 0 && s.Log != nil:
+			s.Log.Info("failed compiled function runs whose server stopped", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Promote makes a candidate version (a repair kept for review) the latest.
+func (s *Service) Promote(ctx context.Context, p store.Project, idOrName string, version int) (Compiled, error) {
+	f, err := s.DB.CompiledFn(ctx, p.ID, idOrName)
+	if err != nil {
+		return Compiled{}, err
+	}
+	if err := s.DB.PromoteCompiledCandidate(ctx, p.ID, f.ID, version); err != nil {
+		return Compiled{}, err
+	}
+	c, err := s.Get(ctx, p, f.ID, version)
+	if err != nil {
+		return Compiled{}, err
+	}
+	s.register(ctx, p.ID, c.CompiledFunction, c.Manifest, c.Hash, "")
+	return c, nil
+}
+
+// finish records how a run ended. A repair is promoted, or kept as a
+// candidate version when review is true (the server's repair command made
+// it, outside a session that holds state-changing requests).
+func (s *Service) finish(ctx context.Context, p store.Project, c Compiled, run store.CompiledRun, session string, review bool, out Outcome) {
 	steps, _ := json.Marshal(out.Steps)
-	status, errText, promoted := store.CompiledSucceeded, "", 0
+	status, errText, promoted, candidate := store.CompiledSucceeded, "", 0, 0
 	var output json.RawMessage
 	if out.Err != nil {
 		status, errText = store.CompiledFailed, out.Err.Error()
@@ -256,12 +340,26 @@ func (s *Service) finish(ctx context.Context, p store.Project, c Compiled, run s
 			output, _ = json.Marshal(map[string]any{"truncated": true, "bytes": len(output)})
 		}
 		if out.Repaired != nil {
-			raw, hash := Hash(*out.Repaired)
-			v, err := s.DB.PromoteCompiled(ctx, p.ID, c.ID, c.Manifest.Version, raw, hash, clipReason(strings.Join(out.Repairs, "; ")))
+			var hash string
+			build := func(v int) (json.RawMessage, string, error) {
+				out.Repaired.Version = v
+				raw, h, err := Hash(*out.Repaired)
+				hash = h
+				return raw, h, err
+			}
+			reason := clipReason(strings.Join(out.Repairs, "; "))
+			var v int
+			var err error
+			if review {
+				v, err = s.DB.AddCompiledCandidate(ctx, p.ID, c.ID, c.Manifest.Version, build, reason)
+			} else {
+				v, err = s.DB.PromoteCompiled(ctx, p.ID, c.ID, c.Manifest.Version, build, reason)
+			}
 			switch {
+			case err == nil && review:
+				candidate = v
 			case err == nil:
 				promoted = v
-				out.Repaired.Version = v
 				s.register(ctx, p.ID, c.CompiledFunction, *out.Repaired, hash, session)
 			case errors.Is(err, store.ErrCompiledMoved):
 				errText = "repaired, but not promoted: the function has a newer version"
@@ -270,7 +368,7 @@ func (s *Service) finish(ctx context.Context, p store.Project, c Compiled, run s
 			}
 		}
 	}
-	if err := s.DB.FinishCompiledRun(ctx, p.ID, run.ID, status, output, errText, promoted, steps); err != nil && s.Log != nil {
+	if err := s.DB.FinishCompiledRun(ctx, p.ID, run.ID, status, output, errText, promoted, candidate, steps); err != nil && s.Log != nil {
 		s.Log.Warn("could not record a compiled function run", "run", run.ID, "error", err.Error())
 	}
 	if err := s.registry().Verify(ctx, p.ID, c.Origin, c.Name, out.Err == nil); err != nil && s.Log != nil {

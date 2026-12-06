@@ -26,6 +26,7 @@ const compileUsage = `usage: openbase compile RUN_ID [--name NAME] [--json]
        openbase compiled status RUN_ID [--wait-ms N]
        openbase compiled repair RUN_ID (--selector SEL | --map OUT=FROM... | --abort)
        openbase compiled runs ID
+       openbase compiled promote ID --version N
        openbase compiled delete ID
 
 compile turns a recorded run into a compiled function that repeats it with no
@@ -133,6 +134,11 @@ func compiledCommand(ctx context.Context, args []string, out io.Writer) error {
 		return send(http.MethodGet, "/v1/x/compiled", nil)
 	case "runs":
 		return send(http.MethodGet, fn+"/runs", nil)
+	case "promote":
+		if *ver < 1 {
+			return errors.New("give the candidate version to promote with --version N")
+		}
+		return send(http.MethodPost, fn+"/versions/"+strconv.Itoa(*ver)+"/promote", nil)
 	case "status":
 		return send(http.MethodGet, "/v1/x/compiled-runs/"+url.PathEscape(target)+"?waitMs="+strconv.Itoa(*waitMs), nil)
 	case "delete":

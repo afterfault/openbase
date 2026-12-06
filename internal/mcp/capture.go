@@ -19,7 +19,10 @@ import (
 // gets a "capture" with the elements it acted on, described so they can be
 // found without refs, and the XHR and fetch calls the page made, as
 // templates. Typed values stay in the connection's memory; what is stored
-// names them t1, t2... Nothing is captured under the strict privacy level.
+// names them t1, t2... Calls are kept as templates, with the values the
+// page sent, only in a run started with run_start compile:true; otherwise
+// a call keeps only its method, address without query and the types of
+// its body's fields. Nothing is captured under the strict privacy level.
 
 // describeTarget notes the element a step is about to act on. value is
 // what will be typed or chosen into it, nil for none.
@@ -110,6 +113,7 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 	}
 	typed := slices.Clone(rec.Typed)
 	after := rec.Cursor
+	full := k.c.compile
 	k.c.mu.Unlock()
 	// Secrets this call knows of that the recorder did not note (typed by
 	// record_flow, or before a reconnect) still make a call opaque.
@@ -139,6 +143,12 @@ func (s *Server) capture(ctx context.Context, k *call, name string) *compile.Cap
 	}
 	if len(keep) == 0 && len(capt.Targets) == 0 && !capt.Nav {
 		return nil
+	}
+	if !full {
+		for _, r := range keep {
+			capt.Calls = append(capt.Calls, compile.ShapeCall(r))
+		}
+		return capt
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

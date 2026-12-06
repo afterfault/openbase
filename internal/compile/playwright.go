@@ -7,14 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 var (
-	roleSel = regexp.MustCompile(`^role=([a-z]+)\[name=("(?:[^"\\]|\\.)*")\](\[exact\])?$`)
-	textSel = regexp.MustCompile(`^text=("(?:[^"\\]|\\.)*")$`)
-	nthSel  = regexp.MustCompile(`^(.*) >> nth=(\d+)$`)
+	roleSel  = regexp.MustCompile(`^role=([a-z]+)\[name=("(?:[^"\\]|\\.)*")\](\[exact\])?$`)
+	textSel  = regexp.MustCompile(`^text=("(?:[^"\\]|\\.)*")$`)
+	labelSel = regexp.MustCompile(`^label=("(?:[^"\\]|\\.)*")$`)
+	nthSel   = regexp.MustCompile(`^(.*) >> nth=(\d+)$`)
 )
 
 func js(v any) string {
@@ -37,6 +39,11 @@ func locatorJS(sel string) string {
 	if m := textSel.FindStringSubmatch(sel); m != nil {
 		if t, err := strconv.Unquote(m[1]); err == nil {
 			return fmt.Sprintf("page.getByText(%s, { exact: true })%s", js(t), nth)
+		}
+	}
+	if m := labelSel.FindStringSubmatch(sel); m != nil {
+		if t, err := strconv.Unquote(m[1]); err == nil {
+			return fmt.Sprintf("page.getByLabel(%s, { exact: true })%s", js(t), nth)
 		}
 	}
 	return "page.locator(" + js(sel) + ")" + nth
@@ -64,6 +71,11 @@ func tsTemplate(t, how string) string {
 		}
 		name := t[m[2]:m[3]]
 		num := m[4] >= 0
+		if name == "!" {
+			parts = append(parts, js("{{"))
+			last = m[1]
+			continue
+		}
 		var expr string
 		if rest, ok := strings.CutPrefix(name, "fresh:"); ok {
 			kind, key, _ := strings.Cut(rest, ":")
@@ -92,8 +104,10 @@ func tsTemplate(t, how string) string {
 }
 
 // Playwright is a compiled function as a deployable Function (docs/functions.md)
-// in TypeScript: the same steps, locators and calls, without the pause
-// for repairs, which needs the OpenBase server.
+// in TypeScript: the same steps, locators, calls and fallbacks, without the
+// pause for repairs, which needs the OpenBase server. A protocol step whose
+// call fails is done through the page, as recorded, unless it changes data
+// and its call may have reached the site.
 func Playwright(m Manifest) string {
 	var sb strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&sb, format, a...) }
@@ -128,6 +142,24 @@ var comment = strings.NewReplacer("\r", " ", "\n", " ", "\u2028", " ", "\u2029",
 
 func writeStep(sb *strings.Builder, s Step, in string) {
 	w := func(format string, a ...any) { sb.WriteString(in); fmt.Fprintf(sb, format, a...); sb.WriteString("\n") }
+	if s.Mutating {
+		w("// changes data on the site: never done twice")
+	}
+	if s.Expect != nil && s.Action != ActFetch && s.Action != ActExtract && s.Action != ActQuery && s.Action != ActWait {
+		// The step's answer is the call its action makes.
+		w("{")
+		w("  const answer = page.waitForResponse((r: any) => r.request().method() === %s && r.url().split(\"?\")[0] === %s);", js(s.Expect.Method), js(s.Expect.URL))
+		act := s
+		act.Expect, act.Result, act.Mutating = nil, false, false
+		writeStep(sb, act, in+"  ")
+		w("  const res = await answer;")
+		w("  if (res.status() < 200 || res.status() >= 300) throw new Error(%s + res.status());", js(s.Intent+": the call answered "))
+		if s.Result {
+			w("  result = remap(await res.json(), %s);", js(orEmpty(s.Map)))
+		}
+		w("}")
+		return
+	}
 	loc := ""
 	if s.Locator != nil {
 		loc = locatorChain(s.Locator)
@@ -188,10 +220,44 @@ func writeStep(sb *strings.Builder, s Step, in string) {
 		for k, v := range r.Headers {
 			hs = append(hs, js(k)+": "+tsTemplate(v, "raw"))
 		}
+		slices.Sort(hs)
 		how := map[string]string{"json": "json", "form": "form"}[r.BodyKind]
-		w("  const res = await call(page, { method: %s, url: %s, headers: { %s }, body: %s });", js(r.Method), tsTemplate(r.URL, "url"), strings.Join(hs, ", "), tsTemplate(r.Body, how))
-		w("  if (res.status < 200 || res.status >= 300) throw new Error(%s + res.status);", js(s.Intent+" answered "))
-		w("  %sremap(JSON.parse(res.body), %s);", set, js(orEmpty(s.Map)))
+		if len(s.Fallback) == 0 {
+			w("  const res = await call(page, { method: %s, url: %s, headers: { %s }, body: %s });", js(r.Method), tsTemplate(r.URL, "url"), strings.Join(hs, ", "), tsTemplate(r.Body, how))
+			w("  if (res.status < 200 || res.status >= 300) throw new Error(%s + res.status);", js(s.Intent+" answered "))
+			w("  %sremap(JSON.parse(res.body), %s);", set, js(orEmpty(s.Map)))
+			w("}")
+			break
+		}
+		// As the server does: a refused call (4xx) did nothing, so the page
+		// may do it; a call that may have reached the site is not done again
+		// when the step changes data.
+		w("  let res: any = null;")
+		w("  try { res = await call(page, { method: %s, url: %s, headers: { %s }, body: %s }); } catch { res = null; }", js(r.Method), tsTemplate(r.URL, "url"), strings.Join(hs, ", "), tsTemplate(r.Body, how))
+		w("  let data: any = undefined;")
+		w("  if (res && res.status >= 200 && res.status < 300) { try { data = JSON.parse(res.body); } catch { data = undefined; } }")
+		w("  if (data !== undefined) {")
+		w("    %sremap(data, %s);", set, js(orEmpty(s.Map)))
+		if s.Mutating {
+			w("  } else if (res && (res.status < 400 || res.status >= 500)) {")
+			w("    throw new Error(%s + res.status);", js(s.Intent+": the call may have reached the site and changes data, so it is not done again through the page; it answered "))
+			w("  } else if (!res) {")
+			w("    throw new Error(%s);", js(s.Intent+": the call failed after it was sent, and it changes data, so it is not done again through the page"))
+		}
+		w("  } else {")
+		w("    // The call did not work: do the step through the page, as recorded.")
+		for _, f := range s.Fallback {
+			w("    // %s: %s", comment(f.ID), comment(f.Intent))
+			if s.Result && f.Expect != nil {
+				// The call the page makes is the step's answer.
+				f.Result = true
+				if f.Map == nil {
+					f.Map = s.Map
+				}
+			}
+			writeStep(sb, f, in+"    ")
+		}
+		w("  }")
 		w("}")
 	}
 }

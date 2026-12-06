@@ -24,15 +24,18 @@ type MCPSession struct {
 	// Session is the current OpenBase session; Run the active eval run.
 	Session, Run string
 	Screenshots  bool
+	// Capture says the run records its calls for compile with their values
+	// (run_start compile:true); it resets when the run changes.
+	Capture bool
 	// Version increases with every change.
 	Version int64
 }
 
-const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,version,started"
+const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,capture,version,started"
 
 func scanMCPSession(row interface{ Scan(...any) error }) (MCPSession, error) {
 	var m MCPSession
-	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Version, &m.Started)
+	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Capture, &m.Version, &m.Started)
 	return m, missing(err)
 }
 
@@ -71,20 +74,21 @@ func (s *Store) AddMCPStarted(ctx context.Context, id, session string) error {
 }
 
 // SetMCPRun replaces the connection's run and screenshot setting (run_start).
-func (s *Store) SetMCPRun(ctx context.Context, id, run string, screenshots bool) (int64, error) {
-	return s.mcpUpdate(ctx, "run_id=$2,screenshots=$3", id, run, screenshots)
+func (s *Store) SetMCPRun(ctx context.Context, id, run string, screenshots, capture bool) (int64, error) {
+	return s.mcpUpdate(ctx, "run_id=$2,screenshots=$3,capture=$4", id, run, screenshots, capture)
 }
 
 // ClaimMCPRun sets the connection's run to run if it has none and returns the
 // run it then has: run, or one another request set first.
 func (s *Store) ClaimMCPRun(ctx context.Context, id, run string) (MCPSession, error) {
 	return scanMCPSession(s.db.QueryRow(ctx, `UPDATE mcp_sessions SET run_id=CASE WHEN run_id='' THEN $2 ELSE run_id END,
+		capture=CASE WHEN run_id='' THEN false ELSE capture END,
 		version=version+(run_id='')::int WHERE id=$1 RETURNING `+mcpSessionCols, id, run))
 }
 
 // ClearMCPRun drops the connection's run if it is still run.
 func (s *Store) ClearMCPRun(ctx context.Context, id, run string) (int64, error) {
-	return s.mcpUpdate(ctx, "run_id=CASE WHEN run_id=$2 THEN '' ELSE run_id END", id, run)
+	return s.mcpUpdate(ctx, "capture=CASE WHEN run_id=$2 THEN false ELSE capture END,run_id=CASE WHEN run_id=$2 THEN '' ELSE run_id END", id, run)
 }
 
 func (s *Store) mcpUpdate(ctx context.Context, set, id string, args ...any) (int64, error) {

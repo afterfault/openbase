@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/redact"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -71,8 +72,8 @@ func Compile(run store.Run, steps []store.Step, name string) (Manifest, []string
 	if name == "" {
 		name = nameFrom(run.Task, run.ID)
 	}
-	if !NameRe.MatchString(name) {
-		return Manifest{}, nil, fmt.Errorf("name %q: use 1 to 40 lowercase letters, digits, - and _, starting with a letter", name)
+	if err := CheckName(name); err != nil {
+		return Manifest{}, nil, err
 	}
 	c := &compiler{params: map[string]string{}, inputs: &Schema{Type: "object", Properties: map[string]*Schema{}}}
 	for _, r := range recs {
@@ -105,10 +106,46 @@ func Compile(run store.Run, steps []store.Step, name string) (Manifest, []string
 }
 
 // Hash is the SHA-256 of a manifest's JSON encoding.
-func Hash(m Manifest) (json.RawMessage, string) {
-	raw, _ := json.Marshal(m)
+func Hash(m Manifest) (json.RawMessage, string, error) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, "", fmt.Errorf("the function cannot be stored: %w", err)
+	}
 	sum := sha256.Sum256(raw)
-	return raw, hex.EncodeToString(sum[:])
+	return raw, hex.EncodeToString(sum[:]), nil
+}
+
+// CheckName checks a compiled function's name. A name never looks like a
+// function's id (cfn_...), which lookups take in its place.
+func CheckName(name string) error {
+	if !NameRe.MatchString(name) {
+		return fmt.Errorf("name %q: use 1 to 40 lowercase letters, digits, - and _, starting with a letter", name)
+	}
+	if strings.HasPrefix(name, "cfn_") {
+		return fmt.Errorf("name %q: names cannot start with cfn_, which function ids use", name)
+	}
+	return nil
+}
+
+// secretWords are words in a query parameter's name that say its value is
+// a credential or a one-time value: it never becomes a default.
+var secretWords = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "pass": true, "pwd": true, "sig": true,
+	"signature": true, "session": true, "sid": true, "otp": true, "nonce": true, "auth": true, "code": true, "state": true, "key": true,
+	"apikey": true, "jwt": true, "ticket": true, "hash": true, "hmac": true, "credential": true, "credentials": true}
+
+var wordSplit = regexp.MustCompile(`[A-Z]?[a-z0-9]+|[A-Z]+`)
+
+// SecretQuery says a query parameter's value must be given on every run.
+func SecretQuery(name, value string) bool {
+	if redact.Field.MatchString(name) || strings.Contains(value, redact.Mask) {
+		return true
+	}
+	for _, w := range wordSplit.FindAllString(name, -1) {
+		if secretWords[strings.ToLower(w)] {
+			return true
+		}
+	}
+	return false
 }
 
 func nameFrom(task, id string) string {
@@ -363,17 +400,29 @@ func (c *compiler) gotoTemplate(p *url.URL) string {
 		k, v, ok := strings.Cut(part, "=")
 		name, _ := url.QueryUnescape(k)
 		val, err := url.QueryUnescape(strings.ReplaceAll(v, "+", " "))
-		if !ok || err != nil || tracking.MatchString(name) || len(val) > 200 || len(c.inputs.Properties) >= MaxParams {
+		secret := ok && SecretQuery(name, val)
+		if secret && len(c.inputs.Properties) >= MaxParams {
+			parts[i] = escapeBraces(k) + "=" + url.QueryEscape(redact.Mask)
+			continue
+		}
+		if !ok || err != nil || (!secret && (tracking.MatchString(name) || len(val) > 200)) || len(c.inputs.Properties) >= MaxParams {
+			parts[i] = escapeBraces(part)
 			continue
 		}
 		param := c.newParam(name)
 		s := &Schema{Type: "string", Default: val, Description: "query parameter " + name}
-		if isNumber(val) {
+		switch {
+		case secret:
+			// A credential or a one-time value: never a default, given on
+			// every run.
+			s = &Schema{Type: "string", Description: "query parameter " + name}
+			c.inputs.Required = append(c.inputs.Required, param)
+		case isNumber(val):
 			f, _ := strconv.ParseFloat(val, 64)
 			s = &Schema{Type: "number", Default: f, Description: "query parameter " + name}
 		}
 		c.inputs.Properties[param] = s
-		parts[i] = k + "={{" + param + "}}"
+		parts[i] = escapeBraces(k) + "={{" + param + "}}"
 	}
 	q := p.RawQuery
 	p.RawQuery = strings.Join(parts, "&")
@@ -504,6 +553,7 @@ func locate(r recorded, targets []Target, i int, warn *[]string) (*Locator, stri
 			if len(picked) > 1 {
 				loc.Fallbacks = picked[1:min(len(picked), 4)]
 			}
+			loc.Role = t.Role
 			return &loc, describe(t.Element), nil
 		}
 		// None of the selectors found the element when it was described
@@ -513,7 +563,7 @@ func locate(r recorded, targets []Target, i int, warn *[]string) (*Locator, stri
 		for _, cand := range browser.ElementCandidates(t.Element) {
 			if cand.Kind == "role" || cand.Kind == "label" {
 				*warn = append(*warn, fmt.Sprintf("step %d: the %s could not be checked on the page when it was recorded; it is found by %s", r.seq, describe(t.Element), cand.Selector))
-				return &Locator{Kind: cand.Kind, Selector: cand.Selector}, describe(t.Element), nil
+				return &Locator{Kind: cand.Kind, Selector: cand.Selector, Role: t.Role}, describe(t.Element), nil
 			}
 		}
 	}

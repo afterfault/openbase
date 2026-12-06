@@ -126,6 +126,9 @@ func runText(r store.CompiledRun) string {
 		if r.Promoted > 0 {
 			fmt.Fprintf(&sb, "repaired; promoted version %d\n", r.Promoted)
 		}
+		if r.Candidate > 0 {
+			fmt.Fprintf(&sb, "repaired by the server's repair command; kept as candidate version %d: runs keep using the current version until it is promoted (POST /v1/x/compiled/%s/versions/%d/promote, or openbase compiled promote ID --version N)\n", r.Candidate, r.FunctionID, r.Candidate)
+		}
 		if r.Error != "" {
 			fmt.Fprintf(&sb, "note: %s\n", r.Error)
 		}
