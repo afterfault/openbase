@@ -11,7 +11,7 @@ every run leaves proof.
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-2448c8)](docs/licensing.md)
 [![MCP server](https://img.shields.io/badge/MCP-server-2448c8)](docs/mcp.md)
 [![Self-hosted: Local, Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Local%20%7C%20Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
-[![Early preview: v0.3.0](https://img.shields.io/badge/early%20preview-v0.3.0-2448c8)](#early-preview)
+[![Early preview: v0.3.1](https://img.shields.io/badge/early%20preview-v0.3.1-2448c8)](#early-preview)
 
 [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Self-hosting](#self-hosting)
 
@@ -31,11 +31,10 @@ Install the CLI with Homebrew, `npx`/`npm`, or the checksum-verified installer:
 # macOS and Linux (Homebrew)
 brew install afterfault/tap/openbase
 
-# Or run directly with Node / npm (downloads and SHA-256 verifies the binary)
+# Node: runs the release binary after checking its SHA-256 (or npm install -g @afterfault/openbase)
 npx @afterfault/openbase connect claude-code --local
-# npm install -g @afterfault/openbase
 
-# Or standalone installer (macOS and Linux, SHA-256 verified, no sudo)
+# macOS and Linux installer (SHA-256 checked, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
@@ -44,10 +43,9 @@ curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/insta
 irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
 ```
 
-Connect your agent in [local mode](docs/local-mode.md). It drives a Chrome,
+Connect your agent in [local mode](docs/local-mode.md): it drives the Chrome,
 Chromium, Edge or Brave already on your machine (or a Playwright Chromium in
-its cache), reaches `localhost:3000` directly,
-and needs no Docker or API key:
+its cache), opens `localhost:3000` directly, and needs no Docker or API key:
 
 ```sh
 openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
@@ -67,10 +65,10 @@ adds skills, a status line and a live browser pane beside the chat
 
 ### 2. Scale up to full browser infrastructure (Docker or Kubernetes)
 
-When you want one isolated Chromium container or Pod per session, 57 ms warm
-pools, parallel cloud agents, `@afterfault/openbase-embed` inside your own
-product, saved encrypted logins, Browserbase-compatible APIs, or `openbase verify`
-in CI:
+Run the stack when you want a Chromium per session in its own container or
+Pod, warm pools that start a session in 57 ms, many agents in the cloud at
+once, the live browser embedded in your product, saved encrypted logins, the
+Browserbase-compatible API or `openbase verify` in CI:
 
 ```sh
 openbase up                    # starts control plane, Postgres, warm Chromium pool and dashboard
@@ -78,7 +76,7 @@ openbase demo                  # runs a real session end to end (no internet or 
 openbase connect claude-code   # switch your agent from --local to the stack
 ```
 
-Or point the Browserbase SDK at your own server without changing your code:
+Or keep your Browserbase code and change one line, the base URL:
 
 ```js
 import Browserbase from "@browserbasehq/sdk";
@@ -354,7 +352,7 @@ names the test for each.
 | You use | How it connects |
 |---|---|
 | Claude Code | `openbase connect claude-code` (add `--local` for zero Docker), or the [plugin](docs/claude-code.md) |
-| Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | `openbase connect CLIENT` (add `--local` for zero Docker); `--check` verifies the configured server |
+| Codex, Cursor, Gemini CLI, Claude Desktop, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | `openbase connect CLIENT` (add `--local` for zero Docker); `--check` verifies the configured server |
 | Any other MCP client | `openbase connect --print generic`, stdio (`openbase mcp`), or Streamable HTTP (`/mcp`) |
 | LangGraph, CrewAI, OpenAI Agents SDK, Anthropic tool use, browser-use, Stagehand | [examples/](examples/README.md), run in CI with no model key |
 | Playwright, Puppeteer, raw CDP | the session's CDP WebSocket URL |
@@ -362,7 +360,7 @@ names the test for each.
 
 ## Early preview
 
-v0.3.0 is an early preview. Ready to build on: sessions over the REST API and
+v0.3.1 is an early preview. Ready to build on: sessions over the REST API and
 CDP, the Browserbase-compatible API, local mode, the MCP server and its tools,
 `openbase up`, and the Docker Compose and Helm installs. May still change
 before 1.0: `@afterfault/openbase-embed` and its activity events (versioned, `v: 1`),
