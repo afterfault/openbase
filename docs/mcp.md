@@ -194,6 +194,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | --- | --- |
 | Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), passkeys (see [passkeys.md](passkeys.md)), audio (see [audio.md](audio.md)), camera (see [camera.md](camera.md)), any other `POST /v1/sessions` field in `options`), `sessions_list` (`all`), `session_use` (`force`), `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
+| Site atlas | `site_atlas` (what this project's agents learned about a site: affordances with locators, endpoints, rate limits and pace, compiled skills; see [site-atlas.md](site-atlas.md)) |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads` (lists the session's files; `read=<id>` returns a text file of at most 64 KB as text), `evaluate` |
 | Site tools | `site_tools` (the tools the page declares through WebMCP, with input schemas; page-provided text is labelled and capped), `site_tool_call` (`name`, `arguments`, `timeoutMs`; requests it makes go through safe-action holds). `navigate` says when a page offers tools. See [webmcp.md](webmcp.md) |
@@ -368,3 +369,13 @@ OpenBase remembers the pages a project's agents reached on each site (host and p
     - https://example.com/news/public-relations "Press releases"
 
 Pages are kept per project, are not recorded for sessions with strict privacy or stealth sessions, expire with OPENBASE_RETENTION_DAYS and are deleted with the project.
+
+### Site atlas
+
+Beyond pages, OpenBase learns how each site works: its search box, login form, pagination and filters (with locators to act on directly), the endpoints its pages call, its rate limits and the pace to keep, and compiled skills registered for it. The first time a connection's navigate reaches an origin the atlas knows, the result ends with a note of at most five lines:
+
+    site atlas for https://shop.example.com (learned by this project's agents; site_atlas lists all):
+    - search: type into input[name="q"] (form GET /search); used before
+    - pacing: HTTP 429 seen 2x; keep 2s between page loads
+
+`site_atlas` lists every entry with its provenance, confidence and expiry. Structure only, never page text, values or secrets. See [site-atlas.md](site-atlas.md).

@@ -109,7 +109,7 @@ func (s *Server) verifyTools() {
 			if _, err = verify.Preflight(o); err != nil {
 				return result{}, err
 			}
-			project := k.c.project.ID
+			project := k.project.ID
 			if _, busy := verifyRunning.LoadOrStore(project, true); busy {
 				return result{}, errors.New("a verify_run is already running for this project; wait for it to finish")
 			}

@@ -54,12 +54,12 @@ func (s *Server) runTools() {
 			prev, session := k.c.run, k.c.session
 			if prev != "" {
 				status := store.RunCompleted
-				if _, err := s.d.DB.UpdateRun(ctx, k.c.project.ID, prev, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
+				if _, err := s.d.DB.UpdateRun(ctx, k.project.ID, prev, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
 					return result{}, err
 				}
 				k.c.run = ""
 			}
-			r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.c.project.ID, SessionID: session, Source: "mcp", Task: in.Task, Model: in.Model, Metadata: meta})
+			r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.project.ID, SessionID: session, Source: "mcp", Task: in.Task, Model: in.Model, Metadata: meta})
 			if err != nil {
 				return result{}, err
 			}
@@ -105,7 +105,7 @@ func (s *Server) runTools() {
 			if in.Metadata != nil {
 				u.Metadata, _ = json.Marshal(in.Metadata)
 			}
-			r, err := s.d.DB.UpdateRun(ctx, k.c.project.ID, id, u)
+			r, err := s.d.DB.UpdateRun(ctx, k.project.ID, id, u)
 			k.c.mu.Lock()
 			if k.c.run == id {
 				k.c.run = ""
@@ -131,7 +131,7 @@ func (s *Server) runTools() {
 			if id == "" {
 				return textf("no run yet; the next recorded tool call starts one, or call run_start"), nil
 			}
-			r, err := s.d.DB.Run(ctx, k.c.project.ID, id)
+			r, err := s.d.DB.Run(ctx, k.project.ID, id)
 			if err != nil {
 				return result{}, err
 			}

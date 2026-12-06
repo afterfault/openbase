@@ -160,6 +160,8 @@ var projectPurge = []purgeStep{
 	{"session_labels", inSessions + " OR " + under("labels", "label_id"), ""},
 	{"visual_baselines", ofProject, ""},
 	{"site_pages", ofProject, ""},
+	{"site_atlas", ofProject, ""},
+	{"site_atlas_sharing", ofProject, ""},
 	{"mcp_artifacts", ofProject, "ARRAY[id]"},
 	{"handoffs", ofProject, ""},
 	{"mcp_sessions", ofProject, ""},

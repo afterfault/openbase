@@ -120,6 +120,7 @@ var localOwn = map[string]bool{"session_create": true, "session_release": true, 
 // to get the tool.
 var RemoteOnly = map[string]string{
 	"session_use":          "local mode has one browser session per connection",
+	"site_atlas":           "the site atlas is kept per project by the server",
 	"session_extend":       "local sessions have no idle timeout to extend",
 	"live_view":            "live-view links are served by the server",
 	"recording":            "session recordings are made and stored by the server",
@@ -468,7 +469,7 @@ func (l *localSide) handler(name string) sdk.ToolHandler {
 
 // run serves a page tool with the server's handler on the local browser.
 func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
-	k := &call{s: l.s, c: l.conn, req: req, tool: name, driving: drives(name, args)}
+	k := &call{s: l.s, c: l.conn, project: l.conn.project, req: req, tool: name, driving: drives(name, args)}
 	res, err := l.tools[name].run(ctx, k, args)
 	// What became of requests held earlier (decided by the person, or
 	// timed out) comes first.

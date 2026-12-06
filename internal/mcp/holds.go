@@ -312,7 +312,7 @@ func (s *Server) holdNotes(ctx context.Context, k *call) string {
 		}
 		return s.outcomes(k, tracked, list)
 	}
-	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil {
 		return ""
 	}

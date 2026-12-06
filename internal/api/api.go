@@ -325,6 +325,7 @@ func (a *API) Public() http.Handler {
 	a.accountRoutes(m)
 	a.navigationRoutes(m)
 	a.privacyRoutes(m)
+	a.atlasRoutes(m)
 	a.encryptionRoutes(m)
 	a.botAuthRoutes(m)
 	for pattern, fn := range a.stealthRoutes() {

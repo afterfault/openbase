@@ -43,7 +43,7 @@ func (s *Server) lifetimeTools() {
 				sec = cmpOr(r.ActivityTimeoutSec, defaultIdleWindow)
 			}
 			sec, clamped := clampWindow(sec, "seconds")
-			end, err := s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, sec, r.ActivityTimeoutSec > 0)
+			end, err := s.d.DB.ExtendSession(ctx, k.project.ID, r.ID, sec, r.ActivityTimeoutSec > 0)
 			if err != nil {
 				return result{}, err
 			}
@@ -63,7 +63,7 @@ func (s *Server) lifetimeTools() {
 			if name == "" {
 				return result{}, errors.New("name is required, for example contexts_create {name: \"shop-login\"}")
 			}
-			c, err := s.d.DB.CreateContext(ctx, k.c.project.ID, &name, store.ContextOptions{})
+			c, err := s.d.DB.CreateContext(ctx, k.project.ID, &name, store.ContextOptions{})
 			if errors.Is(err, store.ErrContextNameExists) {
 				return result{}, fmt.Errorf("a context named %q already exists; use it with session_create contextId=%q", name, name)
 			}
@@ -79,7 +79,7 @@ func (s *Server) lifetimeTools() {
 			if in.Name != "" {
 				name = &in.Name
 			}
-			list, err := s.d.DB.Contexts(ctx, k.c.project.ID, name, 50)
+			list, err := s.d.DB.Contexts(ctx, k.project.ID, name, 50)
 			if err != nil {
 				return result{}, err
 			}
