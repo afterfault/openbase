@@ -455,6 +455,44 @@ func (b *Browser) frameOffset(ctx context.Context, t *Tab, f *oopFrame) (float64
 	return dx, dy, nil
 }
 
+// framePainted waits, for an element of an out-of-process frame, until the
+// documents around the frame have drawn since its element was scrolled into
+// view. Chromium sends mouse input to a frame's renderer by where the page
+// last drew the frame: input sent before the page draws again after a scroll
+// goes where the frame used to be and is lost. A hidden document draws
+// nothing and is not waited for; the whole wait ends after paintWait.
+func (b *Browser) framePainted(ctx context.Context, t *Tab, id int64) {
+	seq, _ := splitRef(id)
+	if seq == 0 {
+		return
+	}
+	b.mu.Lock()
+	var f *oopFrame
+	if t.oop != nil {
+		f = t.oop.bySeq(seq)
+	}
+	b.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, paintWait)
+	defer cancel()
+	for depth := 0; f != nil && depth < maxOOPFrames; depth++ {
+		_ = b.callSession(ctx, t, f.parent, "Runtime.evaluate", map[string]any{"expression": paintedJS, "awaitPromise": true}, nil)
+		b.mu.Lock()
+		parent := f.parent
+		f = nil
+		if t.oop != nil {
+			f = t.oop.frames[parent]
+		}
+		b.mu.Unlock()
+	}
+}
+
+// paintedJS resolves once the document has drawn a frame: the second
+// animation frame callback runs after the first one's frame was drawn.
+const paintedJS = `document.hidden || new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`
+
+// paintWait bounds framePainted.
+const paintWait = 2 * time.Second
+
 // releaseObject frees a remote object in the session that made it.
 func (b *Browser) releaseObject(t *Tab, id string) {
 	session := t.session
