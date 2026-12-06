@@ -55,6 +55,9 @@ jobs:
           enable-cache: false
       # Both tools are pinned; bump them on purpose (docs/guardrails.md).
       - name: actionlint
+        # Hosted runners ship shellcheck, so actionlint runs it: warnings and errors fail the job.
+        env:
+          SHELLCHECK_OPTS: --severity=warning
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: zizmor
         env:
@@ -82,7 +85,7 @@ jobs:
           go-version-file: go.mod
           cache: ${{ !github.event.repository.private }}
       - name: gofmt
-        run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+        run: test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
       - name: License headers and boundaries
         run: make license-check
       - run: go vet ./...
@@ -381,6 +384,7 @@ jobs:
         run: |
           # Free host ports, chosen by the OS: a stack left on the runner host by
           # an earlier job (or the bench's) may still hold 8080 or 2525.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(2)]
           for x in s: x.bind(("127.0.0.1", 0))
@@ -452,6 +456,7 @@ jobs:
       - name: openbase up
         run: |
           # Free ports, chosen by the OS, so parallel runs on one host never collide.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(3)]
           for x in s: x.bind(("127.0.0.1", 0))
@@ -494,6 +499,7 @@ jobs:
           AGENT_SETUP_TEST_TAG: ${{ env.TAG }}
         run: |
           # After the examples' stack is down, so only one stack runs at a time.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(3)]
           for x in s: x.bind(("127.0.0.1", 0))
@@ -579,6 +585,7 @@ jobs:
           # Chosen by the OS, so parallel benches on one host never collide. The
           # compose file's test inbox would otherwise take 2525, which the
           # conformance stack also defaults to.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(5)]
           for x in s: x.bind(("127.0.0.1", 0))
@@ -593,17 +600,24 @@ jobs:
       - name: Start an OpenBase stack with the fixture server
         run: |
           bench/scripts/stack.sh up
+          # shellcheck source=/dev/null
           . "bench/.state/$BENCH_TAG/env"
           echo "bench images: $BENCH_BROWSER_IMAGE $BENCH_SERVER_IMAGE (project $BENCH_COMPOSE_PROJECT, network $BENCH_SESSION_NETWORK, port $OPENBASE_PORT)"
       - name: Deterministic suite (light subset, one retry per case)
         working-directory: bench
         run: |
-          set -a; . ".state/$BENCH_TAG/env"; set +a
+          set -a
+          # shellcheck source=/dev/null
+          . ".state/$BENCH_TAG/env"
+          set +a
           bunx tsx src/cli.ts suite --provider openbase --light --retries 1 --out .results/ci/suite-openbase.jsonl
       - name: Quick perf
         working-directory: bench
         run: |
-          set -a; . ".state/$BENCH_TAG/env"; set +a
+          set -a
+          # shellcheck source=/dev/null
+          . ".state/$BENCH_TAG/env"
+          set +a
           bunx tsx src/cli.ts perf --provider openbase --quick --out .results/ci/perf-openbase.jsonl
       - name: Regression gate
         working-directory: bench
