@@ -636,7 +636,7 @@ func (s *Server) pageTools() {
 				}
 				res.text = "saved: " + p
 			} else if in.Save {
-				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
+				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
 				}
@@ -818,7 +818,7 @@ func (s *Server) pageTools() {
 			if err := s.d.Sessions.FlushDownloads(ctx, r); err != nil {
 				return result{}, err
 			}
-			list, err := s.d.DB.SessionDownloads(ctx, k.c.project.ID, r.ID)
+			list, err := s.d.DB.SessionDownloads(ctx, k.project.ID, r.ID)
 			if err != nil {
 				return result{}, err
 			}
@@ -830,7 +830,7 @@ func (s *Server) pageTools() {
 				if d.Size > downloadReadMax {
 					return result{}, fmt.Errorf("%s is %d bytes; read returns files of at most %d bytes. Fetch it with GET %s/v1/downloads/%s and your API key", d.ID, d.Size, downloadReadMax, s.d.Config.PublicURL, d.ID)
 				}
-				f, err := s.d.Blobs.Open(keys.ForProject(ctx, k.c.project.ID), d.BlobID)
+				f, err := s.d.Blobs.Open(keys.ForProject(ctx, k.project.ID), d.BlobID)
 				if err != nil {
 					return result{}, err
 				}
@@ -942,12 +942,12 @@ func (s *Server) addEvaluate() {
 		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
 			// Local mode has evaluate on: it is the person's own browser.
 			if s.local == nil {
-				on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+				on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)
 				if err != nil {
 					return result{}, err
 				}
 				if !on {
-					return result{}, evaluateOff(k.c.project.ID)
+					return result{}, evaluateOff(k.project.ID)
 				}
 			}
 			b, err := k.browser(ctx, in.SessionID)

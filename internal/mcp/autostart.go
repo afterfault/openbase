@@ -170,7 +170,7 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (
 	}
 	raw, _ := json.Marshal(body)
 	r, err := createRetrying(ctx, func() (store.Session, error) {
-		return s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label)
+		return s.d.API.CreateSession(ctx, k.project, raw, k.c.key, k.c.label)
 	})
 	if err != nil {
 		if prev != nil {
@@ -182,7 +182,7 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (
 	if err := s.d.DB.AddMCPStarted(ctx, k.c.id, r.ID); err != nil {
 		s.log.Warn("could not record the session an MCP connection started; it will not be released when the connection ends", "session", r.ID, "error", err.Error())
 	}
-	if _, err := s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, defaultIdleWindow, true); err != nil {
+	if _, err := s.d.DB.ExtendSession(ctx, k.project.ID, r.ID, defaultIdleWindow, true); err != nil {
 		return "", err
 	}
 	if prev == nil {

@@ -189,7 +189,7 @@ func (k *call) atlasLearn(ctx context.Context, r store.Session, b *browser.Brows
 	shaped := map[string]bool{}
 	if len(reqs) > 0 {
 		sctx, cancel := context.WithTimeout(ctx, time.Second)
-		if known, err := k.s.d.DB.SiteAtlas(sctx, k.c.project.ID, origin, atlas.KindEndpoint); err == nil {
+		if known, err := k.s.d.DB.SiteAtlas(sctx, k.project.ID, origin, atlas.KindEndpoint); err == nil {
 			for _, e := range known {
 				var p atlas.Endpoint
 				if !e.Shared && json.Unmarshal(e.Data, &p) == nil && p.Shape != "" {
@@ -240,7 +240,7 @@ func (k *call) atlasLearn(ctx context.Context, r store.Session, b *browser.Brows
 	if len(writes) == 0 && !usedVia && len(misses) == 0 {
 		return
 	}
-	project := k.c.project.ID
+	project := k.project.ID
 	page, _ := atlas.PathTemplate(u.EscapedPath())
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -331,7 +331,7 @@ func (k *call) atlasNote(ctx context.Context, rawURL string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	entries, err := k.s.d.DB.SiteAtlas(ctx, k.c.project.ID, origin, "")
+	entries, err := k.s.d.DB.SiteAtlas(ctx, k.project.ID, origin, "")
 	if err != nil || len(entries) == 0 || !k.s.atlasFirstNote(k.c.id, origin) {
 		return ""
 	}
@@ -495,7 +495,7 @@ func (s *Server) atlasTools() {
 			if !ok {
 				return result{}, fmt.Errorf("%q is not an http or https URL", raw)
 			}
-			entries, err := s.d.DB.SiteAtlas(ctx, k.c.project.ID, origin, in.Kind)
+			entries, err := s.d.DB.SiteAtlas(ctx, k.project.ID, origin, in.Kind)
 			if err != nil {
 				return result{}, err
 			}

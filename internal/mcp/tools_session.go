@@ -80,7 +80,7 @@ func (s *Server) sessionTools() {
 				bs = map[string]any{}
 			}
 			if in.ContextID != "" {
-				id, err := s.contextID(ctx, k.c.project.ID, in.ContextID, in.PersistContext)
+				id, err := s.contextID(ctx, k.project.ID, in.ContextID, in.PersistContext)
 				if err != nil {
 					return result{}, err
 				}
@@ -136,7 +136,7 @@ func (s *Server) sessionTools() {
 				body["proxies"] = in.Proxies
 			}
 			raw, _ := json.Marshal(body)
-			r, err := createRetrying(ctx, func() (store.Session, error) { return s.d.API.CreateSession(ctx, k.c.project, raw, k.c.key, k.c.label) })
+			r, err := createRetrying(ctx, func() (store.Session, error) { return s.d.API.CreateSession(ctx, k.project, raw, k.c.key, k.c.label) })
 			if err != nil {
 				return result{}, err
 			}
@@ -149,7 +149,7 @@ func (s *Server) sessionTools() {
 			}
 			if _, set := in.Options["timeout"]; !set {
 				// Ends on inactivity: each tool call moves the end forward.
-				if r.ExpiresAt, err = s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, window, true); err != nil {
+				if r.ExpiresAt, err = s.d.DB.ExtendSession(ctx, k.project.ID, r.ID, window, true); err != nil {
 					return result{}, err
 				}
 			}
@@ -170,7 +170,7 @@ func (s *Server) sessionTools() {
 			// A CDP connection can run any script, so it is offered over MCP
 			// only where evaluate is on. Key holders can still get it from
 			// the REST API.
-			on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+			on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)
 			if err != nil {
 				return result{}, err
 			}
@@ -182,7 +182,7 @@ func (s *Server) sessionTools() {
 
 	add(s, &sdk.Tool{Name: "sessions_list", Description: "List the sessions this client started, newest first (at most 20); all=true lists every session of the project, with who started it.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in listIn) (result, error) {
-			list, err := s.d.DB.List(ctx, k.c.project.ID, strings.ToUpper(in.Status))
+			list, err := s.d.DB.List(ctx, k.project.ID, strings.ToUpper(in.Status))
 			if err != nil {
 				return result{}, err
 			}
@@ -248,7 +248,7 @@ func (s *Server) sessionTools() {
 			if id == "" {
 				return result{}, errors.New(noSession)
 			}
-			r, err := s.d.DB.Get(ctx, k.c.project.ID, id)
+			r, err := s.d.DB.Get(ctx, k.project.ID, id)
 			if err != nil {
 				return result{}, err
 			}
@@ -276,7 +276,7 @@ func (s *Server) sessionTools() {
 			if id == "" {
 				return result{}, fmt.Errorf("no current session to release; pass sessionId")
 			}
-			r, err := s.d.Sessions.Release(ctx, k.c.project.ID, id)
+			r, err := s.d.Sessions.Release(ctx, k.project.ID, id)
 			if err != nil {
 				return result{}, err
 			}
@@ -314,7 +314,7 @@ func (s *Server) sessionTools() {
 			if id == "" {
 				return result{}, fmt.Errorf("pass sessionId")
 			}
-			r, err := s.d.DB.Get(ctx, k.c.project.ID, id)
+			r, err := s.d.DB.Get(ctx, k.project.ID, id)
 			if err != nil {
 				return result{}, err
 			}

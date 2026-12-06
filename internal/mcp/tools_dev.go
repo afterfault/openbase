@@ -250,14 +250,14 @@ func (s *Server) devTools() {
 					return result{}, err
 				}
 				name := shotName(in.Label, v.Name)
-				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", name+".png", "image/png", bytes.NewReader(png))
+				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", name+".png", "image/png", bytes.NewReader(png))
 				if err != nil {
 					return result{}, err
 				}
 				shots = append(shots, store.Shot{Shot: name, ArtifactID: a.ID, Width: w, Height: h})
 				lines = append(lines, fmt.Sprintf("%s %dx%d (artifact %s)", name, w, h, a.ID))
 			}
-			removed, total, err := s.d.DB.SaveBaseline(ctx, k.c.project.ID, in.Name, shots)
+			removed, total, err := s.d.DB.SaveBaseline(ctx, k.project.ID, in.Name, shots)
 			if err != nil {
 				return result{}, err
 			}
@@ -271,7 +271,7 @@ func (s *Server) devTools() {
 
 	add(s, &sdk.Tool{Name: "visual_compare", Description: "Capture a page and compare it pixel by pixel with a baseline set. Fails with a diff image (changed pixels in red) when more than maxDiffRatio of pixels differ."},
 		func(ctx context.Context, k *call, in compareIn) (result, error) {
-			shots, err := s.d.DB.Baseline(ctx, k.c.project.ID, in.Name)
+			shots, err := s.d.DB.Baseline(ctx, k.project.ID, in.Name)
 			if errors.Is(err, contract.ErrNotFound) {
 				return result{}, fmt.Errorf("no baseline named %q; save one with visual_baseline_save", in.Name)
 			}
@@ -349,7 +349,7 @@ func (s *Server) devTools() {
 				if r.DiffPixels > 0 {
 					fmt.Fprintf(&sb, ", changes within x=%d..%d y=%d..%d", r.Bounds.Min.X, r.Bounds.Max.X, r.Bounds.Min.Y, r.Bounds.Max.Y)
 					if !k.strict(ctx) {
-						a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "diff", name+"-diff.png", "image/png", bytes.NewReader(diff))
+						a, err := s.saveArtifact(ctx, k.project.ID, k.session, "diff", name+"-diff.png", "image/png", bytes.NewReader(diff))
 						if err != nil {
 							return result{}, err
 						}
@@ -383,7 +383,7 @@ func (s *Server) devTools() {
 			if in.TTLSeconds > 0 {
 				ttl = time.Duration(min(max(in.TTLSeconds, 60), 3600)) * time.Second
 			}
-			h, link, err := s.d.API.CreateHandoff(ctx, store.Handoff{ProjectID: k.c.project.ID, SessionID: r.ID, Message: in.Message, AllowInput: in.AllowInput == nil || *in.AllowInput}, ttl)
+			h, link, err := s.d.API.CreateHandoff(ctx, store.Handoff{ProjectID: k.project.ID, SessionID: r.ID, Message: in.Message, AllowInput: in.AllowInput == nil || *in.AllowInput}, ttl)
 			if err != nil {
 				return result{}, err
 			}
@@ -400,7 +400,7 @@ func (s *Server) devTools() {
 			if in.HandoffID == "" {
 				return s.waitControl(ctx, k, in.SessionID, timeout)
 			}
-			h, err := s.d.DB.Handoff(ctx, k.c.project.ID, in.HandoffID)
+			h, err := s.d.DB.Handoff(ctx, k.project.ID, in.HandoffID)
 			if err != nil {
 				return result{}, err
 			}
@@ -435,7 +435,7 @@ func (s *Server) devTools() {
 					return result{}, ctx.Err()
 				case <-tick.C:
 				}
-				if h, err = s.d.DB.Handoff(ctx, k.c.project.ID, h.ID); err != nil {
+				if h, err = s.d.DB.Handoff(ctx, k.project.ID, h.ID); err != nil {
 					return result{}, err
 				}
 			}
@@ -485,7 +485,7 @@ func (s *Server) devTools() {
 				if err != nil {
 					return result{}, err
 				}
-				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "har", "trace.har", "application/json", bytes.NewReader(har))
+				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "har", "trace.har", "application/json", bytes.NewReader(har))
 				if err != nil {
 					return result{}, err
 				}
@@ -501,7 +501,7 @@ func (s *Server) devTools() {
 				if in.TTLMinutes > 0 {
 					ttl = time.Duration(in.TTLMinutes) * time.Minute
 				}
-				ib, err := s.d.Inbox.Create(ctx, k.c.project.ID, ttl)
+				ib, err := s.d.Inbox.Create(ctx, k.project.ID, ttl)
 				if err != nil {
 					return result{}, err
 				}
@@ -521,7 +521,7 @@ func (s *Server) devTools() {
 					}
 					q.Since = t
 				}
-				msgs, err := s.d.Inbox.Messages(ctx, k.c.project.ID, in.Inbox, q)
+				msgs, err := s.d.Inbox.Messages(ctx, k.project.ID, in.Inbox, q)
 				if err != nil {
 					return result{}, err
 				}
@@ -547,7 +547,7 @@ func (s *Server) devTools() {
 	if s.d.Tunnels != nil {
 		add(s, &sdk.Tool{Name: "tunnels_list", Description: "List developer tunnels (from 'openbase tunnel <port>') open for this project.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 			func(_ context.Context, k *call, _ struct{}) (result, error) {
-				list := s.d.Tunnels.List(k.c.project.ID, k.keyID())
+				list := s.d.Tunnels.List(k.project.ID, k.keyID())
 				if len(list) == 0 {
 					return textf("no tunnels; call tunnel_open with the dev server's port, or run 'openbase tunnel <port>' on the machine with the dev server"), nil
 				}
@@ -570,13 +570,13 @@ func (s *Server) devTools() {
 				}
 				id := in.TunnelID
 				if id == "" {
-					list := slices.DeleteFunc(s.d.Tunnels.List(k.c.project.ID, k.keyID()), func(t tunnel.Info) bool { return !t.Attachable })
+					list := slices.DeleteFunc(s.d.Tunnels.List(k.project.ID, k.keyID()), func(t tunnel.Info) bool { return !t.Attachable })
 					if len(list) != 1 {
 						return result{}, fmt.Errorf("%d tunnels you can attach are open; pass tunnelId (tunnels_list shows them)", len(list))
 					}
 					id = list[0].ID
 				}
-				t, err := s.d.Tunnels.Attach(ctx, k.c.project.ID, k.keyID(), id, r.ID)
+				t, err := s.d.Tunnels.Attach(ctx, k.project.ID, k.keyID(), id, r.ID)
 				if err != nil {
 					return result{}, err
 				}
@@ -722,7 +722,7 @@ func (s *Server) recordFlow(ctx context.Context, k *call, in recordIn) (result, 
 		if saveShots {
 			img, err := b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Format: "jpeg", Quality: 70, Mask: true})
 			if err == nil {
-				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", fmt.Sprintf("step-%02d.jpg", i+1), "image/jpeg", bytes.NewReader(img))
+				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", fmt.Sprintf("step-%02d.jpg", i+1), "image/jpeg", bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
 				}
@@ -840,7 +840,7 @@ func (s *Server) saveClip(ctx context.Context, k *call, dir string, frames []bro
 		if err != nil {
 			return "", err
 		}
-		a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, o.kind, o.file, o.mime, f)
+		a, err := s.saveArtifact(ctx, k.project.ID, k.session, o.kind, o.file, o.mime, f)
 		_ = f.Close()
 		if err != nil {
 			return "", err

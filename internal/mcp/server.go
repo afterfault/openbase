@@ -695,7 +695,7 @@ func (s *Server) openable(ctx context.Context, k *call, raw string) error {
 	if !scriptURL(raw) || s.local != nil {
 		return nil
 	}
-	on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+	on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)
 	if err != nil {
 		return err
 	}
@@ -707,8 +707,12 @@ func (s *Server) openable(ctx context.Context, k *call, raw string) error {
 
 // call is one tool invocation.
 type call struct {
-	s       *Server
-	c       *conn
+	s *Server
+	c *conn
+	// project is the connection's project as the call started. Work the
+	// call leaves running (a held action's page load) reads it, never
+	// c.project, which the connection's next call rewrites.
+	project store.Project
 	req     *sdk.CallToolRequest
 	tool    string   // the tool's name
 	driving bool     // the call drives the browser: refused while a person holds control
@@ -798,7 +802,10 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if err != nil {
 			return nil, nil, err
 		}
-		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
+		c.mu.Lock()
+		project := c.project
+		c.mu.Unlock()
+		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
 		start := time.Now()
 		run := ctx
 		if k.driving {
@@ -931,7 +938,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 	k.c.mu.Unlock()
 	if id == "" {
 		if last != "" {
-			if r, err := k.s.d.DB.Get(ctx, k.c.project.ID, last); err == nil && r.Status != store.Running {
+			if r, err := k.s.d.DB.Get(ctx, k.project.ID, last); err == nil && r.Status != store.Running {
 				k.session = r.ID
 				return k.replace(ctx, r, tool, force, starts, false, true)
 			}
@@ -950,7 +957,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		// it behind a new session.
 		return store.Session{}, fmt.Errorf("%q is not a session id", id)
 	}
-	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, id)
+	r, err := k.s.d.DB.Get(ctx, k.project.ID, id)
 	if err != nil {
 		if !named || !starts || !errors.Is(err, contract.ErrNotFound) {
 			return r, err
@@ -991,7 +998,7 @@ func (k *call) lost(ctx context.Context, err error) error {
 	// The sandbox's exit reaches the session row a moment after the
 	// connection drops.
 	for range 10 {
-		r, gerr := k.s.d.DB.Get(ctx, k.c.project.ID, k.session)
+		r, gerr := k.s.d.DB.Get(ctx, k.project.ID, k.session)
 		if gerr != nil {
 			return err
 		}
@@ -1076,11 +1083,11 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		cancel()
 	}
 	if shot != nil {
-		if a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", name+".jpg", "image/jpeg", bytes.NewReader(shot)); err == nil {
+		if a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", name+".jpg", "image/jpeg", bytes.NewReader(shot)); err == nil {
 			st.ScreenshotID = a.ID
 		}
 	}
-	if _, err := s.d.DB.AddStep(ctx, k.c.project.ID, run, st); err != nil {
+	if _, err := s.d.DB.AddStep(ctx, k.project.ID, run, st); err != nil {
 		if errors.Is(err, store.ErrRunEnded) {
 			k.c.mu.Lock()
 			if k.c.run == run {
@@ -1106,7 +1113,7 @@ func (s *Server) stepShot(ctx context.Context, k *call) []byte {
 	shoot := func(ctx context.Context) ([]byte, error) {
 		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
 	}
-	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil || r.Observe.SafeActions == nil {
 		img, _ := shoot(ctx)
 		return img
@@ -1141,7 +1148,7 @@ func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {
 	if k.c.client != "" {
 		task = "MCP session from " + k.c.client
 	}
-	r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.c.project.ID, SessionID: k.session, Source: "mcp", Task: task, Metadata: meta})
+	r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.project.ID, SessionID: k.session, Source: "mcp", Task: task, Metadata: meta})
 	if err != nil {
 		return "", err
 	}
@@ -1150,7 +1157,7 @@ func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {
 	m, err := s.d.DB.ClaimMCPRun(ctx, k.c.id, r.ID)
 	if err != nil || m.Run != r.ID {
 		status := store.RunCompleted
-		_, _ = s.d.DB.UpdateRun(ctx, k.c.project.ID, r.ID, store.RunUpdate{Status: &status})
+		_, _ = s.d.DB.UpdateRun(ctx, k.project.ID, r.ID, store.RunUpdate{Status: &status})
 	}
 	if err != nil {
 		return "", err

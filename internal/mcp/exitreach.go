@@ -79,7 +79,7 @@ func (k *call) unreachable(ctx context.Context, r store.Session, err error) erro
 	}
 	state, why := "", "offline, or it refused the address"
 	if byName != nil {
-		if e, gerr := byName(ctx, k.c.project.ID, name); gerr == nil {
+		if e, gerr := byName(ctx, k.project.ID, name); gerr == nil {
 			switch {
 			case e.Paused:
 				state, why = exitPaused, "paused"
