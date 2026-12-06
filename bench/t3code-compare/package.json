@@ -1,0 +1,9 @@
+{
+  "name": "t3code-compare",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "js-tiktoken": "^1.0.0"
+  }
+}
