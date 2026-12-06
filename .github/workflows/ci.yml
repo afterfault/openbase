@@ -340,6 +340,10 @@ jobs:
           d="$RUNNER_TEMP/debug"; mkdir -p "$d"
           { date -u; docker version; docker info; nproc; free -m; df -h / /var/lib/docker; cat /etc/docker/daemon.json; } > "$d/env.txt" 2>&1 || true
           cat "$d/env.txt"
+          { echo "core soft $(ulimit -S -c) hard $(ulimit -H -c)"; cat /proc/sys/kernel/core_pattern; } > "$d/core.txt" 2>&1; cat "$d/core.txt"
+          # ci-debug: copy 3 runs the crash test without the fix, as the control.
+          if [ "${{ strategy.job-index }}" = 2 ]; then perl -0pi -e 's/ulimit -c 0\\n//' internal/localcli/cli_test.go; fi
+          echo "fix lines in cli_test.go: $(grep -c 'ulimit -c 0' internal/localcli/cli_test.go)"
           scripts/ci-debug-monitor.sh "$d" &
           set +e
           OPENBASE_TEST_BROWSER_IMAGE="openbase/browser:$OPENBASE_CI_TAG" scripts/ci-integration-shard.sh run "$INTEGRATION_PART" "$INTEGRATION_PARTS" > "$d/test.json" 2> "$d/test.stderr"
@@ -354,6 +358,9 @@ jobs:
           d="$RUNNER_TEMP/debug"; mkdir -p "$d"
           pkill -f ci-debug-monitor.sh || true; pkill -f 'docker events' || true; pkill vmstat || true
           sudo journalctl -u docker -u containerd --since "-60min" --no-pager > "$d/journal.log" 2>&1 || true
+          sudo journalctl -t systemd-coredump --since "-60min" --no-pager > "$d/coredump.log" 2>&1 || true
+          { sudo coredumpctl list --no-pager; sudo ls -la /var/lib/systemd/coredump; } > "$d/coredumpctl.txt" 2>&1 || true
+          cat "$d/coredumpctl.txt"
           sudo find /var/run/docker /run/docker /var/lib/docker -maxdepth 1 -name 'goroutine-stacks*' -exec cp {} "$d/" \; 2>/dev/null || true
           sudo chown -R "$(id -u)" "$d" || true
           ls -la "$d"
