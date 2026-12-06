@@ -1,3 +1,0 @@
-### Sandboxes
-
-- A page that runs out of memory now costs only its tab. Before, on a small sandbox such a page could kill the browser process too, ending the session and every other tab with it. The Docker runtime now starts every sandbox process at `oom_score_adj` -999, and once Chromium is up the agent puts its browser process and zygotes, which Chromium sets to 0, back there; the kernel now kills Chromium's renderers, then its restartable utility and GPU processes, before the browser, the agent or the display and audio servers. On Kubernetes this holds only for Pods with the Guaranteed QoS class (`OPENBASE_K8S_CPU_REQUEST` equal to `OPENBASE_SESSION_CPUS`).
