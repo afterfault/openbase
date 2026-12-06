@@ -137,7 +137,7 @@ jobs:
       - name: Real-Chromium tests ran
         run: |
           set -o pipefail
-          go test -count=1 -run '^TestReal' -v ./internal/browser | tee "$RUNNER_TEMP/real-chromium.log" | grep -E '^(--- |ok|FAIL)'
+          go test -count=1 -run '^TestReal' -v ./internal/browser | tee "$RUNNER_TEMP/real-chromium.log" | grep -E '^(--- |ok|FAIL)|_test\.go:[0-9]+:'
           ! grep -q -- '--- SKIP' "$RUNNER_TEMP/real-chromium.log"
 
   kubernetes:
