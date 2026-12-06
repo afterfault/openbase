@@ -1,0 +1,51 @@
+# TEMPORARY: diagnostics for renderer crashes on GitHub-hosted runners. Removed before merge.
+name: crashdiag
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  crashdiag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Host settings
+        run: bash .github/crashdiag/host.sh
+      - name: Build browser image
+        run: docker build -f images/browser/Dockerfile -t openbase/browser:diag .
+      - name: Crash, default container
+        run: bash .github/crashdiag/repro.sh openbase/browser:diag default
+      - name: Collectors after the default crash
+        run: bash .github/crashdiag/after.sh
+      - name: Crash, container with RLIMIT_CORE 0
+        run: bash .github/crashdiag/repro.sh openbase/browser:diag ulimit0 --ulimit core=0
+      - name: Crash, host core_pattern set to a plain file name
+        run: |
+          old=$(cat /proc/sys/kernel/core_pattern)
+          sudo sysctl -w kernel.core_pattern=core
+          bash .github/crashdiag/repro.sh openbase/browser:diag patterncore
+          sudo sysctl -w "kernel.core_pattern=$old"
+      - name: Build the test binary
+        run: go test -race -tags integration -c -o "$RUNNER_TEMP/openbase.test" ./cmd/openbase
+      - name: TestObserve renderer crash, stock host
+        continue-on-error: true
+        working-directory: cmd/openbase
+        run: |
+          bash ../../.github/crashdiag/sample.sh /tmp/sample-test.txt &
+          OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:diag timeout 600 "$RUNNER_TEMP/openbase.test" -test.v -test.count=1 -test.timeout 9m -test.run 'TestObserve/renderer_crash' 2>&1 | tail -80
+          kill %1
+          grep -v '^---' /tmp/sample-test.txt | sort | uniq -c | sort -rn | head -30
+      - name: Collectors after the test
+        run: bash .github/crashdiag/after.sh
