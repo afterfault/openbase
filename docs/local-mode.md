@@ -436,4 +436,38 @@ audit trail or isolation from your network.
   command that installs them, on Debian and Ubuntu
   `sudo apt-get satisfy -y "$(paste -sd, ~/.openbase/browsers/<version>/chrome-linux64/deb.deps)"`.
   A browser that cannot start for that reason says the same on its first
-  page command.
+  page command. On Ubuntu 23.10 and later, the install also says when
+  AppArmor keeps the browser from starting its sandbox, with the fix
+  ([troubleshooting](#the-browser-exits-as-it-starts-on-ubuntu-2310-or-later)).
+
+## Troubleshooting
+
+### The browser exits as it starts on Ubuntu 23.10 or later
+
+Ubuntu 23.10 and later, and some other Linux distributions, have AppArmor
+keep a program without a profile from creating user namespaces. Chrome's
+sandbox needs one, and a Chrome for Testing that `openbase browser install`
+downloaded comes with no profile, so it exits as it starts with
+`No usable sandbox`. `openbase browser install` then says what is wrong, and
+so does the first page command that starts the browser. Each prints the
+command that fixes it. OpenBase does not run the browser without its
+sandbox.
+
+- **For this browser alone:** an AppArmor profile that lets it create user
+  namespaces. The message prints the command for the browser it found, to
+  copy and run as it is. It writes `/etc/apparmor.d/openbase-chrome`,
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile openbase-chrome /home/you/.openbase/browsers/<version>/chrome-linux64/chrome flags=(unconfined) {
+    userns,
+    include if exists <local/openbase-chrome>
+  }
+  ```
+
+  and loads it with `apparmor_parser -r`. The profile is for one program at
+  one path: a new Chrome for Testing version has a new path, and the message
+  then prints the command for that one.
+- **For the whole machine, until it restarts:**
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.

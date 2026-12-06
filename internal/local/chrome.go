@@ -33,7 +33,13 @@ type Chrome struct {
 // startWait bounds how long a browser has to answer on its debugging pipe.
 var startWait = 30 * time.Second
 
-// chromeArgs are the flags local browsers run with: the profile's own user
+// chromeArgs is what a local browser starts with: chromeFlags, then the
+// page it opens.
+func chromeArgs(profileDir string, headed bool) []string {
+	return append(chromeFlags(profileDir, headed), "about:blank")
+}
+
+// chromeFlags are the flags local browsers run with: the profile's own user
 // data directory, and none of the first-run and background work a person's
 // browser does. Debugging goes over a pipe (debugPipe adds its flags): the
 // browser opens no debugging port.
@@ -45,7 +51,7 @@ var startWait = 30 * time.Second
 // Chrome's 800x600 (presentAsChrome does the user agent). Its scrollbars
 // stay hidden, as overlay scrollbars are on a Mac, so screenshots of a
 // page are as wide as its viewport.
-func chromeArgs(profileDir string, headed bool) []string {
+func chromeFlags(profileDir string, headed bool) []string {
 	args := []string{
 		"--user-data-dir=" + profileDir,
 		"--no-first-run",
@@ -67,7 +73,27 @@ func chromeArgs(profileDir string, headed bool) []string {
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		args = append(args, "--no-sandbox")
 	}
-	return append(args, "about:blank")
+	return args
+}
+
+// startLogLimit is how much of a starting browser's stderr is kept: what a
+// browser says before it exits at once comes first (a start that works
+// writes a few KiB of complaints before that).
+const startLogLimit = 64 << 10
+
+// startLog is the stderr of a browser. All of it goes on to the daemon's
+// log, as if the browser wrote there itself; the first startLogLimit bytes
+// are kept for startFailure, which reads them once the browser has exited.
+type startLog struct {
+	out  io.Writer
+	kept []byte
+}
+
+func (l *startLog) Write(p []byte) (int, error) {
+	if room := startLogLimit - len(l.kept); room > 0 {
+		l.kept = append(l.kept, p[:min(room, len(p))]...)
+	}
+	return l.out.Write(p)
 }
 
 // headlessScreen is a headless browser's screen and window: the most common
@@ -96,7 +122,13 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 	}
 	cmd := prog.Command(context.WithoutCancel(ctx))
 	cmd.Args = append(cmd.Args, append(debugPipe(cmd, inR, outW), chromeArgs(profileDir, headed)...)...)
-	cmd.Stdout, cmd.Stderr = log, log
+	// What the browser says on stderr as it starts tells why it may exit
+	// at once.
+	stderr := &startLog{out: log}
+	cmd.Stdout, cmd.Stderr = log, stderr
+	// A helper the browser leaves behind can hold its stderr open: Wait
+	// stops waiting for it soon after the browser itself exits.
+	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Start()
 	// The browser holds its own ends now.
 	_, _ = inR.Close(), outW.Close()
@@ -131,7 +163,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		}
 		select {
 		case <-c.done:
-			return nil, startFailure(ctx, path, c.err)
+			return nil, startFailure(ctx, path, string(stderr.kept), c.err)
 		case <-time.After(time.Second):
 		}
 		c.kill()
@@ -140,7 +172,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		}
 		return nil, fmt.Errorf("%s did not answer on its debugging pipe within %s (%w)", path, startWait, err)
 	case <-c.done:
-		return nil, startFailure(ctx, path, c.err)
+		return nil, startFailure(ctx, path, string(stderr.kept), c.err)
 	}
 }
 

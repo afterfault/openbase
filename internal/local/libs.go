@@ -60,17 +60,34 @@ func libsHint(path string, libs []string) string {
 }
 
 // warnLibs tells the person who just installed a browser that it cannot
-// start yet, and how to fix that.
+// start yet, and how to fix that: libraries this machine lacks, or a sandbox
+// this Linux does not let it start.
 func warnLibs(ctx context.Context, out io.Writer, path string) {
 	if libs := missingLibs(ctx, path); len(libs) > 0 {
 		_, _ = fmt.Fprintf(out, "This browser cannot start yet: %s\n", libsHint(path, libs))
+		return
+	}
+	if lacksSandbox(ctx, path) {
+		_, _ = fmt.Fprintf(out, "This browser cannot start yet: %s\n", sandboxHint(path))
 	}
 }
 
-// startFailure explains a browser that exited as it started.
-func startFailure(ctx context.Context, path string, err error) error {
-	if libs := missingLibs(context.WithoutCancel(ctx), path); len(libs) > 0 {
+// startFailure explains a browser that exited as it started, from what it
+// wrote to stderr first.
+func startFailure(ctx context.Context, path, stderr string, err error) error {
+	return explainStart(path, stderr, missingLibs(context.WithoutCancel(ctx), path), err)
+}
+
+// explainStart is startFailure with what ldd found known: missing libraries
+// come first (a browser that lacks them never gets as far as its sandbox),
+// then the sandbox it says it cannot start, and otherwise what holds for
+// any browser that exits at once.
+func explainStart(path, stderr string, libs []string, err error) error {
+	if len(libs) > 0 {
 		return fmt.Errorf("%s cannot start (%w): %s", path, err, libsHint(path, libs))
+	}
+	if strings.Contains(stderr, noUsableSandbox) {
+		return fmt.Errorf("%s cannot start its sandbox (%w): %s", path, err, sandboxHint(path))
 	}
 	return fmt.Errorf("%s exited as it started (%w); a profile in use by another browser, or missing system libraries, can cause this: see the daemon log", path, err)
 }
