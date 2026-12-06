@@ -163,6 +163,9 @@ func (b *Browser) nodeBy(ctx context.Context, tab *Tab, t Target, deadline time.
 		_, known := tab.refs[id]
 		earlier := tab.old[id]
 		b.mu.Unlock()
+		if seq, _ := splitRef(id); earlier && !known && seq != 0 {
+			return 0, errFrameGone(id)
+		}
 		if earlier && !known {
 			return 0, &StaleError{Target: t, Gone: fmt.Sprintf("element %s was on an earlier page: the tab has navigated since the snapshot that showed it; take a new snapshot and use its refs", t.Ref)}
 		}
@@ -222,7 +225,7 @@ func (b *Browser) find(ctx context.Context, tab *Tab, t Target, deadline time.Ti
 		_ = b.eval(ctx, tab, crossFramesJS, &ne.Frames)
 		return 0, ne
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	defer b.releaseObject(tab, r.Result.ObjectID)
 	var d struct {
 		Node struct {
 			BackendNodeID int64 `json:"backendNodeId"`
@@ -242,7 +245,7 @@ func (b *Browser) callOn(ctx context.Context, tab *Tab, backend int64, fn string
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	callArgs := make([]map[string]any, len(args))
 	for i, a := range args {
 		callArgs[i] = map[string]any{"value": a}
@@ -748,7 +751,7 @@ func (b *Browser) Drag(ctx context.Context, tabID string, source Target, o DragO
 		if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": targetID}, &res); err != nil {
 			return "", staleError(o.Target, err)
 		}
-		defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+		defer b.releaseObject(tab, res.Object.ObjectID)
 		target = res.Object.ObjectID
 	}
 	var problem string
@@ -770,7 +773,7 @@ func (b *Browser) callOnObjects(ctx context.Context, tab *Tab, backend int64, fn
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	first := map[string]any{"value": nil}
 	if id, ok := object.(string); ok && id != "" {
 		first = map[string]any{"objectId": id}
@@ -1250,7 +1253,16 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		timeout = 30 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
+	backoff := 20 * time.Millisecond
 	for {
+		b.mu.Lock()
+		if tab.loaded == nil {
+			tab.loaded = make(chan struct{})
+		}
+		loaded := tab.loaded
+		dead := tab.dead
+		b.mu.Unlock()
+
 		var state string
 		err := b.eval(ctx, tab, "document.readyState", &state)
 		if err == nil && state == "complete" {
@@ -1269,10 +1281,23 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 		if errors.As(err, &dialog) {
 			return "note: " + dialog.Error(), nil
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		rem := time.Until(deadline)
+		if rem <= 0 || ctx.Err() != nil {
 			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		wait := min(backoff, rem)
+		t := time.NewTimer(wait)
+		select {
+		case <-loaded:
+			t.Stop()
+		case <-dead:
+			t.Stop()
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Sprintf("note: the page was still loading after %s", timeout), nil
+		case <-t.C:
+			backoff = min(backoff*2, 100*time.Millisecond)
+		}
 	}
 }
 
@@ -1390,6 +1415,24 @@ const restoreOverlaysJS = `(() => {
   delete window[k];
 })()`
 
+// PaintWait bounds one capture. Chromium answers Page.captureScreenshot
+// only once the tab paints a frame, and a tab that never paints (one whose
+// navigation became a download, a blank or frozen renderer) never answers;
+// the call would hold the tab until the client gave up.
+var PaintWait = 20 * time.Second
+
+var errNoPaint = errors.New("no frame painted")
+
+// NoPaintError is a capture of a tab that painted no frame in time.
+type NoPaintError struct {
+	Tab    string
+	Waited time.Duration
+}
+
+func (e *NoPaintError) Error() string {
+	return fmt.Sprintf("tab %s painted no frame in %s, so there is no image to capture: the page may be blank, busy running script, or a download instead of a page. snapshot or extract read the page without painting; downloads lists a file the tab saved", e.Tab, e.Waited)
+}
+
 // ScreenshotOptions shape a capture.
 type ScreenshotOptions struct {
 	Target   Target
@@ -1436,11 +1479,6 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 	}
 	var m layoutMetrics
 	var clip *[3]float64 // x, y and width in the document, for a clipped capture
-	if o.FullPage || o.Target.Ref != "" || o.Target.Selector != "" {
-		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
-			return nil, err
-		}
-	}
 	switch {
 	case o.Target.Ref != "" || o.Target.Selector != "":
 		id, err := b.node(ctx, tab, o.Target)
@@ -1484,6 +1522,9 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 			defer func() { _ = b.eval(context.WithoutCancel(ctx), tab, restoreOverlaysJS, nil) }()
 		}
 	case o.FullPage:
+		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+			return nil, err
+		}
 		h := min(m.CSSContentSize.Height, 16000)
 		clip = &[3]float64{0, 0, m.CSSContentSize.Width}
 		p["clip"] = map[string]any{"x": 0, "y": 0, "width": m.CSSContentSize.Width, "height": h, "scale": 1}
@@ -1499,7 +1540,13 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 	var r struct {
 		Data string `json:"data"`
 	}
-	if err := b.call(ctx, tab, "Page.captureScreenshot", p, &r); err != nil {
+	cctx, cancel := context.WithTimeoutCause(ctx, PaintWait, errNoPaint)
+	err := b.call(cctx, tab, "Page.captureScreenshot", p, &r)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(context.Cause(cctx), errNoPaint) {
+			return nil, &NoPaintError{Tab: tab.ID, Waited: PaintWait}
+		}
 		return nil, err
 	}
 	img, err := base64.StdEncoding.DecodeString(r.Data)

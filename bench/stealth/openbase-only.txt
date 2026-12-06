@@ -1,0 +1,5 @@
+# Pages that answered only OpenBase sessions with an error or a block
+# (docs/benchmarks.md#stealth). Loaded once per mode; nothing is submitted.
+https://classes.berkeley.edu/
+https://www.bestbuy.com/site/store-locator
+https://www.akc.org/

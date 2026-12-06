@@ -10,7 +10,9 @@ and your private network directly, so a dev server on port 3000 is simply
 claude mcp add openbase -- openbase mcp
 ```
 
-That is the whole setup. The first page tool (`navigate`, `snapshot` and
+That is the whole setup. `openbase connect <client> --local` writes the same
+entry, with `OPENBASE_MODE=local`, into the config of any tool
+`openbase connect --list` names (Codex, Cursor, Gemini CLI and others). The first page tool (`navigate`, `snapshot` and
 the others) starts the browser; `initialize` and the tool list answer at
 once, without starting anything or touching the network.
 
@@ -24,6 +26,9 @@ once, without starting anything or touching the network.
 4. Microsoft Edge.
 5. A Chrome for Testing that `openbase browser install` put in
    `~/.openbase/browsers` (the newest one).
+6. Brave, then a Chromium that Playwright downloaded (`~/.cache/ms-playwright`
+   on Linux, `~/Library/Caches/ms-playwright` on macOS,
+   `%LOCALAPPDATA%\ms-playwright` on Windows, or `PLAYWRIGHT_BROWSERS_PATH`).
 
 `openbase browser status` prints the browser it found and the local daemon,
 if one runs. When no browser is found, every page tool answers with the
@@ -81,7 +86,10 @@ shorter directory.
 
 - `local`: this machine's browser, and server tools are not offered.
 - `remote`: the OpenBase server named by `OPENBASE_URL` or saved by
-  `openbase up`, as before local mode existed ([mcp.md](mcp.md)).
+  `openbase up`, as before local mode existed ([mcp.md](mcp.md)). When that
+  server stops answering, the page tools fall back to this machine's browser
+  until the next `session_create` finds it again (`OPENBASE_FALLBACK`, see
+  [mcp.md](mcp.md#when-the-server-stops-answering)).
 - `auto`: local, unless
   - this is a server box: Linux with no display, and an OpenBase server
     answers on a loopback `OPENBASE_URL` (such as `openbase up` on that box);
@@ -100,8 +108,11 @@ Every result ends with one line naming what served it, `mode: local (this
 machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
 `_meta.openbase.mode` (`local` or `remote`). With no local browser, where every
 call goes to the server, only the first result and errors carry that line;
-`_meta.openbase.mode` is on all of them. `openbase_status` reports both
-sides and why the mode was chosen.
+`_meta.openbase.mode` is on all of them. Whenever the local browser serves page
+tools, `openbase_status` reports both sides and why the mode was chosen. When a
+server serves every tool (`remote`, or `auto` on a server box),
+`openbase_status` is listed only while that server does not answer
+([mcp.md](mcp.md)).
 
 ## Tools
 
@@ -135,6 +146,8 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |
 | `handle_dialog` | yes | same arguments and output as server mode |
+| `site_tools` | yes | same as server mode; set `OPENBASE_BROWSER_WEBMCP=true` for the daemon to give every page WebMCP ([webmcp.md](webmcp.md)) |
+| `site_tool_call` | yes | same arguments and output as server mode |
 | `console_logs` | yes | same arguments and output as server mode |
 | `network_requests` | yes | same arguments and output as server mode |
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
@@ -162,10 +175,10 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `account_wait` | server only | connected accounts are saved logins kept by the server |
 | `account_delete` | server only | connected accounts are saved logins kept by the server |
 | `accounts_list` | server only | connected accounts are saved logins kept by the server |
-| `list_pending_actions` | server only | safe-action holds are enforced by the server's sandbox |
-| `approve_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `reject_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `decide_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `list_pending_actions` | yes | lists what this machine's browser daemon holds for the session (see [safe actions](#safe-actions)) |
+| `approve_action` | yes | off unless your [policy file](#your-policy-file) and the session both set `mcpApprove`; even then it only opens a [confirmation page](#who-decides) where you decide |
+| `reject_action` | yes | same arguments and output as server mode |
+| `decide_action` | yes | `decision=reject` as in server mode; `decision=approve` as `approve_action` |
 | `list_challenges` | server only | bot challenges are tracked by the server's sandbox |
 | `explain_slow` | server only | timing records are kept by the server |
 | `perf_trace` | server only | traces are stored as server artifacts |
@@ -283,12 +296,123 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   `snapshot` reads, is unmasked, as on a server.
 - **Privacy levels.** `strict` is a setting of a server project, so it does
   not apply locally; nothing is stored that it would remove.
-- **Safe-action holds do not apply locally.** On a server the session's
-  sandbox holds sensitive actions (payments, sends, deletes) for approval;
-  there is no sandbox in local mode, so the agent's actions run as it makes
-  them, in a browser with your network access. Use a server session
-  (`OPENBASE_MODE=remote`, or `session_create where: "remote"`) for work
-  that needs holds, an audit trail or isolation from your network.
+- **Safe-action holds.** Turned on in your policy file, the local browser
+  holds state-changing requests (form posts, purchases, sends, deletes)
+  until you decide them: see [safe actions](#safe-actions).
+
+## Safe actions
+
+Holds are off until you turn them on, as on a server. With your policy
+file set to hold, the local browser daemon holds the state-changing
+requests of every tab it runs (form posts, purchases, sends, deletes: every
+method but `GET`, `HEAD` and `OPTIONS`, as a server's
+[safe-action mode](safe-actions.md) does) before they leave the browser,
+until you decide them. This covers
+every browser context of the browser: an MCP client's session, every
+`openbase b` session, and any other client of the daemon. Only the
+on-screen window you use for [handoff](#handoff) and consent pages is not
+held, since you drive it yourself.
+
+### Your policy file
+
+What is held is set by **you**, in `~/.openbase/local/safe-actions.json`
+(`$OPENBASE_LOCAL_DIR/safe-actions.json`). Its format is a server's
+`safeActions` object; `mode` is required:
+
+```json
+{
+  "mode": "hold",
+  "rules": [
+    {"action": "allow", "url": "*://localhost:*/*"},
+    {"action": "hold", "methods": ["GET"], "url": "*://mail.example.com/unsubscribe*"}
+  ],
+  "timeoutMs": 300000,
+  "onTimeout": "reject",
+  "mcpApprove": false
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | (required) | `hold` holds, `block` refuses at once, `off` holds nothing. |
+| `rules` | none | Allow, hold or block requests by method and URL, as on a server. |
+| `timeoutMs` | `120000` | How long a request waits for a decision. |
+| `onTimeout` | `reject` | `reject`, or `approve` to send it when no one decides in time. |
+| `mcpApprove` | `false` | Lets an MCP session ask for a decision with `approve_action`: it still only opens the confirmation page. |
+| `screenshots` | | Not used locally: local holds keep no screenshots. |
+
+Without the file nothing is held, though a session can still ask for
+holds of its own (they only tighten, see below). To hold what a server
+session in safe-action mode holds, rejected after two minutes, write
+`{"mode": "hold"}`. The daemon reads the file when it starts a browser and
+whenever a session starts; a file it cannot read stops the browser from
+starting, so a typo never turns holds off.
+
+### What a session can change
+
+`session_create` takes the same `safeActions` object as on a server, but
+it can only make your policy stricter: a request is held when your policy
+or the session's holds it, and blocked when either blocks it. A session's
+`mode: "off"` and `allow` rules release nothing your policy holds, and its
+`mcpApprove` and `onTimeout: "approve"` apply only when your file sets
+them too. `session_create` says which of its settings were not applied.
+When the session or its MCP connection ends, what it holds is rejected,
+and its browser context is held by your policy alone again.
+
+### Who decides
+
+`openbase b pending [--all]` lists every held request, from every
+session. The agent sees its session's with `list_pending_actions` and can
+refuse them with `reject_action`: refusing only ever stops a request.
+
+Approving is yours. `openbase b approve <id>` and `openbase b reject <id>`
+do not decide anything themselves, since an agent can run a shell command
+as easily as you can: they open a **confirmation page** on this machine's
+screen, in OpenBase's own window, which no agent's connection can reach
+while it shows. The page shows the request from the daemon's own record
+(method, URL, site, the page it came from, its body), not anything the
+agent wrote. **Send it** works only after the page has been visible and
+focused for a second, and only for a real click; **Don't send** refuses it.
+Closing the page decides nothing, and with no answer the request times out
+as your policy says. No flag or setting skips the page.
+
+```console
+$ openbase b pending
+act_c17cc10401e2 pending POST http://127.0.0.1:33171/buy
+  Submits a form to 127.0.0.1:33171/buy with item.
+  ...
+$ openbase b approve act_c17cc10401e2
+Approved act_c17cc10401e2 by the person on the confirmation page: the POST to http://127.0.0.1:33171/buy was sent unchanged.
+```
+
+A rejected request sends nothing, and a held page load shows a
+blocked-request page. The agent's next call reports what became of each
+hold, as on a server.
+
+### If the interceptor stops
+
+The daemon holds requests through a connection of its own to the browser.
+That connection is never cut off for falling behind, as other clients are:
+the browser waits for it instead. If it ends while the daemon runs, the
+daemon closes the browser before anything held could be sent, and marks
+every pending request `gone` (outcome `failed`). The next session starts a
+new browser, held again.
+
+### What this protects against
+
+The holds protect against the agent: nothing it can do with its OpenBase
+tools or with `openbase b` sends a held request without your click on
+the screen. They do not protect against a program running as **your user
+account** with shell access: such a program can stop the daemon, talk to
+its socket, edit `safe-actions.json`, or drive the browser profile
+directly. If the agent has an unrestricted shell as your user, treat the
+holds as a guard against mistakes, not a security boundary; use a server
+session (`OPENBASE_MODE=remote`, or `session_create where: "remote"`), or
+run the agent as another user, when you need one.
+
+Records live in the daemon's memory and are not stored; local holds have
+no screenshots, element labels or receipts. Use a server session for an
+audit trail or isolation from your network.
 
 ## Settings
 
@@ -299,6 +423,7 @@ command then asks you to quit the browser, or to sign in with `handoff`.
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
+| `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |
 
 ## Commands
 
@@ -307,4 +432,44 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   [browse commands](cli-browse.md).
 - `openbase browser status`: the browser found and the daemon's browsers and clients.
 - `openbase browser install`: downloads the current stable Chrome for Testing
-  into `~/.openbase/browsers`, for machines without Chrome or Edge.
+  into `~/.openbase/browsers`, for machines without Chrome or Edge. Chrome for
+  Testing does not bring the system libraries it needs, which a Linux server
+  often lacks: the install then names the missing libraries and prints the
+  command that installs them, on Debian and Ubuntu
+  `sudo apt-get satisfy -y "$(paste -sd, ~/.openbase/browsers/<version>/chrome-linux64/deb.deps)"`.
+  A browser that cannot start for that reason says the same on its first
+  page command. On Ubuntu 23.10 and later, the install also says when
+  AppArmor keeps the browser from starting its sandbox, with the fix
+  ([troubleshooting](#the-browser-exits-as-it-starts-on-ubuntu-2310-or-later)).
+
+## Troubleshooting
+
+### The browser exits as it starts on Ubuntu 23.10 or later
+
+Ubuntu 23.10 and later, and some other Linux distributions, have AppArmor
+keep a program without a profile from creating user namespaces. Chrome's
+sandbox needs one, and a Chrome for Testing that `openbase browser install`
+downloaded comes with no profile, so it exits as it starts with
+`No usable sandbox`. `openbase browser install` then says what is wrong, and
+so does the first page command that starts the browser. Each prints the
+command that fixes it. OpenBase does not run the browser without its
+sandbox.
+
+- **For this browser alone:** an AppArmor profile that lets it create user
+  namespaces. The message prints the command for the browser it found, to
+  copy and run as it is. It writes `/etc/apparmor.d/openbase-chrome`,
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile openbase-chrome /home/you/.openbase/browsers/<version>/chrome-linux64/chrome flags=(unconfined) {
+    userns,
+    include if exists <local/openbase-chrome>
+  }
+  ```
+
+  and loads it with `apparmor_parser -r`. The profile is for one program at
+  one path: a new Chrome for Testing version has a new path, and the message
+  then prints the command for that one.
+- **For the whole machine, until it restarts:**
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.

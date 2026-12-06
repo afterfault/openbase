@@ -30,17 +30,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
       - name: actionlint
+        # Hosted runners ship shellcheck, so actionlint runs it: warnings and errors fail the job.
+        env:
+          SHELLCHECK_OPTS: --severity=warning
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/verify.yml
       - name: zizmor
         env:
@@ -67,13 +70,13 @@ jobs:
       # A stack, ports and saved key of its own, apart from other jobs on the host.
       STACK: ci-verify-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull request's head commit, which the proof names, not the
           # merge commit GitHub builds by default.
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           # Restoring the shared Go cache took 10+ minutes on a busy runner.
@@ -86,6 +89,7 @@ jobs:
       - name: openbase up
         run: |
           # Free ports, chosen by the OS, so parallel runs on one host never collide.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(3)]
           for x in s: x.bind(("127.0.0.1", 0))

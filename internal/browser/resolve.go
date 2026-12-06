@@ -168,7 +168,7 @@ func (b *Browser) relocate(ctx context.Context, tab *Tab, ref string) (int64, re
 	if !ok {
 		return 0, meta, &StaleError{Target: Target{Ref: ref}, Gone: fmt.Sprintf("element %s is no longer on the page (the page changed since the snapshot that showed it); take a new snapshot", ref)}
 	}
-	tree, err := b.axTree(ctx, tab, "")
+	tree, err := b.refTree(ctx, tab, id)
 	if err != nil {
 		return 0, meta, err
 	}
@@ -242,11 +242,29 @@ func (b *Browser) retry(ctx context.Context, tab *Tab, t Target, act func(Target
 	return nil
 }
 
+// TabBusyWait is how long a call waits for a tab another call is acting
+// on. It covers a navigate that is still loading (30 s by default); past it
+// the call fails with a BusyError instead of waiting on a call that may
+// never end, such as a capture of a page that does not paint.
+var TabBusyWait = 30 * time.Second
+
+// BusyError is a call that gave up waiting for a tab another call holds.
+type BusyError struct {
+	Tab  string
+	Held time.Duration // how long the other call had held the tab
+}
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("tab %s is still busy with an earlier call that has run for %s; tabs, wait_for and handle_dialog still answer. Try again shortly, open the page in a new tab (tabs action=open), or release the session",
+		e.Tab, e.Held.Round(time.Second))
+}
+
 // acquire returns a tab once no other call is acting on it, and holds it
 // until release: two calls on one tab never interleave keystrokes or
 // clicks, and a read waits while navigate loads a new page. handle_dialog,
 // wait_for and the tab and page queries do not take it, so a dialog an
-// action is blocked on can always be answered.
+// action is blocked on can always be answered. It waits at most
+// TabBusyWait.
 func (b *Browser) acquire(ctx context.Context, tabID string) (*Tab, error) {
 	tab, err := b.tab(tabID)
 	if err != nil {
@@ -258,9 +276,19 @@ func (b *Browser) acquire(ctx context.Context, tabID string) (*Tab, error) {
 	}
 	busy := tab.busy
 	b.mu.Unlock()
+	timer := time.NewTimer(TabBusyWait)
+	defer timer.Stop()
 	select {
 	case busy <- struct{}{}:
+		b.mu.Lock()
+		tab.heldSince = time.Now()
+		b.mu.Unlock()
 		return tab, nil
+	case <-timer.C:
+		b.mu.Lock()
+		held := time.Since(tab.heldSince)
+		b.mu.Unlock()
+		return nil, &BusyError{Tab: tab.ID, Held: held}
 	case <-ctx.Done():
 		return nil, fmt.Errorf("tab %s is busy with another call that has not finished: %w", tab.ID, ctx.Err())
 	}
@@ -323,7 +351,7 @@ func (b *Browser) callOnElem(ctx context.Context, tab *Tab, backend int64, fn st
 	if err := b.call(ctx, tab, "DOM.resolveNode", map[string]any{"backendNodeId": backend}, &res); err != nil {
 		return 0, err
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": res.Object.ObjectID})
+	defer b.releaseObject(tab, res.Object.ObjectID)
 	callArgs := make([]map[string]any, len(args))
 	for i, a := range args {
 		callArgs[i] = map[string]any{"value": a}
@@ -338,7 +366,7 @@ func (b *Browser) callOnElem(ctx context.Context, tab *Tab, backend int64, fn st
 	if r.Result.ObjectID == "" {
 		return 0, nil
 	}
-	defer b.c.send(tab.session, "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	defer b.releaseObject(tab, r.Result.ObjectID)
 	var d struct {
 		Node struct {
 			BackendNodeID int64 `json:"backendNodeId"`

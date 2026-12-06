@@ -9,6 +9,7 @@
 203.75 TestSafeActions
 183.95 TestControlPlane
 177.37 TestVerify
+110.00 TestSessionAudioStream
 96.85 TestReplicaKilledMidSession
 84.66 TestPlatform
 78.87 TestOnboard

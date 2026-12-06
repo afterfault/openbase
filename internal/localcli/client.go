@@ -40,6 +40,8 @@ Inspect    console [--errors] [--warnings] [--clear] | network [--failed] [--cle
 Logins     cookies import <file> [--domain d]  (JSON or Netscape cookies.txt)
            cookies import --from chrome|edge [--domain d]  (asks the person first)
            handoff [url] [--timeout 10m] | handback
+Approve    pending [--all] | approve <id> [--reason text] | reject <id> [--reason text]
+           (requests a safe-action session holds for a person's decision)
 Tabs       tabs | tab <n> | newtab [url] | closetab [n]
 Session    viewport <WxH|reset> | header <name>:<value> | header --clear
            useragent [<ua>|reset] | status | stop
@@ -112,8 +114,38 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return runOne(ctx, base, caller, rest, stdout, stderr)
 }
 
+// Hooks overridden only by unit tests in this package.
+var (
+	dialDaemon  = local.Dial
+	findBrowser = local.Find
+)
+
+// chainRunner reuses the daemon socket, state directory and browser discovery
+// across the commands of a single `openbase b chain` invocation.
+type chainRunner struct {
+	dir          string
+	dirOK        bool
+	browser      string
+	browserErr   string
+	browserFound bool
+	client       *local.Client
+}
+
+func (r *chainRunner) close() {
+	if r.client != nil {
+		r.client.Close()
+		r.client = nil
+	}
+}
+
 // runOne runs one command.
 func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []string, stdout, stderr io.Writer) int {
+	var r chainRunner
+	defer r.close()
+	return r.run(ctx, base, caller, rest, stdout, stderr)
+}
+
+func (r *chainRunner) run(ctx context.Context, base local.RunRequest, caller Caller, rest []string, stdout, stderr io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
 		_, _ = fmt.Fprintf(stderr, "error: "+format+"\n", a...)
 		return code
@@ -127,17 +159,25 @@ func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []st
 	if req.Args, req.Script, err = prepare(rest, os.TempDir()); err != nil {
 		return fail(2, "%v", err)
 	}
-	dir, err := local.Dir()
-	if err != nil {
-		return fail(1, "%v", err)
-	}
-	inspect := cmd == "stop" || cmd == "status" || cmd == "handback"
-	if !inspect {
-		if f, ferr := local.Find(); ferr != nil {
-			req.BrowserError = ferr.Error()
-		} else {
-			req.Browser = f.Path
+	if !r.dirOK {
+		dir, derr := local.Dir()
+		if derr != nil {
+			return fail(1, "%v", derr)
 		}
+		r.dir, r.dirOK = dir, true
+	}
+	inspect := cmd == "stop" || cmd == "status" || cmd == "handback" || safeCommands[cmd]
+	if !inspect {
+		if !r.browserFound {
+			if f, ferr := findBrowser(); ferr != nil {
+				r.browserErr = ferr.Error()
+			} else {
+				r.browser = f.Path
+			}
+			r.browserFound = true
+		}
+		req.Browser = r.browser
+		req.BrowserError = r.browserErr
 	}
 	timeout := commandTimeout
 	if cmd == "handoff" || cmd == "cookies" && len(rest) > 1 && rest[1] == "import" {
@@ -145,19 +185,36 @@ func runOne(ctx context.Context, base local.RunRequest, caller Caller, rest []st
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c, err := local.Dial(ctx, local.ClientOptions{Dir: dir, NoSpawn: inspect})
-	if err != nil {
-		if cmd == "handback" {
-			return fail(1, "no handoff is waiting: the local browser daemon is not running")
+	if r.client == nil || !r.client.Alive() {
+		r.close()
+		c, derr := dialDaemon(ctx, local.ClientOptions{Dir: r.dir, NoSpawn: inspect})
+		if derr != nil {
+			if cmd == "handback" {
+				return fail(1, "no handoff is waiting: the local browser daemon is not running")
+			}
+			if cmd == "approve" || cmd == "reject" {
+				return fail(1, "no request is held: the local browser daemon is not running")
+			}
+			if cmd == "pending" {
+				_, _ = fmt.Fprintln(stdout, "Nothing is waiting for a decision: the local browser daemon is not running.")
+				return 0
+			}
+			if inspect {
+				return notRunning(cmd, caller, stdout)
+			}
+			return fail(1, "%v", derr)
 		}
-		if inspect {
-			return notRunning(cmd, caller, stdout)
-		}
-		return fail(1, "%v", err)
+		r.client = c
 	}
-	defer c.Close()
+	c := r.client
 	rep, err := c.Run(ctx, &req)
+	if cmd == "stop" {
+		r.close()
+	}
 	if err != nil {
+		if !c.Alive() {
+			r.close()
+		}
 		if strings.Contains(err.Error(), "unknown op") || strings.Contains(err.Error(), "does not run browse commands") {
 			pid := 0
 			if st, serr := c.Status(ctx); serr == nil {
@@ -225,6 +282,8 @@ func runChain(ctx context.Context, base local.RunRequest, caller Caller, lines [
 		_, _ = fmt.Fprintln(stderr, "error: usage: openbase b chain '<command>' '<command>'... (or one command per line on stdin)")
 		return 2
 	}
+	var runner chainRunner
+	defer runner.close()
 	for i, words := range cmds {
 		if len(words) == 0 || words[0] == "chain" {
 			_, _ = fmt.Fprintf(stderr, "error: command %d is empty or a chain\n", i+1)
@@ -233,7 +292,7 @@ func runChain(ctx context.Context, base local.RunRequest, caller Caller, lines [
 		if !base.JSON {
 			_, _ = fmt.Fprintf(stdout, "> %s\n", strings.Join(words, " "))
 		}
-		if code := runOne(ctx, base, caller, words, stdout, stderr); code != 0 {
+		if code := runner.run(ctx, base, caller, words, stdout, stderr); code != 0 {
 			if len(cmds) > i+1 {
 				_, _ = fmt.Fprintf(stderr, "chain stopped at command %d of %d; the rest did not run\n", i+1, len(cmds))
 			}

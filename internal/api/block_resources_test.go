@@ -19,7 +19,7 @@ func TestBlockResourcesParams(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatal(err)
 		}
-		return req.params(config.Config{}, store.Project{}, nil)
+		return req.params(config.Config{}, store.Project{}, nil, nil)
 	}
 	in, err := params(`{}`)
 	if err != nil || in.BlockResources != nil {

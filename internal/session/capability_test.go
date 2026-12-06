@@ -12,6 +12,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/store"
 )
 
 // Version skew: an agent from before home exits answers its health check
@@ -73,5 +74,44 @@ func TestCheckpointRefusesExitSessions(t *testing.T) {
 		if exit := strings.Contains(err.Error(), "home exit") && strings.Contains(err.Error(), "live fork"); exit != (id == "exit") {
 			t.Errorf("%s: %v", id, err)
 		}
+	}
+}
+
+// BugReportOldImageMinimum: an agent from before project minimums drops
+// SafeActions.Minimum, so a session's own allow-all rule decided alone and
+// the minimum was silently ignored. A session that carries a minimum needs
+// an agent listing safe-minimum, and is refused, saying why, on one that
+// does not; a session without one starts on either.
+func TestMinimumSessionNeedsAgentCapability(t *testing.T) {
+	own := &contract.SafeActions{Mode: "hold", Rules: []contract.SafeRule{{Action: "allow", URL: "*://*/*"}}}
+	withMinimum := *own
+	withMinimum.Minimum = &contract.SafeActionsMinimum{Mode: "hold"}
+	old := http.Header{}
+	old.Set(contract.AgentCapabilitiesHeader, contract.AgentCapabilityExit+","+contract.AgentCapabilityAudio)
+	current := http.Header{}
+	current.Set(contract.AgentCapabilitiesHeader, strings.Join(contract.AgentCapabilities, ","))
+	for name, tc := range map[string]struct {
+		safe        *contract.SafeActions
+		h           http.Header
+		wantMissing string
+	}{
+		"minimum on an old image":     {&withMinimum, old, contract.AgentCapabilitySafeMinimum},
+		"minimum on a current image":  {&withMinimum, current, ""},
+		"own policy on an old image":  {own, old, ""},
+		"no policy on an old image":   {nil, old, ""},
+		"minimum on an unknown image": {&withMinimum, http.Header{}, contract.AgentCapabilitySafeMinimum},
+	} {
+		r := store.Session{ID: "s1"}
+		r.Observe.SafeActions = tc.safe
+		var needs []string
+		if needsSafeMinimum(r) {
+			needs = append(needs, contract.AgentCapabilitySafeMinimum)
+		}
+		if got := missingCapability(tc.h, needs); got != tc.wantMissing {
+			t.Errorf("%s: missing %q, want %q", name, got, tc.wantMissing)
+		}
+	}
+	if msg := capabilityRefusal(contract.AgentCapabilitySafeMinimum); !strings.Contains(msg, "minimum hold policy") || !strings.Contains(msg, "update the session image") {
+		t.Fatal(msg)
 	}
 }

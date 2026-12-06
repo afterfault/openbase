@@ -1,8 +1,8 @@
 # OpenBase
 
-> An open-source browser for AI agents: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
+> Open-source browser infrastructure for AI agents and the apps built on them: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
 
-OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.2.0 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
+OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.1 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
 
 Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, `openbase demo`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
 
@@ -24,8 +24,9 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 
 - [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
 - [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
+- [WebMCP site tools](https://github.com/afterfault/openbase/blob/main/docs/webmcp.md): tools a page declares through document.modelContext, listed and called by agents
 - [Stealth](https://github.com/afterfault/openbase/blob/main/docs/stealth.md): personal sessions, your own proxy, CAPTCHA and bot-challenge detection with a handoff to a person
-- [Audio](https://github.com/afterfault/openbase/blob/main/docs/audio.md): a virtual speaker and microphone per session, PCM streams, audio_record and audio_play
+- [Audio](https://github.com/afterfault/openbase/blob/main/docs/audio.md): a virtual speaker and microphone per session, PCM streams, a duplex stream for voice agents with measured latency, audio_record and audio_play
 - [Camera](https://github.com/afterfault/openbase/blob/main/docs/camera.md): a virtual camera per session showing an image, a looping video or pushed frames, camera_set, and per-origin permissions with permissions_grant
 - [Configuration](https://github.com/afterfault/openbase/blob/main/docs/configuration.md): every OPENBASE_ setting
 
@@ -100,6 +101,7 @@ Pick the tool the agent runs in:
 | CLIENT | Tool |
 |---|---|
 | `claude-code` | Claude Code |
+| `claude-desktop` | Claude Desktop (stdio only) |
 | `codex` | Codex CLI |
 | `cursor` | Cursor |
 | `gemini-cli` | Gemini CLI |
@@ -109,6 +111,7 @@ Pick the tool the agent runs in:
 | `cline` | Cline |
 | `roo` | Roo Code |
 | `zed` | Zed |
+| `opencode` | OpenCode |
 
 ```sh
 CLIENT=claude-code
@@ -131,6 +134,9 @@ Variants:
 - `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
+- `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
+  instead (`openbase mcp` with `OPENBASE_MODE=local`): it drives a Chrome on this
+  machine and needs no server and no key, so it works before `openbase up`.
 - `openbase connect --print generic` prints a standard `mcpServers` entry for
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.
@@ -163,7 +169,9 @@ curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
 
 `--check` reads the tool's config file, starts the server exactly as the tool
 would, lists its tools, and opens and releases one browser session. It
-ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+ends with `ok: <N> tools; opened and released a browser session (<id>)`.
+`openbase connect --check` with no CLIENT does this for every tool and prints
+one line each (`ok`, `FAILED` and why, `not connected`). The
 `curl` line prints `# OpenBase` (use your `--port` if you changed it).
 
 Then start a new session of your tool (or reload its MCP servers); it now has
@@ -197,9 +205,11 @@ Source: https://github.com/afterfault/openbase/blob/main/docs/quickstart.md
 
 # Quickstart
 
-Install the CLI, start OpenBase with Docker, sign in to a site once, and give
-your coding agent the browser. These are the same steps as the
-[README quickstart](../README.md#quickstart), with more detail.
+Install the CLI, connect an agent immediately in zero-Docker local mode, or
+start the full self-hosted OpenBase stack with Docker for warm pools, live
+view, `@afterfault/openbase-embed`, saved logins and Browserbase-compatible APIs. These
+are the same steps as the [README quickstart](../README.md#quickstart), with
+more detail.
 
 [![An agent app built on OpenBase: four agents, each in its own live Chromium session, embedded in the app; a person takes control of one to sign in, then gives it back](media/demos/hero.png)](media/demos/hero.mp4)
 
@@ -213,30 +223,67 @@ the network. How it was measured: [below](#how-the-time-was-measured).
 
 ## 1. Install
 
-macOS and Linux (amd64, arm64):
+Pick any method — all download the same signed, SHA-256-verified binary:
 
 ```sh
+# macOS and Linux (Homebrew)
+brew install afterfault/tap/openbase
+
+# Node / npm (try with npx or install globally; zero runtime dependencies)
+npx @afterfault/openbase version
+npm install -g @afterfault/openbase
+
+# macOS and Linux (standalone installer, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
-Installed as a normal user, the binary goes to `~/.local/bin`; if that is not
+```powershell
+# Windows (PowerShell, no admin rights)
+irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
+```
+
+**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium, Edge or Brave already on your machine (or a cached Playwright Chromium) with zero server and zero API key ([local mode](local-mode.md)):
+
+```sh
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
+openbase connect --check claude-code
+```
+
+When you are ready for isolated Chromium sandboxes, warm 57 ms pools, `@afterfault/openbase-embed`, saved logins and CI `openbase verify`, continue to step 2 below.
+
+Installed via `install.sh` as a normal user, the binary goes to `~/.local/bin`; if that is not
 on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`
 fixes it for this shell.
 
-The script is a release asset, so it comes from the same release as the
-binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
-later), checks it against the release's `SHA256SUMS` (it refuses to install
-on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
-otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
-must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
-repository is public, releases also carry a build provenance attestation:
+The shell and PowerShell scripts and `@afterfault/openbase` all come from the same
+release assets: each downloads `openbase_<os>_<arch>.tar.gz` (or `.zip` on Windows)
+for your machine's own CPU (on an Apple Silicon Mac the arm64 build, also from a
+terminal running under Rosetta) over HTTPS (TLS 1.2 or later), checks it against
+the release's `SHA256SUMS` (refusing to install on a mismatch), and installs
+without sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it must be a release tag)
+and `OPENBASE_INSTALL_DIR` picks the directory. Once the repository is public,
+releases also carry a build provenance attestation:
 `gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
 (`openbase_windows_<arch>.zip`) are on the release page.
 
 ## 2. Start OpenBase
 
 You need Docker: Docker Desktop, OrbStack or colima on macOS, Docker Engine with
-Compose v2 on Linux.
+Compose v2 on Linux. On a fresh Ubuntu or Debian machine, Docker's install
+script sets up both:
+
+```sh
+curl -fsSL https://get.docker.com | sh
+```
+
+As a user other than root, also run `sudo usermod -aG docker "$USER"` and log
+in again.
+
+The images are published for linux/amd64 and linux/arm64, so on an Apple
+Silicon Mac or an arm64 Linux host (such as AWS Graviton) the control plane
+and the browser run natively, with no emulation and no Rosetta setting to
+turn on. `up` pulls the build for Docker's own architecture, and pulls again
+an image it finds locally for another one.
 
 ```sh
 openbase up
@@ -282,8 +329,9 @@ account needed; [sample output](demo/boot.txt)). A full run on a clean machine,
 from install to `openbase down`, is in [demo/quickstart.txt](demo/quickstart.txt).
 
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
-`openbase down --volumes` deletes it too. `--port`, `--image`,
-`--browser-image` and `--name` (a second, separate stack) are optional. If
+`openbase down --volumes` deletes it too. `--port`, `--smtp-port` (the test
+inbox, 2525 by default), `--image`, `--browser-image` and `--name` (a second,
+separate stack) are optional. If
 Docker is missing, not running or not reachable, `up` says which and how to fix
 it before it changes anything.
 
@@ -297,7 +345,11 @@ openbase login https://github.com/login
 
 This opens a session on a persistent context and a live-view link in your
 browser. Sign in there, press **Done**, and the CLI saves the context and
-prints the snippet that reuses it:
+prints the snippet that reuses it. On a server with no desktop the CLI prints
+the link instead (`could not open a browser; open the link above yourself`);
+the link is on `127.0.0.1`, so forward the port first, from your own machine:
+`ssh -L 8080:127.0.0.1:8080 <server>`, then open the link there.
+
 
 ```js
 const session = await bb.sessions.create({
@@ -336,7 +388,9 @@ openbase connect --check claude-code   # starts the MCP server and opens a sessi
 ```
 
 `connect` adds OpenBase to the tool's MCP config and keeps every other
-setting. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+setting. With no OpenBase server (no Docker, as on many Windows laptops),
+`openbase connect claude-code --local` writes an entry that drives a Chrome on
+your own machine instead ([local mode](local-mode.md)); it needs no key. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
 client, and [mcp.md](mcp.md) every tool.
 
 ### Agent frameworks and SDKs
@@ -465,6 +519,15 @@ export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys creat
 export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
 ```
 
+To stop it, run `docker compose down` in the same folder, then remove the
+browser containers and networks the server started for sessions, which
+Compose does not know about (`openbase down` does this for you):
+
+```sh
+docker ps -aq --filter label=openbase.network=openbase-sessions | xargs -r docker rm -f
+docker network ls -q --filter label=openbase.network=openbase-sessions | xargs -r docker network rm
+```
+
 To build from source instead, run `make image` in a clone, set
 `OPENBASE_BROWSER_IMAGE=openbase/browser:dev` in `deploy/compose/.env` and run
 `docker compose up -d --build --wait` there.
@@ -507,8 +570,9 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 On the machine where the tool runs, one command adds OpenBase to its config:
 
 ```sh
-openbase connect claude-code        # or codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed, opencode
 openbase connect --check claude-code
+openbase connect --check            # every tool: ok, FAILED (with the reason), not connected
 ```
 
 `openbase connect` merges one `openbase` entry into the tool's own file and
@@ -536,6 +600,7 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--command PATH` | the `openbase` binary to run, default this one |
 | `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
+| `--check` (no CLIENT) | the same check for every tool, one line each: `ok`, `FAILED` with the first line of the reason (details follow the list), `not connected`, or `shared` when two tools read the same file. User scope by default, `--project` for the project files. It exits non-zero when a connected tool fails or none is connected. Keys never appear in its output |
 | `--list` | every client and the files it uses on this machine |
 
 **Building an ADE or another app that runs agents?** Show the agent's browser
@@ -567,7 +632,7 @@ when it finds both.
 
 ### Where each tool keeps its config
 
-Taken from each tool's documentation on 2026-11-26 (the linked page).
+Taken from each tool's documentation on 2026-11-26 and checked again on 2026-12-04 (the linked page).
 `~` is your home directory; `<VS Code user>` is `%APPDATA%\Code\User` on
 Windows, `~/Library/Application Support/Code/User` on macOS and
 `~/.config/Code/User` on Linux.
@@ -575,15 +640,17 @@ Windows, `~/Library/Application Support/Code/User` on macOS and
 | CLIENT | User file | Project file | Key | Docs |
 |---|---|---|---|---|
 | `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) | `.mcp.json` | `mcpServers` | [code.claude.com](https://code.claude.com/docs/en/mcp) |
-| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [developers.openai.com](https://developers.openai.com/codex/mcp) |
+| `claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows), `~/.config/Claude/claude_desktop_config.json` (Linux); stdio only | none | `mcpServers` | [modelcontextprotocol.io](https://modelcontextprotocol.io/docs/develop/connect-local-servers) |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [learn.chatgpt.com](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` | [antigravity.google](https://antigravity.google/docs/mcp) |
 | `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [cursor.com](https://cursor.com/docs/context/mcp) |
-| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [docs.windsurf.com](https://docs.windsurf.com/plugins/cascade/mcp) |
-| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.vscode/mcp.json` | `mcpServers` (user), `servers` (project) | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| `windsurf` (alias `devin`) | `~/.config/devin/mcp_config.json` (`$XDG_CONFIG_HOME` when set), `%APPDATA%\devin\mcp_config.json` (Windows); the older `~/.codeium/windsurf/mcp_config.json` when only that one exists | none | `mcpServers` | [docs.devin.ai](https://docs.devin.ai/windsurf/plugins/cascade/mcp) |
+| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.mcp.json` (the same file and entry as `claude-code`; `.vscode/mcp.json` is deprecated in VS Code's docs) | `mcpServers` | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
 | `gemini-cli` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [gemini-cli docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
 | `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
 | `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
 | `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
+| `opencode` (alias `open-code`) | `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`; `opencode.jsonc` when only that one exists) | `opencode.json` | `mcp` | [opencode.ai](https://opencode.ai/docs/mcp-servers/) |
 
 ### By hand
 
@@ -603,6 +670,7 @@ claude mcp add openbase --env OPENBASE_URL=https://openbase.example.com --env OP
 
 ### Claude Desktop
 
+`openbase connect claude-desktop` writes this for you. By hand,
 `claude_desktop_config.json` (Settings, Developer, Edit Config):
 
 ```json
@@ -681,14 +749,15 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), audio (see [audio.md](audio.md)), camera (see [camera.md](camera.md)), any other `POST /v1/sessions` field in `options`), `sessions_list` (`all`), `session_use` (`force`), `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
-| Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
+| Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads` (lists the session's files; `read=<id>` returns a text file of at most 64 KB as text), `evaluate` |
+| Site tools | `site_tools` (the tools the page declares through WebMCP, with input schemas; page-provided text is labelled and capped), `site_tool_call` (`name`, `arguments`, `timeoutMs`; requests it makes go through safe-action holds). `navigate` says when a page offers tools. See [webmcp.md](webmcp.md) |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
 | Connected accounts | `account_connect` (a person signs in once; saved to a context), `account_wait`, `accounts_list` (domains and last use, never cookie values), `account_delete` (see [embed.md](embed.md#connected-accounts)) |
 | Tunnels | `tunnels_list`, `tunnel_attach` (`force`), `tunnel_open` (`port`, served by the stdio bridge) |
 | Challenges | `list_challenges` (CAPTCHAs and bot challenges on the session's pages, with a screenshot and each one's box). OpenBase does not solve them: hand the step to a person with `handoff` and `wait_for_human` (see [stealth.md](stealth.md#captchas-and-bot-challenges)) |
-| Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
+| Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set, which the project's [minimum hold policy](safe-actions.md#project-minimum) can forbid). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
 | Audio | `audio_record` (the session's speaker to a WAV file), `audio_play` (a WAV, MP3, FLAC or Ogg file into its microphone), for sessions made with `session_create audio=true` (see [audio.md](audio.md)) |
 | Camera | `camera_set` (an image or looping video onto the camera of a session made with `session_create camera=true`), `permissions_grant` (let a site use the camera, microphone and more without a prompt) (see [camera.md](camera.md)) |
 | Diagnosing | `explain_slow` (where a session's or step's time went: network by phase and host, main thread, browser, OpenBase overhead, with stall, burst, slow-TTFB and slow-DNS flags), `crash_reports` (see [observability.md](observability.md#crash-reports)) |
@@ -701,7 +770,7 @@ After `click`, `type`, `fill`, `select_option`, `press`, `hover`, `scroll`, `dra
 
 Element tools take `ref` (from `snapshot`) or a `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots; `e42`, `[ref=e42]` and `ref=e42` are all accepted. A ref belongs to the page that showed it: after the tab navigates to a new document, its old refs are refused until a new snapshot, since Chromium reuses node ids across documents. Selectors are CSS or Playwright-style: `text=Sign in`, `role=button[name="Sign in"]`, `button:has-text("Sign in")`, `:text-is("Total")`, `:visible`, `>> nth=1`, `xpath=//a`, `data-testid=save` and the other `id=`, `placeholder=`, `alt=` and `title=` engines. Unquoted bodies are taken as written (`text=Don't have an account?`, `a:has-text(Don't)`), `role=` names take an `i` or `s` case flag (`[name="save"i]`), and a Playwright form can sit inside `:has()`. A selector list (`button:has-text("Log in"), a:has-text("Log in")`) matches what any of its selectors match, in document order. A selector neither form accepts is refused with an example of one that works. `snapshot` takes a `ref` or `selector` to show just that part of the page.
 
-For agents that only use websites, connect with `?profile=browse` on the MCP URL (`openbase mcp --profile browse`, or `OPENBASE_MCP_PROFILE=browse`). The browse profile lists 21 tools instead of every tool: the session, page, action and handoff tools and `query`, about half the size of the full list on every turn, and its instructions are about browsing. Tools it leaves out still answer when called by name. `?profile=full`, the default, lists everything.
+For agents that only use websites, connect with `?profile=browse` on the MCP URL (`openbase mcp --profile browse`, or `OPENBASE_MCP_PROFILE=browse`). The browse profile lists 22 tools instead of every tool: the session, page, action and handoff tools, `query` and `downloads`, about half the size of the full list on every turn, and its instructions are about browsing. Tools it leaves out still answer when called by name. `?profile=full`, the default, lists everything.
 
 `query` reads the elements a selector matches as JSON: the total `count` and, for up to `limit` matches (default 50), each one's tag, visible text, the attributes named in `attrs` (`href` by default, as absolute URLs) and a `selector` like `li >> nth=1` that the action tools accept. It runs no script of yours and never reads a password field's value, so it works where `evaluate` is turned off. Use it for link lists, result rows, prices and counts.
 
@@ -713,7 +782,8 @@ Element tools recover by themselves from the common ways a step goes wrong:
 - A click on an element covered by another (a sticky header, a cookie bar) scrolls the target to the middle of the viewport and keeps checking until the wait runs out, then fails with what covers it. When the cover looks like a banner or dialog (fixed or sticky, `role=dialog`, a cookie, consent or newsletter box, in a shadow root too), the error also names the buttons most likely to close it, close buttons first, then accept, then reject, each with its ref: `covered by div#cookie at its center; it looks like a banner or dialog, likely closed by button "Close" [ref=e91] (its other buttons: button "Accept all" [ref=e88]): click one, then retry; or pass force=true`. Nothing is clicked for you: choosing what to accept is the caller's call.
 - `fill`, `type` and `press` on a hidden or zero-size input scroll it into view and retry; when it is still hidden, the error names the nearby visible control that likely shows it (a "Search" button, a collapsed section) with its ref.
 - `select_option` works on ARIA comboboxes and listboxes as well as `<select>`, and on what agents often point at instead: a `<label>` of a `<select>`, a wrapper holding one `<select>`, or a wrapper holding one combobox (ng-select, react-select). It opens the control and clicks the option whose label matches. It looks only in the control's own popup (the elements its `aria-controls` and `aria-owns` name, or a popup the opening click showed), never in other menus on the page, and takes a label that only contains the value only from that popup.
-- Calls on a tab run one after another: two calls never interleave their clicks or keystrokes, and a `snapshot` or `extract` sent while a `navigate` is loading waits for it. `handle_dialog` and `wait_for` do not wait, so a dialog can always be answered.
+- Calls on a tab run one after another: two calls never interleave their clicks or keystrokes, and a `snapshot` or `extract` sent while a `navigate` is loading waits for it. `handle_dialog` and `wait_for` do not wait, so a dialog can always be answered. A call waits at most 30 seconds for the tab; past that it fails, says how long the earlier call has held the tab, and suggests a new tab.
+- No page call hangs. Once a page tool has its browser, `snapshot`, `screenshot`, `extract`, `query`, `tabs`, `wait_for`, `handle_dialog` and the actions (`click`, `type`, `fill`, `select_option`, `press`, `scroll`, `hover`, `drag`) end after 1 minute, and `navigate` after 90 seconds, plus any `timeoutMs` or `timeMs` the call asks for, with an error that says the page is stuck and to start a fresh browser. A call holding an action for a person's decision gets no deadline. A `screenshot` of a tab that paints no frame (a blank or frozen page, or a link that turned into a download) fails after 20 seconds and points to `snapshot`, `extract` and `downloads`; the tab is free again at once.
 - An action that opens an `alert`, `confirm` or `prompt` returns at once with `dialog open: confirm "Delete this item?"; call handle_dialog ...` rather than waiting on the blocked page; `handle_dialog` answers it.
 - Browser protocol errors are reported in plain words, never as raw protocol text.
 - `screenshot` of one element (`ref` or `selector`) leaves out the fixed and sticky elements drawn over it, such as a site's sticky header or a floating chat button: they are hidden for the capture and shown again right after. The element's own ancestors and descendants stay, so an element inside a sticky header keeps it.
@@ -798,6 +868,48 @@ unreachable (`net::ERR_TUNNEL_CONNECTION_FAILED`), `navigate` names the exit
 the session uses, says whether it is paused, and gives both ways on: bring the
 exit back online, or create a session with `exit: "none"`.
 
+## When the server stops answering
+
+In remote mode, `openbase mcp` (the stdio bridge) keeps working when the
+OpenBase server, or the tunnel or VPN in front of it, stops answering.
+`OPENBASE_FALLBACK=local` (the default) turns this on; `off` reports the outage
+instead.
+
+- **What counts as not answering:** a refused or reset connection, a timeout,
+  a dropped MCP connection, a gateway that cannot reach the server (HTTP 502,
+  503, 504), or a server that stops answering pings while a call waits (the
+  bridge pings after 20 seconds and every 20 seconds after, and gives a ping
+  10 seconds). Any other HTTP status, such as 401, 413 or 429, is the
+  server's answer: the call is not sent again, and the agent gets the status
+  (`413` says the call is too large for the server).
+- **Trying again:** for about 10 seconds the bridge tries the server again.
+  A call is sent again only when it cannot have run (it never reached the
+  server) or it only reads: read-only tools, and `navigate` to an `http`,
+  `https` or `about:blank` URL. `navigate` to `javascript:`, `data:` or
+  other URLs, `back`, `forward` and `reload` are not sent twice. A call that
+  may have run is reported with an unknown outcome instead.
+- **Serving on this machine:** after that, the page and session tools run on
+  this machine's browser under the same names. The next result says so once
+  and reopens the page the agent was on. The bridge goes back to the server at
+  the next `session_create` that finds it answering. When the server did not
+  answer as the bridge started and no call has run here yet, the bridge goes
+  to the server as soon as it answers.
+- **What this machine opens for the server:** only `http` and `https` pages
+  (and `about:blank`, `back`, `forward`, `reload`), never a private, LAN,
+  loopback, link-local or cloud metadata address, nor an address of this
+  machine. Every address a name resolves to is checked. Loopback is allowed
+  for a port that `tunnel_open` serves from this bridge. Links the agent
+  clicks on a page loaded here are not checked.
+- **Home exit:** a bridge started with `--exit NAME` usually runs on the
+  exit's own machine. When a `navigate` fails because that exit is
+  offline (not connected to the server), the bridge loads the page on this
+  machine's browser, which is on the exit's network. It does so only when
+  the server reports the exit as offline in the result's `_meta`
+  (`openbase/homeExit`). A paused exit, and an exit that refused the address
+  or could not reach it, refused on purpose: the bridge passes that error on.
+  Pages loaded here then follow the exit's rules: ports 80 and 443 only, and
+  no private or local addresses.
+
 ## Replicas
 
 MCP session state (project, client, the API key and owner label it acts as, the sessions it started or chose to use, current browser session, eval run and its screenshot setting) is stored in Postgres, not in the replica's memory, so a client may reach any replica behind the load balancer with no sticky sessions. If the replica serving a client dies, its next request goes to another one and carries on with the same `Mcp-Session-Id`, the same current session and the same run; a tool call that was in flight when the replica died fails and can be retried. The server sends no standalone event stream (`GET /mcp` answers `405`), so nothing is lost with a replica but in-flight calls. An unknown or expired `Mcp-Session-Id` answers `404`, and the client starts a new MCP session.
@@ -828,7 +940,9 @@ and your private network directly, so a dev server on port 3000 is simply
 claude mcp add openbase -- openbase mcp
 ```
 
-That is the whole setup. The first page tool (`navigate`, `snapshot` and
+That is the whole setup. `openbase connect <client> --local` writes the same
+entry, with `OPENBASE_MODE=local`, into the config of any tool
+`openbase connect --list` names (Codex, Cursor, Gemini CLI and others). The first page tool (`navigate`, `snapshot` and
 the others) starts the browser; `initialize` and the tool list answer at
 once, without starting anything or touching the network.
 
@@ -842,6 +956,9 @@ once, without starting anything or touching the network.
 4. Microsoft Edge.
 5. A Chrome for Testing that `openbase browser install` put in
    `~/.openbase/browsers` (the newest one).
+6. Brave, then a Chromium that Playwright downloaded (`~/.cache/ms-playwright`
+   on Linux, `~/Library/Caches/ms-playwright` on macOS,
+   `%LOCALAPPDATA%\ms-playwright` on Windows, or `PLAYWRIGHT_BROWSERS_PATH`).
 
 `openbase browser status` prints the browser it found and the local daemon,
 if one runs. When no browser is found, every page tool answers with the
@@ -899,7 +1016,10 @@ shorter directory.
 
 - `local`: this machine's browser, and server tools are not offered.
 - `remote`: the OpenBase server named by `OPENBASE_URL` or saved by
-  `openbase up`, as before local mode existed ([mcp.md](mcp.md)).
+  `openbase up`, as before local mode existed ([mcp.md](mcp.md)). When that
+  server stops answering, the page tools fall back to this machine's browser
+  until the next `session_create` finds it again (`OPENBASE_FALLBACK`, see
+  [mcp.md](mcp.md#when-the-server-stops-answering)).
 - `auto`: local, unless
   - this is a server box: Linux with no display, and an OpenBase server
     answers on a loopback `OPENBASE_URL` (such as `openbase up` on that box);
@@ -918,8 +1038,11 @@ Every result ends with one line naming what served it, `mode: local (this
 machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
 `_meta.openbase.mode` (`local` or `remote`). With no local browser, where every
 call goes to the server, only the first result and errors carry that line;
-`_meta.openbase.mode` is on all of them. `openbase_status` reports both
-sides and why the mode was chosen.
+`_meta.openbase.mode` is on all of them. Whenever the local browser serves page
+tools, `openbase_status` reports both sides and why the mode was chosen. When a
+server serves every tool (`remote`, or `auto` on a server box),
+`openbase_status` is listed only while that server does not answer
+([mcp.md](mcp.md)).
 
 ## Tools
 
@@ -953,6 +1076,8 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |
 | `handle_dialog` | yes | same arguments and output as server mode |
+| `site_tools` | yes | same as server mode; set `OPENBASE_BROWSER_WEBMCP=true` for the daemon to give every page WebMCP ([webmcp.md](webmcp.md)) |
+| `site_tool_call` | yes | same arguments and output as server mode |
 | `console_logs` | yes | same arguments and output as server mode |
 | `network_requests` | yes | same arguments and output as server mode |
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
@@ -980,10 +1105,10 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `account_wait` | server only | connected accounts are saved logins kept by the server |
 | `account_delete` | server only | connected accounts are saved logins kept by the server |
 | `accounts_list` | server only | connected accounts are saved logins kept by the server |
-| `list_pending_actions` | server only | safe-action holds are enforced by the server's sandbox |
-| `approve_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `reject_action` | server only | safe-action holds are enforced by the server's sandbox |
-| `decide_action` | server only | safe-action holds are enforced by the server's sandbox |
+| `list_pending_actions` | yes | lists what this machine's browser daemon holds for the session (see [safe actions](#safe-actions)) |
+| `approve_action` | yes | off unless your [policy file](#your-policy-file) and the session both set `mcpApprove`; even then it only opens a [confirmation page](#who-decides) where you decide |
+| `reject_action` | yes | same arguments and output as server mode |
+| `decide_action` | yes | `decision=reject` as in server mode; `decision=approve` as `approve_action` |
 | `list_challenges` | server only | bot challenges are tracked by the server's sandbox |
 | `explain_slow` | server only | timing records are kept by the server |
 | `perf_trace` | server only | traces are stored as server artifacts |
@@ -1101,12 +1226,123 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   `snapshot` reads, is unmasked, as on a server.
 - **Privacy levels.** `strict` is a setting of a server project, so it does
   not apply locally; nothing is stored that it would remove.
-- **Safe-action holds do not apply locally.** On a server the session's
-  sandbox holds sensitive actions (payments, sends, deletes) for approval;
-  there is no sandbox in local mode, so the agent's actions run as it makes
-  them, in a browser with your network access. Use a server session
-  (`OPENBASE_MODE=remote`, or `session_create where: "remote"`) for work
-  that needs holds, an audit trail or isolation from your network.
+- **Safe-action holds.** Turned on in your policy file, the local browser
+  holds state-changing requests (form posts, purchases, sends, deletes)
+  until you decide them: see [safe actions](#safe-actions).
+
+## Safe actions
+
+Holds are off until you turn them on, as on a server. With your policy
+file set to hold, the local browser daemon holds the state-changing
+requests of every tab it runs (form posts, purchases, sends, deletes: every
+method but `GET`, `HEAD` and `OPTIONS`, as a server's
+[safe-action mode](safe-actions.md) does) before they leave the browser,
+until you decide them. This covers
+every browser context of the browser: an MCP client's session, every
+`openbase b` session, and any other client of the daemon. Only the
+on-screen window you use for [handoff](#handoff) and consent pages is not
+held, since you drive it yourself.
+
+### Your policy file
+
+What is held is set by **you**, in `~/.openbase/local/safe-actions.json`
+(`$OPENBASE_LOCAL_DIR/safe-actions.json`). Its format is a server's
+`safeActions` object; `mode` is required:
+
+```json
+{
+  "mode": "hold",
+  "rules": [
+    {"action": "allow", "url": "*://localhost:*/*"},
+    {"action": "hold", "methods": ["GET"], "url": "*://mail.example.com/unsubscribe*"}
+  ],
+  "timeoutMs": 300000,
+  "onTimeout": "reject",
+  "mcpApprove": false
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | (required) | `hold` holds, `block` refuses at once, `off` holds nothing. |
+| `rules` | none | Allow, hold or block requests by method and URL, as on a server. |
+| `timeoutMs` | `120000` | How long a request waits for a decision. |
+| `onTimeout` | `reject` | `reject`, or `approve` to send it when no one decides in time. |
+| `mcpApprove` | `false` | Lets an MCP session ask for a decision with `approve_action`: it still only opens the confirmation page. |
+| `screenshots` | | Not used locally: local holds keep no screenshots. |
+
+Without the file nothing is held, though a session can still ask for
+holds of its own (they only tighten, see below). To hold what a server
+session in safe-action mode holds, rejected after two minutes, write
+`{"mode": "hold"}`. The daemon reads the file when it starts a browser and
+whenever a session starts; a file it cannot read stops the browser from
+starting, so a typo never turns holds off.
+
+### What a session can change
+
+`session_create` takes the same `safeActions` object as on a server, but
+it can only make your policy stricter: a request is held when your policy
+or the session's holds it, and blocked when either blocks it. A session's
+`mode: "off"` and `allow` rules release nothing your policy holds, and its
+`mcpApprove` and `onTimeout: "approve"` apply only when your file sets
+them too. `session_create` says which of its settings were not applied.
+When the session or its MCP connection ends, what it holds is rejected,
+and its browser context is held by your policy alone again.
+
+### Who decides
+
+`openbase b pending [--all]` lists every held request, from every
+session. The agent sees its session's with `list_pending_actions` and can
+refuse them with `reject_action`: refusing only ever stops a request.
+
+Approving is yours. `openbase b approve <id>` and `openbase b reject <id>`
+do not decide anything themselves, since an agent can run a shell command
+as easily as you can: they open a **confirmation page** on this machine's
+screen, in OpenBase's own window, which no agent's connection can reach
+while it shows. The page shows the request from the daemon's own record
+(method, URL, site, the page it came from, its body), not anything the
+agent wrote. **Send it** works only after the page has been visible and
+focused for a second, and only for a real click; **Don't send** refuses it.
+Closing the page decides nothing, and with no answer the request times out
+as your policy says. No flag or setting skips the page.
+
+```console
+$ openbase b pending
+act_c17cc10401e2 pending POST http://127.0.0.1:33171/buy
+  Submits a form to 127.0.0.1:33171/buy with item.
+  ...
+$ openbase b approve act_c17cc10401e2
+Approved act_c17cc10401e2 by the person on the confirmation page: the POST to http://127.0.0.1:33171/buy was sent unchanged.
+```
+
+A rejected request sends nothing, and a held page load shows a
+blocked-request page. The agent's next call reports what became of each
+hold, as on a server.
+
+### If the interceptor stops
+
+The daemon holds requests through a connection of its own to the browser.
+That connection is never cut off for falling behind, as other clients are:
+the browser waits for it instead. If it ends while the daemon runs, the
+daemon closes the browser before anything held could be sent, and marks
+every pending request `gone` (outcome `failed`). The next session starts a
+new browser, held again.
+
+### What this protects against
+
+The holds protect against the agent: nothing it can do with its OpenBase
+tools or with `openbase b` sends a held request without your click on
+the screen. They do not protect against a program running as **your user
+account** with shell access: such a program can stop the daemon, talk to
+its socket, edit `safe-actions.json`, or drive the browser profile
+directly. If the agent has an unrestricted shell as your user, treat the
+holds as a guard against mistakes, not a security boundary; use a server
+session (`OPENBASE_MODE=remote`, or `session_create where: "remote"`), or
+run the agent as another user, when you need one.
+
+Records live in the daemon's memory and are not stored; local holds have
+no screenshots, element labels or receipts. Use a server session for an
+audit trail or isolation from your network.
 
 ## Settings
 
@@ -1117,6 +1353,7 @@ command then asks you to quit the browser, or to sign in with `handoff`.
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
+| `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |
 
 ## Commands
 
@@ -1125,7 +1362,47 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   [browse commands](cli-browse.md).
 - `openbase browser status`: the browser found and the daemon's browsers and clients.
 - `openbase browser install`: downloads the current stable Chrome for Testing
-  into `~/.openbase/browsers`, for machines without Chrome or Edge.
+  into `~/.openbase/browsers`, for machines without Chrome or Edge. Chrome for
+  Testing does not bring the system libraries it needs, which a Linux server
+  often lacks: the install then names the missing libraries and prints the
+  command that installs them, on Debian and Ubuntu
+  `sudo apt-get satisfy -y "$(paste -sd, ~/.openbase/browsers/<version>/chrome-linux64/deb.deps)"`.
+  A browser that cannot start for that reason says the same on its first
+  page command. On Ubuntu 23.10 and later, the install also says when
+  AppArmor keeps the browser from starting its sandbox, with the fix
+  ([troubleshooting](#the-browser-exits-as-it-starts-on-ubuntu-2310-or-later)).
+
+## Troubleshooting
+
+### The browser exits as it starts on Ubuntu 23.10 or later
+
+Ubuntu 23.10 and later, and some other Linux distributions, have AppArmor
+keep a program without a profile from creating user namespaces. Chrome's
+sandbox needs one, and a Chrome for Testing that `openbase browser install`
+downloaded comes with no profile, so it exits as it starts with
+`No usable sandbox`. `openbase browser install` then says what is wrong, and
+so does the first page command that starts the browser. Each prints the
+command that fixes it. OpenBase does not run the browser without its
+sandbox.
+
+- **For this browser alone:** an AppArmor profile that lets it create user
+  namespaces. The message prints the command for the browser it found, to
+  copy and run as it is. It writes `/etc/apparmor.d/openbase-chrome`,
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile openbase-chrome /home/you/.openbase/browsers/<version>/chrome-linux64/chrome flags=(unconfined) {
+    userns,
+    include if exists <local/openbase-chrome>
+  }
+  ```
+
+  and loads it with `apparmor_parser -r`. The profile is for one program at
+  one path: a new Chrome for Testing version has a new path, and the message
+  then prints the command for that one.
+- **For the whole machine, until it restarts:**
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
 
 ---
@@ -1234,6 +1511,8 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `cookies import --from chrome\|edge [--domain d]` | Copies cookies from your own browser, after you allow it on a page that opens on your screen. See [cookie import](local-mode.md#cookie-import-from-your-browser). |
 | `handoff [url] [--timeout 10m]` | Opens the session's page (or the URL) in a browser window on your screen, with the session's cookies, for you to sign in or solve a CAPTCHA. It returns when you click **Done, hand back** (or close the window, or the timeout passes, default 10 minutes, at most an hour), and the session keeps the window's cookies and storage. See [handoff](local-mode.md#handoff). |
 | `handback` | Ends a waiting `handoff` of this session from another shell. |
+| `pending [--all]` | Lists the requests the local browser holds for your decision (form posts, purchases, sends, deletes), from every session on this machine, `openbase b`'s own included, with what each would send (secrets masked). `--all` includes decided ones. See [safe actions in local mode](local-mode.md#safe-actions). |
+| `approve <id>`, `reject <id> [--reason text]` | Opens a confirmation page on this machine's screen showing the held request; your click there decides: Send it sends it unchanged, Don't send sends nothing (a held page load shows a blocked-request page). Without an answer nothing is decided. |
 | `tabs`, `tab <n>`, `newtab [url]`, `closetab [n]` | List the session's tabs (`*` marks the active one), switch, open and close. |
 | `viewport <WxH\|mobile\|tablet\|desktop\|reset>` | Sets the size of every tab in the session, now and for new tabs. |
 | `header <name>:<value>` | Adds a request header to everything the session's tabs load, now and in tabs opened later (popups too). `header <name>:` removes one, `header --clear` all; `header` lists their names, `header --values` their values too. Other sessions are not affected. |
@@ -1386,11 +1665,11 @@ releases a real session through it the way the tool would start it.
 
 | Client | Status | Extra proof |
 |---|---|---|
-| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below) |
-| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it |
+| Claude Code | works | `scripts/connect-e2e.sh`: `claude mcp list` lists and connects the server (run by hand on Linux, see below); on Windows, `claude -p` with the `.mcp.json` that `openbase connect claude-code --project` wrote created a session, navigated, took a snapshot and released it (run by hand) |
+| Codex CLI | works | `scripts/connect-e2e.sh`: `codex mcp list` and `codex mcp get` show it; on Windows, `codex mcp get` shows the `.codex/config.toml` entry that `openbase connect codex --project` wrote, and `openbase connect --check codex --project` opened and released a session through it (run by hand) |
 | Gemini CLI | works | `scripts/connect-e2e.sh`: `gemini mcp list` lists and connects it |
 | Cursor | works (config) | the agent setup test (examples job) connects Cursor and runs `openbase connect --check cursor`; Cursor itself is not launched in CI |
-| Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
+| Claude Desktop, Antigravity, Windsurf, VS Code (Copilot), Cline, Roo Code, Zed | works (config) | config format from each tool's docs (linked in [mcp.md](mcp.md#where-each-tool-keeps-its-config)); the tools themselves are not launched in CI |
 | Any other MCP client | `openbase connect --print generic` | prints the standard `mcpServers` entry |
 
 `scripts/connect-e2e.sh` needs the three CLIs installed, so it is not part of

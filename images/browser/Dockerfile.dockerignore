@@ -8,6 +8,7 @@
 !internal/agent/
 !internal/agent/*.go
 !internal/agent/third_party_notices.txt
+!internal/agent/identity.js
 !internal/agent/rrweb/
 !internal/agent/rrweb/**
 !internal/config/
@@ -33,3 +34,4 @@
 !images/browser/
 !images/browser/entrypoint
 !images/browser/policy.json
+!images/browser/stealth-fonts.conf

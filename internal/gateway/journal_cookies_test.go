@@ -64,7 +64,5 @@ func TestCookieValuesStayOutOfOtherCommands(t *testing.T) {
 			t.Errorf("other response headers were dropped: %s", e.RequestRaw)
 		}
 	}
-	if q.bytes.Load() != 0 {
-		t.Errorf("capture budget leaked %d bytes", q.bytes.Load())
-	}
+	budgetReleased(t, q)
 }

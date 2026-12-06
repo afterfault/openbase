@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/afterfault/openbase/internal/contract"
 )
 
 // The daemon owns the local browsers: one per profile, started on the first
@@ -52,6 +54,49 @@ type Request struct {
 	Browser string `json:"browser,omitempty"`
 	// Run is a browse command (openbase b) for op run.
 	Run *RunRequest `json:"run,omitempty"`
+	// Safe is a safe-action request for op safe.
+	Safe *SafeRequest `json:"safe,omitempty"`
+}
+
+// SafeRequest is about the safe-action holds of a browser context
+// (docs/safe-actions.md, docs/local-mode.md). Every browser context of a
+// profile's browser is held as the person's policy says; Do is enable
+// (claim the holds of Context in Profile's browser for Session, made
+// stricter by Settings, never looser; the claim lasts until disable or
+// until the connection closes), list (Hold's records, only those with
+// Status when set), decide (Action: reject at once; approve only when the
+// policy lets the client ask, and then the person decides on a page on
+// the screen) or disable.
+type SafeRequest struct {
+	Do       string                   `json:"do"`
+	Profile  string                   `json:"profile,omitempty"`
+	Context  string                   `json:"context,omitempty"`
+	Session  string                   `json:"session,omitempty"`
+	Owner    string                   `json:"owner,omitempty"`
+	Settings *contract.SafeActions    `json:"settings,omitempty"`
+	Hold     string                   `json:"hold,omitempty"`
+	Status   string                   `json:"status,omitempty"`
+	Action   string                   `json:"action,omitempty"`
+	Decision *contract.ActionDecision `json:"decision,omitempty"`
+	// TestClick, from OPENBASE_TEST_CLICK, makes the confirmation page an
+	// approve opens click its own Reject button ("reject"); nothing can
+	// click Approve this way.
+	TestClick string `json:"testClick,omitempty"`
+}
+
+// SafeReply answers a SafeRequest: the hold enable started, the records
+// list found, or the action decide decided. Decided says the action had
+// been decided already; Action is its record as it stands.
+type SafeReply struct {
+	Hold string `json:"hold,omitempty"`
+	// Settings are the ones enable put in force: the person's policy, made
+	// stricter by the request's. Notes say what of the request was not
+	// applied, and why.
+	Settings *contract.SafeActions `json:"settings,omitempty"`
+	Notes    []string              `json:"notes,omitempty"`
+	Actions  []contract.Action     `json:"actions,omitempty"`
+	Action   *contract.Action      `json:"action,omitempty"`
+	Decided  bool                  `json:"decided,omitempty"`
 }
 
 // RunRequest is a browse command (openbase b) for the daemon to run in the
@@ -77,9 +122,10 @@ type RunRequest struct {
 	// Login names the saved login profile (openbase b --profile) the
 	// session keeps its cookies and storage in; "" for none.
 	Login string `json:"login,omitempty"`
-	// TestClick, from OPENBASE_TEST_CLICK, makes a handoff or consent page
-	// click its own button: "done" or "deny". It exists for tests and
-	// demonstrations; nothing can click Allow this way.
+	// TestClick, from OPENBASE_TEST_CLICK, makes a handoff, consent or
+	// confirmation page click its own button: "done", "deny" or "reject".
+	// It exists for tests and demonstrations; nothing can click Allow or
+	// Approve this way.
 	TestClick string `json:"testClick,omitempty"`
 }
 
@@ -115,6 +161,8 @@ type Reply struct {
 	Status *Status `json:"status,omitempty"`
 	// Run: a browse command's result.
 	Run *RunReply `json:"run,omitempty"`
+	// Safe: a safe-action request's answer.
+	Safe *SafeReply `json:"safe,omitempty"`
 }
 
 // Status describes the daemon.
@@ -152,6 +200,21 @@ type DaemonOptions struct {
 	Ready func()
 	// Run serves browse commands (op run); nil: the daemon refuses them.
 	Run func(ctx context.Context, r *RunRequest) *RunReply
+	// Safe serves safe-action requests (op safe) of connection conn about
+	// profile's browser. Left is called when a connection closes, to end
+	// its holds. nil: the daemon refuses them.
+	Safe func(ctx context.Context, conn int, profile string, r *SafeRequest) (*SafeReply, error)
+	Left func(conn int)
+	// Guard, when set, starts the safe-action interceptor of a profile's
+	// browser (not of an on-screen one) as the daemon starts it, before any
+	// client can reach it: every browser context of it is held as the
+	// person's policy says (docs/local-mode.md). conn is a CDP connection
+	// to the browser that is never cut off for falling behind; if it ends
+	// while the browser runs, the daemon kills the browser before Chromium
+	// can send what it held. kill kills the browser. stop is called after
+	// the browser closed. An error stops the browser: nothing runs
+	// unguarded.
+	Guard func(ctx context.Context, profile string, conn net.Conn, kill func()) (stop func(), err error)
 }
 
 // ErrDaemonRunning means another daemon already serves the socket.
@@ -191,6 +254,45 @@ type instance struct {
 	leases int
 	cdp    int // open CDP connections
 	close  *time.Timer
+	guard  func() // stops the browser's safe-action interceptor (DaemonOptions.Guard)
+}
+
+// closeBrowser closes the instance's browser, then its safe-action
+// interceptor. d.mu is not held; in.start is.
+func (d *daemon) closeBrowser(in *instance) {
+	d.mu.Lock()
+	c, stop := in.chrome, in.guard
+	in.chrome, in.guard = nil, nil
+	d.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
+	if stop != nil {
+		stop()
+	}
+}
+
+// guard starts the safe-action interceptor of a browser the daemon just
+// started (DaemonOptions.Guard); nil without one, or for an on-screen
+// browser, which a person drives.
+func (d *daemon) guard(ctx context.Context, profile string, c *Chrome) (func(), error) {
+	if d.o.Guard == nil || strings.HasSuffix(profile, windowSuffix) {
+		return nil, nil
+	}
+	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	client, err := c.mux.attachGuard(actx, c.kill)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("start the safe-action interceptor: %w", err)
+	}
+	ours, theirs := net.Pipe()
+	go client.serve(bufio.NewReader(theirs), theirs, func() { _ = theirs.Close() })
+	stop, err := d.o.Guard(ctx, profile, ours, c.kill)
+	if err != nil {
+		_ = ours.Close()
+		return nil, err
+	}
+	return stop, nil
 }
 
 // RunDaemon serves the local browsers until ctx ends or no client has been
@@ -260,14 +362,8 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 	d.mu.Unlock()
 	for _, in := range all {
 		in.start.Lock()
-		d.mu.Lock()
-		c := in.chrome
-		in.chrome = nil
-		d.mu.Unlock()
+		d.closeBrowser(in)
 		in.start.Unlock()
-		if c != nil {
-			c.Close()
-		}
 	}
 	o.Logger.Info("local browser daemon stopped")
 	return nil
@@ -294,6 +390,9 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 	leased := map[string]bool{}
 	defer func() {
 		_ = c.Close()
+		if d.o.Left != nil {
+			d.o.Left(conn)
+		}
 		for p := range leased {
 			d.release(p)
 		}
@@ -307,10 +406,8 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 		}
 		d.mu.Unlock()
 	}()
-	go func() {
-		<-ctx.Done()
-		_ = c.Close()
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stopClose()
 	r := bufio.NewReader(c)
 	enc := json.NewEncoder(c)
 	for {
@@ -338,6 +435,22 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 	switch req.Op {
 	case "status":
 		return Reply{Status: d.status()}
+	case "safe":
+		if d.o.Safe == nil || req.Safe == nil {
+			return Reply{Error: "this daemon does not hold safe actions"}
+		}
+		p := req.Safe.Profile
+		if p == "" {
+			p = DefaultProfile
+		}
+		if err := ValidProfile(p); err != nil {
+			return Reply{Error: err.Error()}
+		}
+		rep, err := d.o.Safe(ctx, conn, p, req.Safe)
+		if err != nil {
+			return Reply{Error: err.Error()}
+		}
+		return Reply{Safe: rep}
 	case "run":
 		if d.o.Run == nil || req.Run == nil {
 			return Reply{Error: "this daemon does not run browse commands"}
@@ -423,6 +536,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 		}
 		if c != nil {
 			d.o.Logger.Warn("local browser exited; starting it again", "profile", req.Profile, "pid", c.Pid)
+			d.closeBrowser(in)
 		}
 		var err error
 		c, err = Launch(ctx, req.Browser, req.Profile, ProfileDir(d.o.Dir, req.Profile), req.Headed, d.o.Log)
@@ -430,6 +544,17 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 			d.undo(in, count)
 			return Reply{}, err
 		}
+		// The interceptor is in place before any client reaches the
+		// browser; without it the browser does not run.
+		stop, err := d.guard(ctx, req.Profile, c)
+		if err != nil {
+			c.kill()
+			d.undo(in, count)
+			return Reply{}, err
+		}
+		d.mu.Lock()
+		in.guard = stop
+		d.mu.Unlock()
 		started = true
 		d.o.Logger.Info("started local browser", "profile", req.Profile, "browser", c.Path, "pid", c.Pid, "headed", c.Headed)
 		d.mu.Lock()
@@ -475,11 +600,10 @@ func (d *daemon) release(profile string) {
 			d.mu.Unlock()
 			return
 		}
-		c := in.chrome
-		in.chrome = nil
+		pid := in.chrome.Pid
 		d.mu.Unlock()
-		d.o.Logger.Info("no session uses the local browser; closing it", "profile", profile, "pid", c.Pid)
-		c.Close()
+		d.o.Logger.Info("no session uses the local browser; closing it", "profile", profile, "pid", pid)
+		d.closeBrowser(in)
 	})
 }
 
@@ -647,20 +771,24 @@ func DialCDP(ctx context.Context, endpoint string) (net.Conn, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	// Read the reply a byte at a time: what follows it is the stream.
+	// Read the single JSON reply line; any bytes buffered past '\n' belong to
+	// the NUL-terminated CDP stream and are served through bufferedConn.
+	br := bufio.NewReaderSize(c, 4096)
 	var line []byte
-	one := make([]byte, 1)
 	for {
-		if _, err := c.Read(one); err != nil {
-			_ = c.Close()
-			return nil, err
-		}
-		if one[0] == '\n' {
-			break
-		}
-		if line = append(line, one[0]); len(line) > 64<<10 {
+		part, err := br.ReadSlice('\n')
+		if len(line)+len(part) > 64<<10 {
 			_ = c.Close()
 			return nil, errors.New("the local browser daemon sent a reply too long")
+		}
+		line = append(line, part...)
+		if err == nil {
+			line = line[:len(line)-1]
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			_ = c.Close()
+			return nil, err
 		}
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -673,5 +801,23 @@ func DialCDP(ctx context.Context, endpoint string) (net.Conn, error) {
 		_ = c.Close()
 		return nil, errors.New(rep.Error)
 	}
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: c, r: br}, nil
+	}
 	return c, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	if b.r != nil {
+		if b.r.Buffered() > 0 {
+			return b.r.Read(p)
+		}
+		b.r = nil
+	}
+	return b.Conn.Read(p)
 }

@@ -12,7 +12,7 @@ use the page and give it back. The pieces are:
 - **take control / give back**, which the agent sees over MCP;
 - **`_meta.openbase`** on MCP results, so a host app finds the session the
   agent is using without parsing text;
-- **`@openbase/embed`** ([packages/embed](../packages/embed)), a
+- **`@afterfault/openbase-embed`** ([packages/embed](../packages/embed)), a
   `<openbase-browser>` element, a React wrapper and a headless `connect()`
   client, about 8.5 KB gzipped;
 - **connected accounts**: a person signs in to a site once, and sessions that
@@ -56,10 +56,10 @@ use the page and give it back. The pieces are:
    ```
 
    Build `openbase-embed.js` with `bun run build` in `packages/embed`, or
-   import `@openbase/embed` from your bundler. In React:
+   import `@afterfault/openbase-embed` from your bundler. In React:
 
    ```tsx
-   import { OpenBaseBrowser } from "@openbase/embed/react";
+   import { OpenBaseBrowser } from "@afterfault/openbase-embed/react";
 
    <OpenBaseBrowser viewerUrl={links.viewerUrl} eventsUrl={links.eventsUrl} control steps
      onEvent={(e) => console.log(e.type, e.data)} />
@@ -267,7 +267,7 @@ properties such as `--ob-bg`, `--ob-surface`, `--ob-text`, `--ob-muted`,
 `--ob-accent` and `--ob-font`; it loads no fonts. The headless client:
 
 ```ts
-import { connect } from "@openbase/embed";
+import { connect } from "@afterfault/openbase-embed";
 
 const conn = connect(eventsUrl, token);
 conn.on("step.finished", (e) => console.log(e.data.tool, e.data.ok));

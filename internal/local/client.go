@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +71,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	}
 	deadline := time.Now().Add(spawnWait)
 	var last error
+	wait := 10 * time.Millisecond
 	for time.Now().Before(deadline) {
 		c, err := dialAny(ctx, sockets)
 		if err == nil {
@@ -79,8 +81,9 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(wait):
 		}
+		wait = min(wait*2, 100*time.Millisecond)
 	}
 	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
 }
@@ -248,6 +251,21 @@ func (c *Client) Run(ctx context.Context, r *RunRequest) (*RunReply, error) {
 		return nil, errors.New("the local browser daemon sent no result")
 	}
 	return rep.Run, nil
+}
+
+// Safe sends a safe-action request to the daemon (see SafeRequest).
+func (c *Client) Safe(ctx context.Context, r *SafeRequest) (*SafeReply, error) {
+	rep, err := c.do(ctx, Request{Op: "safe", Safe: r})
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown op") || strings.Contains(err.Error(), "does not hold safe actions") {
+			return nil, errors.New("the local browser daemon running now is from an older openbase and cannot hold safe actions: end it (it exits by itself a minute after its last client leaves) and start the session again")
+		}
+		return nil, err
+	}
+	if rep.Safe == nil {
+		return nil, errors.New("the local browser daemon sent no safe-action answer")
+	}
+	return rep.Safe, nil
 }
 
 // Close ends the connection and with it the client's leases.

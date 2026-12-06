@@ -57,7 +57,7 @@ func exitEnding(i runtime.Instance) ending {
 // launch is the sandbox launch of a session whose start may take timeout.
 func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Duration) (runtime.Launch, error) {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(r.ID)))
-	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: timeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources, Audio: r.Audio, Camera: r.Camera,
+	cfg := contract.SessionConfig{Viewport: r.Viewport, StartTimeoutMS: timeout.Milliseconds(), DisableSoftwareWebGL: !r.SoftwareWebGL, BlockResources: r.BlockResources, Audio: r.Audio, Camera: r.Camera, WebMCP: s.cfg.WebMCP,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if r.ExtensionID != "" {
 		cfg.Extensions = []contract.ExtensionRef{{ID: r.ExtensionID, ArchiveURL: s.cfg.InternalURL + "/internal/v1/sessions/" + r.ID + "/extensions/" + r.ExtensionID}}
@@ -65,7 +65,7 @@ func (s *Service) launch(ctx context.Context, r store.Session, timeout time.Dura
 	if err := s.stateLaunch(ctx, r, &cfg); err != nil {
 		return runtime.Launch{}, err
 	}
-	stealthLaunch(r, &cfg)
+	stealthLaunch(r, &cfg, s.cfg.StealthGeoURL)
 	l := runtime.Launch{SessionID: r.ID, Token: s.signer.AgentToken(r.ID), ControlURL: s.cfg.InternalURL, Config: cfg, KeepAlive: r.KeepAlive}
 	if r.FunctionBridge {
 		l.Config.FunctionSocket = contract.FunctionSocketPath
@@ -162,6 +162,9 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		if r.Camera {
 			needs = append(needs, contract.AgentCapabilityCamera)
+		}
+		if needsSafeMinimum(r) {
+			needs = append(needs, contract.AgentCapabilitySafeMinimum)
 		}
 	}
 	nextInspect := time.Now()

@@ -28,6 +28,8 @@ type Driver struct {
 	logger *slog.Logger
 	mu     sync.Mutex
 	open   map[string]*Browser
+	// shim is when connections install the WebMCP polyfill (webmcp.go).
+	shim ShimMode
 	// activity receives what happens in sessions' browsers (OnActivity).
 	activity func(session string, a Activity)
 }
@@ -67,7 +69,7 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 	if fn := d.activity; fn != nil {
 		emit = func(a Activity) { fn(sessionID, a) }
 	}
-	b, err = connect(ctx, sessionID, endpoint, token, d.logger, emit)
+	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +151,16 @@ type Tab struct {
 	old map[int64]bool
 	// busy holds one token while a call acts on the tab (see acquire).
 	busy chan struct{}
+	// heldSince is when the call holding busy took it.
+	heldSince time.Time
 	// hooks get the events of local mode's own calls (see hook).
 	hooks map[string]func(json.RawMessage)
 	// opened is closed when a JavaScript dialog opens; nil until a call
 	// waits on it.
 	opened chan struct{}
+	// loaded is closed when Page.loadEventFired arrives; nil until waitLoad
+	// waits on it.
+	loaded chan struct{}
 	// doc is the main frame's latest document request; navSeq is the
 	// sequence number its navigation started at (the first request of a
 	// redirect chain), for "requests since the last navigation".
@@ -177,6 +184,10 @@ type Tab struct {
 	// change report is measured against (observe.go).
 	docs int
 	seen *pageState
+	// oop holds the out-of-process iframes attached to the tab (oopif.go).
+	oop *oopState
+	// wm is the tools the page declares through WebMCP (webmcp.go).
+	wm webmcpState
 }
 
 // markCrashed records a renderer crash and ends the calls waiting on the
@@ -229,6 +240,10 @@ const (
 	maxRequests = 3000
 )
 
+type pendingKey struct {
+	session, id string
+}
+
 // Browser is a live CDP connection to one session's Chromium.
 type Browser struct {
 	SessionID string
@@ -244,9 +259,11 @@ type Browser struct {
 	tabSeq   int
 	seq      int64
 	logs     []LogEntry
+	logHead  int
 	requests []*Request
-	pending  map[string]*Request // session + requestId
-	attached map[string]bool     // targets attached or being attached
+	reqHead  int
+	pending  map[pendingKey]*Request // session + requestId
+	attached map[string]bool         // targets attached or being attached
 
 	// human paces input like a person (human.go); pointer is where the
 	// last move left the mouse.
@@ -271,6 +288,13 @@ type Browser struct {
 	// overrides are the headers and user agent the connection's tabs use
 	// (SetOverrides).
 	overrides Overrides
+
+	// oopif attaches tabs' out-of-process iframes (oopif.go); off unless
+	// OPENBASE_OOPIF is set when the connection opens.
+	oopif bool
+
+	// shim is when the connection installs the WebMCP polyfill.
+	shim ShimMode
 }
 
 // note reports activity; it never blocks.
@@ -292,7 +316,7 @@ func (b *Browser) activate(t *Tab) {
 }
 
 func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false)
+	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff)
 }
 
 // ConnectContext connects to a browser's CDP endpoint (ws://.../devtools/
@@ -301,7 +325,7 @@ func connect(ctx context.Context, sessionID, endpoint, token string, logger *slo
 // browser are not affected by it, and the browser disposes of the context,
 // with its tabs, cookies and storage, when the connection closes.
 func ConnectContext(ctx context.Context, sessionID, endpoint string, logger *slog.Logger) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true)
+	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true, ShimOff)
 }
 
 // BrowserContext is the browser context the connection created, or "" for
@@ -313,11 +337,11 @@ func (b *Browser) mine(t targetInfo) bool {
 	return b.browserContext == "" || t.BrowserContext == b.browserContext
 }
 
-func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool) (*Browser, error) {
+func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[string]*Request{}, attached: map[string]bool{}, emit: emit}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(), shim: shim}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -445,11 +469,12 @@ const enableTimeout = 5 * time.Second
 // little free memory (seen on Windows) that alone takes over 5 seconds.
 const createdEnableTimeout = 30 * time.Second
 
-// enable turns on the CDP domains the tools read. Each step has its own
-// short deadline, so a target that never answers costs seconds, not the
-// caller's whole context.
+// enable turns on the CDP domains the tools read. The six independent domain
+// enable calls are pipelined in FIFO order so attaching a tab takes one
+// round-trip instead of six; each wait still gets its own short deadline so a
+// target that never answers costs seconds, not the caller's whole context.
 func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) error {
-	for _, m := range []struct {
+	cmds := [...]struct {
 		method string
 		params any
 	}{
@@ -460,12 +485,27 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		{"Log.enable", nil},
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
-	} {
+	}
+	pending := make([]*pendingCall, 0, len(cmds))
+	for _, m := range cmds {
+		p, err := b.c.start(ctx, tab.session, m.method, m.params)
+		if err != nil {
+			for _, q := range pending {
+				q.forget()
+			}
+			return fmt.Errorf("%s: %w", m.method, err)
+		}
+		pending = append(pending, p)
+	}
+	for i, p := range pending {
 		cctx, cancel := context.WithTimeout(ctx, step)
-		err := b.c.call(cctx, tab.session, m.method, m.params, nil)
+		err := p.wait(cctx, nil, nil)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("%s: %w", m.method, err)
+			for _, q := range pending[i+1:] {
+				q.forget()
+			}
+			return fmt.Errorf("%s: %w", p.method, err)
 		}
 	}
 	if o, ok := b.overridesFor(); ok {
@@ -476,6 +516,17 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 			return fmt.Errorf("apply the session's headers and user agent: %w", err)
 		}
 	}
+	if b.oopif {
+		// Out-of-process iframes attach to this session (oopif.go). A
+		// browser that refuses leaves them unread, as without frames on.
+		cctx, cancel := context.WithTimeout(ctx, step)
+		if err := b.c.call(cctx, tab.session, "Target.setAutoAttach", autoAttach, nil); err != nil {
+			b.logger.Debug("auto-attach iframes", "err", err)
+		}
+		cancel()
+	}
+	// WebMCP is best effort: a browser without the domain still works.
+	b.enableWebMCP(ctx, tab, step)
 	b.mu.Lock()
 	tab.unenabled = false
 	b.mu.Unlock()
@@ -517,10 +568,12 @@ func (b *Browser) addLog(e LogEntry) {
 	if len(e.Text) > 2000 {
 		e.Text = e.Text[:2000] + "…"
 	}
-	b.logs = append(b.logs, e)
-	if len(b.logs) > maxLogs {
-		b.logs = b.logs[len(b.logs)-maxLogs:]
+	if len(b.logs) < maxLogs {
+		b.logs = append(b.logs, e)
+		return
 	}
+	b.logs[b.logHead] = e
+	b.logHead = (b.logHead + 1) % maxLogs
 }
 
 // handle runs on the connection's reader goroutine.
@@ -557,7 +610,11 @@ func (b *Browser) handle(e event) {
 			b.mu.Unlock()
 		}
 		return
+	case "Target.attachedToTarget":
+		b.frameAttached(e)
+		return
 	case "Target.detachedFromTarget":
+		b.frameDetached(e.params)
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
 			b.mu.Lock()
@@ -576,6 +633,11 @@ func (b *Browser) handle(e event) {
 			for _, t := range b.tabs {
 				if t.TargetID == p.TargetID {
 					t.markCrashed(crashReason(p.Status, p.ErrorCode))
+				}
+				if t.oop != nil {
+					if f := t.oop.byFrameID(p.TargetID); f != nil {
+						frameCrashed(t, f)
+					}
 				}
 			}
 			b.mu.Unlock()
@@ -605,6 +667,9 @@ func (b *Browser) handle(e event) {
 	defer b.mu.Unlock()
 	tab := b.tabBySession(e.session)
 	if tab == nil {
+		if b.oopif {
+			b.frameEvent(e)
+		}
 		return
 	}
 	if h := tab.hooks[e.method]; h != nil {
@@ -613,6 +678,8 @@ func (b *Browser) handle(e event) {
 	switch {
 	case strings.HasPrefix(e.method, "Network."):
 		b.network(tab, e.method, e.params)
+	case strings.HasPrefix(e.method, "WebMCP."):
+		b.webmcpEvent(tab, e.method, e.params)
 	case e.method == "Page.screencastFrame":
 		var p struct {
 			Data      []byte    `json:"data"`
@@ -638,6 +705,9 @@ func (b *Browser) handle(e event) {
 				ID, ParentID, URL string
 			}
 		}
+		if json.Unmarshal(e.params, &p) == nil {
+			tab.webmcpNavigated(p.Frame.ID)
+		}
 		if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
 			tab.URL = p.Frame.URL
 			tab.docs++
@@ -651,6 +721,11 @@ func (b *Browser) handle(e event) {
 				}
 				tab.refs = nil
 			}
+		}
+	case e.method == "Page.loadEventFired":
+		if tab.loaded != nil {
+			close(tab.loaded)
+			tab.loaded = nil
 		}
 	case e.method == "Page.javascriptDialogOpening":
 		var p struct {
@@ -924,11 +999,15 @@ func (b *Browser) Logs(after int64, levels map[string]bool, limit int) ([]LogEnt
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []LogEntry
-	for _, e := range b.logs {
-		if e.Seq > after && (levels == nil || levels[e.Level]) {
-			out = append(out, e)
+	visit := func(entries []LogEntry) {
+		for _, e := range entries {
+			if e.Seq > after && (levels == nil || levels[e.Level]) {
+				out = append(out, e)
+			}
 		}
 	}
+	visit(b.logs[b.logHead:])
+	visit(b.logs[:b.logHead])
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
@@ -952,9 +1031,34 @@ func (b *Browser) Mark() int64 {
 // is answered. A command that a dialog opened during (or that runs past
 // dialogGrace while one is open) returns a DialogError instead of waiting.
 func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out any) error {
+	session, params, f, err := b.route(t, params)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return b.callSession(ctx, t, session, method, params, out)
+	}
+	// A command on an out-of-process frame's element (oopif.go).
+	var raw json.RawMessage
+	if err := b.callSession(ctx, t, session, method, params, &raw); err != nil {
+		return err
+	}
+	if raw, err = b.fromFrame(ctx, t, f, method, raw); err != nil {
+		return err
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+// callSession is call on one of the tab's sessions: its own, or one of its
+// out-of-process frames'.
+func (b *Browser) callSession(ctx context.Context, t *Tab, session, method string, params, out any) error {
 	answer := method == "Page.handleJavaScriptDialog"
 	b.mu.Lock()
 	dead := t.dead
+	gone, live := frameSignal(t, session)
 	open := t.dialog != nil
 	var opened chan struct{}
 	if !answer {
@@ -970,6 +1074,26 @@ func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out a
 			return fmt.Errorf("%w: the page in tab %s crashed; the next call reloads it", ErrCrashed, t.ID)
 		default:
 		}
+	}
+	if !live {
+		return fmt.Errorf("%s: %w", method, ErrFrameLost)
+	}
+	abort := dead
+	if gone != nil {
+		// A call on a frame's session also ends when the frame goes.
+		both := make(chan struct{})
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-dead:
+			case <-gone:
+			case <-stop:
+				return
+			}
+			close(both)
+		}()
+		abort = both
 	}
 	var wait <-chan time.Time
 	if open && !answer {
@@ -992,7 +1116,14 @@ func (b *Browser) call(ctx context.Context, t *Tab, method string, params, out a
 			}
 		}()
 	}
-	err := b.c.callAbort(cctx, dead, t.session, method, params, out)
+	err := b.c.callAbort(cctx, abort, session, method, params, out)
+	if errors.Is(err, errAborted) && gone != nil {
+		select {
+		case <-gone:
+			return fmt.Errorf("%s: %w", method, ErrFrameLost)
+		default:
+		}
+	}
 	if errors.Is(err, errAborted) {
 		return fmt.Errorf("%w: the page in tab %s crashed during this call; the next call reloads it", ErrCrashed, t.ID)
 	}

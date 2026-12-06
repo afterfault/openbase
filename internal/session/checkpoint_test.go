@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,7 +258,10 @@ type agentStub struct {
 	token     string
 	failFirst int
 	dropReply bool
-	rebinds   []contract.RebindRequest
+	// refuse answers every rebind 409, as an agent that cannot enforce
+	// the fork's safe-action policy does.
+	refuse  bool
+	rebinds []contract.RebindRequest
 }
 
 func (a *agentStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +273,14 @@ func (a *agentStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case contract.AgentPathRebind:
+		if a.refuse {
+			var req contract.RebindRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			a.rebinds = append(a.rebinds, req)
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"statusCode":409,"message":"the restored browser cannot enforce the fork's safe-action policy: it was checkpointed without safe-action holds"}`))
+			return
+		}
 		if a.failFirst > 0 { // the tunnel is not passing requests yet
 			a.failFirst--
 			w.WriteHeader(http.StatusBadGateway)
@@ -322,6 +334,44 @@ func TestRestoreRebindsTheAgent(t *testing.T) {
 	defer cancel()
 	if _, err := s.restore(ctx, store.Session{ID: "fork-2"}, runtime.Launch{Token: "t"}, forkSource{source: "src"}); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
 		t.Fatalf("rebind refused until the deadline: %v", err)
+	}
+}
+
+// BugReportForkMinimum: the rebind carried only the fork's identity, so
+// a restored agent kept its source's hold policy whatever the project's
+// minimum. It carries the fork's policy now, and an agent that refuses it
+// fails the fork at once as a refusal, without starting it.
+func TestRestoreGivesTheAgentTheForksHoldPolicy(t *testing.T) {
+	policy := &contract.SafeActions{Mode: "hold", Rules: []contract.SafeRule{{Action: "allow", URL: "*://*/*"}},
+		Minimum: &contract.SafeActionsMinimum{Mode: "hold"}}
+	stub := &agentStub{}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	s, _ := checkpointService(&fakeCheckpointer{agentURL: srv.URL})
+	stub.token = s.signer.AgentToken("src")
+	l := runtime.Launch{Token: s.signer.AgentToken("fork-1")}
+	l.Config.SafeActions = policy
+	if _, err := s.restore(t.Context(), store.Session{ID: "fork-1"}, l, forkSource{snapshot: "sn-1", source: "src"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.rebinds) != 1 || !reflect.DeepEqual(stub.rebinds[0].SafeActions, policy) {
+		t.Fatalf("rebind carried %+v, want %+v", stub.rebinds[0].SafeActions, policy)
+	}
+
+	refusing := &agentStub{refuse: true}
+	srv2 := httptest.NewServer(refusing)
+	defer srv2.Close()
+	s2, _ := checkpointService(&fakeCheckpointer{agentURL: srv2.URL})
+	refusing.token = s2.signer.AgentToken("src")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	began := time.Now()
+	_, err := s2.restore(ctx, store.Session{ID: "fork-2"}, runtime.Launch{Token: s2.signer.AgentToken("fork-2"), Config: contract.SessionConfig{SafeActions: policy}}, forkSource{snapshot: "sn-1", source: "src"})
+	if !errors.Is(err, runtime.ErrUnsupported) || !strings.Contains(err.Error(), "checkpointed without safe-action holds") {
+		t.Fatalf("refused rebind: %v", err)
+	}
+	if len(refusing.rebinds) != 1 || time.Since(began) > 2*time.Second {
+		t.Fatalf("a refusal is final: %d rebinds in %v", len(refusing.rebinds), time.Since(began))
 	}
 }
 

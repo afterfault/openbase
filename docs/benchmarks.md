@@ -530,48 +530,135 @@ OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:core-s2 OPENBASE_BENCH=docker-warm 
 
 ## Stealth
 
-Measured by `bench/stealth/run.ts` at commit `534a7e5` on 2026-11-28, on the same shared 8-vCPU host, with the browser image built from that commit. Both modes left directly from the host's data-centre address in India (no upstream proxy), with a context set to locale `en-US` and time zone `Asia/Kolkata`. Rerun with:
+Measured by `bench/stealth/run.ts` on 4 December 2026 on the same shared 8-vCPU host (load average 30 to 300 during the runs), comparing two stacks side by side: **before** runs the browser image built from main at `fe30804`, **after** the image built from the change that made a stealth session one coherent Chrome on Windows. The two arms take turns (each round, and each site, alternates which goes first), so both see the same network and host load. Sessions left directly from the host's data-centre address in India (no upstream proxy), and the bench set no locale or time zone, so the after arm took them from its [exit lookup](stealth.md#exit-lookup). Rerun with:
 
 ```sh
 cd bench && bun install
-scripts/stack.sh up
-STATE_ENV=.state/$BENCH_TAG/env BENCH_LOCALE=en-US BENCH_TIMEZONE=Asia/Kolkata node stealth/run.ts all
+scripts/stack.sh up                       # once per image, each under its own BENCH_TAG
+BENCH_ARMS="before=.state/<before tag>/env,after=.state/<after tag>/env" node stealth/run.ts all
+BENCH_SITES=stealth/openbase-only.txt BENCH_ROUNDS=2 BENCH_ARMS=... node stealth/run.ts sites
 ```
 
-Set `BENCH_PROXY` to an http, https or socks5 URL to leave through a proxy in both modes. The script needs Node 22.18 or later.
+With one stack, set `STATE_ENV=.state/$BENCH_TAG/env` instead of `BENCH_ARMS`. `BENCH_MODES` picks the stealth modes (default `off,on`), `BENCH_ROUNDS` repeats each part, `BENCH_LOCALE` and `BENCH_TIMEZONE` give every session a profile locale and time zone, and `BENCH_PROXY` or `BENCH_EXIT` leave through a proxy or a [home exit](home-exit.md). The script needs Node 22.18 or later; Playwright's CDP connection does not work under Bun. Each detector page's text is saved next to the rows in `bench/stealth/runs/<time>/`.
 
 ### Fingerprint
 
-One session per mode reads the signals on example.com, then loads bot.sannysoft.com and CreepJS.
+One session per arm and mode reads the signals on example.com (the page, a dedicated worker and a same-origin iframe), then loads bot.sannysoft.com and CreepJS.
 
-| Signal | Stealth off | Stealth on |
+| Signal | before off | before on | after off | after on |
+|---|---|---|---|---|
+| navigator.webdriver is false | pass | pass | pass | pass |
+| user agent has no HeadlessChrome | pass | pass | pass | pass |
+| Client Hints brand is Google Chrome | fail | pass | fail | pass |
+| navigator.platform matches the user agent's OS | pass | pass | pass | pass |
+| plugins and mimeTypes present | pass | pass | pass | pass |
+| window.chrome present | pass | pass | pass | pass |
+| Notification matches permissions.query | pass | pass | pass | pass |
+| WebGL renderer is not SwiftShader | fail | fail | fail | pass |
+| worker matches the page (platform, UA, cores, GPU) | pass | fail | pass | pass |
+| iframe matches the page (platform, UA, cores, GPU) | pass | pass | pass | pass |
+| cores and memory plausible for a desktop | pass | pass | pass | pass |
+| screen is a desktop screen holding the window | fail | pass | fail | pass |
+| window inside the screen | fail | pass | fail | pass |
+| languages match the locale | pass | pass | pass | pass |
+| time zone is not UTC | fail | fail | fail | pass |
+| Windows core fonts present (Arial, Times New Roman, Courier New) | pass | pass | pass | pass |
+| no Linux-only fonts by name | fail | fail | fail | pass |
+| speech voices present | fail | fail | fail | pass |
+| no CDP console serialisation (Runtime.enable) | fail | fail | fail | pass |
+| bot.sannysoft.com rows failed or warned | 1 | 1 | 1 | 0 |
+| CreepJS "like headless" | 50% | 44% | 50% | 31% |
+| CreepJS worker GPU | ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) | ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) | ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) | ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00003EA0) Direct3D11 vs_5_0 ps_5_0, D3D11) |
+| CreepJS worker user agent | X11; Linux x86_64 | X11; Linux x86_64 | X11; Linux x86_64 | Windows NT 10.0; Win64; x64 |
+
+- **Without stealth nothing changed:** the two off columns agree on every row.
+- The worker's and iframe's platform, user agent, cores and GPU now match the page. Before, a worker reported Linux and the SwiftShader GPU.
+- The time zone and locale came from the exit lookup (the address is in India). Before, a stealth session with no time zone given ran in UTC.
+- `deviceMemory` is the host's own value, capped by Chrome at 32; it is not changed.
+- The sannysoft row before fails is the WebGL renderer.
+
+### Detectors
+
+Public bot-detection and consistency pages, stealth on, two rounds per arm. Each cell lists both rounds.
+
+| Detector | before on | after on |
 |---|---|---|
-| navigator.webdriver is false | pass | pass |
-| user agent has no HeadlessChrome | pass | pass |
-| Client Hints brand is Google Chrome | fail | pass |
-| plugins and mimeTypes present | pass | pass |
-| window.chrome present | pass | pass |
-| Notification matches permissions.query | pass | pass |
-| WebGL renderer is not SwiftShader | fail | fail |
-| screen is a desktop screen holding the window | fail | pass |
-| window inside the screen | fail | pass |
-| languages match the locale | pass | pass |
-| time zone is not UTC | fail | pass |
-| common fonts present (4 or more) | pass | pass |
-| speech voices present | fail | fail |
-| no CDP console-getter leak | pass | pass |
-| bot.sannysoft.com rows failed or warned | 1 | 1 |
-| CreepJS "like headless" | 50% | 44% |
+| rebrowser-bot-detector | runtimeEnableLeak, platformMismatch, headless, workerConsistency; runtimeEnableLeak, platformMismatch, headless, workerConsistency | platformMismatch; platformMismatch |
+| deviceandbrowserinfo.com are_you_a_bot | bot: isAutomatedWithCDP, isAutomatedWithCDPInWebWorker, hasInconsistentWorkerValues, hasSuspiciousWeakSignals; bot: isAutomatedWithCDP, isAutomatedWithCDPInWebWorker, hasInconsistentWorkerValues, hasSuspiciousWeakSignals | pass; pass |
+| BrowserScan bot detection | pass; pass | pass; pass |
+| Pixelscan fingerprint check | fingerprint: Collecting Data…; bot: No automated behavior detected; fingerprint: Collecting Data…; bot: No automated behavior detected | fingerprint: Collecting Data…; bot: No automated behavior detected; fingerprint: Collecting Data…; bot: No automated behavior detected |
+| Fingerprint bot demo | Browser Tampering, Developer Tools, Virtual Machine; no verdict in 60 s | Browser Tampering, Virtual Machine; Browser Tampering, Virtual Machine |
 
-- The one sannysoft row both modes fail is the WebGL renderer: the host has no GPU, so Chromium renders WebGL with SwiftShader.
-- Speech voices are empty because the image has no speech engine.
-- Without stealth the session's time zone is the server's (UTC) even with a context time zone set; stealth applies the context's.
+- **rebrowser** still reports `platformMismatch`. It comes from the CSS system colour `ActiveText`, which Chromium on Linux renders in a different colour from Windows. The stealth identity does not change rendered pixels or CSS colours ([stealth](stealth.md)).
+- **Fingerprint's demo** still reports Browser Tampering and Virtual Machine. Its Developer Tools signal is gone (it gave no verdict within 60 s in one before round). The demo does not say what either signal rests on.
+- **deviceandbrowserinfo** passes after. In the earlier run (the after image without its page `navigator.platform` fix) it still found `hasInconsistentWorkerValues`: a new tab's `navigator.platform` had reverted to Linux after a cross-site navigation, which the identity script now covers.
+- **Pixelscan** finished its fingerprint check in neither arm within the bench's 60 s here. In the earlier interleaved run, it reported "Masking detected" and an "inconsistent" fingerprint for the after arm in both rounds, and no verdict for the before arm; it does not say what it found masked. It also reports the data-centre address as a proxy.
+
+### Pages that refused only OpenBase
+
+Pages reported as refusing OpenBase sessions and not a desktop Chrome (`bench/stealth/openbase-only.txt`), two rounds per arm and mode.
+
+| Site | before off | before on | after off | after on |
+|---|---|---|---|---|
+| classes.berkeley.edu | blocked (403), blocked (403) | ok (200), ok (200) | blocked (403), blocked (403) | ok (200), ok (200) |
+| www.bestbuy.com/site/store-locator | error (500), error (500) | error (500), error (500) | error (500), error (500) | error (500), error (500) |
+| www.akc.org | blocked (403), blocked (403) | blocked (403), blocked (403) | blocked (403), blocked (403) | blocked (403), blocked (403) |
+
+- **classes.berkeley.edu** answers 403 to Chrome on Linux and the page to Chrome on Windows. Both stealth arms load it.
+- **Best Buy's store locator** comes back as Best Buy's own error page with status 500 in every arm and mode, and the page logs itself as `pagetype=error,500`. The HTTP/2 error in its network log is the edge resetting the page's `POST /gateway/graphql` with `RST_STREAM INTERNAL_ERROR`. From the same host, `curl` gets that reset on every Best Buy page, the home page included, while the browser loads the home page (see Real sites). The browser's identity does not change the outcome; it was not measured from another address.
+- **akc.org** answers 403 to every arm and mode, and to `curl` from the same host.
 
 ### Real sites
 
-Thirty public retail, airline, hotel and bank sign-in pages, one load each in a fresh session per mode (`bench/stealth/sites.txt`), run on 2 December 2026. Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.
+Thirty public retail, airline, hotel and bank sign-in pages (`bench/stealth/sites.txt`), one load per arm in a fresh stealth session. Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.
 
-The same sessions, leaving from two places: the server's data-centre address, and a [home exit](home-exit.md) on a home connection (`BENCH_EXIT=home`). Stealth on and off gave the same outcome on every site in both runs; the table shows stealth on.
+| Outcome | before on | after on |
+|---|---|---|
+| ok | 18 | 21 |
+| ok+widget | 2 | 1 |
+| challenge | 3 | 3 |
+| blocked | 7 | 5 |
+| error | 0 | 0 |
+
+| Site | before on | after on |
+|---|---|---|
+| www.amazon.com | ok (202) | ok (202) |
+| www.walmart.com | ok+widget (200) | ok (200) |
+| www.target.com | ok+widget (200) | ok+widget (200) |
+| www.bestbuy.com | ok (200) | ok (200) |
+| www.homedepot.com | ok (200) | ok (200) |
+| www.lowes.com | ok (200) | ok (200) |
+| www.costco.com | ok (200) | ok (200) |
+| www.macys.com | blocked (200) | blocked (200) |
+| www.kohls.com | blocked (200) | ok (200) |
+| www.nike.com | blocked (403) | blocked (403) |
+| www.ebay.com | ok (200) | ok (200) |
+| www.etsy.com | challenge (403) | challenge (403) |
+| www.united.com | ok (200) | ok (200) |
+| www.delta.com | ok (200) | ok (200) |
+| www.aa.com | blocked (200) | ok (200) |
+| www.southwest.com | ok (200) | ok (200) |
+| www.ryanair.com | ok (200) | ok (200) |
+| www.lufthansa.com | blocked (403) | blocked (403) |
+| www.booking.com | ok (202) | ok (202) |
+| www.expedia.com | challenge (429) | challenge (429) |
+| www.marriott.com | blocked (403) | blocked (403) |
+| www.hilton.com | blocked (403) | blocked (403) |
+| www.airbnb.com | ok (200) | ok (200) |
+| www.hotels.com | challenge (429) | challenge (429) |
+| secure.chase.com/web/auth/dashboard | ok (200) | ok (200) |
+| www.bankofamerica.com | ok (200) | ok (200) |
+| connect.secure.wellsfargo.com/auth/login/present | ok (200) | ok (200) |
+| verified.capitalone.com/auth/signin | ok (200) | ok (200) |
+| online.citi.com/US/login.do | ok (200) | ok (200) |
+| www.americanexpress.com/en-us/account/login | ok (200) | ok (200) |
+
+- **Single loads vary between runs.** In an earlier full run of both arms (the after image without its page `navigator.platform` fix), the totals were 21 ok and 6 blocked before, 20 ok, 1 ok+widget and 6 blocked after; there eBay loaded before and was blocked after, aa.com the reverse, and Kohl's loaded in both. A repeat of eBay, Walmart and aa.com, three rounds per arm, gave eBay blocked once and loaded twice in both arms and Walmart the same in both. aa.com loaded in four of five after loads and one of five before loads across these runs: the one difference that held up, on few loads.
+- **The address still decides most outcomes.** Macy's, Nike, Lufthansa, Marriott and Hilton refuse both arms from this data-centre address and loaded through a home exit (below); Etsy, Expedia and Hotels.com answer with challenges and rate limits in both arms.
+
+### Real sites from a home exit (2 December 2026)
+
+Measured at commit `534a7e5` with a context locale `en-US` and time zone `Asia/Kolkata`: the same sessions, leaving from the server's data-centre address and from a [home exit](home-exit.md) on a home connection (`BENCH_EXIT=home`). Stealth on and off gave the same outcome on every site in both runs; the table shows stealth on.
 
 | Outcome | Data-centre address | Home exit |
 |---|---|---|

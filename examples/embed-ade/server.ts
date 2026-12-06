@@ -3,7 +3,7 @@
 
 // A minimal ADE: a chat log on the left and the live browser on the right.
 // A scripted agent drives OpenBase over MCP; the page embeds the session
-// with @openbase/embed and a control token, so the person can take control
+// with @afterfault/openbase-embed and a control token, so the person can take control
 // and give it back. No model is involved, and the page never sees the API
 // key: this server mints the embed tokens.
 //
@@ -27,7 +27,7 @@ const pause = Number(process.env.STEP_PAUSE_MS ?? 2500);
 if (!key) throw new Error("export OPENBASE_API_KEY (openbase up prints it)");
 
 const built = await Bun.build({ entrypoints: [new URL("../../packages/embed/src/index.ts", import.meta.url).pathname], minify: true, target: "browser" });
-if (!built.success || !built.outputs[0]) throw new Error("could not build @openbase/embed");
+if (!built.success || !built.outputs[0]) throw new Error("could not build @afterfault/openbase-embed");
 const embedJS = await built.outputs[0].text();
 const page = await Bun.file(new URL("index.html", import.meta.url)).text();
 

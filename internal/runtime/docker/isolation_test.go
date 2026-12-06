@@ -27,7 +27,7 @@ func TestFirewallRules(t *testing.T) {
 		refuseFirst: []netip.Addr{netip.MustParseAddr("10.216.4.1")},
 		controlTo:   []netip.Prefix{pfx("10.216.4.0/24")},
 		controlPort: 8081,
-		host:        []netip.Addr{netip.MustParseAddr("168.144.24.215"), netip.MustParseAddr("fe80::1")},
+		host:        []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("fe80::1")},
 		allow:       []netip.Prefix{pfx("10.9.0.0/16")},
 	}
 	v4, v6 := f.rules()
@@ -38,7 +38,7 @@ func TestFirewallRules(t *testing.T) {
 		"-A OUTPUT -d 10.216.4.0/24 -p tcp --dport 8081 -j ACCEPT",
 		"-A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT",
 		"-A OUTPUT -d 10.9.0.0/16 -j ACCEPT",
-		"-A OUTPUT -d 168.144.24.215/32 -p tcp -j REJECT",
+		"-A OUTPUT -d 203.0.113.7/32 -p tcp -j REJECT",
 		"-A OUTPUT -d 10.0.0.0/8 -p tcp -j REJECT",
 		"-A OUTPUT -d 127.0.0.0/8 -p tcp -j REJECT",
 		"-A OUTPUT -d 169.254.0.0/16 -p tcp -j REJECT",

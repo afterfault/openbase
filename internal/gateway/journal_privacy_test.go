@@ -74,7 +74,5 @@ func TestJournalKeepsPageContentOut(t *testing.T) {
 			}
 		}
 	}
-	if q.bytes.Load() != 0 {
-		t.Errorf("capture budget leaked %d bytes", q.bytes.Load())
-	}
+	budgetReleased(t, q)
 }

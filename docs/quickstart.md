@@ -1,8 +1,10 @@
 # Quickstart
 
-Install the CLI, start OpenBase with Docker, sign in to a site once, and give
-your coding agent the browser. These are the same steps as the
-[README quickstart](../README.md#quickstart), with more detail.
+Install the CLI, connect an agent immediately in zero-Docker local mode, or
+start the full self-hosted OpenBase stack with Docker for warm pools, live
+view, `@afterfault/openbase-embed`, saved logins and Browserbase-compatible APIs. These
+are the same steps as the [README quickstart](../README.md#quickstart), with
+more detail.
 
 [![An agent app built on OpenBase: four agents, each in its own live Chromium session, embedded in the app; a person takes control of one to sign in, then gives it back](media/demos/hero.png)](media/demos/hero.mp4)
 
@@ -16,30 +18,67 @@ the network. How it was measured: [below](#how-the-time-was-measured).
 
 ## 1. Install
 
-macOS and Linux (amd64, arm64):
+Pick any method — all download the same signed, SHA-256-verified binary:
 
 ```sh
+# macOS and Linux (Homebrew)
+brew install afterfault/tap/openbase
+
+# Node / npm (try with npx or install globally; zero runtime dependencies)
+npx @afterfault/openbase version
+npm install -g @afterfault/openbase
+
+# macOS and Linux (standalone installer, no sudo)
 curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh
 ```
 
-Installed as a normal user, the binary goes to `~/.local/bin`; if that is not
+```powershell
+# Windows (PowerShell, no admin rights)
+irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex
+```
+
+**No Docker right now?** Skip straight to local mode — it uses the Chrome, Chromium, Edge or Brave already on your machine (or a cached Playwright Chromium) with zero server and zero API key ([local mode](local-mode.md)):
+
+```sh
+openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
+openbase connect --check claude-code
+```
+
+When you are ready for isolated Chromium sandboxes, warm 57 ms pools, `@afterfault/openbase-embed`, saved logins and CI `openbase verify`, continue to step 2 below.
+
+Installed via `install.sh` as a normal user, the binary goes to `~/.local/bin`; if that is not
 on your `PATH` yet, the installer says so, and `export PATH="$HOME/.local/bin:$PATH"`
 fixes it for this shell.
 
-The script is a release asset, so it comes from the same release as the
-binaries. It downloads `openbase_<os>_<arch>.tar.gz` over HTTPS (TLS 1.2 or
-later), checks it against the release's `SHA256SUMS` (it refuses to install
-on a mismatch), and installs to `/usr/local/bin` as root or `~/.local/bin`
-otherwise. It never runs sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it
-must be a release tag) and `OPENBASE_INSTALL_DIR` picks the directory. Once the
-repository is public, releases also carry a build provenance attestation:
+The shell and PowerShell scripts and `@afterfault/openbase` all come from the same
+release assets: each downloads `openbase_<os>_<arch>.tar.gz` (or `.zip` on Windows)
+for your machine's own CPU (on an Apple Silicon Mac the arm64 build, also from a
+terminal running under Rosetta) over HTTPS (TLS 1.2 or later), checks it against
+the release's `SHA256SUMS` (refusing to install on a mismatch), and installs
+without sudo. `OPENBASE_VERSION=v0.2.0` pins a release (it must be a release tag)
+and `OPENBASE_INSTALL_DIR` picks the directory. Once the repository is public,
+releases also carry a build provenance attestation:
 `gh attestation verify openbase_linux_amd64.tar.gz --repo afterfault/openbase`. Windows binaries
 (`openbase_windows_<arch>.zip`) are on the release page.
 
 ## 2. Start OpenBase
 
 You need Docker: Docker Desktop, OrbStack or colima on macOS, Docker Engine with
-Compose v2 on Linux.
+Compose v2 on Linux. On a fresh Ubuntu or Debian machine, Docker's install
+script sets up both:
+
+```sh
+curl -fsSL https://get.docker.com | sh
+```
+
+As a user other than root, also run `sudo usermod -aG docker "$USER"` and log
+in again.
+
+The images are published for linux/amd64 and linux/arm64, so on an Apple
+Silicon Mac or an arm64 Linux host (such as AWS Graviton) the control plane
+and the browser run natively, with no emulation and no Rosetta setting to
+turn on. `up` pulls the build for Docker's own architecture, and pulls again
+an image it finds locally for another one.
 
 ```sh
 openbase up
@@ -85,8 +124,9 @@ account needed; [sample output](demo/boot.txt)). A full run on a clean machine,
 from install to `openbase down`, is in [demo/quickstart.txt](demo/quickstart.txt).
 
 `openbase down` stops the stack and keeps its data (contexts, recordings, keys);
-`openbase down --volumes` deletes it too. `--port`, `--image`,
-`--browser-image` and `--name` (a second, separate stack) are optional. If
+`openbase down --volumes` deletes it too. `--port`, `--smtp-port` (the test
+inbox, 2525 by default), `--image`, `--browser-image` and `--name` (a second,
+separate stack) are optional. If
 Docker is missing, not running or not reachable, `up` says which and how to fix
 it before it changes anything.
 
@@ -100,7 +140,11 @@ openbase login https://github.com/login
 
 This opens a session on a persistent context and a live-view link in your
 browser. Sign in there, press **Done**, and the CLI saves the context and
-prints the snippet that reuses it:
+prints the snippet that reuses it. On a server with no desktop the CLI prints
+the link instead (`could not open a browser; open the link above yourself`);
+the link is on `127.0.0.1`, so forward the port first, from your own machine:
+`ssh -L 8080:127.0.0.1:8080 <server>`, then open the link there.
+
 
 ```js
 const session = await bb.sessions.create({
@@ -139,7 +183,9 @@ openbase connect --check claude-code   # starts the MCP server and opens a sessi
 ```
 
 `connect` adds OpenBase to the tool's MCP config and keeps every other
-setting. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+setting. With no OpenBase server (no Docker, as on many Windows laptops),
+`openbase connect claude-code --local` writes an entry that drives a Chrome on
+your own machine instead ([local mode](local-mode.md)); it needs no key. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
 client, and [mcp.md](mcp.md) every tool.
 
 ### Agent frameworks and SDKs
@@ -266,6 +312,15 @@ the container:
 project=$(docker compose exec -T openbase openbase projects create --name first)
 export BROWSERBASE_API_KEY=$(docker compose exec -T openbase openbase keys create --project "$project" --name first)
 export BROWSERBASE_BASE_URL=http://127.0.0.1:8080
+```
+
+To stop it, run `docker compose down` in the same folder, then remove the
+browser containers and networks the server started for sessions, which
+Compose does not know about (`openbase down` does this for you):
+
+```sh
+docker ps -aq --filter label=openbase.network=openbase-sessions | xargs -r docker rm -f
+docker network ls -q --filter label=openbase.network=openbase-sessions | xargs -r docker network rm
 ```
 
 To build from source instead, run `make image` in a clone, set

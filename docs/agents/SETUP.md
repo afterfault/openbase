@@ -64,6 +64,7 @@ Pick the tool the agent runs in:
 | CLIENT | Tool |
 |---|---|
 | `claude-code` | Claude Code |
+| `claude-desktop` | Claude Desktop (stdio only) |
 | `codex` | Codex CLI |
 | `cursor` | Cursor |
 | `gemini-cli` | Gemini CLI |
@@ -73,6 +74,7 @@ Pick the tool the agent runs in:
 | `cline` | Cline |
 | `roo` | Roo Code |
 | `zed` | Zed |
+| `opencode` | OpenCode |
 
 ```sh
 CLIENT=claude-code
@@ -95,6 +97,9 @@ Variants:
 - `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
+- `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
+  instead (`openbase mcp` with `OPENBASE_MODE=local`): it drives a Chrome on this
+  machine and needs no server and no key, so it works before `openbase up`.
 - `openbase connect --print generic` prints a standard `mcpServers` entry for
   any other MCP client.
 - `openbase connect --list` shows every client and the file it uses.
@@ -127,7 +132,9 @@ curl -fsS http://127.0.0.1:8080/llms.txt | head -n 1
 
 `--check` reads the tool's config file, starts the server exactly as the tool
 would, lists its tools, and opens and releases one browser session. It
-ends with `ok: <N> tools; opened and released a browser session (<id>)`. The
+ends with `ok: <N> tools; opened and released a browser session (<id>)`.
+`openbase connect --check` with no CLIENT does this for every tool and prints
+one line each (`ok`, `FAILED` and why, `not connected`). The
 `curl` line prints `# OpenBase` (use your `--port` if you changed it).
 
 Then start a new session of your tool (or reload its MCP servers); it now has

@@ -64,6 +64,9 @@ func markLabel(n *axNode, role, name string) string {
 // nodeProps is an element's state as a snapshot line shows it, without
 // focus, which moves with every action.
 func nodeProps(n *axNode) string {
+	if len(n.Properties) == 0 {
+		return ""
+	}
 	var sb strings.Builder
 	for _, want := range shownProps {
 		if want == "focused" {
@@ -76,9 +79,15 @@ func nodeProps(n *axNode) string {
 			switch v := p.Value.str(); v {
 			case "false", "":
 			case "true":
-				sb.WriteString(" [" + want + "]")
+				sb.WriteString(" [")
+				sb.WriteString(want)
+				sb.WriteByte(']')
 			default:
-				sb.WriteString(" [" + want + "=" + v + "]")
+				sb.WriteString(" [")
+				sb.WriteString(want)
+				sb.WriteByte('=')
+				sb.WriteString(v)
+				sb.WriteByte(']')
 			}
 		}
 	}
@@ -123,7 +132,8 @@ func textOf(t *axTree, n *axNode) string {
 // see records what a change report compares in a tree: the elements a
 // snapshot gives refs to, landmarks, live regions and result counts.
 func see(t *axTree) *pageState {
-	s := &pageState{nodes: map[int64]seenNode{}}
+	capHint := max(len(t.order)/2, 16)
+	s := &pageState{nodes: make(map[int64]seenNode, capHint), order: make([]int64, 0, capHint)}
 	var visit func(n *axNode, where, parent string, live bool)
 	visit = func(n *axNode, where, parent string, live bool) {
 		if n == nil {
@@ -200,13 +210,10 @@ func (now *pageState) changes(old *pageState, limit int) string {
 
 	// An element whose node was replaced by one with the same role, name,
 	// state and place was only re-rendered; its old ref still finds it.
-	key := func(n seenNode) string {
-		return n.role + "\x00" + n.name + "\x00" + n.props + "\x00" + n.value + "\x00" + n.where
-	}
-	gone := map[string][]int64{}
+	gone := make(map[seenNode][]int64)
 	for _, id := range old.order {
 		if _, ok := now.nodes[id]; !ok {
-			k := key(old.nodes[id])
+			k := old.nodes[id]
 			gone[k] = append(gone[k], id)
 		}
 	}
@@ -216,9 +223,10 @@ func (now *pageState) changes(old *pageState, limit int) string {
 		if _, ok := old.nodes[id]; ok {
 			continue
 		}
-		if ids := gone[key(now.nodes[id])]; len(ids) > 0 {
+		k := now.nodes[id]
+		if ids := gone[k]; len(ids) > 0 {
 			rerendered[ids[0]] = true
-			gone[key(now.nodes[id])] = ids[1:]
+			gone[k] = ids[1:]
 			continue
 		}
 		added[id] = true
@@ -616,5 +624,13 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 	if old == nil || old.doc != now.doc {
 		return pageOutline(tree, limit), nil
 	}
-	return now.changes(old, limit), nil
+	report := now.changes(old, limit)
+	b.mu.Lock()
+	frames := t.oop != nil && len(t.oop.frames) > 0
+	b.mu.Unlock()
+	if frames && report == "no change on the page" {
+		// The report reads the page's tree; cross-site frames have their own.
+		report = "no change on the page outside its cross-site frames (changes inside them are not reported; take a snapshot to see them)"
+	}
+	return report, nil
 }

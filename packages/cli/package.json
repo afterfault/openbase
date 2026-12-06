@@ -1,0 +1,39 @@
+{
+  "name": "@afterfault/openbase",
+  "version": "0.3.1",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "OpenBase CLI wrapper (npx @afterfault/openbase): downloads and SHA-256 verifies the official openbase binary for your platform.",
+  "homepage": "https://github.com/afterfault/openbase",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/afterfault/openbase.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "openbase": "./bin/openbase.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/cli.test.mjs"
+  },
+  "keywords": [
+    "openbase",
+    "browser",
+    "chromium",
+    "mcp",
+    "ai-agents",
+    "cdp",
+    "browserbase"
+  ]
+}

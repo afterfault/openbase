@@ -57,6 +57,32 @@ type SafeActions struct {
 	// Screenshots (default true) takes a screenshot of the page with each
 	// held request. It shows what is on screen, typed values included.
 	Screenshots *bool `json:"screenshots,omitempty"`
+	// Minimum is the project's minimum hold policy the session was created
+	// under, when it holds (mode hold or block). The control plane sets it;
+	// a session request that carries it is refused. The agent applies the
+	// stricter verdict of the session's own policy and this one, so the
+	// session's rules can add holds but never release one the minimum makes.
+	Minimum *SafeActionsMinimum `json:"minimum,omitempty"`
+}
+
+// SafeActionsMinimum is a project's minimum hold policy: the least every
+// session of the project gets, whatever its request says
+// (docs/safe-actions.md, "Project minimum"). Only the operator sets it, with
+// the admin key or OPENBASE_SAFE_ACTIONS_MINIMUM; a project API key, which
+// the agent usually holds, cannot.
+type SafeActionsMinimum struct {
+	// Mode is off (sessions choose their own holds), hold or block. With
+	// hold or block, a session that asks for less, or for nothing, gets the
+	// minimum anyway.
+	Mode string `json:"mode"`
+	// Rules are the minimum's own rules, in the session rules' form: the
+	// operator's exemptions (allow) and extra holds or blocks.
+	Rules []SafeRule `json:"rules,omitempty"`
+	// AllowMCPApprove lets sessions set mcpApprove, and
+	// AllowOnTimeoutApprove lets them set onTimeout approve. A session that
+	// asks for either when it is false is refused.
+	AllowMCPApprove       bool `json:"allowMcpApprove"`
+	AllowOnTimeoutApprove bool `json:"allowOnTimeoutApprove"`
 }
 
 // SafeRule overrides the built-in classification for matching requests.

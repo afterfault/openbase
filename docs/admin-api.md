@@ -10,6 +10,9 @@ OpenBase extras for operators and the dashboard. They are not part of the Browse
 | `GET /v1/x/admin/projects/{id}/keys` | | `[{id, projectId, name, createdAt}]` |
 | `POST /v1/x/admin/projects/{id}/keys` | `{"name"?}` | `201` key metadata plus `key`, the plaintext secret, shown only this once |
 | `DELETE /v1/x/admin/keys/{keyId}` | | `204`; requests with the key fail at once |
+| `GET /v1/x/admin/projects/{id}/safe-actions` | | `{projectId, minimum, source}`: the [minimum hold policy](#minimum-hold-policy) new sessions get, and where it comes from (`project`, `server` or `none`) |
+| `PUT /v1/x/admin/projects/{id}/safe-actions` | `{"mode", "rules"?, "allowMcpApprove"?, "allowOnTimeoutApprove"?}` | As `GET`; `400` for an unknown field or an invalid policy |
+| `DELETE /v1/x/admin/projects/{id}/safe-actions` | | `204`; the server's `OPENBASE_SAFE_ACTIONS_MINIMUM`, if set, applies again |
 | `DELETE /v1/x/admin/projects/{id}?force=true` | | `204` once the project and everything in it are gone; `409` while it has live sessions and `force` is not `true`; `400` for the default project; `503` if its sessions or sandboxes did not end in time or some of its files could not be removed (repeat the call) |
 
 Lowering a project's concurrency does not end running sessions; it applies to the next admission. The bootstrap key is reinstalled on every start while `OPENBASE_BOOTSTRAP_API_KEY` is set, so remove that setting before revoking it.
@@ -38,3 +41,24 @@ curl -s -X DELETE -H "Authorization: Bearer $OPENBASE_ADMIN_KEY"   "http://127.0
 ## MCP settings
 
 `GET /v1/x/admin/projects/{id}/mcp` returns `{"projectId": "...", "evaluate": false}`. `PUT` with `{"evaluate": true}` lets the project's MCP clients run the `evaluate` tool (arbitrary JavaScript in their pages); it is off by default. See [mcp.md](mcp.md).
+
+## Minimum hold policy
+
+`PUT /v1/x/admin/projects/{id}/safe-actions` sets the least safe-action hold every
+new session of the project gets, whatever its own `browserSettings.safeActions`
+says. Sessions are usually created by the agent with the project API key, so this
+is the setting the agent cannot loosen: the project key gets `401` here.
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" \
+  -d '{"mode":"hold","allowMcpApprove":false}' \
+  http://127.0.0.1:8080/v1/x/admin/projects/$PROJECT/safe-actions
+# {"projectId":"...","minimum":{"mode":"hold","allowMcpApprove":false,"allowOnTimeoutApprove":false},"source":"project"}
+```
+
+`mode` is `off`, `hold` or `block`; `rules` take the session rules' form;
+`allowMcpApprove` and `allowOnTimeoutApprove` (both `false` by default) let
+sessions set `mcpApprove` and `onTimeout: approve`. A project's own minimum replaces
+the server's `OPENBASE_SAFE_ACTIONS_MINIMUM`; without either, sessions choose their
+own holds. Changes apply to sessions created afterwards. How sessions are merged
+with it: [safe-actions.md](safe-actions.md#project-minimum).

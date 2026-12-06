@@ -91,9 +91,9 @@ a runner host without it uses Go's defaults in the runner's home. Create it
 once on a runner host, owned by the runner's user and closed to everyone else:
 
 ```sh
-sudo install -d -m 755 /mnt/volume_blr1_1795277818626/ci-cache
+sudo install -d -m 755 /srv/ci-cache
 sudo install -d -o openbase-ci -g openbase-ci -m 700 \
-  /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
+  /srv/ci-cache/afterfault-openbase
 ```
 
 Go creates `go-mod` and `go-build` inside it and trims build-cache entries

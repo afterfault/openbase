@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -67,5 +68,25 @@ func TestReplaceable(t *testing.T) {
 	}
 	if !drives("drag", nil) {
 		t.Error("drag drives the page: it must be refused while a person holds control")
+	}
+}
+
+// replacement follows the whole chain, however long, and shortens it; a
+// loop ends.
+func TestReplacementChain(t *testing.T) {
+	k := &call{c: &conn{}}
+	for i := 0; i < 20; i++ {
+		k.replaced(fmt.Sprintf("s%d", i), fmt.Sprintf("s%d", i+1))
+	}
+	if got := k.replacement("s0"); got != "s20" {
+		t.Fatalf("replacement(s0) = %s, want s20", got)
+	}
+	if got := k.c.replaced["s0"]; got != "s20" {
+		t.Errorf("the chain was not shortened: s0 -> %s", got)
+	}
+	k.replaced("a", "b")
+	k.replaced("b", "a")
+	if got := k.replacement("a"); got != "b" && got != "a" {
+		t.Errorf("replacement in a loop = %s", got)
 	}
 }

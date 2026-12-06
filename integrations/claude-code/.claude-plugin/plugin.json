@@ -1,6 +1,6 @@
 {
   "name": "openbase",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "Real Chromium sessions for Claude Code through OpenBase: open pages, act, read console and network, check layouts, hand off to a person, and prove a change works.",
   "author": {
     "name": "Afterfault"
@@ -28,6 +28,12 @@
       "title": "OpenBase API key",
       "description": "Leave empty to use the key `openbase up` or `openbase login` saved on this machine. Needed only with a server URL.",
       "sensitive": true,
+      "default": ""
+    },
+    "tool_profile": {
+      "type": "string",
+      "title": "Tool list",
+      "description": "Leave empty (or full) to list every tool, which the plugin's skills use: page checks, console and network, dev-server tunnels, visual comparisons and recordings. browse lists only the tools for using websites, about half the size on every turn.",
       "default": ""
     },
     "requireBrowserCheck": {

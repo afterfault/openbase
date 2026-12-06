@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +40,7 @@ import (
 	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/runtime/modal"
+	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/session"
 	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/telemetry"
@@ -283,7 +286,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer platform.Wait()
-	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Logger: logger})
+	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/llms.txt", llmsHandler(llms.Index))
@@ -322,7 +325,12 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	if *profile != "" && !slices.Contains(mcp.Profiles, *profile) {
 		return fmt.Errorf("--profile must be full or browse, not %q", *profile)
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logger, closeLog := mcpLogger()
+	defer closeLog()
+	fallback, ferr := fallbackSetting()
+	if ferr != nil {
+		return ferr
+	}
 	c, err := config.LoadClient()
 	var remote *config.Client
 	if err == nil {
@@ -368,7 +376,78 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 			}
 		}()
 	}
-	return mcp.Bridge(ctx, mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit, Profile: *profile})
+	o := mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit, Profile: *profile}
+	if fallback {
+		headed, herr := headedSetting()
+		if herr != nil {
+			return herr
+		}
+		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+	}
+	return mcp.Bridge(ctx, o)
+}
+
+// fallbackSetting reads OPENBASE_FALLBACK: whether the bridge serves the
+// page tools on this machine's browser while the server does not answer.
+// It does by default; the bridge checks for a browser when it needs one.
+func fallbackSetting() (bool, error) {
+	switch v := os.Getenv("OPENBASE_FALLBACK"); v {
+	case "", "local":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("OPENBASE_FALLBACK must be local or off, not %q", v)
+	}
+}
+
+// mcpLogKeep is how many openbase mcp logs are kept.
+const mcpLogKeep = 20
+
+// mcpLogger logs warnings to stderr, which MCP clients keep only in their
+// own logs, and everything from info up to a file of this run under
+// ~/.openbase/logs, which also gets the stack of a crash. Without the file
+// it logs to stderr alone.
+func mcpLogger() (*slog.Logger, func()) {
+	stderr := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})
+	home, err := config.Home()
+	if err != nil {
+		return slog.New(stderr), func() {}
+	}
+	dir := filepath.Join(home, "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return slog.New(stderr), func() {}
+	}
+	pruneLogs(dir, "mcp-", mcpLogKeep-1)
+	path := filepath.Join(dir, fmt.Sprintf("mcp-%s-%d.log", time.Now().UTC().Format("20060102T150405Z"), os.Getpid()))
+	f, err := safefile.CreateFile(path, 0o600)
+	if err != nil {
+		return slog.New(stderr), func() {}
+	}
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+	logger := slog.New(slog.NewMultiHandler(stderr, slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	logger.Info("openbase mcp started", "version", version.Version, "pid", os.Getpid())
+	return logger, func() { _ = f.Close() }
+}
+
+// pruneLogs removes the oldest logs in dir named prefix*, keeping keep.
+func pruneLogs(dir, prefix string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var logs []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".log") {
+			logs = append(logs, e.Name())
+		}
+	}
+	// Names start with the UTC time, so they sort oldest first.
+	slices.Sort(logs)
+	for len(logs) > keep {
+		_ = os.Remove(filepath.Join(dir, logs[0]))
+		logs = logs[1:]
+	}
 }
 
 // runTunnel makes a local port reachable from this project's sessions.

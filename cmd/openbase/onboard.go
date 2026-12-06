@@ -90,6 +90,10 @@ The CLI saved this key; for SDKs and agents export it:
 
 Next: openbase login https://example.com/login   (sign in once, reuse the profile)
 Stop: openbase down%s   (data is kept; add --volumes to delete it)
+
+Safe actions: each session chooses its own holds, so an agent with the API key
+can leave them off. To require them in every session, set the project's
+minimum hold policy with the admin key (docs/safe-actions.md#project-minimum).
 `, r.Project, r.Elapsed.Seconds(), r.APIURL, r.APIKey, r.DashboardURL, orElse(r.AdminKey, "(not available)"),
 		r.APIKey, r.APIKey, r.APIURL, nameFlag)
 	return err

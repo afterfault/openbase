@@ -44,10 +44,15 @@ func replaceable(r store.Session) bool {
 // gets a new session in r's place when r failed or timed out; navigate also
 // gets one, with the defaults, when r ended any other way (released); any
 // other call gets the ended message.
-func (k *call) replace(ctx context.Context, r store.Session, tool string, force, starts bool) (store.Session, error) {
+//
+// A call that names an ended session (named) gets one too: agents keep
+// passing the id they were given. It takes r's context and tabs only when
+// this connection may use r (ours). Later calls naming r go to the session
+// that replaced it (conn.replaced).
+func (k *call) replace(ctx context.Context, r store.Session, tool string, force, starts, named, ours bool) (store.Session, error) {
 	var id string
 	var err error
-	switch restart(k.tool, starts, r) {
+	switch restart(k.tool, starts, named, ours, r) {
 	case restartInPlace:
 		id, err = k.autoStart(ctx, &r, "")
 	case restartFresh:
@@ -58,7 +63,43 @@ func (k *call) replace(ctx context.Context, r store.Session, tool string, force,
 	if err != nil {
 		return r, err
 	}
+	k.replaced(r.ID, id)
 	return k.sessionFor(ctx, id, tool, force)
+}
+
+// replaced records that session id now goes to session by, for calls that
+// keep naming id.
+func (k *call) replaced(id, by string) {
+	k.c.mu.Lock()
+	defer k.c.mu.Unlock()
+	if k.c.replaced == nil {
+		k.c.replaced = map[string]string{}
+	}
+	k.c.replaced[id] = by
+}
+
+// replacement is the session that replaced id for this connection, following
+// replacements of replacements to the last one, or id. Every session on the
+// way is then recorded as replaced by that last one, so the chain stays
+// short however often a session is replaced.
+func (k *call) replacement(id string) string {
+	k.c.mu.Lock()
+	defer k.c.mu.Unlock()
+	path := []string{}
+	seen := map[string]bool{id: true}
+	for {
+		by := k.c.replaced[id]
+		if by == "" || seen[by] {
+			break
+		}
+		path = append(path, id)
+		seen[by] = true
+		id = by
+	}
+	for _, p := range path {
+		k.c.replaced[p] = id
+	}
+	return id
 }
 
 // How a call replaces the ended session it would have used.
@@ -69,17 +110,23 @@ const (
 )
 
 // restart decides how a call to tool replaces its ended session r. starts
-// is false for a call that named its session or needs no page: it never
-// gets a new one. A failed or timed-out session is replaced in place;
-// navigate also starts afresh after a session that ended any other way
-// (released). A session still starting is waited for, not replaced.
-func restart(tool string, starts bool, r store.Session) int {
+// is false for a call that needs no page: it never gets a new one. A session
+// still starting is waited for, not replaced.
+//
+// The connection's current session (named false) is replaced in place when
+// it failed or timed out; navigate also starts afresh after it ended any
+// other way (released). A session the call names is replaced when it failed
+// or timed out: in place when this connection may use it (ours), else afresh,
+// so a session another client started never lends its context and logins. A
+// released session the call names is replaced only by navigate: a release is
+// deliberate, so other calls get the ended message.
+func restart(tool string, starts, named, ours bool, r store.Session) int {
 	switch {
-	case !starts:
+	case !starts || r.Status == store.Pending || r.Status == store.Running:
 		return restartNone
-	case replaceable(r):
+	case replaceable(r) && (ours || !named):
 		return restartInPlace
-	case tool == "navigate" && r.Status != store.Pending && r.Status != store.Running:
+	case (named && replaceable(r)) || tool == "navigate":
 		return restartFresh
 	}
 	return restartNone
@@ -107,6 +154,13 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (
 		k.c.mu.Lock()
 		urls = slices.Clone(k.c.tabs[prev.ID])
 		k.c.mu.Unlock()
+		if len(urls) == 0 {
+			// Another replica served its last calls: the server still knows
+			// the page it was on.
+			if u := s.lastURL(ctx, prev.ID); u != "" {
+				urls = []string{u}
+			}
+		}
 	}
 	if len(bs) > 0 {
 		body["browserSettings"] = bs

@@ -19,7 +19,6 @@ import (
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/resmap"
-	"github.com/afterfault/openbase/internal/safeaction"
 )
 
 // navHooks connects applyNavigation to the session: where to report refused
@@ -226,12 +225,10 @@ func (n *navigator) patterns() []map[string]string {
 		// A hold or block rule for GET can match any resource type, so it
 		// pauses every request.
 		switch {
-		case n.safe != nil && n.safe.policy.HoldsSafeMethods():
-			patterns = append(patterns, map[string]string{"urlPattern": "*", "requestStage": "Request"})
+		case n.safe != nil && n.safe.policy.Load().HoldsSafeMethods():
+			patterns = append(patterns, n.safe.policy.Load().FetchPatterns()...)
 		case n.safe != nil:
-			for _, typ := range safeaction.PausedTypes {
-				patterns = append(patterns, map[string]string{"urlPattern": "*", "resourceType": typ, "requestStage": "Request"})
-			}
+			patterns = append(patterns, n.safe.policy.Load().FetchPatterns()...)
 			patterns = append(patterns, n.sign.patterns()...)
 		default:
 			patterns = append(patterns, n.sign.patterns()...)
@@ -438,6 +435,9 @@ func (st *state) cdpFilter(onDownload func(string), timing *connTiming) wsrelay.
 		}
 		if forward != nil && name != "" && st.egress != nil {
 			st.egress.noteNavigation(name, forward)
+		}
+		if forward != nil && st != nil && st.cfg.Browser.Stealth != nil {
+			forward = scrubSourceURL(forward)
 		}
 		return forward, reply
 	}

@@ -3,7 +3,9 @@ name: Chromium freshness
 # Alerts when the browser image's pinned Chromium falls more than one major
 # version behind Chrome stable (scripts/chromium-freshness.sh). Scheduled
 # runs fail and open or update a tracking issue; on pull requests the job is
-# informational and never blocks a merge.
+# informational and never blocks a merge. Scheduled and manual runs also move
+# the pin to Debian's newest Chromium build for amd64 and arm64
+# (scripts/chromium-bump.sh) and open a pull request with the change.
 on:
   schedule:
     - cron: "41 5 * * *"
@@ -32,7 +34,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compare the pinned Chromium with Chrome stable
@@ -51,4 +53,93 @@ jobs:
             gh issue comment "$number" --body "$body"
           else
             gh issue create --title "$title" --body "$body"
+          fi
+
+  bump:
+    name: Open a Chromium bump pull request
+    # Only in this repository, never on pull requests, and always on the
+    # project's own runner host: it pushes a branch.
+    if: github.event_name != 'pull_request' && github.repository == 'afterfault/openbase'
+    runs-on: ${{ fromJSON('["self-hosted","linux","x64","openbase"]') }}
+    timeout-minutes: 15
+    # One bump at a time; a second run waits instead of racing for the branch.
+    concurrency:
+      group: chromium-bump
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Move the pin to Debian's newest Chromium for amd64 and arm64
+        id: bump
+        run: |
+          set +e
+          scripts/chromium-bump.sh | tee bump.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          case "$rc" in
+            0) echo "bumped=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "bumped=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Push the branch and open the pull request
+        if: steps.bump.outputs.bumped == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^ARG CHROMIUM=([^[:space:]]+)$/\1/p' images/browser/Dockerfile)"
+          # chromium-bump.sh only writes versions of digits, dots, hyphens and
+          # ~debNNuN; a ref name may not hold "~".
+          [[ "$version" =~ ^[0-9A-Za-z.~-]+$ ]] || { echo "unexpected pin '$version'" >&2; exit 1; }
+          branch="chromium-bump/${version//\~/_}"
+          # The token reaches git through the environment, never a command
+          # line or the checkout's config.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          # A pull request for this version, open or closed, means a person
+          # already has it (or turned it down): do nothing.
+          existing="$(gh pr list --repo "$REPO" --head "$branch" --state all --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            echo "pull request #$existing already covers Chromium $version"
+            exit 0
+          fi
+          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git switch -c "$branch"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -a -m "browser: Chromium $version for amd64 and arm64"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          title="Browser image Chromium is behind Chrome stable"
+          issue="$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          freshness="$(scripts/chromium-freshness.sh 2>&1 | head -n 1 || true)"
+          {
+            echo "Moves the browser images' Chromium pin to Debian's newest trixie-security build that exists for both amd64 and arm64:"
+            echo
+            echo '```'
+            cat bump.txt
+            echo '```'
+            echo
+            echo "After the change: $freshness"
+            echo
+            echo "Opened by the scheduled Chromium freshness workflow ($RUN_URL)."
+            echo "Checks do not start by themselves on a pull request a workflow opened: close and reopen it to run them."
+            echo "Before merging, run the browser checks in docs/browser-image.md, \"Updating Chromium\"."
+            if [ -n "$issue" ]; then echo; echo "Refs #$issue"; fi
+          } > body.md
+          if ! gh pr create --repo "$REPO" --base main --head "$branch" --title "browser: Chromium $version for amd64 and arm64" --body-file body.md; then
+            # The repository may not let workflows open pull requests
+            # (Settings, Actions, "Allow GitHub Actions to create and approve
+            # pull requests"). The branch is pushed: point the issue at it.
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --repo "$REPO" --body "Chromium $version is ready on branch \`$branch\`, but the workflow could not open the pull request ($RUN_URL). Open it from https://github.com/$REPO/compare/main...$branch"
+            fi
+            exit 1
           fi

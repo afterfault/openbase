@@ -194,8 +194,14 @@ const AgentCapabilitiesHeader = "OpenBase-Agent-Capabilities"
 // AgentCapabilityExit is the capability of carrying egress.exit (a home exit).
 const AgentCapabilityExit = "exit"
 
+// AgentCapabilitySafeMinimum is the capability of enforcing
+// SafeActions.Minimum (a project's minimum hold policy), at the start and
+// in a fork's RebindRequest. An older agent drops the field and would let
+// the session's own rules decide alone.
+const AgentCapabilitySafeMinimum = "safe-minimum"
+
 // AgentCapabilities is what this version of the agent supports.
-var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera}
+var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera, AgentCapabilitySafeMinimum}
 
 // HasCapability reports whether an agent response lists capability c.
 func HasCapability(h http.Header, c string) bool {
@@ -265,6 +271,11 @@ type SessionConfig struct {
 	// DisableSoftwareWebGL drops Chromium's SwiftShader WebGL fallback
 	// (browserSettings.softwareWebGL false), so pages get no WebGL context.
 	DisableSoftwareWebGL bool `json:"disableSoftwareWebGL,omitempty"`
+	// WebMCP runs Chromium with its WebMCP feature (OPENBASE_BROWSER_WEBMCP),
+	// so pages can declare tools through document.modelContext. A stealth
+	// session leaves it off: Chrome exposes the API only to origins in its
+	// origin trial.
+	WebMCP bool `json:"webmcp,omitempty"`
 	// BlockResources lists resource types (image, font, media, stylesheet)
 	// Chromium must not load (browserSettings.blockResources). Empty blocks nothing.
 	BlockResources []string `json:"blockResources,omitempty"`
@@ -335,6 +346,12 @@ type RebindRequest struct {
 	ViolationsURL string `json:"violationsUrl,omitempty"`
 	// SelfConnectSHA256 is the new session's self-connect key digest.
 	SelfConnectSHA256 string `json:"selfConnectSha256,omitempty"`
+	// SafeActions is the new session's safe-action policy: the source's
+	// own with the project's current minimum. The restored agent enforces
+	// it from the rebind on, or refuses the rebind (409) when its browser
+	// cannot: one checkpointed without holds, or whose interceptor does not
+	// pause the GET requests the policy holds. Nil keeps the source's.
+	SafeActions *SafeActions `json:"safeActions,omitempty"`
 }
 
 // FunctionMount is where a function session's shared volume is mounted.

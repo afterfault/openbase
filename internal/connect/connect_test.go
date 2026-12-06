@@ -77,6 +77,16 @@ func TestGolden(t *testing.T) {
 			}{{"stdio", stdioServer}, {"env", envServer}, {"http", httpServer}} {
 				t.Run(c.ID+"/"+sc.name+"/"+tr.name, func(t *testing.T) {
 					r := Request{Client: c, Env: testEnv(t), Project: sc.project, Dir: t.TempDir(), Name: "openbase", Server: tr.s}
+					if c.StdioOnly() && tr.s.HTTP() {
+						// The tool's file takes no remote servers: refuse, write nothing.
+						if _, err := Plan(r); err == nil || !strings.Contains(err.Error(), "stdio") {
+							t.Fatalf("http entry for a stdio-only client: %v", err)
+						}
+						if _, err := Snippet(c, tr.s, sc.project, "openbase"); err == nil {
+							t.Fatal("snippet for a stdio-only client over http")
+						}
+						return
+					}
 					ch := plan(t, r)
 					if ch.Existed || !ch.Changed() {
 						t.Fatalf("existed %v changed %v", ch.Existed, ch.Changed())
@@ -175,10 +185,14 @@ func TestMergeKeepsEverythingElse(t *testing.T) {
 						t.Fatalf("second run changed the file:\n%s", Diff(again))
 					}
 					// An update replaces only the entry.
-					r.Server = httpServer
+					want := httpServer
+					if c.StdioOnly() {
+						want = envServer
+					}
+					r.Server = want
 					upd := plan(t, r)
 					apply(t, upd, true)
-					if got, _, err = Lookup(r); err != nil || !reflect.DeepEqual(got, httpServer) {
+					if got, _, err = Lookup(r); err != nil || !reflect.DeepEqual(got, want) {
 						t.Fatalf("after update %+v %v", got, err)
 					}
 					if st, _ := os.Stat(p); runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
@@ -290,7 +304,11 @@ func TestJSONCShapes(t *testing.T) {
 
 func TestUserPaths(t *testing.T) {
 	env := func(goos, home string, vars map[string]string) Env {
-		return Env{GOOS: goos, Home: home, Getenv: func(k string) string { return vars[k] }, Exists: func(p string) bool { return strings.Contains(p, "saoudrizwan") && vars["CLINE_EXT"] != "" }}
+		return Env{GOOS: goos, Home: home, Getenv: func(k string) string { return vars[k] }, Exists: func(p string) bool {
+			return strings.Contains(p, "saoudrizwan") && vars["CLINE_EXT"] != "" ||
+				strings.Contains(p, ".codeium") && vars["WINDSURF_LEGACY"] != "" ||
+				strings.HasSuffix(p, "opencode.jsonc") && vars["OPENCODE_JSONC"] != ""
+		}}
 	}
 	win := map[string]string{"APPDATA": `C:\Users\me\AppData\Roaming`}
 	cases := []struct {
@@ -306,7 +324,14 @@ func TestUserPaths(t *testing.T) {
 		{"codex", env("windows", `C:\Users\me`, win), `C:\Users\me\.codex\config.toml`},
 		{"antigravity", env("linux", "/home/me", nil), "/home/me/.gemini/config/mcp_config.json"},
 		{"cursor", env("windows", `C:\Users\me`, win), `C:\Users\me\.cursor\mcp.json`},
-		{"windsurf", env("darwin", "/Users/me", nil), "/Users/me/.codeium/windsurf/mcp_config.json"},
+		{"windsurf", env("darwin", "/Users/me", nil), "/Users/me/.config/devin/mcp_config.json"},
+		{"windsurf", env("linux", "/home/me", map[string]string{"XDG_CONFIG_HOME": "/xdg"}), "/xdg/devin/mcp_config.json"},
+		{"windsurf", env("windows", `C:\Users\me`, win), `C:\Users\me\AppData\Roaming\devin\mcp_config.json`},
+		{"windsurf", env("linux", "/home/me", map[string]string{"WINDSURF_LEGACY": "1"}), "/home/me/.codeium/windsurf/mcp_config.json"},
+		{"devin", env("linux", "/home/me", nil), "/home/me/.config/devin/mcp_config.json"},
+		{"claude-desktop", env("darwin", "/Users/me", nil), "/Users/me/Library/Application Support/Claude/claude_desktop_config.json"},
+		{"claude-desktop", env("windows", `C:\Users\me`, win), `C:\Users\me\AppData\Roaming\Claude\claude_desktop_config.json`},
+		{"claude-desktop", env("linux", "/home/me", nil), "/home/me/.config/Claude/claude_desktop_config.json"},
 		{"vscode", env("linux", "/home/me", nil), "/home/me/.copilot/mcp-config.json"},
 		{"vscode", env("linux", "/home/me", map[string]string{"COPILOT_HOME": "/c"}), "/c/mcp-config.json"},
 		{"gemini-cli", env("windows", `C:\Users\me`, win), `C:\Users\me\.gemini\settings.json`},
@@ -317,6 +342,12 @@ func TestUserPaths(t *testing.T) {
 		{"roo", env("linux", "/home/me", map[string]string{"XDG_CONFIG_HOME": "/xdg"}), "/xdg/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"},
 		{"zed", env("darwin", "/Users/me", nil), "/Users/me/.config/zed/settings.json"},
 		{"zed", env("windows", `C:\Users\me`, win), `C:\Users\me\AppData\Roaming\Zed\settings.json`},
+		{"opencode", env("darwin", "/Users/me", nil), "/Users/me/.config/opencode/opencode.json"},
+		{"opencode", env("linux", "/home/me", map[string]string{"XDG_CONFIG_HOME": "/xdg"}), "/xdg/opencode/opencode.json"},
+		{"opencode", env("windows", `C:\Users\me`, win), `C:\Users\me\.config\opencode\opencode.json`},
+		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG": "/custom/oc.jsonc"}), "/custom/oc.jsonc"},
+		{"opencode", env("linux", "/home/me", map[string]string{"OPENCODE_CONFIG_DIR": "/ocdir"}), "/ocdir/opencode.json"},
+		{"open-code", env("linux", "/home/me", map[string]string{"OPENCODE_JSONC": "1"}), "/home/me/.config/opencode/opencode.jsonc"},
 	}
 	for _, tc := range cases {
 		c, ok := Find(tc.client)
@@ -331,12 +362,15 @@ func TestUserPaths(t *testing.T) {
 }
 
 func TestProjectScope(t *testing.T) {
-	w, _ := Find("windsurf")
-	if _, err := w.Path(testEnv(t), true, t.TempDir()); err == nil {
-		t.Fatal("windsurf has no project file")
+	for _, id := range []string{"windsurf", "claude-desktop", "cline"} {
+		w, _ := Find(id)
+		if _, err := w.Path(testEnv(t), true, t.TempDir()); err == nil {
+			t.Fatalf("%s has no project file", id)
+		}
 	}
 	for id, want := range map[string]string{"claude-code": ".mcp.json", "codex": ".codex/config.toml", "cursor": ".cursor/mcp.json",
-		"vscode": ".vscode/mcp.json", "gemini-cli": ".gemini/settings.json", "roo": ".roo/mcp.json", "zed": ".zed/settings.json", "antigravity": ".agents/mcp_config.json"} {
+		"vscode": ".mcp.json", "gemini-cli": ".gemini/settings.json", "roo": ".roo/mcp.json", "zed": ".zed/settings.json",
+		"antigravity": ".agents/mcp_config.json", "opencode": "opencode.json"} {
 		c, _ := Find(id)
 		dir := t.TempDir()
 		got, err := c.Path(testEnv(t), true, dir)
@@ -456,4 +490,40 @@ func TestFirstField(t *testing.T) {
 		t.Fatal("found one")
 	}
 	_ = errors.New
+}
+
+func TestOpenCodeMergeClearsOwnedEnvironmentAndKeepsUserFields(t *testing.T) {
+	c, ok := Find("opencode")
+	if !ok {
+		t.Fatal("opencode not found")
+	}
+	e := testEnv(t)
+	r := Request{Client: c, Env: e, Name: "openbase", Server: stdioServer}
+	p, err := c.Path(e, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initial := "{\n  \"mcp\": {\n    \"openbase\": {\n      \"type\": \"local\",\n      \"command\": [\"/old/openbase\", \"mcp\"],\n      \"environment\": {\"OPENBASE_API_KEY\": \"ob_old_key\"},\n      \"enabled\": false,\n      \"timeout\": 10000\n    }\n  }\n}\n"
+	if err := os.WriteFile(p, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch := plan(t, r)
+	if !ch.KeyInBefore {
+		t.Fatal("expected KeyInBefore to detect key in OpenCode environment")
+	}
+	after := string(ch.After)
+	if strings.Contains(after, "ob_old_key") || strings.Contains(after, "\"environment\"") {
+		t.Fatalf("stale environment was not removed:\n%s", after)
+	}
+	if !strings.Contains(after, "\"enabled\": false") || !strings.Contains(after, "\"timeout\": 10000") {
+		t.Fatalf("user fields were not preserved:\n%s", after)
+	}
+	apply(t, ch, false)
+	got, _, err := Lookup(r)
+	if err != nil || !reflect.DeepEqual(got, stdioServer) {
+		t.Fatalf("lookup = %+v %v, want %+v", got, err, stdioServer)
+	}
 }

@@ -133,7 +133,7 @@ func (s *Service) PoolStatus() []PoolStatus { return s.pools.Status() }
 // session of this pool would get, minus everything applied at claim.
 func (s *Service) warmConfig(pool config.WarmPool, id string) contract.SessionConfig {
 	digest := sha256.Sum256([]byte(s.signer.SigningKey(runtime.WarmIdentity(id))))
-	cfg := contract.SessionConfig{Viewport: pool.Viewport, Headless: pool.Headless, DisableSoftwareWebGL: !s.cfg.SoftwareWebGL, StartTimeoutMS: s.cfg.StartTimeoutLimit().Milliseconds(), Warm: true,
+	cfg := contract.SessionConfig{Viewport: pool.Viewport, Headless: pool.Headless, DisableSoftwareWebGL: !s.cfg.SoftwareWebGL, WebMCP: s.cfg.WebMCP, StartTimeoutMS: s.cfg.StartTimeoutLimit().Milliseconds(), Warm: true,
 		SelfConnect: &contract.SelfConnect{ConnectURL: s.cfg.ConnectURL, SigningKeySHA256: hex.EncodeToString(digest[:])}}
 	if !s.cfg.EgressDisabled {
 		cfg.Egress = &contract.Egress{Allow: s.cfg.EgressAllow}

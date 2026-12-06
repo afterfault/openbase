@@ -18,7 +18,7 @@ func TestIdleTimeoutParams(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatal(err)
 		}
-		return req.params(config.Config{Runtime: runtime}, store.Project{}, nil)
+		return req.params(config.Config{Runtime: runtime}, store.Project{}, nil, nil)
 	}
 	for _, tc := range []struct {
 		body string

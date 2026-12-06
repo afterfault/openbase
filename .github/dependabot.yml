@@ -1,0 +1,51 @@
+# Weekly dependency update pull requests. Their checks run like any other pull
+# request's (see each workflow's runs-on); security updates are not delayed by
+# the schedule.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: bun
+    directories:
+      - /web
+      - /packages/embed
+      - /images/functions
+      - /bench
+      - /conformance
+      - /tasks
+      - /examples/node
+      - /examples/embed-ade
+      - /scripts/botauth-verify
+      - /scripts/demos
+      - /internal/gateway/testdata/clients
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      js-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /images/browser
+      - /images/server
+      - /images/functions
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

@@ -299,7 +299,7 @@ test("runs the suite with a bounded worker pool in its own process group", () =>
   const { result, log } = run();
   expect(result.status).toBe(42);
   expect(log).toMatch(
-    /bunx vitest run --pool=forks --maxWorkers=2 --minWorkers=1 url=http:\/\/127\.0\.0\.1:8080 network=openbase-sessions-conformance-unit/,
+    /bunx vitest run --pool=forks --maxWorkers=2 url=http:\/\/127\.0\.0\.1:8080 network=openbase-sessions-conformance-unit/,
   );
   const custom = run({ env: { OPENBASE_CONFORMANCE_WORKERS: "1" } });
   expect(custom.log).toContain("--maxWorkers=1");

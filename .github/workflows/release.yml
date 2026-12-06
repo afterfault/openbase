@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag like v0.1.0 publishes the server, browser and functions images
-# to GHCR (their digests go in images.txt) and creates a
+# to GHCR for linux/amd64 and linux/arm64, as one multi-arch manifest list per
+# tag (the lists' digests go in images.txt), and creates a
 # GitHub release with the compose bundle, the Helm chart, the operator
 # manifests, the CLI for macOS, Linux and Windows (amd64 and arm64), the
 # rendered Homebrew formula and scripts/install.sh. One SHA256SUMS covers every
@@ -23,7 +24,9 @@ permissions:
 # uses Go's defaults. On GitHub-hosted runners the step is skipped and setup-go
 # caches as usual.
 env:
-  OPENBASE_CI_GO_CACHE: /mnt/volume_blr1_1795277818626/ci-cache/afterfault-openbase
+  # The runner host's persistent Go cache directory, set as a repository
+  # variable; empty on hosts without one, where Go uses its defaults.
+  OPENBASE_CI_GO_CACHE: ${{ vars.OPENBASE_CI_GO_CACHE }}
 
 jobs:
   images:
@@ -35,11 +38,16 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      # The arm64 images' RUN steps (apt and apk) run under QEMU on the amd64
+      # runner; the Go and web stages cross-compile natively (images/*/Dockerfile).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -54,25 +62,27 @@ jobs:
           echo "browser=ghcr.io/$owner/openbase-browser" >> "$GITHUB_OUTPUT"
           echo "functions=ghcr.io/$owner/openbase-functions" >> "$GITHUB_OUTPUT"
       - name: Browser image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: images/browser/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           tags: |
             ${{ steps.names.outputs.browser }}:${{ github.ref_name }}
             ${{ steps.names.outputs.browser }}:latest
       - name: Server image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: images/server/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           build-args: VERSION=${{ github.ref_name }}
           tags: |
@@ -80,19 +90,22 @@ jobs:
             ${{ steps.names.outputs.server }}:latest
       - name: Functions image
         # The compose bundle pins OPENBASE_FUNCTION_IMAGE to this release's tag.
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: images/functions/Dockerfile
           push: true
-          # A plain manifest, not an index with a provenance entry, so Docker on
-          # other platforms can still pull these amd64-only images.
+          platforms: linux/amd64,linux/arm64
+          # An index of the two platform manifests only, with no provenance
+          # entry (an "unknown/unknown" platform some clients trip over).
           provenance: false
           tags: |
             ${{ steps.names.outputs.functions }}:${{ github.ref_name }}
             ${{ steps.names.outputs.functions }}:latest
       - name: Image digests
         # Written to images.txt in the release, so users can pin by digest.
+        # Each is a manifest list's digest; the step fails unless the list
+        # holds exactly linux/amd64 and linux/arm64.
         id: digests
         env:
           SERVER: ${{ steps.names.outputs.server }}
@@ -105,6 +118,8 @@ jobs:
           for image in "$SERVER" "$BROWSER" "$FUNCTIONS"; do
             digest=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
             case "$digest" in sha256:*) ;; *) echo "no digest for $image:$TAG" >&2; exit 1 ;; esac
+            platforms=$(docker buildx imagetools inspect "$image:$TAG@$digest" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+            [ "$platforms" = "linux/amd64 linux/arm64 " ] || { echo "$image:$TAG has platforms '$platforms', want linux/amd64 and linux/arm64" >&2; exit 1; }
             list="$list$image:$TAG@$digest "
           done
           echo "list=$list" >> "$GITHUB_OUTPUT"
@@ -118,7 +133,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Keep Go's caches on the runner host
@@ -130,7 +145,7 @@ jobs:
           else
             echo "no Go cache directory on this runner host; Go uses its defaults"
           fi
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false # a release builds from scratch, with no cache another run wrote
@@ -150,6 +165,8 @@ jobs:
         env:
           GOTOOLCHAIN: auto
         run: |
+          # Self-hosted runners may lack zip; GitHub-hosted ones have it.
+          command -v zip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq zip; }
           set -eu
           mkdir -p dist/cli
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
@@ -181,7 +198,7 @@ jobs:
             -e "s/@SHA256_LINUX_AMD64@/$(sum openbase_linux_amd64.tar.gz)/" \
             packaging/homebrew/openbase.rb > dist/cli/openbase.rb
           ! grep -n "@[A-Z0-9_]*@" dist/cli/openbase.rb
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli
           path: dist/cli/
@@ -197,10 +214,10 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.2
       - name: Pin the release version
@@ -233,7 +250,7 @@ jobs:
           scripts/check-pinned-images.sh dist/openbase-operator.yaml
           cat deploy/operator/crd/*.yaml > dist/openbase-operator-crd.yaml
           cp deploy/operator/admission-policy.yaml dist/openbase-operator-admission-policy.yaml
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli
           path: dist/cli
@@ -254,7 +271,7 @@ jobs:
         # Artifact attestations need a public repository (or GitHub Enterprise
         # Cloud), so a release cut while the repository is private has none.
         if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/release/*
       - name: Create release

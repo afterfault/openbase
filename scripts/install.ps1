@@ -21,7 +21,11 @@
 	$repo = 'afterfault/openbase'
 	function Fail([string]$msg) { throw "openbase install: $msg" }
 
-	$arch = $env:PROCESSOR_ARCHITEW6432
+	# The machine's own architecture, from the system environment: an x64
+	# PowerShell emulated on Windows on Arm sees AMD64 in its own
+	# PROCESSOR_ARCHITECTURE (and no PROCESSOR_ARCHITEW6432).
+	$arch = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
+	if (-not $arch) { $arch = $env:PROCESSOR_ARCHITEW6432 }
 	if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
 	switch ($arch) {
 		'AMD64' { $arch = 'amd64' }
@@ -92,7 +96,7 @@
 			}
 		}
 		if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
-		Write-Host 'Next: openbase up (needs Docker Desktop), or openbase connect claude-code for a server you already run'
+		Write-Host 'Next: openbase connect claude-code --local (a Chrome on this machine, no server), or openbase up (needs Docker Desktop) and then openbase connect claude-code'
 	} finally {
 		Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 	}

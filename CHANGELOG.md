@@ -6,6 +6,166 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.1
+
+### MCP
+
+- When the OpenBase server, or the tunnel or VPN in front of it, stops answering, `openbase mcp` in remote mode tries it again for about 10 seconds, then serves the page and session tools on this machine's browser under the same names, says so once in the next result and reopens the page the agent was on. It goes back to the server at the next `session_create` that finds it answering. `OPENBASE_FALLBACK=off` turns this off.
+- A `navigate` that fails because the bridge's home exit is offline (the server reports it as not connected) runs on this machine's browser the same way. A paused exit, or one that refused the address, is never bypassed. Pages loaded there follow the exit's rules.
+- While the bridge serves on this machine, that browser opens only `http` and `https` pages, and never private, LAN, loopback or metadata addresses (except a port `tunnel_open` serves).
+- An HTTP status from the server (429, 413, 400, 500...) is reported as the server's answer instead of being read as an outage; only 502, 503 and 504 count as the server not answering. A call the server stops answering while it waits (pings get no answer) now fails over too.
+- The bridge no longer sends a call twice after a dropped connection unless the call never reached the server or only reads: an action that may have run is reported with an unknown outcome instead of being repeated. `navigate` to a `javascript:` or other non-web URL counts as an action.
+- A panic while serving a call becomes that call's error instead of ending `openbase mcp`, and each run logs to `~/.openbase/logs`, including the stack of a crash.
+- A page call that names a session that failed or timed out, or a well-formed id the project has no session for, gets a new session (with the old one's context and tabs when it was this connection's) instead of an error; later calls naming the old id reach the new session. A session the agent released stays ended for every call but `navigate`, and an id that is not a session id is still an error.
+- Tools accept the argument names agents commonly guess, such as `x`/`y` for `scroll`'s `dx`/`dy`, `href` for `navigate`'s `url` and `session_id` for `sessionId`; the documented schemas are unchanged. `evaluate`'s `function` is called (`(source)()`), and `type` does not read `keys` as text.
+
+### Install ergonomics and onboarding
+
+- Added the zero-dependency `@afterfault/openbase` npm/`npx` wrapper (`packages/cli`): downloads the platform's official `openbase` release archive over HTTPS (refusing TLS downgrade redirects), verifies SHA-256 against `SHA256SUMS`, and caches the verified binary in a persistent user cache path so `npx @afterfault/openbase connect <client> --local` works permanently.
+- Surfaced Homebrew (`brew install afterfault/tap/openbase`), `npx`/`npm`, shell, and PowerShell install options up front and updated `install.sh` and Homebrew caveats to highlight zero-Docker `--local` mode before Docker `openbase up`.
+- Reordered `README.md` and `docs/quickstart.md` so developers start in 15 seconds with zero Docker (`--local`) and scale up cleanly to Docker / Kubernetes infrastructure (`openbase up`), with a 3-way comparison of OpenBase vs local browser drivers vs hosted browser APIs.
+- Scoped the embed SDK package as `@afterfault/openbase-embed` (`packages/embed`, Apache-2.0) to match the `afterfault` npm organization alongside `@afterfault/openbase`.
+
+### Local mode, performance and client setup
+
+- `openbase connect opencode` (alias `open-code`) adds first-class OpenCode support (user `~/.config/opencode/opencode.json` / `.jsonc`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`, and project `opencode.json`, both local stdio and remote HTTP).
+- Local mode now falls back to Brave and cached Playwright Chromium (`ms-playwright` / `PLAYWRIGHT_BROWSERS_PATH`) when Chrome, Chromium, Edge and Chrome for Testing are not installed, and fixes cross-OS candidate path resolution on Windows.
+- Faster, lighter local daemon and CDP multiplexer: eliminated per-connection goroutine leaks on short-lived daemon calls, zero-copy NUL-framed CDP envelope parsing and event pass-through, single-allocation outbound framing, coalesced socket writes, 1-byte read removal in `DialCDP`, in-memory `userAgentMetadata` caching, and faster daemon dial backoff (`10ms` start).
+- Faster, lighter browser driver: zero-copy `axValue` decoding and buffer reuse in snapshots and `observe` diffs, zero-retention `PostBytes` tracking and early-skip of ignored `Network.*` events, fixed-capacity ring buffers for logs and network history, smaller per-connection stream buffers (`64 KiB` vs `1 MiB`), 1-RTT pipelined tab domain enabling, event-driven `waitLoad` wakeups on `Page.loadEventFired`, and removal of a duplicate `Page.getLayoutMetrics` call on element screenshots.
+- `openbase b chain` reuses one daemon socket connection and one browser lookup across all chained commands.
+
+### Stealth
+
+- The rest of a stealth session agrees with that identity, in pages, iframes and dedicated and shared workers alike: an Intel UHD 620 WebGL GPU (ANGLE, Direct3D 11) with that GPU's limits (never above what SwiftShader supports) and extensions in place of SwiftShader; the speech voices Chrome on Windows lists for the session's language; Windows font names (Calibri and Cambria through metric-compatible fonts) and none of the image's Linux font names; at most 8 cores; and no sign of a DevTools client in how logged errors are read.
+- A stealth session given no locale or time zone takes them from where its traffic leaves: it looks up its exit's country the way its traffic leaves (Cloudflare's trace page by default) and uses that country's locale, time zone and `Accept-Language`. `OPENBASE_STEALTH_GEO_URL` points the lookup elsewhere, or `off` turns it off. A failed lookup leaves the session as before. The lookup is never reported as one of the session's navigation violations, and it is skipped where the session's allowed domains or navigation policy would refuse it, where it is offline, and where its proxies are chosen per domain.
+- The stealth bench compares two stacks side by side (`BENCH_ARMS`), reads public bot-detection pages, and checks workers, iframes, fonts and voices against the page.
+
+## v0.3.0
+
+### Sessions
+
+- A create over a project's concurrency or the server's caps is refused with `429` at once, also during a burst, instead of waiting for every create ahead of it. API errors and created sessions carry `Server-Timing: app;dur=<ms>`.
+- `browserSettings.audio: true` gives a session a virtual speaker and microphone. Pages play sound and get the microphone without a prompt. Sessions without it are unchanged and run no audio server. See [docs/audio.md](docs/audio.md).
+- `GET /v1/x/sessions/{id}/audio/speaker` streams what the session plays, and `GET /v1/x/sessions/{id}/audio/mic` plays what you send into its microphone: WebSockets of raw 16-bit mono PCM at 48000 Hz, or 8000, 16000 or 24000 with `rate`.
+- The browser image includes `pulseaudio` and `pulseaudio-utils`.
+- `browserSettings.camera: true` gives a session a virtual camera. `PUT /v1/x/sessions/{id}/camera` shows a PNG, JPEG or GIF image (an animated GIF loops), a YUV4MPEG2 video or an MJPEG video; `GET /v1/x/sessions/{id}/camera/frames` is a WebSocket that shows each JPEG or PNG frame you send. Pages already using the camera switch at once. No kernel module is needed. Sessions without it are unchanged. See [docs/camera.md](docs/camera.md).
+- `POST /v1/x/sessions/{id}/permissions` grants an origin the camera, microphone, notifications, clipboard or geolocation for the rest of the session; `DELETE` resets the grants.
+- A session whose browser misses its start time is retried with twice as long, up to `OPENBASE_SESSION_START_TIMEOUT_MAX`, instead of the same time again. On a host that starts browsers a little slower than `OPENBASE_SESSION_START_TIMEOUT`, creates now succeed on the retry instead of failing every attempt.
+- A create that fails because the browser did not start, for a reason a busy host explains, says that creating the session again is safe and which settings help (`OPENBASE_SESSION_START_TIMEOUT`, `OPENBASE_WARM_POOL_SIZE`).
+
+### MCP
+
+- `OPENBASE_OOPIF=1` (opt-in) reads and acts on cross-site (out-of-process) iframes: snapshots inline their content and their elements get frame refs such as `f2e42`. See [docs/out-of-process-iframes.md](docs/out-of-process-iframes.md).
+- `navigate` with no session, or after the current session was released, starts a session with the defaults and its result begins `Started session <id> ...`. Other page tools with no session say that `navigate` or `session_create` starts one.
+- `session_create timeoutSeconds` and `session_extend seconds` outside 60 to 21600 are clamped, and the result says which value was used, instead of failing.
+- `navigate` failing with `net::ERR_TUNNEL_CONNECTION_FAILED` names the home exit the session uses (and whether it is paused) and how to go on. `egress.exit: "none"` creates a session without a home exit, also over the bridge's `--exit` default; no exit can be named `none`.
+- `select_option` also works on a `<label>` of a `<select>`, on a wrapper holding one `<select>`, and on a wrapper holding one combobox (ng-select, react-select).
+- `screenshot` of one element leaves out fixed and sticky elements drawn over it (a sticky header, a floating button), and shows them again right after.
+- Sessions the MCP server starts by itself (`navigate` with no session open, or a replacement for one that ended) now use the home exit set with `openbase mcp --exit` or `OPENBASE_EXIT`. Before, only `session_create` used it, so an agent that just navigated browsed from the server's own address. HTTP clients can send the exit in the `X-OpenBase-Exit` header.
+- `openbase mcp` no longer exits when the OpenBase server is unreachable or its settings are missing, which MCP clients showed only as "connection closed". It starts within seconds and lists `openbase_status`, which says what is wrong (nothing answers at the URL, a refused key, no key at all) and how to fix it, then retries by itself and lists the browser tools once the server answers. The missing-key error now explains that MCP clients pass the key in the server's settings, which a shell run does not have.
+- `tunnel_open port=<port>`: an agent behind the stdio bridge (`openbase mcp`, which the Claude Code plugin and `openbase connect` use) opens a tunnel to a dev server on its own machine and attaches it to its session in one call. It needs no shell, no CLI and no API key in its environment, and says plainly when nothing listens on the port. The server's instructions, `navigate` and the Claude Code skills now point agents to it.
+- A page tool on a page that stops answering (a bot-check page whose script loops, a hung tab) ends after 1 minute, or 90 seconds for `navigate`, plus any `timeoutMs` it was given, and says to start a fresh browser with `session_create`, instead of waiting until the client gives up. Calls holding an action for a person's decision have no such limit.
+- `wait_for` with `timeMs` says how long it waited.
+- Over the stdio bridge to a server, the `mode: remote` line is on the first result and on errors only; `_meta.openbase.mode` is still on every result.
+- `session_create` takes `audio`. New tools `audio_record` (the speaker for up to 120 seconds, saved as a WAV file) and `audio_play` (a WAV, MP3, FLAC or Ogg file from a URL or base64 into the microphone).
+- `session_create` takes `camera`. New tools `camera_set` (a file from a URL or base64 onto the camera) and `permissions_grant` (an origin's permissions, so no prompt appears).
+- navigate remembers the pages a project's agents reach on each site (host and path, no query string). When an agent lands on a missing page, an error page or a bot check, the result lists up to five pages on that site that worked, closest to the requested URL first. Nothing is kept for strict-privacy or stealth sessions; pages expire with `OPENBASE_RETENTION_DAYS` and are deleted with the project.
+
+### arm64 images
+
+- The control plane, browser and functions images are published for
+  linux/arm64 next to linux/amd64, as one multi-arch tag, so Apple Silicon
+  Macs and arm64 Linux hosts (such as Graviton) run OpenBase natively. The
+  browser image ships the same Debian Chromium build on both architectures.
+- `openbase up` pulls an image again for Docker's own architecture when the
+  local copy is for another one (such as an amd64 image pulled before arm64
+  builds existed), and keeps the local copy when the registry has no build
+  for it.
+- `install.sh` installs the arm64 build on an Apple Silicon Mac also from a
+  terminal running under Rosetta, and `install.ps1` the arm64 build on
+  Windows on Arm also from an emulated x64 PowerShell.
+- A daily workflow moves the browser image's Chromium to Debian's newest
+  build for both architectures and opens a pull request with the change.
+
+### Connecting agent tools
+
+- `openbase connect <client> --local` connects a tool to a Chrome on this machine (local mode): it writes `openbase mcp` with `OPENBASE_MODE=local` and needs no server and no API key, so it works on a machine without Docker. It never writes a key, even when one is configured.
+- `openbase connect <client>` with no server configured now names `--local` in its error.
+- The Windows installer's last line names `openbase connect claude-code --local` as a first step that needs no Docker.
+
+### Home exit
+
+- A home exit on a network with no IPv6 route no longer fails sites that list IPv6 addresses first (example.com, many large sites) with ERR_TUNNEL_CONNECTION_FAILED: it tries IPv6 and IPv4 addresses side by side, 250 ms apart, and uses the first that connects.
+- A home exit no longer drops after one late ping: both sides allow three in a row, which a laptop under memory pressure hit every few minutes. A page load that starts while a recently connected exit is reconnecting waits up to 10 seconds for it instead of failing with `ERR_TUNNEL_CONNECTION_FAILED`.
+
+### Local mode
+
+- `openbase browser install` on Linux checks that the Chrome for Testing it downloaded can start. When system libraries are missing (common on a fresh server), it names them and prints the command that installs them; a browser that fails to start for that reason says the same instead of "see the daemon log".
+- A headless local browser presents to sites as the same browser with a window: no `HeadlessChrome` in the User-Agent header, `navigator.userAgent` or the client hints (pages, frames and workers, from the first request, across navigations), with the browser's own brands, versions and platform kept; `navigator.webdriver` is `false`; the window and screen are 1920x1080 instead of 800x600. Bot defences that refused the headless name (an "Access Denied" 403, a refused HTTP/2 stream, a CAPTCHA, an "update your browser" page) let it in as they let in the person's own Chrome. Headed browsers also start with `navigator.webdriver` off.
+- `openbase mcp` drives a Chrome (or Edge) on your own machine by default: no Docker, server or network needed, `localhost` reachable directly, and `initialize` answers at once. See [docs/local-mode.md](docs/local-mode.md).
+- `OPENBASE_MODE=auto|local|remote` chooses where tools run. In `auto`, a configured server still serves the server-only tools, page tools fall back to the local browser when the server does not answer, and a Linux box with no display and a server on loopback keeps using that server.
+- Every result ends with the mode that served it and carries `_meta.openbase.mode`; `openbase_status` reports both modes and why.
+- Many `openbase mcp` processes share one browser through a per-user daemon, each in its own browser context, so one agent never sees or closes another's tabs.
+- New commands: `openbase browser install` (Chrome for Testing into `~/.openbase/browsers`) and `openbase browser status`. New settings: `OPENBASE_CHROME`, `OPENBASE_LOCAL_HEADED`, `OPENBASE_LOCAL_PROFILE`, `OPENBASE_LOCAL_DIR`.
+- Safe-action holds work in local mode: `session_create` takes `safeActions`, and with your policy file (`~/.openbase/local/safe-actions.json`) the local browser holds form posts, purchases, sends and deletes of every session, `openbase b` sessions included, until you decide them. A session can only tighten your file. See [docs/local-mode.md](docs/local-mode.md#safe-actions).
+- `openbase b pending [--all]`, `approve <id>` and `reject <id>`. Approving is always your click on a confirmation page on your screen; an agent can list and reject, never approve. `list_pending_actions`, `approve_action`, `reject_action` and `decide_action` work in local mode.
+- A long local directory (`OPENBASE_LOCAL_DIR` or a deep home, common in CI and containers) no longer fails with `bind: invalid argument`: when the socket path would pass the system's limit, the daemon's socket moves to a short directory only you can open.
+
+### CDP gateway
+
+- A client sending a very large CDP message is no longer disconnected when the browser is slow to take it: a missed ping reply while a message is part way through is expected, and the idle timeout still ends a client that stops sending.
+
+### Browse commands from the shell
+
+- `openbase b <command>` drives a browser on your own machine from the shell: `goto`, `snapshot` with `@e` refs (`-i`, `-c`, `-s`, `-D` diffs, `-a` annotated screenshots), `click`, `fill`, `type`, `press`, `select`, `hover`, `scroll`, `wait`, `text`, `html`, `js`, `eval`, `screenshot`, `responsive`, `pdf`, `console`, `network`, `perf`, `cookies`, tabs, `viewport`, `status` and `stop`. See [docs/cli-browse.md](docs/cli-browse.md).
+- It runs in the local-mode daemon and browser. The first command starts them; a warm command takes about 30-50 ms.
+- Each caller gets its own session (browser context, tabs, cookies, refs, logs): `--session`, then `OPENBASE_SESSION`, then the Claude Code session, then the nearest non-shell parent process.
+- Refs stay stable across snapshots of one page and fail with a clear message once the page navigates.
+- Screenshots are written with form fields masked, network URLs hide credentials, and cookie values need `--values`.
+- Fixed: a tab opened while target discovery was attaching it could be used before its network and console tracking was on, so the first page load in a new local-mode context went unrecorded.
+
+### Browse commands: logins, handoff and the missing commands
+
+- `openbase b handoff [url]` opens the session's page in a browser window on your screen for a login, CAPTCHA or confirmation, and returns when you click **Done, hand back** (or close the window, run `openbase b handback`, or the timeout passes). The session keeps the window's cookies and storage. The MCP `handoff` tool does the same in local mode. See [docs/local-mode.md](docs/local-mode.md#handoff).
+- `--profile <name>` keeps a session's cookies and localStorage as a saved login under `~/.openbase/local/logins` (owner-only; DPAPI-encrypted on Windows), restored on the next session and across restarts. Sessions without it stay empty, as before.
+- `openbase b cookies import --from chrome|edge [--domain d]` copies cookies from your own browser after you allow it on a consent page on your screen, which lists the domains and cookie counts; Deny, closing it or no answer copies nothing. macOS Keychain, Linux v10/v11 and Windows DPAPI cookies are read; Windows app-bound (v20) cookies are counted and left behind, with handoff as the way in.
+- `openbase b cookies import <file>` reads JSON cookie lists, Playwright storage states and Netscape `cookies.txt`.
+- New commands: `upload`, `dialog accept|dismiss` (dialogs are accepted by default, and each command notes the dialogs it met with their text), `diff <url1> <url2>`, `chain` (several commands in one call), and `snapshot -C` (`@c` refs for clickable elements with no role) and `-d N`.
+- `header`, `useragent`, `links`, `forms`, `attrs`, `css`, `is` and `storage` replace the `js` workarounds. A header or user agent applies to the caller's session only, also to tabs and popups opened later; a Chrome, Edge or Opera user agent gets matching client hints. `forms` never reads password values, and `header` and `storage` show values only with `--values`.
+
+### Claude Code plugin
+
+- New `browse` skill (`/openbase:browse`): QA passes, design reviews and dev-server checks with `openbase b` shell commands on the local browser, with no MCP tool schemas in context. It covers the command loop (goto, snapshot refs, act, verify), screenshots saved to files and read back, console and failed-request checks, responsive sets, sign-ins through `handoff` and `--profile`, per-session isolation, and `stop` when done. docs/claude-code.md explains when to use it instead of the MCP tools and maps a browse CLI's commands to `openbase b`.
+
+### Docs
+
+- The `openbase b` quick start (docs/cli-browse.md) fills and clicks the refs
+  its sample sign-in page has (`@e2`, `@e4`).
+- The benchmark reproduce steps run `scripts/stack.sh` from `bench/`, where
+  they `cd` to.
+- docs/embed.md names where live-view links come from
+  (`GET /v1/sessions/{id}/debug`) instead of a command that does not exist.
+- A docs test (docs/doccheck) checks every link and anchor, every
+  `openbase` command, subcommand and flag against the real help, every API
+  call against the server's routes, and the make targets, scripts and test
+  names that shell examples use; CI runs it.
+
+### Safe actions
+
+- A project can have a minimum hold policy that sessions cannot loosen: `PUT /v1/x/admin/projects/{id}/safe-actions` with the admin key (the project API key gets 401), or `OPENBASE_SAFE_ACTIONS_MINIMUM` for every project without its own. With `{"mode":"hold"}`, a session created with no `safeActions`, with `mode: off` or with allow rules still holds what the minimum holds, and its own rules can only add holds. Sessions that set `mcpApprove` or `onTimeout: approve` are refused with 403 unless the minimum allows them (`allowMcpApprove`, `allowOnTimeoutApprove`). Without a minimum nothing changes. See [docs/safe-actions.md](docs/safe-actions.md#project-minimum).
+- A checkpoint fork gets its source session's own policy with the project's current minimum, enforced by the restored session agent; a fork whose restored browser cannot hold what the minimum requires is refused instead of starting on the source's policy.
+- A session with a minimum does not start on a session image older than the control plane, which would ignore the minimum; the create fails saying to update the image.
+- `openbase up` says how to require holds in every session.
+
+### Stealth
+
+- Stealth sessions present as Google Chrome on Windows: the User-Agent header, `navigator.userAgent`, `navigator.platform`, and the platform in `navigator.userAgentData` and `Sec-CH-UA-Platform`, in pages, frames and workers, across navigations. Some sites refuse Chrome on Linux from a server's address and let the same browser in as Windows. Sessions without stealth keep Chromium's Linux identity.
+- The stealth bench takes `BENCH_EXIT` to load its sites through a home exit.
+
+### CLI
+
+- Windows has a one-line install: `irm https://github.com/afterfault/openbase/releases/latest/download/install.ps1 | iex`. Like install.sh it takes a release tag only, verifies the zip against SHA256SUMS and installs nothing on a mismatch, never asks for administrator rights, and adds its folder to the user PATH (`OPENBASE_NO_MODIFY_PATH=1` to skip). It can replace an openbase.exe that is running.
+
 ## v0.2.0
 
 ### Element targeting

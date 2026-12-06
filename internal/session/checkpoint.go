@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -288,6 +289,10 @@ func (s *Service) restore(ctx context.Context, r store.Session, l runtime.Launch
 	if sc := l.Config.SelfConnect; sc != nil {
 		req.SelfConnectSHA256 = sc.SigningKeySHA256
 	}
+	// The restored agent still enforces its source's safe-action policy.
+	// The fork's (the source's own with the project's current minimum)
+	// replaces it, or the agent refuses the rebind and the fork fails.
+	req.SafeActions = l.Config.SafeActions
 	body, err := json.Marshal(req)
 	if err != nil {
 		return i, err
@@ -302,6 +307,11 @@ func (s *Service) restore(ctx context.Context, r store.Session, l runtime.Launch
 		err := s.rebind(ctx, i.AgentURL, s.signer.AgentToken(f.source), body)
 		if err == nil {
 			return i, nil
+		}
+		if errors.Is(err, runtime.ErrUnsupported) {
+			// The agent cannot enforce the fork's settings; asking again
+			// gets the same answer.
+			return i, err
 		}
 		if last == nil || ctx.Err() == nil {
 			last = err
@@ -328,11 +338,21 @@ func (s *Service) rebind(ctx context.Context, agent, token string, body []byte) 
 	if err != nil {
 		return err
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("agent refused the rebind: HTTP %d", resp.StatusCode)
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusConflict:
+		// The agent is up, answers to the source's token and refuses the
+		// fork's settings (RebindRequest.SafeActions): final.
+		var v struct{ Message string }
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if json.Unmarshal(raw, &v) != nil || v.Message == "" {
+			v.Message = "the restored browser cannot enforce the fork's settings"
+		}
+		return refuse("a fork of this checkpoint cannot start: " + v.Message)
 	}
-	return nil
+	return fmt.Errorf("agent refused the rebind: HTTP %d", resp.StatusCode)
 }
 
 // Refusal is a create the runtime refused because it cannot enforce one of

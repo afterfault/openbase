@@ -4,10 +4,50 @@ The image ships Debian 13 Chromium `156.0.8078.114-1~deb13u1` (trixie-security, 
 Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
 security updates and its open-source build supports unpacked extensions.
 The build pins both base-image digests, the Debian archive timestamp and the
-Chromium package version. The Go compiler runs in the builder stage. On amd64,
+Chromium package version. The Go compiler runs in the builder stage. The image
+is published for linux/amd64 and linux/arm64 ([Architectures](#architectures)). On amd64,
 Docker Engine 29.1.3 reported 403 MB of image content and 1.35 GB of disk usage.
 [Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.114-1~deb13u1/)
 · [Chromium extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)
+
+## Architectures
+
+Every release publishes the browser, server and functions images as one
+manifest list per tag with a linux/amd64 and a linux/arm64 image, so
+`docker pull` (and `openbase up`) takes the host's own: Apple Silicon Macs
+(Docker Desktop, OrbStack, colima), Graviton and other arm64 Linux hosts run
+the images natively, without emulation.
+
+Both architectures install the same Debian package, `chromium` at the
+version in `ARG CHROMIUM`, from the same `ARG SNAPSHOT`. Debian builds
+Chromium from one source package for amd64 and arm64, so the two images ship
+the same Chromium release, with the same version string, brands and
+features; only the machine code differs. `scripts/chromium-bump.sh` moves
+the pin only to a version Debian has for both architectures (and for
+`chromium-common` and `chromium-headless-shell`), so the images never ship
+different Chromium releases per architecture.
+
+Chrome for Testing is not an option for this image on either architecture:
+it has no linux-arm64 build, and it is Google-branded.
+
+What a page sees differs by architecture only where Chromium reports the
+machine. Without stealth, a session keeps Chromium's own Linux identity:
+`navigator.platform` is `Linux x86_64` on amd64 and `Linux aarch64` on
+arm64, and the `architecture` client hint is `x86` or `arm`; the
+`User-Agent` string says `X11; Linux x86_64` on both, as Chromium's reduced
+user agent does. A stealth session's override replaces all of these with
+Chrome on 64-bit Windows (`Win32`, `architecture` `x86`, `bitness` `64`) on
+both architectures ([stealth](stealth.md)), and its TLS and HTTP/2
+fingerprint is the Chromium in the image on each.
+
+The Go agent is cross-compiled for the target in a builder stage that runs on
+the build host's platform; only the Debian package installation runs under
+QEMU when an amd64 host builds the arm64 image. To build one architecture
+locally:
+
+```sh
+docker buildx build --platform linux/arm64 -f images/browser/Dockerfile -t openbase/browser:arm64 --load .
+```
 
 ## Browser startup
 
@@ -28,6 +68,7 @@ both long-lived service processes.
 | `--disable-sync --disable-background-networking` | Limit browser-initiated background traffic. |
 | `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Limit WebRTC UDP to proxied connections. |
 | `--enable-unsafe-swiftshader` | Allow Chromium's SwiftShader software renderer, so pages get WebGL and WebGL2 in a container without a GPU. On by default; `browserSettings.softwareWebGL: false` (or `OPENBASE_BROWSER_SOFTWARE_WEBGL=false` for every session) leaves it out, and pages then get no WebGL context. See [Software WebGL](#software-webgl). |
+| `--enable-features=WebMCP` | Give every page `document.modelContext`, so it can declare tools for agents. Only with `OPENBASE_BROWSER_WEBMCP=true`, never for stealth sessions. See [webmcp.md](webmcp.md). |
 | `--lang`, profile language preferences, `TZ`, `--user-agent` | Apply the session's locale, timezone and requested user agent. |
 | `--load-extension` and `--disable-extensions-except` | Load the session's unpacked extensions. |
 
@@ -293,6 +334,23 @@ behind, 2 when the check itself fails. The `Chromium freshness` workflow runs it
 daily (a failure opens or updates the issue "Browser image Chromium is behind
 Chrome stable") and on every pull request, where it never blocks a merge.
 
+The same daily run then runs `scripts/chromium-bump.sh`, which reads Debian's
+trixie-security package lists for amd64 and arm64 in the snapshot archive
+(yesterday's snapshot, which the archive has finished importing) and moves
+`CHROMIUM` and `SNAPSHOT` in every browser Dockerfile, and the pin line at
+the top of this page, to the newest version present for `chromium`,
+`chromium-common` and `chromium-headless-shell` on both architectures. It
+never moves the pin backwards, and it writes only versions and timestamps
+that match a strict pattern; apt verifies the packages' signatures at build
+time. When it moves the pin, the workflow pushes the branch
+`chromium-bump/<version>` and opens a pull request that names the version,
+the Chrome stable comparison and the tracking issue. A version that already
+has a pull request, open or closed, is left alone. A pull request opened by
+a workflow does not start the checks by itself: close and reopen it to run
+them. If the repository does not allow workflows to open pull requests, the
+branch is still pushed and the tracking issue gets a link to open one.
+`scripts/chromium-bump-test.sh` checks the script against a fake archive.
+
 Why Debian: its Chromium is open source, loads unpacked extensions, gets
 Debian security updates, and every build is signed and archived on
 snapshot.debian.org for amd64 and arm64, so an image build is reproducible.
@@ -305,8 +363,9 @@ amd64-only on Linux and has redistribution terms to review.
 ## Updating Chromium
 
 1. Select the Debian stable security version and a signed Debian snapshot that
-   contains it for the deployment architectures. Update `CHROMIUM` and
-   `SNAPSHOT` in the Dockerfile. Refresh the pinned base digests when changing
+   contains it for amd64 and arm64 (`scripts/chromium-bump.sh` does this and
+   edits the files; `CHROMIUM_SNAPSHOT=<timestamp>` picks the snapshot).
+   Update `CHROMIUM` and `SNAPSHOT` in the Dockerfile. Refresh the pinned base digests when changing
    the base images. Snapshot dates preserve the dependency versions available
    to APT at build time. [Debian Chromium tracker](https://tracker.debian.org/pkg/chromium)
 2. From the repository root, run the commands below on a Docker host. The
@@ -322,4 +381,6 @@ make image BROWSER_IMAGE=openbase/browser:b-test
 OPENBASE_TEST_BROWSER_IMAGE=openbase/browser:b-test go test -race -count=1 -tags integration -timeout 15m -v ./internal/gateway
 docker image ls --filter reference=openbase/browser:b-test
 docker image rm openbase/browser:b-test
+# The arm64 image builds (under QEMU on an amd64 host) from the same pin:
+docker buildx build --platform linux/arm64 -f images/browser/Dockerfile --output type=cacheonly .
 ```

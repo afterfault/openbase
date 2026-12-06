@@ -6,11 +6,13 @@ package mcp
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -39,6 +41,15 @@ type BridgeOptions struct {
 	// SetupError, when set, is why the bridge has no settings (no API key,
 	// say): it serves only openbase_status, which explains it.
 	SetupError error
+	// Fallback, when set, is local mode on this machine: it serves the page
+	// tools while the server does not answer (OPENBASE_FALLBACK=local).
+	Fallback *LocalOptions
+
+	// fallback replaces Fallback in tests.
+	fallback fallback
+	// lookup replaces the resolver the fallback's address checks use, in
+	// tests.
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 type keyTransport struct {
@@ -59,7 +70,11 @@ func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.exit != "" {
 		r.Header.Set(ExitHeader, t.exit)
 	}
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if err == nil {
+		recordStatus(r.Context(), resp.StatusCode)
+	}
+	return resp, err
 }
 
 // bridge forwards one local MCP client to the remote server.
@@ -92,6 +107,18 @@ type bridge struct {
 	// on it. tunnels holds them by local port.
 	ctx     context.Context
 	tunnels map[int]*bridgeTunnel
+
+	// readOnly are the server's tools marked read-only, safe to send again;
+	// props are each listed tool's documented argument names.
+	readOnly map[string]bool
+	props    map[string]map[string]bool
+	// fb serves calls on this machine while the server does not answer
+	// (nil: OPENBASE_FALLBACK=off); fail says whether it does now.
+	fb   fallback
+	fail failState
+	// page is the last page the server session loaded through navigate,
+	// reopened on this machine at a switch.
+	page string
 }
 
 // label is the owner label for the server: the local client's name and the
@@ -144,19 +171,39 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 	if o.Local == nil {
 		o.Local = &sdk.StdioTransport{}
 	}
-	br := &bridge{o: o, id: rand.Text()[:8], tools: map[string]bool{}, ctx: ctx, tunnels: map[int]*bridgeTunnel{}}
+	// The bridge's own goroutines end before it returns.
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	br := newBridge(ctx, o)
+	if o.fallback != nil {
+		br.fb = o.fallback
+	} else if o.Fallback != nil {
+		fb, err := newLocalFallback(*o.Fallback)
+		if err != nil {
+			o.Logger.Warn("no fallback to this machine's browser", "error", err.Error())
+		} else {
+			br.fb = fb
+		}
+	}
+	if br.fb != nil {
+		defer br.fb.close()
+	}
 	br.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-bridge", Version: version.Version}, &sdk.ClientOptions{
 		// The server's tool list changes with the project's settings
 		// (evaluate on or off): follow it. Not in the handler itself, which
 		// runs while the session reads its messages.
 		ToolListChangedHandler: func(context.Context, *sdk.ToolListChangedRequest) {
 			go func() {
+				defer logPanic(o.Logger, "tool list update")
 				if _, err := br.sync(ctx); err != nil && ctx.Err() == nil {
 					o.Logger.Warn("could not update the OpenBase tool list", "error", err.Error())
 				}
 			}()
 		},
 		ProgressNotificationHandler: func(ctx context.Context, req *sdk.ProgressNotificationClientRequest) {
+			defer logPanic(o.Logger, "progress notification")
 			br.mu.Lock()
 			local := br.local
 			br.mu.Unlock()
@@ -184,12 +231,24 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 			instructions = init.Instructions
 		}
 	}
+	// A server that does not answer as the bridge starts: this machine's
+	// browser serves the page tools until it does.
+	local := down != nil && o.SetupError == nil && br.canFallBack() == nil
+	if local {
+		instructions = localInstructions + fmt.Sprintf(" The OpenBase server at %s did not answer as this MCP server started, so this machine's browser serves the tools; the bridge goes back to the server at a session_create once it answers.", o.BaseURL)
+	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
+	srv.AddReceivingMiddleware(recovering(o.Logger))
 	br.mu.Lock()
 	br.srv = srv
 	br.mu.Unlock()
 	if down == nil {
-		n, err := br.sync(ctx)
+		// MCP clients give up on a server that has not answered initialize
+		// within about 30 seconds: a server slow to list its tools counts
+		// as down, and the retry lists them once it answers.
+		sctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		n, err := br.sync(sctx)
+		cancel()
 		if err != nil {
 			down = err
 		} else {
@@ -205,7 +264,19 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 			o.Logger.Error("OpenBase is not set up; serving openbase_status", "error", down.Error())
 		} else {
 			o.Logger.Warn("OpenBase server unreachable; serving openbase_status and retrying", "server", o.BaseURL, "error", down.Error())
-			go br.retry(ctx)
+			if local || br.canFallBack() == nil {
+				for _, t := range br.fb.tools() {
+					br.mu.Lock()
+					br.props[t.Name] = schemaProps(t.InputSchema)
+					br.mu.Unlock()
+					srv.AddTool(t, br.forward(t.Name))
+				}
+				br.switchLocal(fmt.Sprintf("the OpenBase server at %s did not answer as this MCP server started (%s)", o.BaseURL, short(down)))
+				br.mu.Lock()
+				br.fail.startup = true
+				br.mu.Unlock()
+			}
+			wg.Go(func() { br.retry(ctx) })
 		}
 	}
 	ss, err := srv.Connect(ctx, o.Local, nil)
@@ -213,6 +284,12 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		return err
 	}
 	return ss.Wait()
+}
+
+// newBridge is a bridge with nothing connected yet.
+func newBridge(ctx context.Context, o BridgeOptions) *bridge {
+	return &bridge{o: o, id: rand.Text()[:8], tools: map[string]bool{}, ctx: ctx, tunnels: map[int]*bridgeTunnel{},
+		readOnly: map[string]bool{}, props: map[string]map[string]bool{}}
 }
 
 func statusTool() *sdk.Tool {
@@ -240,6 +317,7 @@ func (br *bridge) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}
 // retry tries the server until it answers, waiting 2 s, then 4 s, and so
 // on up to bridgeRetry.
 func (br *bridge) retry(ctx context.Context) {
+	defer logPanic(br.o.Logger, "server retry")
 	wait := 2 * time.Second
 	for {
 		select {
@@ -269,7 +347,7 @@ func (br *bridge) goOnline(ctx context.Context) error {
 	defer cancel()
 	_, err := br.connect(cctx)
 	if err == nil {
-		_, err = br.sync(ctx)
+		_, err = br.sync(cctx)
 	}
 	br.mu.Lock()
 	br.down = err
@@ -331,15 +409,23 @@ func (br *bridge) sync(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	listed := map[string]bool{}
+	readOnly := map[string]bool{}
+	props := map[string]map[string]bool{}
 	var tools []*sdk.Tool
 	for t, err := range remote.Tools(ctx, nil) {
 		if err != nil {
 			return 0, fmt.Errorf("list OpenBase tools: %w", err)
 		}
 		listed[t.Name] = true
+		readOnly[t.Name] = t.Annotations != nil && t.Annotations.ReadOnlyHint
+		props[t.Name] = schemaProps(t.InputSchema)
 		tools = append(tools, t)
 	}
 	br.mu.Lock()
+	br.readOnly = readOnly
+	for name, p := range props {
+		br.props[name] = p
+	}
 	var gone []string
 	for name := range br.tools {
 		if !listed[name] {
@@ -372,13 +458,19 @@ func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 	t := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyTransport{key: br.o.APIKey, label: br.label, base: http.DefaultTransport, exit: br.o.Exit}}}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	cctx, st := withStatus(cctx)
 	cs, err := br.client.Connect(cctx, t, nil)
 	if err != nil {
-		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
+		return nil, fmt.Errorf("connect to %s: %w", endpoint, answer(err, st))
 	}
 	br.mu.Lock()
+	old := br.remote
 	br.remote = cs
 	br.mu.Unlock()
+	if old != nil {
+		// A connection that failed: let go of its stream.
+		go func() { _ = old.Close() }()
+	}
 	return cs, nil
 }
 
@@ -386,54 +478,200 @@ func (br *bridge) forward(name string) sdk.ToolHandler {
 	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		br.mu.Lock()
 		br.local = req.Session
-		remote := br.remote
+		on := br.fail.on
+		props := br.props[name]
 		br.mu.Unlock()
 		br.setOwner(req.Session)
-		p := &sdk.CallToolParams{Name: name, Arguments: req.Params.Arguments}
-		if name == "session_create" && br.o.Exit != "" {
-			args, err := withDefaultExit(req.Params.Arguments, br.o.Exit)
-			if err != nil {
-				return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: err.Error()}}}, nil
+		args := normalizeArgs(props, name, req.Params.Arguments)
+		if on && br.leaveStartupFallback() {
+			on = false
+		}
+		if on {
+			if name != "session_create" {
+				return br.serveLocal(ctx, req, name, args), nil
 			}
-			p.Arguments = args
+			// A new session is where the bridge may go back to the server.
+			note, ok := br.switchBack(ctx)
+			if !ok {
+				return br.serveLocal(ctx, req, name, args), nil
+			}
+			return noteFirst(br.remoteCall(ctx, req, name, args), note), nil
 		}
-		if tok := req.Params.GetProgressToken(); tok != nil {
-			// Forward the token as it arrived. A numeric token decodes as
-			// float64, which SetProgressToken rejects with a panic.
-			p.Meta = sdk.Meta{"progressToken": tok}
-		}
-		res, err := br.callRemote(ctx, remote, p)
-		if err != nil {
-			res = &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: "OpenBase server unreachable: " + err.Error()}}}
-		}
-		// A bridge is always remote: the line says so on the first result
-		// and on errors; every result carries _meta.openbase.mode.
-		line := ""
-		if (res != nil && res.IsError) || br.stamped.CompareAndSwap(false, true) {
-			line = "mode: remote (OpenBase server at " + br.o.BaseURL + ")"
-		}
-		return stamp(res, ModeRemote, line), nil
+		return br.remoteCall(ctx, req, name, args), nil
 	}
 }
 
-// callRemote calls a tool on the server, reconnecting once when the server
-// restarted or dropped the MCP session. The new connection starts with no
-// current browser session.
-func (br *bridge) callRemote(ctx context.Context, remote *sdk.ClientSession, p *sdk.CallToolParams) (*sdk.CallToolResult, error) {
-	if remote == nil {
-		var err error
-		if remote, err = br.connect(ctx); err != nil {
+// remoteLine is the last line of a result the server served.
+func (br *bridge) remoteLine() string {
+	return "mode: remote (OpenBase server at " + br.o.BaseURL + ")"
+}
+
+// stampRemote marks a result the server served. A bridge serves from the
+// server unless it switched to this machine's browser: the line naming the
+// server is on the first such result (again after a switch back) and on
+// errors; every result carries _meta.openbase.mode.
+func (br *bridge) stampRemote(res *sdk.CallToolResult) *sdk.CallToolResult {
+	line := ""
+	if (res != nil && res.IsError) || br.stamped.CompareAndSwap(false, true) {
+		line = br.remoteLine()
+	}
+	return stamp(res, ModeRemote, line)
+}
+
+// remoteCall serves a call on the server. When the server stops answering
+// it serves the call on this machine's browser, if that is safe, and the
+// following calls too (failover.go).
+func (br *bridge) remoteCall(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
+	p, err := br.params(req, name, args)
+	if err != nil {
+		return toolText(true, err.Error())
+	}
+	br.mu.Lock()
+	remote := br.remote
+	br.mu.Unlock()
+	res, err := br.callRemote(ctx, remote, p)
+	if err != nil {
+		var unknown *outcomeUnknown
+		gone := errors.As(err, &unknown)
+		if !gone && !unreachable(ctx, err) {
+			return br.stampRemote(toolText(true, "OpenBase server error: "+err.Error()))
+		}
+		if gone && unknown.back {
+			// The server answers again: the call may have run there.
+			return br.stampRemote(toolText(true, unknown.Error()))
+		}
+		fbErr := br.canFallBack()
+		if fbErr != nil || ctx.Err() != nil {
+			msg := "OpenBase server unreachable: " + err.Error()
+			if fbErr != nil {
+				msg += " (not served on this machine instead: " + fbErr.Error() + ")"
+			}
+			return br.stampRemote(toolText(true, msg))
+		}
+		br.switchLocal(fmt.Sprintf("the OpenBase server at %s did not answer for %s (%v)", br.o.BaseURL, failoverWait, short(err)))
+		if gone && name != "session_create" {
+			// It may have run on the server: it does not run again here.
+			br.mu.Lock()
+			note := ""
+			if !br.fail.told {
+				br.fail.told = true
+				note = br.switchNote(br.fail.why)
+			}
+			br.mu.Unlock()
+			return stamp(toolText(true, joinLines(note, unknown.Error())), ModeLocal, localModeLine)
+		}
+		return br.serveLocal(ctx, req, name, args)
+	}
+	if name == "navigate" && br.exitDown(res) && br.canFallBack() == nil {
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(args, &in)
+		if why := br.refusedHere(ctx, in.URL, true); why != "" {
+			// What the exit would refuse, its network does not load either.
+			res.Content = append(res.Content, &sdk.TextContent{Text: "\nNot opened on this machine's browser instead: " + why + "."})
+			return br.stampRemote(res)
+		}
+		br.switchLocal(fmt.Sprintf("the home exit %q is offline (the page failed with %s), and this machine is that exit's network", br.o.Exit, exitErrName(res)))
+		br.mu.Lock()
+		br.fail.exit = true
+		br.mu.Unlock()
+		return br.serveLocal(ctx, req, name, args)
+	}
+	br.observe(name, args, res)
+	return br.stampRemote(res)
+}
+
+// params are the server's arguments for a call: the bridge's home exit for
+// session_create, without what only local mode reads, and the progress token.
+func (br *bridge) params(req *sdk.CallToolRequest, name string, args json.RawMessage) (*sdk.CallToolParams, error) {
+	args = serverArgs(args)
+	p := &sdk.CallToolParams{Name: name, Arguments: args}
+	if name == "session_create" && br.o.Exit != "" {
+		a, err := withDefaultExit(args, br.o.Exit)
+		if err != nil {
 			return nil, err
 		}
+		p.Arguments = a
 	}
-	res, err := remote.CallTool(ctx, p)
-	if err != nil && (errors.Is(err, sdk.ErrSessionMissing) || errors.Is(err, sdk.ErrConnectionClosed)) && ctx.Err() == nil {
-		br.o.Logger.Warn("OpenBase MCP session lost; reconnecting", "error", err.Error())
-		if remote, err = br.connect(ctx); err == nil {
-			res, err = remote.CallTool(ctx, p)
+	if tok := req.Params.GetProgressToken(); tok != nil {
+		// Forward the token as it arrived. A numeric token decodes as
+		// float64, which SetProgressToken rejects with a panic.
+		p.Meta = sdk.Meta{"progressToken": tok}
+	}
+	return p, nil
+}
+
+// serverArgs drops what only local mode reads: session_create's where, and
+// the local session id, which a call can still carry after the bridge went
+// back to the server (the server's current session serves it).
+func serverArgs(args json.RawMessage) json.RawMessage {
+	var in map[string]json.RawMessage
+	if json.Unmarshal(args, &in) != nil || in == nil {
+		return args
+	}
+	_, where := in["where"]
+	local := string(in["sessionId"]) == `"`+localSessionID+`"`
+	if !where && !local {
+		return args
+	}
+	delete(in, "where")
+	if local {
+		delete(in, "sessionId")
+	}
+	out, err := json.Marshal(in)
+	if err != nil {
+		return args
+	}
+	return out
+}
+
+// observe keeps the page the server session is on, to reopen at a switch.
+func (br *bridge) observe(name string, args json.RawMessage, res *sdk.CallToolResult) {
+	if res == nil || res.IsError {
+		return
+	}
+	br.mu.Lock()
+	defer br.mu.Unlock()
+	switch name {
+	case "navigate":
+		if u := plainURL(args); u != "" {
+			br.page = u
+		}
+	case "session_create", "session_release":
+		br.page = ""
+	}
+}
+
+// callRemote calls a tool on the server, connecting first when remote is
+// nil. When the server does not answer, it tries again for up to
+// failoverWait: the call is sent again only when it cannot have run (it
+// never left this machine, or the server had dropped the MCP session) or
+// only reads (failover.go). A new connection starts with no current browser
+// session.
+func (br *bridge) callRemote(ctx context.Context, remote *sdk.ClientSession, p *sdk.CallToolParams) (*sdk.CallToolResult, error) {
+	args, _ := json.Marshal(p.Arguments)
+	if raw, ok := p.Arguments.(json.RawMessage); ok {
+		args = raw
+	}
+	if remote == nil {
+		cctx, cancel := context.WithTimeout(ctx, bridgeFirstWait)
+		var err error
+		remote, err = br.connect(cctx)
+		cancel()
+		if err != nil {
+			if !unreachable(ctx, err) {
+				return nil, err
+			}
+			return br.retryRemote(ctx, nil, p, args, false, err)
 		}
 	}
-	return res, err
+	res, ran, err := sendTool(ctx, remote, p)
+	if err == nil || !unreachable(ctx, err) {
+		return res, err
+	}
+	br.o.Logger.Warn("OpenBase server did not answer a call; retrying", "tool", p.Name, "sent", ran, "error", err.Error())
+	return br.retryRemote(ctx, remote, p, args, ran, err)
 }
 
 // tunnel_open is the bridge's own tool. The bridge runs on the machine with

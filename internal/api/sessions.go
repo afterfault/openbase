@@ -99,8 +99,9 @@ type createRequest struct {
 }
 
 // params validates a create request. nav is the project's navigation
-// policy, nil when it has none.
-func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.NavigationRules) (store.CreateParams, error) {
+// policy and hold its minimum hold policy (normalized), each nil when it has
+// none.
+func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.NavigationRules, hold *contract.SafeActionsMinimum) (store.CreateParams, error) {
 	b := v.BrowserSettings
 	in := store.CreateParams{ProjectID: p.ID, Region: cfg.Region, ExtensionID: v.ExtensionID, KeepAlive: v.KeepAlive, Metadata: v.UserMetadata, Labels: v.Labels, RecordSession: true, LogSession: true, SoftwareWebGL: cfg.SoftwareWebGL, Viewport: contract.DefaultViewport}
 	if v.ProjectID != nil && *v.ProjectID != p.ID {
@@ -205,13 +206,35 @@ func (v createRequest) params(cfg config.Config, p store.Project, nav *contract.
 	if in.Observe, err = observeParams(b); err != nil {
 		return in, err
 	}
-	if in.Observe.SafeActions, err = safeaction.Normalize(b.SafeActions); err != nil {
-		return in, bad(err.Error())
+	if in.Observe.SafeActions, err = safeActionsParams(hold, b.SafeActions); err != nil {
+		return in, err
 	}
 	if err := privacyParams(p, b.Privacy, &in); err != nil {
 		return in, err
 	}
 	return in, nil
+}
+
+// safeActionsParams validates browserSettings.safeActions and layers it on
+// the project's minimum hold policy (safeaction.Effective): a session can
+// tighten the minimum, never loosen it. A setting the minimum does not allow
+// is a 403.
+func safeActionsParams(hold *contract.SafeActionsMinimum, raw *contract.SafeActions) (*contract.SafeActions, error) {
+	if raw != nil && raw.Minimum != nil {
+		return nil, bad("browserSettings.safeActions.minimum is the project's, set by the operator; a session cannot set it")
+	}
+	s, err := safeaction.Normalize(raw)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	out, err := safeaction.Effective(hold, s)
+	switch {
+	case errors.Is(err, safeaction.ErrBelowMinimum):
+		return nil, problem{http.StatusForbidden, err.Error()}
+	case err != nil:
+		return nil, bad(err.Error())
+	}
+	return out, nil
 }
 
 // observeParams validates the observability extensions.

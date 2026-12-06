@@ -33,10 +33,10 @@ var BrowseTools = map[string]bool{
 	"navigate": true, "snapshot": true, "query": true, "extract": true, "screenshot": true,
 	"click": true, "type": true, "fill": true, "select_option": true, "press": true, "scroll": true,
 	"hover": true, "drag": true, "wait_for": true, "tabs": true, "handle_dialog": true, "upload_file": true,
-	"handoff": true, "wait_for_human": true,
+	"downloads": true, "handoff": true, "wait_for_human": true, "site_tools": true, "site_tool_call": true,
 }
 
-const browseInstructions = `OpenBase runs a real Chromium browser for you. Page tools start a session when none is open; call session_create only to choose options (stealth, a saved context, a viewport). Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. To read data (links, result rows, prices, counts) use query with a CSS selector, which returns JSON with a selector for each match, or extract for a page's text. Take a screenshot only to check how something looks: it does not help find elements. When a site needs a login or a CAPTCHA, call handoff, then wait_for_human.`
+const browseInstructions = `OpenBase runs a real Chromium browser for you. Page tools start a session when none is open; call session_create only to choose options (stealth, a saved context, a viewport). Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. To read data (links, result rows, prices, counts) use query with a CSS selector, which returns JSON with a selector for each match, or extract for a page's text. Take a screenshot only to check how something looks: it does not help find elements. A click that saves a file leaves the page as it was; downloads lists the file and read=<id> returns a small text file. When a site needs a login or a CAPTCHA, call handoff, then wait_for_human.`
 
 // validProfile reports whether name is a profile ("" is full).
 func validProfile(name string) bool { return name == "" || slices.Contains(Profiles, name) }

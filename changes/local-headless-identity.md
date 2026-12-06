@@ -1,3 +1,0 @@
-### Local mode
-
-- A headless local browser presents to sites as the same browser with a window: no `HeadlessChrome` in the User-Agent header, `navigator.userAgent` or the client hints (pages, frames and workers, from the first request, across navigations), with the browser's own brands, versions and platform kept; `navigator.webdriver` is `false`; the window and screen are 1920x1080 instead of 800x600. Bot defences that refused the headless name (an "Access Denied" 403, a refused HTTP/2 stream, a CAPTCHA, an "update your browser" page) let it in as they let in the person's own Chrome. Headed browsers also start with `navigator.webdriver` off.

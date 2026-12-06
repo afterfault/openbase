@@ -1,14 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Afterfault
 # SPDX-License-Identifier: AGPL-3.0-only
 
-FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS web
+# The web and Go stages run on the build host's platform: the dashboard is
+# the same files on every architecture, and Go cross-compiles for the target
+# (TARGETOS/TARGETARCH, set by BuildKit), so a multi-arch build runs neither
+# under emulation.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web ./
 RUN bun run build
 
-FROM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -21,13 +26,13 @@ COPY cmd/openbase ./cmd/openbase
 COPY cmd/openbase-operator ./cmd/openbase-operator
 COPY scripts/notices ./scripts/notices
 ARG VERSION=dev
-RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
+RUN --mount=type=tmpfs,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase ./cmd/openbase && \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/afterfault/openbase/internal/version.Version=${VERSION}" -o /out/openbase-operator ./cmd/openbase-operator && \
     go run ./scripts/notices -pkgs ./cmd/openbase,./cmd/openbase-operator -goos linux \
       -web internal/web/dist/.vite/license.md -o /out/THIRD_PARTY_NOTICES
 
-FROM alpine:3.23
-RUN apk add --no-cache ca-certificates su-exec ffmpeg && \
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates su-exec ffmpeg && \
     addgroup -g 65532 openbase && adduser -D -H -u 65532 -G openbase openbase && \
     mkdir -p /var/lib/openbase/blobs /usr/share/doc/openbase && chown -R openbase:openbase /var/lib/openbase
 COPY --from=build /out/openbase /usr/local/bin/openbase

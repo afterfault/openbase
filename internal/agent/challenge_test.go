@@ -59,7 +59,7 @@ func chromiumForTest(t *testing.T) string {
 	return ""
 }
 
-func startTestChromium(t *testing.T) string {
+func startTestChromium(t *testing.T, extra ...string) string {
 	bin := chromiumForTest(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,9 +67,10 @@ func startTestChromium(t *testing.T) string {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
-	cmd := exec.Command(bin, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", //nolint:gosec // test binary
-		fmt.Sprintf("--remote-debugging-port=%d", port), "--user-data-dir="+t.TempDir(),
-		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank")
+	args := []string{"--headless", "--no-sandbox", "--disable-gpu", "--no-first-run",
+		fmt.Sprintf("--remote-debugging-port=%d", port), "--user-data-dir=" + t.TempDir(),
+		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"}
+	cmd := exec.Command(bin, append(append(args, extra...), "about:blank")...) //nolint:gosec // test binary
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

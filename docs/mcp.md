@@ -16,8 +16,9 @@ Every MCP connection keeps a *current session* (set by `session_create` or `sess
 On the machine where the tool runs, one command adds OpenBase to its config:
 
 ```sh
-openbase connect claude-code        # or codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed
+openbase connect claude-code        # or claude-desktop, codex, cursor, gemini-cli, antigravity, windsurf, vscode, cline, roo, zed, opencode
 openbase connect --check claude-code
+openbase connect --check            # every tool: ok, FAILED (with the reason), not connected
 ```
 
 `openbase connect` merges one `openbase` entry into the tool's own file and
@@ -45,6 +46,7 @@ By default the entry runs `openbase mcp` (stdio), which reads the key
 | `--command PATH` | the `openbase` binary to run, default this one |
 | `--print CLIENT` | print the entry instead of writing it; `--print generic` for any other MCP client. The key shows as `<OPENBASE_API_KEY>` unless you add `--show-key` |
 | `--check CLIENT` | start the configured server as the tool would, list its tools, open and release a session. With `--project` it runs only the entry `openbase connect` writes (this `openbase mcp`, or `--command PATH`) and refuses anything else, since project files come with the repository |
+| `--check` (no CLIENT) | the same check for every tool, one line each: `ok`, `FAILED` with the first line of the reason (details follow the list), `not connected`, or `shared` when two tools read the same file. User scope by default, `--project` for the project files. It exits non-zero when a connected tool fails or none is connected. Keys never appear in its output |
 | `--list` | every client and the files it uses on this machine |
 
 **Building an ADE or another app that runs agents?** Show the agent's browser
@@ -76,7 +78,7 @@ when it finds both.
 
 ### Where each tool keeps its config
 
-Taken from each tool's documentation on 2026-11-26 (the linked page).
+Taken from each tool's documentation on 2026-11-26 and checked again on 2026-12-04 (the linked page).
 `~` is your home directory; `<VS Code user>` is `%APPDATA%\Code\User` on
 Windows, `~/Library/Application Support/Code/User` on macOS and
 `~/.config/Code/User` on Linux.
@@ -84,15 +86,17 @@ Windows, `~/Library/Application Support/Code/User` on macOS and
 | CLIENT | User file | Project file | Key | Docs |
 |---|---|---|---|---|
 | `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) | `.mcp.json` | `mcpServers` | [code.claude.com](https://code.claude.com/docs/en/mcp) |
-| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [developers.openai.com](https://developers.openai.com/codex/mcp) |
+| `claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows), `~/.config/Claude/claude_desktop_config.json` (Linux); stdio only | none | `mcpServers` | [modelcontextprotocol.io](https://modelcontextprotocol.io/docs/develop/connect-local-servers) |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME` when set) | `.codex/config.toml` (trusted projects) | `[mcp_servers.openbase]` | [learn.chatgpt.com](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` | [antigravity.google](https://antigravity.google/docs/mcp) |
 | `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [cursor.com](https://cursor.com/docs/context/mcp) |
-| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [docs.windsurf.com](https://docs.windsurf.com/plugins/cascade/mcp) |
-| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.vscode/mcp.json` | `mcpServers` (user), `servers` (project) | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| `windsurf` (alias `devin`) | `~/.config/devin/mcp_config.json` (`$XDG_CONFIG_HOME` when set), `%APPDATA%\devin\mcp_config.json` (Windows); the older `~/.codeium/windsurf/mcp_config.json` when only that one exists | none | `mcpServers` | [docs.devin.ai](https://docs.devin.ai/windsurf/plugins/cascade/mcp) |
+| `vscode` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `.mcp.json` (the same file and entry as `claude-code`; `.vscode/mcp.json` is deprecated in VS Code's docs) | `mcpServers` | [code.visualstudio.com](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
 | `gemini-cli` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [gemini-cli docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
 | `cline` | `<VS Code user>/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` when the extension is installed, else `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH` overrides) | none | `mcpServers` | [docs.cline.bot](https://docs.cline.bot/mcp/configuring-mcp-servers) |
 | `roo` | `<VS Code user>/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` | `.roo/mcp.json` | `mcpServers` | [docs.roocode.com](https://docs.roocode.com/features/mcp/using-mcp-in-roo) |
 | `zed` | `~/.config/zed/settings.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\Zed\settings.json` (Windows) | `.zed/settings.json` | `context_servers` | [zed.dev](https://zed.dev/docs/ai/mcp) |
+| `opencode` (alias `open-code`) | `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`, `$OPENCODE_CONFIG`, `$OPENCODE_CONFIG_DIR`; `opencode.jsonc` when only that one exists) | `opencode.json` | `mcp` | [opencode.ai](https://opencode.ai/docs/mcp-servers/) |
 
 ### By hand
 
@@ -112,6 +116,7 @@ claude mcp add openbase --env OPENBASE_URL=https://openbase.example.com --env OP
 
 ### Claude Desktop
 
+`openbase connect claude-desktop` writes this for you. By hand,
 `claude_desktop_config.json` (Settings, Developer, Edit Config):
 
 ```json
@@ -190,14 +195,15 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), audio (see [audio.md](audio.md)), camera (see [camera.md](camera.md)), any other `POST /v1/sessions` field in `options`), `sessions_list` (`all`), `session_use` (`force`), `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
-| Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads`, `evaluate` |
+| Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads` (lists the session's files; `read=<id>` returns a text file of at most 64 KB as text), `evaluate` |
+| Site tools | `site_tools` (the tools the page declares through WebMCP, with input schemas; page-provided text is labelled and capped), `site_tool_call` (`name`, `arguments`, `timeoutMs`; requests it makes go through safe-action holds). `navigate` says when a page offers tools. See [webmcp.md](webmcp.md) |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
 | Connected accounts | `account_connect` (a person signs in once; saved to a context), `account_wait`, `accounts_list` (domains and last use, never cookie values), `account_delete` (see [embed.md](embed.md#connected-accounts)) |
 | Tunnels | `tunnels_list`, `tunnel_attach` (`force`), `tunnel_open` (`port`, served by the stdio bridge) |
 | Challenges | `list_challenges` (CAPTCHAs and bot challenges on the session's pages, with a screenshot and each one's box). OpenBase does not solve them: hand the step to a person with `handoff` and `wait_for_human` (see [stealth.md](stealth.md#captchas-and-bot-challenges)) |
-| Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
+| Safe actions | `list_pending_actions`, `decide_action` (`decision=approve` or `reject`), `approve_action`, `reject_action` (for sessions made with `session_create`'s `safeActions`; approving refuses unless `mcpApprove` is set, which the project's [minimum hold policy](safe-actions.md#project-minimum) can forbid). A page tool whose request gets held returns at once with `request held: <action id> ...`; the next call to the session reports a timeout or a decision made elsewhere. See [safe-actions.md](safe-actions.md#where-to-decide) |
 | Audio | `audio_record` (the session's speaker to a WAV file), `audio_play` (a WAV, MP3, FLAC or Ogg file into its microphone), for sessions made with `session_create audio=true` (see [audio.md](audio.md)) |
 | Camera | `camera_set` (an image or looping video onto the camera of a session made with `session_create camera=true`), `permissions_grant` (let a site use the camera, microphone and more without a prompt) (see [camera.md](camera.md)) |
 | Diagnosing | `explain_slow` (where a session's or step's time went: network by phase and host, main thread, browser, OpenBase overhead, with stall, burst, slow-TTFB and slow-DNS flags), `crash_reports` (see [observability.md](observability.md#crash-reports)) |
@@ -210,7 +216,7 @@ After `click`, `type`, `fill`, `select_option`, `press`, `hover`, `scroll`, `dra
 
 Element tools take `ref` (from `snapshot`) or a `selector`. Refs are Chromium backend node ids, so they stay valid for as long as the element exists, across snapshots; `e42`, `[ref=e42]` and `ref=e42` are all accepted. A ref belongs to the page that showed it: after the tab navigates to a new document, its old refs are refused until a new snapshot, since Chromium reuses node ids across documents. Selectors are CSS or Playwright-style: `text=Sign in`, `role=button[name="Sign in"]`, `button:has-text("Sign in")`, `:text-is("Total")`, `:visible`, `>> nth=1`, `xpath=//a`, `data-testid=save` and the other `id=`, `placeholder=`, `alt=` and `title=` engines. Unquoted bodies are taken as written (`text=Don't have an account?`, `a:has-text(Don't)`), `role=` names take an `i` or `s` case flag (`[name="save"i]`), and a Playwright form can sit inside `:has()`. A selector list (`button:has-text("Log in"), a:has-text("Log in")`) matches what any of its selectors match, in document order. A selector neither form accepts is refused with an example of one that works. `snapshot` takes a `ref` or `selector` to show just that part of the page.
 
-For agents that only use websites, connect with `?profile=browse` on the MCP URL (`openbase mcp --profile browse`, or `OPENBASE_MCP_PROFILE=browse`). The browse profile lists 21 tools instead of every tool: the session, page, action and handoff tools and `query`, about half the size of the full list on every turn, and its instructions are about browsing. Tools it leaves out still answer when called by name. `?profile=full`, the default, lists everything.
+For agents that only use websites, connect with `?profile=browse` on the MCP URL (`openbase mcp --profile browse`, or `OPENBASE_MCP_PROFILE=browse`). The browse profile lists 22 tools instead of every tool: the session, page, action and handoff tools, `query` and `downloads`, about half the size of the full list on every turn, and its instructions are about browsing. Tools it leaves out still answer when called by name. `?profile=full`, the default, lists everything.
 
 `query` reads the elements a selector matches as JSON: the total `count` and, for up to `limit` matches (default 50), each one's tag, visible text, the attributes named in `attrs` (`href` by default, as absolute URLs) and a `selector` like `li >> nth=1` that the action tools accept. It runs no script of yours and never reads a password field's value, so it works where `evaluate` is turned off. Use it for link lists, result rows, prices and counts.
 
@@ -222,7 +228,8 @@ Element tools recover by themselves from the common ways a step goes wrong:
 - A click on an element covered by another (a sticky header, a cookie bar) scrolls the target to the middle of the viewport and keeps checking until the wait runs out, then fails with what covers it. When the cover looks like a banner or dialog (fixed or sticky, `role=dialog`, a cookie, consent or newsletter box, in a shadow root too), the error also names the buttons most likely to close it, close buttons first, then accept, then reject, each with its ref: `covered by div#cookie at its center; it looks like a banner or dialog, likely closed by button "Close" [ref=e91] (its other buttons: button "Accept all" [ref=e88]): click one, then retry; or pass force=true`. Nothing is clicked for you: choosing what to accept is the caller's call.
 - `fill`, `type` and `press` on a hidden or zero-size input scroll it into view and retry; when it is still hidden, the error names the nearby visible control that likely shows it (a "Search" button, a collapsed section) with its ref.
 - `select_option` works on ARIA comboboxes and listboxes as well as `<select>`, and on what agents often point at instead: a `<label>` of a `<select>`, a wrapper holding one `<select>`, or a wrapper holding one combobox (ng-select, react-select). It opens the control and clicks the option whose label matches. It looks only in the control's own popup (the elements its `aria-controls` and `aria-owns` name, or a popup the opening click showed), never in other menus on the page, and takes a label that only contains the value only from that popup.
-- Calls on a tab run one after another: two calls never interleave their clicks or keystrokes, and a `snapshot` or `extract` sent while a `navigate` is loading waits for it. `handle_dialog` and `wait_for` do not wait, so a dialog can always be answered.
+- Calls on a tab run one after another: two calls never interleave their clicks or keystrokes, and a `snapshot` or `extract` sent while a `navigate` is loading waits for it. `handle_dialog` and `wait_for` do not wait, so a dialog can always be answered. A call waits at most 30 seconds for the tab; past that it fails, says how long the earlier call has held the tab, and suggests a new tab.
+- No page call hangs. Once a page tool has its browser, `snapshot`, `screenshot`, `extract`, `query`, `tabs`, `wait_for`, `handle_dialog` and the actions (`click`, `type`, `fill`, `select_option`, `press`, `scroll`, `hover`, `drag`) end after 1 minute, and `navigate` after 90 seconds, plus any `timeoutMs` or `timeMs` the call asks for, with an error that says the page is stuck and to start a fresh browser. A call holding an action for a person's decision gets no deadline. A `screenshot` of a tab that paints no frame (a blank or frozen page, or a link that turned into a download) fails after 20 seconds and points to `snapshot`, `extract` and `downloads`; the tab is free again at once.
 - An action that opens an `alert`, `confirm` or `prompt` returns at once with `dialog open: confirm "Delete this item?"; call handle_dialog ...` rather than waiting on the blocked page; `handle_dialog` answers it.
 - Browser protocol errors are reported in plain words, never as raw protocol text.
 - `screenshot` of one element (`ref` or `selector`) leaves out the fixed and sticky elements drawn over it, such as a site's sticky header or a floating chat button: they are hidden for the capture and shown again right after. The element's own ancestors and descendants stay, so an element inside a sticky header keeps it.
@@ -306,6 +313,48 @@ server's. It applies to the stdio bridge only. See [home-exit.md](home-exit.md).
 unreachable (`net::ERR_TUNNEL_CONNECTION_FAILED`), `navigate` names the exit
 the session uses, says whether it is paused, and gives both ways on: bring the
 exit back online, or create a session with `exit: "none"`.
+
+## When the server stops answering
+
+In remote mode, `openbase mcp` (the stdio bridge) keeps working when the
+OpenBase server, or the tunnel or VPN in front of it, stops answering.
+`OPENBASE_FALLBACK=local` (the default) turns this on; `off` reports the outage
+instead.
+
+- **What counts as not answering:** a refused or reset connection, a timeout,
+  a dropped MCP connection, a gateway that cannot reach the server (HTTP 502,
+  503, 504), or a server that stops answering pings while a call waits (the
+  bridge pings after 20 seconds and every 20 seconds after, and gives a ping
+  10 seconds). Any other HTTP status, such as 401, 413 or 429, is the
+  server's answer: the call is not sent again, and the agent gets the status
+  (`413` says the call is too large for the server).
+- **Trying again:** for about 10 seconds the bridge tries the server again.
+  A call is sent again only when it cannot have run (it never reached the
+  server) or it only reads: read-only tools, and `navigate` to an `http`,
+  `https` or `about:blank` URL. `navigate` to `javascript:`, `data:` or
+  other URLs, `back`, `forward` and `reload` are not sent twice. A call that
+  may have run is reported with an unknown outcome instead.
+- **Serving on this machine:** after that, the page and session tools run on
+  this machine's browser under the same names. The next result says so once
+  and reopens the page the agent was on. The bridge goes back to the server at
+  the next `session_create` that finds it answering. When the server did not
+  answer as the bridge started and no call has run here yet, the bridge goes
+  to the server as soon as it answers.
+- **What this machine opens for the server:** only `http` and `https` pages
+  (and `about:blank`, `back`, `forward`, `reload`), never a private, LAN,
+  loopback, link-local or cloud metadata address, nor an address of this
+  machine. Every address a name resolves to is checked. Loopback is allowed
+  for a port that `tunnel_open` serves from this bridge. Links the agent
+  clicks on a page loaded here are not checked.
+- **Home exit:** a bridge started with `--exit NAME` usually runs on the
+  exit's own machine. When a `navigate` fails because that exit is
+  offline (not connected to the server), the bridge loads the page on this
+  machine's browser, which is on the exit's network. It does so only when
+  the server reports the exit as offline in the result's `_meta`
+  (`openbase/homeExit`). A paused exit, and an exit that refused the address
+  or could not reach it, refused on purpose: the bridge passes that error on.
+  Pages loaded here then follow the exit's rules: ports 80 and 443 only, and
+  no private or local addresses.
 
 ## Replicas
 

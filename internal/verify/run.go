@@ -61,7 +61,8 @@ type Options struct {
 	ExportRecording bool
 	// ConfirmUnscanned accepts files the secret scan can't read.
 	ConfirmUnscanned bool
-	HTTP             *http.Client
+	// HTTP makes the API calls and dials the sessions' connect URLs.
+	HTTP *http.Client
 	// Log gets one progress line per step; nil is quiet.
 	Log io.Writer
 	// Checks are the run's check files; when empty, Check, CheckPath and
@@ -977,7 +978,7 @@ func (x *runner) connect(ctx context.Context, vp Viewport) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var err error
-	if x.c, err = dial(cctx, x.cdpURL, x.onEvent); err != nil {
+	if x.c, err = dial(cctx, x.o.HTTP, x.cdpURL, x.onEvent); err != nil {
 		return "", err
 	}
 	var v struct {
