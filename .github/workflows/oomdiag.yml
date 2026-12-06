@@ -1,0 +1,62 @@
+# TEMPORARY: out-of-memory diagnostics on GitHub-hosted runners. Removed before merge.
+name: oomdiag
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  oomdiag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Chrome for Testing
+        run: scripts/ci-chrome-for-testing.sh
+      - name: Prepare host tools
+        run: scripts/ci-host-prep.sh ffmpeg buildx
+      - name: Build both images
+        run: |
+          git worktree add ../base origin/main
+          make image BROWSER_IMAGE=openbase/browser:head FUNCTION_IMAGE=openbase/functions:head
+          make -C ../base image BROWSER_IMAGE=openbase/browser:base FUNCTION_IMAGE=openbase/functions:base
+      - name: Out-of-memory test, main, 10 runs
+        continue-on-error: true
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:base
+          INTEGRATION_RUN: '^TestTabOutOfMemoryKeepsSession$'
+        run: |
+          set -o pipefail
+          sudo dmesg -C
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          make -C ../base test-integration INTEGRATION_PKGS=./cmd/openbase INTEGRATION_FLAGS='-v -count=10' 2>&1 | grep -E -- '--- (PASS|FAIL)|oom_integration|^(ok|FAIL)' || true
+          echo "== kernel OOM victims"; sudo dmesg | grep -E 'oom-kill:|Killed process' | sed -E 's/.*task=([^,]+),.*/oom-kill task=\1/' | sort | uniq -c
+          echo "== core dumps"; sudo journalctl --since "$since" -t systemd-coredump --no-pager | grep -E 'terminated|Resource limits|without' | sed -E 's/^.*\]: //' | sed -E 's/[0-9]+ \(/N (/' | sort | uniq -c
+      - name: Out-of-memory test, this branch, 10 runs
+        continue-on-error: true
+        env:
+          OPENBASE_TEST_BROWSER_IMAGE: openbase/browser:head
+          INTEGRATION_RUN: '^TestTabOutOfMemoryKeepsSession$'
+        run: |
+          set -o pipefail
+          sudo dmesg -C
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          make test-integration INTEGRATION_PKGS=./cmd/openbase INTEGRATION_FLAGS='-v -count=10' 2>&1 | grep -E -- '--- (PASS|FAIL)|oom_integration|^(ok|FAIL)' || true
+          echo "== kernel OOM victims"; sudo dmesg | grep -E 'oom-kill:|Killed process' | sed -E 's/.*task=([^,]+),.*/oom-kill task=\1/' | sort | uniq -c
+          echo "== core dumps"; sudo journalctl --since "$since" -t systemd-coredump --no-pager | grep -E 'terminated|Resource limits|without' | sed -E 's/^.*\]: //' | sed -E 's/[0-9]+ \(/N (/' | sort | uniq -c
+      - name: Raw kernel log of the last step
+        run: sudo dmesg | grep -i -E -B2 -A12 'invoked oom-killer' | head -120
