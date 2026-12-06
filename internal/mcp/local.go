@@ -164,9 +164,11 @@ type LocalOptions struct {
 	Mode string
 	Why  string
 	// Profile is the local browser profile (default "default"); Headed
-	// shows the browser window.
-	Profile string
-	Headed  bool
+	// shows the browser window, and Offscreen keeps a headed browser's
+	// windows off the screen.
+	Profile   string
+	Headed    bool
+	Offscreen bool
 	// Dir is local mode's state directory (default local.Dir()).
 	Dir string
 	// ToolProfile is the tool profile: full or browse.
@@ -541,7 +543,7 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 			}
 			l.client = c
 		}
-		rep, err = l.client.Lease(ctx, l.o.Profile, l.o.Headed, found.Path)
+		rep, err = l.client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
 		if err == nil {
 			break
 		}
@@ -808,6 +810,9 @@ func (l *localSide) describeBrowser() string {
 	if l.lease.Headed {
 		mode = "headed"
 	}
+	if l.lease.Offscreen {
+		mode = "headed, off-screen"
+	}
 	return fmt.Sprintf("%s on this machine (%s, %s, profile %s), in a browser context of its own: other sessions on this machine do not see its tabs, cookies or storage", l.found.Kind, l.found.Path, mode, l.o.Profile)
 }
 
@@ -842,6 +847,9 @@ func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct
 	mode := "headless"
 	if l.o.Headed {
 		mode = "headed"
+	}
+	if l.o.Offscreen {
+		mode = "headed, off-screen"
 	}
 	fmt.Fprintf(&sb, "  profile: %s (%s), %s\n", l.o.Profile, local.ProfileDir(l.o.Dir, l.o.Profile), mode)
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)

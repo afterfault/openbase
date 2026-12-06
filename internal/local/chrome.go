@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/safeexec"
 )
 
@@ -22,8 +23,10 @@ type Chrome struct {
 	Path    string
 	Profile string
 	Headed  bool
-	Pid     int
-	Started time.Time
+	// Offscreen: headed, with its windows kept off the screen.
+	Offscreen bool
+	Pid       int
+	Started   time.Time
 
 	cmd  *exec.Cmd
 	mux  *cdpMux       // the debugging pipe, shared by the daemon's clients
@@ -39,14 +42,15 @@ var startWait = 30 * time.Second
 
 // chromeArgs is what a local browser starts with: chromeFlags, then the
 // page it opens.
-func chromeArgs(profileDir string, headed bool) []string {
-	return append(chromeFlags(profileDir, headed), "about:blank")
+func chromeArgs(profileDir string, headed, offscreen bool) []string {
+	return append(chromeFlags(profileDir, headed, offscreen), "about:blank")
 }
 
 // chromeFlags are the flags local browsers run with: the profile's own user
 // data directory, and none of the first-run and background work a person's
 // browser does. Debugging goes over a pipe (debugPipe adds its flags): the
-// browser opens no debugging port.
+// browser opens no debugging port. An offscreen browser is headed, with
+// its windows off the screen (localdisplay.Offscreen).
 //
 // A local browser acts for the person running it, so sites see it as they
 // see that person's Chrome: no navigator.webdriver (the AutomationControlled
@@ -55,7 +59,12 @@ func chromeArgs(profileDir string, headed bool) []string {
 // Chrome's 800x600 (presentAsChrome does the user agent). Its scrollbars
 // stay hidden, as overlay scrollbars are on a Mac, so screenshots of a
 // page are as wide as its viewport.
-func chromeFlags(profileDir string, headed bool) []string {
+func chromeFlags(profileDir string, headed, offscreen bool) []string {
+	features := "Translate,MediaRouter,OptimizationHints"
+	if offscreen {
+		headed = true
+		features += "," + localdisplay.OcclusionFeature
+	}
 	args := []string{
 		"--user-data-dir=" + profileDir,
 		"--no-first-run",
@@ -64,7 +73,7 @@ func chromeFlags(profileDir string, headed bool) []string {
 		"--disable-component-update",
 		"--disable-default-apps",
 		"--disable-sync",
-		"--disable-features=Translate,MediaRouter,OptimizationHints",
+		"--disable-features=" + features,
 		"--disable-blink-features=AutomationControlled",
 		"--password-store=basic",
 		"--use-mock-keychain",
@@ -77,6 +86,9 @@ func chromeFlags(profileDir string, headed bool) []string {
 	// it does for server sessions (docs/webmcp.md).
 	if on, _ := strconv.ParseBool(getenv("OPENBASE_BROWSER_WEBMCP")); on {
 		args = append(args, "--enable-features=WebMCP")
+	}
+	if offscreen {
+		args = append(args, localdisplay.OffscreenArgs()...)
 	}
 	// Chrome refuses to run as root with its sandbox (containers, CI).
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
@@ -110,8 +122,9 @@ func (l *startLog) Write(p []byte) (int, error) {
 var headlessScreen = struct{ w, h string }{"1920", "1080"}
 
 // Launch starts a browser on profileDir and waits until it answers on its
-// debugging pipe.
-func Launch(ctx context.Context, path, profile, profileDir string, headed bool, log io.Writer) (*Chrome, error) {
+// debugging pipe. offscreen keeps a headed browser's windows off the screen.
+func Launch(ctx context.Context, path, profile, profileDir string, headed, offscreen bool, log io.Writer) (*Chrome, error) {
+	headed = headed || offscreen
 	if err := ensureDir(profileDir); err != nil {
 		return nil, fmt.Errorf("profile directory: %w", err)
 	}
@@ -130,7 +143,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		return nil, err
 	}
 	cmd := prog.Command(context.WithoutCancel(ctx))
-	cmd.Args = append(cmd.Args, append(debugPipe(cmd, inR, outW), chromeArgs(profileDir, headed)...)...)
+	cmd.Args = append(cmd.Args, append(debugPipe(cmd, inR, outW), chromeArgs(profileDir, headed, offscreen)...)...)
 	// What the browser says on stderr as it starts tells why it may exit
 	// at once.
 	stderr := &startLog{out: log}
@@ -145,7 +158,7 @@ func Launch(ctx context.Context, path, profile, profileDir string, headed bool, 
 		_, _ = inW.Close(), outR.Close()
 		return nil, fmt.Errorf("start %s: %w", path, err)
 	}
-	c := &Chrome{Path: path, Profile: profile, Headed: headed, Pid: cmd.Process.Pid, Started: time.Now(), cmd: cmd, done: make(chan struct{})}
+	c := &Chrome{Path: path, Profile: profile, Headed: headed, Offscreen: offscreen, Pid: cmd.Process.Pid, Started: time.Now(), cmd: cmd, done: make(chan struct{})}
 	c.mux = newCDPMux(inW, outR)
 	go func() {
 		c.err = cmd.Wait()
