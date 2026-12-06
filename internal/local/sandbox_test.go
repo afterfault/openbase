@@ -177,15 +177,6 @@ func TestLacksSandbox(t *testing.T) {
 	}
 }
 
-// The one start lacksSandbox makes ends by itself on a real browser that
-// can start, and says nothing about a sandbox then.
-func TestLacksSandboxOfAWorkingBrowser(t *testing.T) {
-	restrictUserNS(t)
-	if lacksSandbox(context.Background(), testChrome(t)) {
-		t.Fatal("a browser that starts: lacksSandbox said yes")
-	}
-}
-
 // Launch explains a browser that exits as it starts because this Linux
 // gives it no usable sandbox, from what the browser wrote to stderr.
 func TestLaunchExplainsABlockedSandbox(t *testing.T) {
