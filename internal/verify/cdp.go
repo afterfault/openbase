@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -40,8 +41,10 @@ type conn struct {
 	wg      sync.WaitGroup
 }
 
-func dial(ctx context.Context, url string, onEvent func(event)) (*conn, error) {
-	ws, res, err := websocket.Dial(ctx, url, nil)
+// dial opens url through client, the same one the run's API calls use, so a
+// caller that reaches OpenBase by another address reaches its sessions too.
+func dial(ctx context.Context, client *http.Client, url string, onEvent func(event)) (*conn, error) {
+	ws, res, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: client})
 	if res != nil && res.Body != nil {
 		_ = res.Body.Close()
 	}

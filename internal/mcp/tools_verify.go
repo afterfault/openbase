@@ -86,7 +86,9 @@ func (s *Server) verifyTools() {
 			}
 			// An empty target uses the check's url, with each matrix
 			// entry's placeholders filled.
-			o := verify.Options{Base: s.d.Config.PublicURL, Key: key, SHA: sha, Parallel: in.Parallel, MaxProofBytes: verifyRunProof,
+			// Base stays public: the proof shows it and links to it. The
+			// calls themselves go to the listen address (selfClient).
+			o := verify.Options{Base: s.d.Config.PublicURL, HTTP: selfClient(s.d.Config), Key: key, SHA: sha, Parallel: in.Parallel, MaxProofBytes: verifyRunProof,
 				Checks: []verify.CheckInput{{Check: c, Path: "check.yml", Target: in.URL}}}
 			if o.Parallel == 0 {
 				o.Parallel = 4
