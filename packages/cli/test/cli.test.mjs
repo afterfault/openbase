@@ -18,6 +18,7 @@ import {
   resolveTarget,
   resolveVersion,
   sha256Hex,
+  windowsTar,
 } from "../lib/install.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -34,16 +35,18 @@ function makeArchive(dir, target, binaryBytes) {
   } else {
     // Windows 10+ bsdtar creates standard .zip archives via -a -cf.
     try {
-      execFileSync("tar", ["-a", "-cf", archivePath, "-C", stage, target.exeName]);
+      execFileSync(windowsTar(), ["-a", "-cf", archivePath, "-C", stage, target.exeName]);
     } catch {
-      execFileSync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Compress-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
-        exePath,
-        archivePath,
-      ]);
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Compress-Archive -LiteralPath $env:OPENBASE_EXE -DestinationPath $env:OPENBASE_ZIP -Force",
+        ],
+        { env: { ...process.env, OPENBASE_EXE: exePath, OPENBASE_ZIP: archivePath } },
+      );
     }
   }
   return fs.readFileSync(archivePath);
