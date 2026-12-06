@@ -41,6 +41,9 @@ jobs:
         with:
           enable-cache: false
       - name: actionlint
+        # Hosted runners ship shellcheck, so actionlint runs it: warnings and errors fail the job.
+        env:
+          SHELLCHECK_OPTS: --severity=warning
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/verify.yml
       - name: zizmor
         env:
@@ -86,6 +89,7 @@ jobs:
       - name: openbase up
         run: |
           # Free ports, chosen by the OS, so parallel runs on one host never collide.
+          # shellcheck disable=SC2046 # the free ports are space-separated on purpose
           set -- $(python3 -c 'import socket
           s = [socket.socket() for _ in range(3)]
           for x in s: x.bind(("127.0.0.1", 0))
