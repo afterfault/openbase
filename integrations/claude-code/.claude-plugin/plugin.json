@@ -1,6 +1,6 @@
 {
   "name": "openbase",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Real Chromium sessions for Claude Code through OpenBase: open pages, act, read console and network, check layouts, hand off to a person, and prove a change works.",
   "author": {
     "name": "Afterfault"
