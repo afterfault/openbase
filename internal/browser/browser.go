@@ -176,6 +176,11 @@ type Tab struct {
 	// reloadedAt, to tell a page that crashes each time it loads.
 	reloaded   string
 	reloadedAt time.Time
+	// unpaired counts the renderer deaths reported by one of their two
+	// events whose other has not arrived yet, per event (crashTarget,
+	// crashInspector); unpairedAt is when a count last grew.
+	unpaired   [2]int
+	unpairedAt time.Time
 	// ready is closed once attaching the tab has turned its CDP domains on
 	// (or failed to); nil for a tab made outside attach.
 	ready chan struct{}
@@ -209,6 +214,38 @@ func (t *Tab) markCrashed(reason string) {
 			close(t.dead)
 		}
 	}
+}
+
+// The two events Chromium sends for one renderer death.
+const (
+	crashTarget    = iota // Target.targetCrashed, with the termination status
+	crashInspector        // Inspector.targetCrashed, on the page's session
+)
+
+// crashTwinWindow is how long after one event of a renderer death the other
+// is still expected.
+const crashTwinWindow = time.Minute
+
+// crashEvent records one of the two events Chromium sends for a renderer
+// death. They come in either order and, on a busy machine, far enough apart
+// that a call can run in between. The first marks the tab crashed; the
+// second is the same death and only adds the termination status while the
+// crash is not yet handled. Marking the tab again after Recover handled the
+// first would end the next call on a renderer that works. b.mu is held.
+func (t *Tab) crashEvent(kind int, reason string) {
+	if time.Since(t.unpairedAt) > crashTwinWindow {
+		t.unpaired = [2]int{}
+	}
+	if other := 1 - kind; t.unpaired[other] > 0 {
+		t.unpaired[other]--
+		if kind == crashTarget && t.crashed != "" {
+			t.crashed = reason
+		}
+		return
+	}
+	t.unpaired[kind]++
+	t.unpairedAt = time.Now()
+	t.markCrashed(reason)
 }
 
 // Dialog is an open JavaScript dialog.
@@ -666,7 +703,7 @@ func (b *Browser) handle(e event) {
 			b.mu.Lock()
 			for _, t := range b.tabs {
 				if t.TargetID == p.TargetID {
-					t.markCrashed(crashReason(p.Status, p.ErrorCode))
+					t.crashEvent(crashTarget, crashReason(p.Status, p.ErrorCode))
 				}
 				if t.oop != nil {
 					if f := t.oop.byFrameID(p.TargetID); f != nil {
@@ -775,11 +812,7 @@ func (b *Browser) handle(e event) {
 			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
 		}
 	case e.method == "Inspector.targetCrashed":
-		// Target.targetCrashed, which carries the termination status, may
-		// already have said why.
-		if tab.crashed == "" {
-			tab.markCrashed("crashed")
-		}
+		tab.crashEvent(crashInspector, "crashed")
 	case e.method == "Page.javascriptDialogClosed":
 		var p struct {
 			Result bool `json:"result"`
