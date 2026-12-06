@@ -1,0 +1,4 @@
+### Client setup
+
+- `openbase connect CLIENT` now also installs the `openbase` Agent Skill (`skills/openbase/SKILL.md`) into the tool's skills folder (`~/.claude/skills`, `~/.agents/skills`, `~/.gemini/config/skills`, `~/.copilot/skills`, `~/.cline/skills`, or the project's folder with `--project`) and adds a short marked section telling the agent to use OpenBase for browser work to the instructions file the tool always loads (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `global_rules.md`, `.roo/rules/openbase.md`). Text outside the section is kept byte for byte, an older section is replaced in place, and a same-named skill OpenBase did not write, or a linked one, is left alone. `--no-skill` and `--no-rule` leave them out; `--remove` takes them out with the MCP entry.
+- The skill lives in `skills/` (Apache-2.0), so `npx skills add afterfault/openbase` and other skill installers find it too.
