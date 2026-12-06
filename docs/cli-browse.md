@@ -130,7 +130,11 @@ Files (screenshots, PDFs) are written where the command was run, relative
 paths included, and the path is printed.
 
 If the browser crashes or is closed, the next command starts it again and
-says so: that session's tabs, cookies and refs are gone.
+says so: that session's tabs, cookies and refs are gone. If only a tab's page
+crashes, the next command reloads it and says so in a note; `goto`, `back`
+and `forward` open their page without reloading the crashed one first, and
+a page that crashes again within 30 seconds of being reloaded is left on
+`about:blank`.
 
 ## Privacy
 

@@ -513,3 +513,27 @@ func TestBrowserCrashRestarts(t *testing.T) {
 		t.Fatalf("title after the restart: %q", got)
 	}
 }
+
+// A tab whose page crashes every time it loads can be sent elsewhere: goto
+// does not load the crashing page again before it navigates.
+func TestGotoLeavesACrashingPage(t *testing.T) {
+	w := newWorld(t)
+	// A Chromium with a small JavaScript heap, so the page below runs out of
+	// it at once, the way an out-of-memory kill takes a tab.
+	wrapper := filepath.Join(t.TempDir(), "chrome")
+	script := "#!/bin/sh\nexec '" + testChrome(t) + "' --js-flags=--max-old-space-size=32 \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { // #nosec G306 -- the test's own launcher script
+		t.Fatal(err)
+	}
+	t.Setenv("OPENBASE_CHROME", wrapper)
+	const s = "crashloop"
+	w.b(s, "goto", "data:text/html,<title>hog</title><script>const a=[];for(;;)a.push(new Array(1e5).fill(Math.random()))</script>")
+	out, errOut, code := w.b(s, "goto", "data:text/html,<title>after</title><h1>Still here</h1>")
+	if code != 0 {
+		t.Fatalf("goto after the crashing page: exit %d\n%s\n%s", code, out, errOut)
+	}
+	contains(t, "goto after the crashing page", out+"\n"+errOut, "crashed (", "not reloaded, since this call opens data:text/html,<title>after</title>")
+	if got := w.ok(s, "title"); got != "after" {
+		t.Fatalf("title: %q", got)
+	}
+}

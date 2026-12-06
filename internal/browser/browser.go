@@ -168,8 +168,14 @@ type Tab struct {
 	// redirect chain), for "requests since the last navigation".
 	doc    *Request
 	navSeq int64
-	// crashed holds why the tab's renderer died, until Recover reloads it.
-	crashed string
+	// crashed holds why the tab's renderer died, until Recover reloads it;
+	// crashedAt is when.
+	crashed   string
+	crashedAt time.Time
+	// reloaded is the URL Recover last reloaded after a crash, at
+	// reloadedAt, to tell a page that crashes each time it loads.
+	reloaded   string
+	reloadedAt time.Time
 	// ready is closed once attaching the tab has turned its CDP domains on
 	// (or failed to); nil for a tab made outside attach.
 	ready chan struct{}
@@ -195,7 +201,7 @@ type Tab struct {
 // markCrashed records a renderer crash and ends the calls waiting on the
 // tab. b.mu is held.
 func (t *Tab) markCrashed(reason string) {
-	t.crashed = reason
+	t.crashed, t.crashedAt = reason, time.Now()
 	if t.dead != nil {
 		select {
 		case <-t.dead:
