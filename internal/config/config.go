@@ -70,6 +70,9 @@ type Config struct {
 	// zone asks which country it leaves from (OPENBASE_STEALTH_GEO_URL;
 	// "off" disables the lookup).
 	StealthGeoURL string
+	// WebMCP runs every non-stealth session's Chromium with its WebMCP
+	// feature, so every page can declare tools (docs/webmcp.md).
+	WebMCP bool
 	// SandboxDebug logs the system calls sandboxes are refused, where the
 	// runtime can (docs/sandbox-debugging.md).
 	SandboxDebug bool
@@ -381,6 +384,9 @@ func Load() (Config, error) {
 	}
 	if c.StealthGeoURL, err = stealthGeoURL(setting("STEALTH_GEO_URL", DefaultStealthGeoURL)); err != nil {
 		return c, err
+	}
+	if c.WebMCP, err = strconv.ParseBool(setting("BROWSER_WEBMCP", "false")); err != nil {
+		return c, errors.New("OPENBASE_BROWSER_WEBMCP must be true or false")
 	}
 	if c.SandboxDebug, err = strconv.ParseBool(setting("SANDBOX_DEBUG", "false")); err != nil {
 		return c, errors.New("OPENBASE_SANDBOX_DEBUG must be true or false")

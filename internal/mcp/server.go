@@ -200,6 +200,11 @@ func New(d Deps) *Server {
 	s := &Server{d: d, log: d.Logger, conns: map[string]*conn{}}
 	s.evaluateOn = d.DB.MCPEvaluate
 	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	if d.Config.WebMCP {
+		// Sessions run with Chromium's WebMCP feature; a browser without it
+		// gets the polyfill (docs/webmcp.md).
+		s.driver.SetWebMCPShim(browser.ShimAuto)
+	}
 	if d.API != nil {
 		s.driver.OnActivity(func(id string, a browser.Activity) { d.API.Publish(id, a.Type, a.Data) })
 		// An open activity stream keeps the session's browser watched, so
@@ -239,6 +244,7 @@ func (s *Server) registerTools() {
 	s.actionTools()
 	s.challengeTools()
 	s.pageTools()
+	s.siteTools()
 	s.queryTool()
 	s.devTools()
 	s.runTools()

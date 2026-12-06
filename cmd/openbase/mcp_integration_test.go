@@ -231,7 +231,7 @@ func TestMCP(t *testing.T) {
 	for _, name := range []string{"session_create", "sessions_list", "session_release", "navigate", "snapshot", "click", "type", "fill", "select_option", "press", "scroll", "hover", "drag", "decide_action",
 		"screenshot", "extract", "tabs", "wait_for", "upload_file", "downloads", "console_logs", "network_requests", "live_view", "recording",
 		"check_page", "visual_baseline_save", "visual_compare", "handoff", "wait_for_human", "record_flow", "perf_trace", "inbox_create", "inbox_messages",
-		"tunnels_list", "tunnel_attach", "run_start", "run_end", "session_extend", "contexts_create", "contexts_list"} {
+		"tunnels_list", "tunnel_attach", "run_start", "run_end", "session_extend", "contexts_create", "contexts_list", "site_tools", "site_tool_call"} {
 		if !have[name] {
 			t.Errorf("tool %s is missing", name)
 		}

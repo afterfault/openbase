@@ -135,6 +135,11 @@ func flags(cfg config.Agent, profile string, ext []string, extra ...string) []st
 	}
 	if cfg.Browser.Stealth != nil {
 		args = append(args, stealthFlags...)
+	} else if cfg.Browser.WebMCP {
+		// document.modelContext on every page (docs/webmcp.md). Stealth
+		// sessions leave it off: Chrome exposes it only to origins in its
+		// origin trial, so on any other page it would set them apart.
+		args = append(args, webmcpFlag)
 	}
 	if cfg.Browser.Locale != "" {
 		args = append(args, "--lang="+cfg.Browser.Locale)

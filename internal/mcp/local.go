@@ -107,6 +107,7 @@ var localTools = map[string]bool{
 	// Safe-action holds: the local browser daemon holds the requests
 	// (internal/localsafe), and the person decides with openbase b too.
 	"list_pending_actions": true, "approve_action": true, "reject_action": true, "decide_action": true,
+	"site_tools": true, "site_tool_call": true,
 }
 
 // localOwn are session tools with a local meaning of their own.

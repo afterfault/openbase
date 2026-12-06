@@ -24,6 +24,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 
 - [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
 - [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
+- [WebMCP site tools](https://github.com/afterfault/openbase/blob/main/docs/webmcp.md): tools a page declares through document.modelContext, listed and called by agents
 - [Stealth](https://github.com/afterfault/openbase/blob/main/docs/stealth.md): personal sessions, your own proxy, CAPTCHA and bot-challenge detection with a handoff to a person
 - [Audio](https://github.com/afterfault/openbase/blob/main/docs/audio.md): a virtual speaker and microphone per session, PCM streams, audio_record and audio_play
 - [Camera](https://github.com/afterfault/openbase/blob/main/docs/camera.md): a virtual camera per session showing an image, a looping video or pushed frames, camera_set, and per-origin permissions with permissions_grant
@@ -749,6 +750,7 @@ Results are short text meant for a model: one line per item, ids first, actionab
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads` (lists the session's files; `read=<id>` returns a text file of at most 64 KB as text), `evaluate` |
+| Site tools | `site_tools` (the tools the page declares through WebMCP, with input schemas; page-provided text is labelled and capped), `site_tool_call` (`name`, `arguments`, `timeoutMs`; requests it makes go through safe-action holds). `navigate` says when a page offers tools. See [webmcp.md](webmcp.md) |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
 | People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
@@ -1074,6 +1076,8 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |
 | `handle_dialog` | yes | same arguments and output as server mode |
+| `site_tools` | yes | same as server mode; set `OPENBASE_BROWSER_WEBMCP=true` for the daemon to give every page WebMCP ([webmcp.md](webmcp.md)) |
+| `site_tool_call` | yes | same arguments and output as server mode |
 | `console_logs` | yes | same arguments and output as server mode |
 | `network_requests` | yes | same arguments and output as server mode |
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |

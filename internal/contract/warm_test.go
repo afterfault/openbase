@@ -25,6 +25,15 @@ func TestWarmBypassSoftwareWebGL(t *testing.T) {
 	}
 }
 
+func TestWarmBypassWebMCP(t *testing.T) {
+	launch := SessionConfig{Viewport: Viewport{Width: 1280, Height: 720}}
+	cfg := launch
+	cfg.WebMCP = true
+	if got := WarmBypass(launch, cfg); got != "webmcp" {
+		t.Fatalf("WarmBypass = %q, want webmcp", got)
+	}
+}
+
 func TestWarmBypassBlockResources(t *testing.T) {
 	launch := SessionConfig{Viewport: Viewport{Width: 1280, Height: 720}}
 	if got := WarmBypass(launch, launch); got != "" {

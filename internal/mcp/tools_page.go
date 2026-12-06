@@ -440,6 +440,7 @@ func (s *Server) pageTools() {
 				_, title, _, _ := b.Page(ctx, in.Tab)
 				k.rememberPage(ctx, r, j, title)
 				text := withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), note)
+				text = withNote(text, siteOffer(b.SiteToolCount(ctx, in.Tab)))
 				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
 			}
 			if !safe {
