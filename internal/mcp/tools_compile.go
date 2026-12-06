@@ -57,7 +57,7 @@ func (s *Server) compileTools() {
 			if id == "" {
 				return result{}, errors.New("no run to compile: pass runId, or record one first (every tool call of this connection is a step of its run)")
 			}
-			c, err := s.d.Compile.Compile(ctx, k.c.project, id, in.Name)
+			c, err := s.d.Compile.Compile(ctx, k.project, id, in.Name)
 			if err != nil {
 				return result{}, err
 			}
@@ -68,7 +68,7 @@ func (s *Server) compileTools() {
 			if in.Function == "" {
 				return result{}, errors.New("function is required")
 			}
-			r, err := s.d.Compile.Run(ctx, k.c.project, in.Function, compile.RunOptions{Params: in.Params, Version: in.Version, SessionID: in.SessionID, Repair: in.Repair, Hold: in.Hold, WaitMs: in.WaitMs})
+			r, err := s.d.Compile.Run(ctx, k.project, in.Function, compile.RunOptions{Params: in.Params, Version: in.Version, SessionID: in.SessionID, Repair: in.Repair, Hold: in.Hold, WaitMs: in.WaitMs})
 			if err != nil {
 				return result{}, err
 			}
@@ -80,7 +80,7 @@ func (s *Server) compileTools() {
 			if in.WaitMs > 0 {
 				wait = min(time.Duration(in.WaitMs)*time.Millisecond, 5*time.Minute)
 			}
-			r, err := s.d.Compile.Answer(ctx, k.c.project, in.RunID, compile.Fix{Selector: in.Selector, Map: in.Map, Abort: in.Abort}, wait)
+			r, err := s.d.Compile.Answer(ctx, k.project, in.RunID, compile.Fix{Selector: in.Selector, Map: in.Map, Abort: in.Abort}, wait)
 			if err != nil {
 				return result{}, err
 			}
