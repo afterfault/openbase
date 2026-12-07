@@ -62,15 +62,18 @@ func (a *API) CreateSession(ctx context.Context, p store.Project, raw json.RawMe
 	return a.service.Create(ctx, in)
 }
 
-// Links returns a running session's CDP connect URL and signed live-view
-// links: watch only watches, control may also send input. Both open a view
-// for liveLinkTTL.
+// Links returns a running session's CDP connect URL and the signed
+// live-view links the MCP live_view tool gives the agent: watch only
+// watches, control may also send input. Both open a view for liveLinkTTL.
+// The agent can open them itself, so control is an agent link
+// (auth.LiveAgent): it never takes control as a person, answers passkey
+// requests or approves what decide_action may not.
 func (a *API) Links(r store.Session) (connect, watch, control string) {
 	v := a.response(r, false)
 	if v.SigningKey == "" {
 		return "", "", ""
 	}
-	return v.ConnectURL, a.liveLink(r, false, ""), a.liveLink(r, true, "")
+	return v.ConnectURL, a.liveLink(r, auth.LiveView, ""), a.liveLink(r, auth.LiveAgent, "")
 }
 
 // artifactLinkTTL is how long a signed artifact link works. Afterwards the
@@ -193,7 +196,21 @@ func (a *API) handoffDone(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	// A person who took control from the handoff page (to answer passkey
+	// requests, docs/passkeys.md) gives it back when they are done.
+	a.handBack(r.Context(), h.SessionID)
 	write(w, 200, map[string]any{"done": true, "doneAt": h.DoneAt})
+}
+
+// handBack gives control back to the agent when a person took it from a
+// handoff page and the handoff is over: done, or expired while its page
+// was open. The page itself gives control back when it is closed.
+func (a *API) handBack(ctx context.Context, session string) {
+	if c, err := a.db.Control(ctx, session); err == nil && c.Holder == store.HolderHuman && c.By == "handoff" {
+		if rec, err := a.db.Lookup(ctx, session); err == nil {
+			_, _ = a.SetControl(ctx, rec, store.HolderAgent, "handoff")
+		}
+	}
 }
 
 // adminMCP reads or sets a project's MCP settings. Evaluating arbitrary

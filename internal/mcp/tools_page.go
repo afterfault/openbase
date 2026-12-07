@@ -17,6 +17,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/afterfault/openbase/internal/atlas"
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
@@ -335,6 +336,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 		// An action that loaded a new document reports its verdict, and a GET
 		// that hit a rate limit is loaded again like navigate does.
 		if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
+			k.navved = true
 			var again func() error
 			if strings.EqualFold(after.Method, "GET") {
 				again = func() error { _, err := b.Navigate(ctx, tab, "reload", 30*time.Second); return err }
@@ -346,6 +348,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 			}
 			text = withNote(text, j.line())
 		}
+		k.atlasLearn(ctx, r, b, tab, seq, verdict, 0)
 		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq))
 		return result{text: text, step: true, verdict: verdict}, nil
 	}
@@ -391,7 +394,8 @@ func observePage(ctx context.Context, b *browser.Browser, tab, observe string, s
 func (s *Server) pageTools() {
 	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. With no current session, or after the current one was released, it starts one with the defaults and says so. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
-			r, b, pending, err := k.browserSession(ctx, in.SessionID)
+			// The tab's page is replaced: a crashed one is not reloaded first.
+			r, b, pending, err := k.browserSession(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
 			if err != nil {
 				return result{}, err
 			}
@@ -410,6 +414,12 @@ func (s *Server) pageTools() {
 				seq := b.Seq()
 				navs := b.Navs(in.Tab)
 				before, _ := b.Document(in.Tab)
+				gapFrom := in.URL
+				if _, _, u, _ := b.Page(ctx, in.Tab); u != "" && (in.URL == "back" || in.URL == "forward" || in.URL == "reload") {
+					gapFrom = u
+				}
+				origin, _ := atlas.Origin(gapFrom)
+				gap := s.atlasLoadGap(r.ID, origin)
 				note, err := b.Navigate(ctx, in.Tab, in.URL, timeout)
 				if err != nil {
 					return result{}, k.unreachable(ctx, r, err)
@@ -439,7 +449,11 @@ func (s *Server) pageTools() {
 				j := load(ctx, b, in.Tab, requested, before.Seq, again)
 				_, title, _, _ := b.Page(ctx, in.Tab)
 				k.rememberPage(ctx, r, j, title)
-				text := withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), note)
+				// The note says what earlier runs learned, so it is read before
+				// this load teaches the atlas anything.
+				atlasNote := k.atlasNote(ctx, j.doc.URL)
+				k.atlasLearn(ctx, r, b, in.Tab, seq, j, gap)
+				text := withNote(withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), atlasNote), note)
 				text = withNote(text, siteOffer(b.SiteToolCount(ctx, in.Tab)))
 				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
 			}
@@ -486,6 +500,7 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Click(ctx, in.Tab, t, browser.ClickOptions{Button: in.Button, Double: in.Double, Force: in.Force})
 			})
 		})
@@ -510,6 +525,7 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Hover(ctx, in.Tab, t)
 			})
 		})
@@ -523,6 +539,7 @@ func (s *Server) pageTools() {
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
 				k.typed(ctx, b, in.Tab, t, in.Text)
+				k.describeTarget(ctx, b, in.Tab, t, &in.Text)
 				return "", b.Type(ctx, in.Tab, t, in.Text, in.Submit)
 			})
 		})
@@ -541,6 +558,7 @@ func (s *Server) pageTools() {
 					}
 					t.Wait = waitFor(in.TimeoutMs)
 					k.typed(ctx, b, in.Tab, t, f.Value)
+					k.describeTarget(ctx, b, in.Tab, t, &f.Value)
 					if err := b.Fill(ctx, in.Tab, t, f.Value); err != nil {
 						return "", fmt.Errorf("field %d (%s): %w", i+1, t, err)
 					}
@@ -557,6 +575,8 @@ func (s *Server) pageTools() {
 			}
 			t.Wait = waitFor(in.TimeoutMs)
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				chosen := strings.Join(in.Values, "\n")
+				k.describeTarget(ctx, b, in.Tab, t, &chosen)
 				got, err := b.Select(ctx, in.Tab, t, in.Values)
 				if err != nil {
 					return "", err
@@ -572,6 +592,7 @@ func (s *Server) pageTools() {
 				t = browser.Target{Ref: in.Ref, Selector: in.Selector}
 			}
 			return s.act(ctx, k, in.SessionID, in.Tab, in.Observe, func(ctx context.Context, b *browser.Browser) (string, error) {
+				k.describeTarget(ctx, b, in.Tab, t, nil)
 				return "", b.Press(ctx, in.Tab, t, in.Key)
 			})
 		})
@@ -624,7 +645,7 @@ func (s *Server) pageTools() {
 				}
 				res.text = "saved: " + p
 			} else if in.Save {
-				a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
+				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
 				}
@@ -653,6 +674,7 @@ func (s *Server) pageTools() {
 			// Main mode picks the page's main content. An element the agent
 			// named is read whole: it may be a footer or a sidebar on purpose.
 			named := in.Ref != "" || in.Selector != ""
+			k.describeTarget(ctx, b, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, nil)
 			text, cut, err := b.Extract(ctx, in.Tab, browser.Target{Ref: in.Ref, Selector: in.Selector}, format != "text", in.Mode != "full" && !named, maxChars)
 			if nm := (*browser.NoMatchError)(nil); errors.As(err, &nm) {
 				return result{}, fmt.Errorf("%w; or leave out selector to read the page's main content", err)
@@ -806,7 +828,7 @@ func (s *Server) pageTools() {
 			if err := s.d.Sessions.FlushDownloads(ctx, r); err != nil {
 				return result{}, err
 			}
-			list, err := s.d.DB.SessionDownloads(ctx, k.c.project.ID, r.ID)
+			list, err := s.d.DB.SessionDownloads(ctx, k.project.ID, r.ID)
 			if err != nil {
 				return result{}, err
 			}
@@ -818,7 +840,7 @@ func (s *Server) pageTools() {
 				if d.Size > downloadReadMax {
 					return result{}, fmt.Errorf("%s is %d bytes; read returns files of at most %d bytes. Fetch it with GET %s/v1/downloads/%s and your API key", d.ID, d.Size, downloadReadMax, s.d.Config.PublicURL, d.ID)
 				}
-				f, err := s.d.Blobs.Open(keys.ForProject(ctx, k.c.project.ID), d.BlobID)
+				f, err := s.d.Blobs.Open(keys.ForProject(ctx, k.project.ID), d.BlobID)
 				if err != nil {
 					return result{}, err
 				}
@@ -930,12 +952,12 @@ func (s *Server) addEvaluate() {
 		func(ctx context.Context, k *call, in evaluateIn) (result, error) {
 			// Local mode has evaluate on: it is the person's own browser.
 			if s.local == nil {
-				on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+				on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)
 				if err != nil {
 					return result{}, err
 				}
 				if !on {
-					return result{}, evaluateOff(k.c.project.ID)
+					return result{}, evaluateOff(k.project.ID)
 				}
 			}
 			b, err := k.browser(ctx, in.SessionID)

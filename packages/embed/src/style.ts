@@ -100,6 +100,16 @@ button.act[disabled] { opacity: 0.5; cursor: default; }
 .banner { align-self: center; max-width: 100%; padding: 6px 10px; border-radius: 6px; background: var(--ob-warn); color: var(--ob-warn-text); pointer-events: auto; }
 .banner[data-kind="ended"], .banner[data-kind="failed"] { background: var(--ob-danger); color: var(--ob-danger-text); }
 .banner[data-kind="control"] { background: var(--ob-human); color: var(--ob-text); }
+.passkey { align-self: center; width: min(360px, 100%); padding: 12px; border-radius: 8px; background: var(--ob-surface); color: var(--ob-text); pointer-events: auto; display: flex; flex-direction: column; gap: 8px; }
+.passkey strong { font-weight: 600; }
+.passkey dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+.passkey dt { color: var(--ob-muted); }
+.passkey dd { margin: 0; font-family: var(--ob-mono); font-size: 12px; word-break: break-all; }
+.passkey .note { margin: 0; color: var(--ob-muted); }
+.passkey .row { display: flex; gap: 6px; align-items: center; }
+.passkey .count { margin-left: auto; color: var(--ob-muted); font-size: 12px; }
+.passkey .status { margin: 0; color: var(--ob-muted); }
+.passkey .status:empty { display: none; }
 .steps { flex: 0 0 240px; margin: 0; padding: 6px; list-style: none; overflow: auto; background: var(--ob-surface); }
 .steps[hidden] { display: none; }
 .step { display: grid; grid-template-columns: 1fr auto; gap: 0 6px; padding: 5px 6px; border-radius: 6px; }

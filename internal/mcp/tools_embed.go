@@ -192,7 +192,7 @@ func (s *Server) meta(ctx context.Context, k *call) sdk.Meta {
 	}
 	ob := map[string]any{"sessionId": k.session}
 	if k.embed && s.d.API != nil {
-		if r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session); err == nil && r.Status == store.Running {
+		if r, err := s.d.DB.Get(ctx, k.project.ID, k.session); err == nil && r.Status == store.Running {
 			l := s.d.API.Embed(r, false, embedMetaTTL)
 			ob["viewerUrl"], ob["eventsUrl"], ob["embedToken"], ob["embedTokenExpiresAt"] = l.ViewerURL, l.EventsURL, l.Token, l.ExpiresAt
 		}
@@ -252,7 +252,7 @@ func (s *Server) waitControl(ctx context.Context, k *call, id string, timeout ti
 			return result{}, ctx.Err()
 		case <-tick.C:
 		}
-		if cur, err := s.d.DB.Get(ctx, k.c.project.ID, r.ID); err != nil {
+		if cur, err := s.d.DB.Get(ctx, k.project.ID, r.ID); err != nil {
 			return result{}, err
 		} else if cur.Status != store.Running {
 			return result{}, k.ended(ctx, cur)
@@ -297,7 +297,7 @@ func (s *Server) embedTools() {
 	}
 	add(s, &sdk.Tool{Name: "account_connect", Description: "Let a person sign in to a site once and save it as a connected account (a context). Returns a link for them; after they press Done, sessions created with the context are signed in. Wait with account_wait."},
 		func(ctx context.Context, k *call, in connectIn) (result, error) {
-			info, err := s.d.API.ConnectAccount(ctx, k.c.project, k.c.key, k.c.label, api.ConnectRequest{URL: in.URL, Name: in.Name, ContextID: in.ContextID})
+			info, err := s.d.API.ConnectAccount(ctx, k.project, k.c.key, k.c.label, api.ConnectRequest{URL: in.URL, Name: in.Name, ContextID: in.ContextID})
 			if err != nil {
 				return result{}, err
 			}
@@ -313,7 +313,7 @@ func (s *Server) embedTools() {
 			}
 			deadline := time.Now().Add(timeout)
 			for {
-				c, err := s.d.API.ConnectStatus(ctx, k.c.project.ID, in.ConnectID)
+				c, err := s.d.API.ConnectStatus(ctx, k.project.ID, in.ConnectID)
 				if err != nil {
 					return result{}, err
 				}
@@ -337,7 +337,7 @@ func (s *Server) embedTools() {
 		})
 	add(s, &sdk.Tool{Name: "accounts_list", Description: "List connected accounts: each context with the domains it is signed in to and when it was last used. Never shows cookie values.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, _ struct{}) (result, error) {
-			list, err := s.d.DB.Accounts(ctx, k.c.project.ID)
+			list, err := s.d.DB.Accounts(ctx, k.project.ID)
 			if err != nil {
 				return result{}, err
 			}
@@ -363,7 +363,7 @@ func (s *Server) embedTools() {
 		})
 	add(s, &sdk.Tool{Name: "account_delete", Description: "Delete a connected account: its context and saved sign-in.", Annotations: &sdk.ToolAnnotations{DestructiveHint: ptr(true)}},
 		func(ctx context.Context, k *call, in accountIn) (result, error) {
-			if err := s.d.API.DeleteAccount(ctx, k.c.project.ID, in.ContextID); err != nil {
+			if err := s.d.API.DeleteAccount(ctx, k.project.ID, in.ContextID); err != nil {
 				return result{}, err
 			}
 			return textf("deleted connected account %s", in.ContextID), nil

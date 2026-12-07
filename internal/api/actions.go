@@ -226,7 +226,16 @@ func (a *API) liveActions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"actions": list, "canDecide": access.input})
+	write(w, 200, map[string]any{"actions": list, "canDecide": access.input, "canApprove": access.input && !agentApproveOff(record, access)})
+}
+
+// agentApproveOff reports whether access is a link the agent minted
+// (live_view) in a session whose agent may not approve its own held
+// actions (safeActions.mcpApprove off): the same rule decide_action keeps,
+// so the agent's link approves nothing its tools could not. It may still
+// reject.
+func agentApproveOff(record store.Session, access liveAccess) bool {
+	return access.agentLink() && record.Observe.SafeActions != nil && !record.Observe.SafeActions.MCPApprove
 }
 
 func (a *API) liveActionScreenshot(w http.ResponseWriter, r *http.Request) {
@@ -241,12 +250,16 @@ func (a *API) liveActionScreenshot(w http.ResponseWriter, r *http.Request) {
 
 // liveDecide lets a person in the live view decide: with the session's
 // signing key, a control link or a handoff link that allows input. A
-// watch-only link cannot.
+// watch-only link cannot, and a link the agent minted (live_view) approves
+// only where the agent's own decide_action could.
 func (a *API) liveDecide(decision string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, access, err := a.live(r)
 		if err == nil && !access.input {
 			err = problem{http.StatusForbidden, "this link is watch-only"}
+		}
+		if err == nil && decision == "approve" && agentApproveOff(record, access) {
+			err = problem{http.StatusForbidden, "this link was made for the agent (live_view), which may not approve its own held actions in this session (safeActions.mcpApprove is off): a person approves from an embed control link, a handoff link, the API or the CLI"}
 		}
 		if err == nil {
 			by := "live-view"

@@ -20,7 +20,7 @@ func (k *call) strict(ctx context.Context) bool {
 	if k.s.local != nil {
 		return false // privacy levels are project settings on a server
 	}
-	p, err := k.s.d.DB.ProjectByID(ctx, k.c.project.ID)
+	p, err := k.s.d.DB.ProjectByID(ctx, k.project.ID)
 	if err != nil {
 		return true
 	}
@@ -29,7 +29,7 @@ func (k *call) strict(ctx context.Context) bool {
 		return true
 	}
 	if k.session != "" {
-		r, err := k.s.d.DB.Get(ctx, k.c.project.ID, k.session)
+		r, err := k.s.d.DB.Get(ctx, k.project.ID, k.session)
 		if err != nil {
 			return true
 		}

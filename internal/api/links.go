@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -30,10 +31,11 @@ const liveRenewHeader = "X-OpenBase-Live"
 const mediaLinkTTL = time.Hour
 
 // liveLink is a signed live-view link to one of the session's pages ("" for
-// the active one). A control link may send input; a view link only watches.
-func (a *API) liveLink(r store.Session, control bool, page string) string {
+// the active one) with scope: auth.LiveView only watches, auth.LiveAgent
+// also sends input, auth.LivePerson also acts as the person in control.
+func (a *API) liveLink(r store.Session, scope auth.LiveScope, page string) string {
 	now := time.Now()
-	q := url.Values{"live": {a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, now.Add(liveLinkTTL).Unix(), now.Add(liveLinkMaxAge).Unix(), control)}}
+	q := url.Values{"live": {a.signer.LiveTokenUntil(r.ID, r.LinkEpoch, now.Add(liveLinkTTL).Unix(), now.Add(liveLinkMaxAge).Unix(), scope)}}
 	if page != "" {
 		q.Set("pageId", page)
 	}
@@ -45,7 +47,7 @@ func (a *API) liveLink(r store.Session, control bool, page string) string {
 // minted with, so renewing cannot stretch a short-lived token.
 func (a *API) renewedLive(id string, access liveAccess) string {
 	exp := min(time.Now().Add(liveLinkTTL).Unix(), access.until)
-	return a.signer.LiveTokenUntil(id, access.epoch, exp, access.until, access.input)
+	return a.signer.LiveTokenUntil(id, access.epoch, exp, access.until, access.scope())
 }
 
 // liveSubprotocol is the WebSocket subprotocol the live and activity

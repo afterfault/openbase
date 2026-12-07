@@ -217,7 +217,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 			NetworkMode: container.NetworkMode(netName), CapDrop: []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges", "seccomp=" + d.seccomp}, ReadonlyRootfs: true,
 			Tmpfs:   map[string]string{"/tmp": "rw,nosuid,nodev,mode=1777", "/home/openbase": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000"},
-			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts,
+			Runtime: cfg.DockerRuntime, ShmSize: cfg.Shm, Mounts: mounts, OomScoreAdj: sessionOOMScoreAdj,
 			Resources: container.Resources{Memory: cfg.Memory, MemorySwap: cfg.Memory, NanoCPUs: cfg.NanoCPUs, PidsLimit: &cfg.PIDs, Ulimits: noCoreDumps()},
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: {}}},
@@ -226,7 +226,10 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		// dockerd may have created the container although the call failed:
 		// under load its answer can arrive after ctx ended. Nothing else
 		// knows the container's ID, so remove it by its name and attempt.
-		go d.abandon(context.WithoutCancel(ctx), name, attempt, functionVolume, netName)
+		// The schedule is read here, not in the goroutine, which outlives
+		// this call: a test that shortens abandonRetries puts it back when it
+		// ends, while abandon may still be waiting.
+		go d.abandon(context.WithoutCancel(ctx), abandonRetries, name, attempt, functionVolume, netName)
 		return runtime.Instance{}, fmt.Errorf("docker create: %w", err)
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
@@ -255,6 +258,27 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 	return state, nil
 }
 
+// sessionOOMScoreAdj is the oom_score_adj every process in a session sandbox
+// starts with, so that a page that runs out of memory costs its tab and not
+// the session. The kernel's OOM killer kills the process with the most
+// resident memory plus oom_score_adj thousandths of the sandbox's memory
+// limit. Chromium raises its renderers to 300 and its utility and GPU
+// processes to 200 (raising needs no capability); the agent, tini, the
+// display and audio servers and Chromium's crash handler keep this value, and
+// the agent puts the browser process and its zygotes, which Chromium sets to
+// 0 as they start, back at it (internal/agent/oomscore.go). At 0, Docker's
+// default, the browser process, whose resident memory is mostly the Chromium
+// binary it maps, ranked right after the renderers at a small limit, and an
+// out-of-memory page killed it when the killer took more than one victim (it
+// does not wait for a dying victim whose threads have all exited, so several
+// kills can land within milliseconds). With a gap of at least 1000 every
+// renderer and utility process ranks above every process the session needs.
+// Only the runtime can set the floor: lowering oom_score_adj below the value
+// a process started with needs CAP_SYS_RESOURCE, which the sandbox does not
+// have. -999, not -1000: those processes stay killable as a last resort, when
+// nothing else is left to free memory.
+const sessionOOMScoreAdj = -999
+
 // noCoreDumps is the core size limit of every container the driver starts:
 // zero, soft and hard. Docker otherwise gives containers dockerd's own limit,
 // unlimited under its systemd unit, and a crashing process then dumps core
@@ -273,14 +297,15 @@ func noCoreDumps() []*container.Ulimit {
 var abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * time.Second, 90 * time.Second}
 
 // abandon removes the container a failed create may have left under name,
+// looking at each time in schedule (abandonRetries) counted from the failure,
 // the function volume made for it and its session network (dropNetwork
 // keeps the shared network and networks that are not ours). Only a managed
 // container on its session network that carries this create's attempt label
 // is removed: the name is reused by the start's retry and by a claimed
 // pooled sandbox (Claim renames it), and neither is this create's.
-func (d *Driver) abandon(parent context.Context, name, attempt, functionVolume, netName string) {
+func (d *Driver) abandon(parent context.Context, schedule []time.Duration, name, attempt, functionVolume, netName string) {
 	began := time.Now()
-	for _, at := range abandonRetries {
+	for _, at := range schedule {
 		time.Sleep(time.Until(began.Add(at)))
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		id, mine, err := d.attempted(ctx, name, attempt)

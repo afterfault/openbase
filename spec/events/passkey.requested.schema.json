@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "passkey.requested",
+  "description": "A page asked for a passkey while a person holds control; the person answers it with their own authenticator (docs/passkeys.md). The request's options are not in the event: read them with GET /live/{id}/passkeys/{requestId}.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "passkey.requested"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "create",
+            "get"
+          ]
+        },
+        "rpId": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "crossOrigin": {
+          "type": "boolean"
+        },
+        "pageId": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "kind",
+        "rpId",
+        "origin",
+        "crossOrigin",
+        "expiresAt"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "type",
+    "time",
+    "sessionId",
+    "data"
+  ],
+  "additionalProperties": false
+}

@@ -14,7 +14,7 @@ import (
 // screen.
 func TestChromeArgsPresentAsAPersonsBrowser(t *testing.T) {
 	for _, headed := range []bool{false, true} {
-		args := chromeArgs("/p", headed)
+		args := chromeArgs("/p", headed, false)
 		for _, bad := range []string{"--enable-automation", "--remote-debugging-port"} {
 			for _, a := range args {
 				if strings.HasPrefix(a, bad) {

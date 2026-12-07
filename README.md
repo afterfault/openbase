@@ -11,7 +11,7 @@ every run leaves proof.
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-2448c8)](docs/licensing.md)
 [![MCP server](https://img.shields.io/badge/MCP-server-2448c8)](docs/mcp.md)
 [![Self-hosted: Local, Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Local%20%7C%20Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
-[![Early preview: v0.3.1](https://img.shields.io/badge/early%20preview-v0.3.1-2448c8)](#early-preview)
+[![Early preview: v0.3.3](https://img.shields.io/badge/early%20preview-v0.3.3-2448c8)](#early-preview)
 
 [**Live demo**](https://openbase.afterfault.com/demo) · [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Discussions](https://github.com/afterfault/openbase/discussions)
 
@@ -53,6 +53,12 @@ its cache), opens `localhost:3000` directly, and needs no Docker or API key:
 openbase connect claude-code --local   # or codex, cursor, gemini-cli, opencode, vscode, zed, ...
 openbase connect --check claude-code
 ```
+
+`connect` also installs the `openbase` skill and adds a short "use OpenBase for
+browser work" section to the agent's instructions file (`CLAUDE.md`,
+`AGENTS.md`, `GEMINI.md`), so the agent reaches for it without being told.
+`--no-skill` and `--no-rule` leave them out; `--remove` takes everything out.
+The skill alone installs with `npx skills add afterfault/openbase`.
 
 Or drive a local browser straight from the shell (`openbase b goto localhost:3000`,
 `openbase b snapshot -i`). In Claude Code, the [OpenBase plugin](docs/claude-code.md)
@@ -362,7 +368,7 @@ names the test for each.
 
 ## Early preview
 
-v0.3.1 is an early preview. Ready to build on: sessions over the REST API and
+v0.3.3 is an early preview. Ready to build on: sessions over the REST API and
 CDP, the Browserbase-compatible API, local mode, the MCP server and its tools,
 `openbase up`, and the Docker Compose and Helm installs. May still change
 before 1.0: `@afterfault/openbase-embed` and its activity events (versioned, `v: 1`),
@@ -383,7 +389,7 @@ the [changelog](CHANGELOG.md).
 | **Running it** | [Choosing a runtime](docs/choosing-a-runtime.md) · [Kubernetes](docs/kubernetes.md) · [Modal](docs/runtimes/modal.md) · [Configuration](docs/configuration.md) · [Browser image](docs/browser-image.md) |
 | **Operating it** | [Observability](docs/observability.md) · [OpenTelemetry](docs/telemetry.md) · [Sandbox debugging](docs/sandbox-debugging.md) · [Benchmarks](docs/benchmarks.md) · [Agent task suite](docs/tasks.md) |
 | **Security** | [Security model](docs/security-model.md) · [Privacy](docs/privacy.md) · [Encryption at rest](docs/encryption-at-rest.md) |
-| **Project** | [Architecture](docs/ARCHITECTURE.md) · [Guardrails](docs/guardrails.md) · [Licensing](docs/licensing.md) · [v0.3.1 notes](docs/releases/v0.3.1.md) · [Changelog](CHANGELOG.md) |
+| **Project** | [Architecture](docs/ARCHITECTURE.md) · [Guardrails](docs/guardrails.md) · [Licensing](docs/licensing.md) · [v0.3.3 notes](docs/releases/v0.3.3.md) · [Changelog](CHANGELOG.md) |
 
 ## Community and contact
 

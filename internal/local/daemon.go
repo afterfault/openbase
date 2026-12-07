@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/localdisplay"
 )
 
 // The daemon owns the local browsers: one per profile, started on the first
@@ -38,6 +39,9 @@ type Request struct {
 	Op      string `json:"op"`
 	Profile string `json:"profile,omitempty"`
 	Headed  bool   `json:"headed,omitempty"`
+	// Offscreen asks for a headed browser with its windows off the screen
+	// (localdisplay.Offscreen). The on-screen browser (Window) ignores it.
+	Offscreen bool `json:"offscreen,omitempty"`
 	// Window asks for the profile's on-screen browser instead: a headed
 	// one of its own (profile directory <profile>.window), which shows a
 	// person a window to take over in (handoff) or to answer a consent page.
@@ -113,10 +117,11 @@ type RunRequest struct {
 	// Script is the content of eval's file, read by the caller.
 	Script string `json:"script,omitempty"`
 	JSON   bool   `json:"json,omitempty"`
-	// Profile, Headed and Browser start the session's browser, as a lease
-	// does; BrowserError is why the caller found no browser.
+	// Profile, Headed, Offscreen and Browser start the session's browser,
+	// as a lease does; BrowserError is why the caller found no browser.
 	Profile      string `json:"profile,omitempty"`
 	Headed       bool   `json:"headed,omitempty"`
+	Offscreen    bool   `json:"offscreen,omitempty"`
 	Browser      string `json:"browser,omitempty"`
 	BrowserError string `json:"browserError,omitempty"`
 	// Login names the saved login profile (openbase b --profile) the
@@ -152,6 +157,8 @@ type Reply struct {
 	Browser  string `json:"browser,omitempty"`
 	Pid      int    `json:"pid,omitempty"`
 	Headed   bool   `json:"headed,omitempty"`
+	// Offscreen: the browser's windows are off the screen.
+	Offscreen bool `json:"offscreen,omitempty"`
 	// Started is set when this lease started the browser.
 	Started bool `json:"started,omitempty"`
 	// Note explains a lease that differs from the request (headed asked
@@ -482,8 +489,8 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		}
 		if req.Window {
 			req.Profile += windowSuffix
-			req.Headed = true
 		}
+		leaseDisplay(&req)
 		token, err := d.windowGate(req, leased, conn)
 		if err != nil {
 			return Reply{Error: err.Error()}
@@ -539,7 +546,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 			d.closeBrowser(in)
 		}
 		var err error
-		c, err = Launch(ctx, req.Browser, req.Profile, ProfileDir(d.o.Dir, req.Profile), req.Headed, d.o.Log)
+		c, err = Launch(ctx, req.Browser, req.Profile, ProfileDir(d.o.Dir, req.Profile), req.Headed, req.Offscreen, d.o.Log)
 		if err != nil {
 			d.undo(in, count)
 			return Reply{}, err
@@ -556,18 +563,14 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 		in.guard = stop
 		d.mu.Unlock()
 		started = true
-		d.o.Logger.Info("started local browser", "profile", req.Profile, "browser", c.Path, "pid", c.Pid, "headed", c.Headed)
+		d.o.Logger.Info("started local browser", "profile", req.Profile, "browser", c.Path, "pid", c.Pid, "headed", c.Headed, "offscreen", c.Offscreen)
 		d.mu.Lock()
 		in.chrome = c
 		d.mu.Unlock()
 	}
-	rep := Reply{Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Started: started}
-	if req.Headed != c.Headed {
-		mode := "headless"
-		if c.Headed {
-			mode = "headed"
-		}
-		rep.Note = fmt.Sprintf("profile %s's browser already runs %s for another session, so this one is %s too; use another profile (OPENBASE_LOCAL_PROFILE) for a %s one", req.Profile, mode, mode, map[bool]string{true: "headed", false: "headless"}[req.Headed])
+	rep := Reply{Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Offscreen: c.Offscreen, Started: started}
+	if want, have := displayMode(req.Headed, req.Offscreen), displayMode(c.Headed, c.Offscreen); want != have {
+		rep.Note = fmt.Sprintf("profile %s's browser already runs %s for another session, so this one is %s too; use another profile (OPENBASE_LOCAL_PROFILE) for a %s one", req.Profile, have, have, want)
 	}
 	return rep, nil
 }
@@ -820,4 +823,27 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 		b.r = nil
 	}
 	return b.Conn.Read(p)
+}
+
+// displayMode names how a browser shows itself, for notes.
+func displayMode(headed, offscreen bool) string {
+	switch {
+	case offscreen:
+		return localdisplay.Offscreen.String()
+	case headed:
+		return localdisplay.Headed.String()
+	}
+	return localdisplay.Headless.String()
+}
+
+// leaseDisplay settles how a lease's browser shows itself. A person takes
+// over in the on-screen browser (Window), so it is headed and never off the
+// screen, whatever else the request asks; an off-screen browser is headed.
+func leaseDisplay(req *Request) {
+	if req.Window {
+		req.Headed, req.Offscreen = true, false
+	}
+	if req.Offscreen {
+		req.Headed = true
+	}
 }

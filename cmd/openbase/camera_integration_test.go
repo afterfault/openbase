@@ -29,9 +29,9 @@ import (
 // cameraPage takes the camera (and the microphone when asked), sends them
 // over an RTCPeerConnection to a second one in the same page, and reads
 // what arrives: pixel() is the received video's centre colour, peak() the
-// received audio's strongest frequency.
+// received audio's strongest frequency. window.state is "ready" once the
+// script has run: Page.navigate returns before it does.
 const cameraPage = `<!doctype html><title>call</title><script>
-window.state = "init";
 window.start = async (constraints) => {
   try {
     const local = await navigator.mediaDevices.getUserMedia(constraints);
@@ -74,6 +74,7 @@ window.start = async (constraints) => {
   } catch (e) { return window.state = "error " + e.name + ": " + e.message; }
 };
 window.permission = name => navigator.permissions.query({name}).then(p => p.state);
+window.state = "ready";
 </script>`
 
 // solidPicture encodes a w x h picture of one colour as PNG or JPEG.
@@ -197,6 +198,7 @@ func TestSessionCamera(t *testing.T) {
 		id := 10
 		s := openPage(t, c)
 		navigateTo(t, c, id, s, site+"/call")
+		waitState(t, c, &id, s, "ready")
 		id++
 		if got := evaluate(t, c, id, s, `permission("camera")`); got != "prompt" {
 			t.Fatalf("camera permission before the grant: %q", got)
@@ -268,6 +270,7 @@ func TestSessionCamera(t *testing.T) {
 		id := 10
 		s := openPage(t, c)
 		navigateTo(t, c, id, s, site+"/call")
+		waitState(t, c, &id, s, "ready")
 		f.putCamera(t, b.ID, solidPicture(t, "png", 1280, 720, red))
 		mic, status, err := f.audioSocket(t.Context(), b.ID, "mic", 48000)
 		if err != nil {

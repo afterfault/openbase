@@ -20,6 +20,7 @@ type runStartIn struct {
 	Model       string         `json:"model,omitempty" jsonschema:"model doing the task, like claude-opus-5-5"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
 	Screenshots *bool          `json:"screenshots,omitempty" jsonschema:"screenshot the page after each browser step (default true)"`
+	Compile     bool           `json:"compile,omitempty" jsonschema:"record the page's calls with their values, so the run can be compiled into a function that makes them directly (default false: only each call's method, path and field types are kept)"`
 }
 
 type runEndIn struct {
@@ -33,7 +34,7 @@ type runEndIn struct {
 }
 
 func (s *Server) runTools() {
-	add(s, &sdk.Tool{Name: "run_start", Description: "Start an eval run for a task. Every later tool call on this connection is recorded as a step of it (with a screenshot after page steps), shown next to the session recording in the dashboard. Without run_start, calls go into an automatic run."},
+	add(s, &sdk.Tool{Name: "run_start", Description: "Start an eval run for a task. Every later tool call on this connection is recorded as a step of it (with a screenshot after page steps), shown next to the session recording in the dashboard. Without run_start, calls go into an automatic run. compile=true also records the page's calls with their values, so compile_run can turn the run into a function that makes them directly."},
 		func(ctx context.Context, k *call, in runStartIn) (result, error) {
 			if strings.TrimSpace(in.Task) == "" {
 				return result{}, errors.New("task is required")
@@ -54,18 +55,19 @@ func (s *Server) runTools() {
 			prev, session := k.c.run, k.c.session
 			if prev != "" {
 				status := store.RunCompleted
-				if _, err := s.d.DB.UpdateRun(ctx, k.c.project.ID, prev, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
+				if _, err := s.d.DB.UpdateRun(ctx, k.project.ID, prev, store.RunUpdate{Status: &status}); err != nil && !errors.Is(err, store.ErrRunEnded) {
 					return result{}, err
 				}
 				k.c.run = ""
 			}
-			r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.c.project.ID, SessionID: session, Source: "mcp", Task: in.Task, Model: in.Model, Metadata: meta})
+			r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.project.ID, SessionID: session, Source: "mcp", Task: in.Task, Model: in.Model, Metadata: meta})
 			if err != nil {
 				return result{}, err
 			}
 			k.c.run = r.ID
 			k.c.shots = in.Screenshots == nil || *in.Screenshots
-			if err := k.c.saved(s.d.DB.SetMCPRun(ctx, k.c.id, r.ID, k.c.shots)); err != nil {
+			k.c.compile = in.Compile
+			if err := k.c.saved(s.d.DB.SetMCPRun(ctx, k.c.id, r.ID, k.c.shots, k.c.compile)); err != nil {
 				return result{}, err
 			}
 			text := fmt.Sprintf("run %s started; tool calls are recorded as its steps. End it with run_end.", r.ID)
@@ -105,10 +107,10 @@ func (s *Server) runTools() {
 			if in.Metadata != nil {
 				u.Metadata, _ = json.Marshal(in.Metadata)
 			}
-			r, err := s.d.DB.UpdateRun(ctx, k.c.project.ID, id, u)
+			r, err := s.d.DB.UpdateRun(ctx, k.project.ID, id, u)
 			k.c.mu.Lock()
 			if k.c.run == id {
-				k.c.run = ""
+				k.c.run, k.c.compile = "", false
 				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, id))
 			}
 			k.c.mu.Unlock()
@@ -131,7 +133,7 @@ func (s *Server) runTools() {
 			if id == "" {
 				return textf("no run yet; the next recorded tool call starts one, or call run_start"), nil
 			}
-			r, err := s.d.DB.Run(ctx, k.c.project.ID, id)
+			r, err := s.d.DB.Run(ctx, k.project.ID, id)
 			if err != nil {
 				return result{}, err
 			}

@@ -25,7 +25,11 @@ import (
 func TestGuardConnection(t *testing.T) {
 	chrome := testChrome(t)
 	old := clientQueue
-	clientQueue = 32 // a burst of unread events cuts off an ordinary client
+	// A burst of unread events cuts off an ordinary client, and with a
+	// queue this small the interceptor's fills within a few tabs. Only the
+	// interceptor gets it: the queue goes back once the lease, which
+	// attaches the interceptor, is done.
+	clientQueue = 32
 	t.Cleanup(func() { clientQueue = old })
 
 	conns := make(chan net.Conn, 1)
@@ -50,6 +54,11 @@ func TestGuardConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The test's own client below reads all the time, but when the
+	// interceptor reads again it gets everything the browser sent during
+	// the stall (its tabs' lifecycle events) at once, faster than the
+	// daemon relays it: with 32 slots a slow machine cut it off for lagging.
+	clientQueue = old
 	guard := <-conns
 	// The interceptor reads, except while stalled.
 	var created atomic.Int32

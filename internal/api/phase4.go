@@ -143,6 +143,7 @@ func (a *API) sessionParams(ctx context.Context, p store.Project, v createReques
 	}
 	in.Observe.Stealth = stealth.options
 	in.Observe.HumanInput = v.BrowserSettings.HumanInput
+	in.Observe.Passkeys = v.BrowserSettings.Passkeys
 	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	return in, nil
 }

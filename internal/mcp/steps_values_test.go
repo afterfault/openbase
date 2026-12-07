@@ -50,3 +50,29 @@ func TestStepsKeepNoFieldValues(t *testing.T) {
 		t.Errorf("scrub changed ordinary text: %q", got)
 	}
 }
+
+// The change report after an action shows an edited field's new value and,
+// in "(was ...)", its old one. A step keeps neither (review of PR #134: the
+// stored output of type kept the typed text). A renamed element's old name
+// stays readable.
+func TestStepsKeepNoChangedFieldValues(t *testing.T) {
+	const typed, old = "zebrafish", "Jane Roe, 1 Main Street"
+	for _, report := range []string{
+		"~ searchbox \"Search products\" [ref=e5]: \"" + typed + "\" (was \"\")",
+		"main:\n  ~ textbox \"Address\" [ref=e6]: \"" + typed + "\" (was \"" + old + "\")",
+		"  ~ textbox \"Address\" [ref=e6]: \"" + typed + "\" (was \"Street\" \"" + old + "\")",
+		"~ combobox \"Country\" [ref=e7] (was \"" + old + "\")",
+	} {
+		out := scrub(report, nil)
+		if strings.Contains(out, typed) || strings.Contains(out, "Main Street") {
+			t.Errorf("a field value was kept in the step output: %s", out)
+		}
+		if !strings.Contains(out, " chars]") || !strings.Contains(out, "[ref=e") {
+			t.Errorf("the report lost its shape: %s", out)
+		}
+	}
+	const renamed = "~ button \"Save\" [ref=e8] (was \"Edit\")"
+	if got := scrub(renamed, nil); got != renamed {
+		t.Errorf("scrub changed a renamed button: %q", got)
+	}
+}

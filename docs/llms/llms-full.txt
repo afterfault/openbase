@@ -2,7 +2,7 @@
 
 > Open-source browser infrastructure for AI agents and the apps built on them: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
 
-OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.1 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
+OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.3 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
 
 Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, `openbase demo`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
 
@@ -17,6 +17,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 - [Local mode](https://github.com/afterfault/openbase/blob/main/docs/local-mode.md): `openbase mcp` on a Chrome on your own machine with no server, which tools need a server, and how the mode is chosen
 - [Browse commands](https://github.com/afterfault/openbase/blob/main/docs/cli-browse.md): `openbase b`, shell commands that drive a local browser (goto, snapshot refs, click, screenshot, console, network), how each caller gets its own session, and moving from a browse CLI
 - [Embedding](https://github.com/afterfault/openbase/blob/main/docs/embed.md): show an agent's live browser in your own app, the session activity stream, scoped embed tokens, take control, MCP `_meta`, connected accounts
+- [Passkeys](https://github.com/afterfault/openbase/blob/main/docs/passkeys.md): relay a session's passkey requests to the person in control, who answers with their own authenticator; the browser policy and related-origins limits
 - [Compatibility](https://github.com/afterfault/openbase/blob/main/docs/compatibility.md): every supported surface and the test that proves it
 - [Choosing a runtime](https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime.md): Docker, Kubernetes or Modal, with measured numbers
 
@@ -124,14 +125,30 @@ and setting, backs the old file up next to it, and writes no API key (the
 entry runs `openbase mcp`, which reads the key `openbase up` saved). Running
 it again prints `already connected`.
 
+The same command gives the agent what it needs to pick OpenBase for browser
+work. It installs the `openbase` skill into the tool's skills folder (for
+example `~/.claude/skills/openbase/SKILL.md`, or `~/.agents/skills/openbase/SKILL.md`,
+which Codex, Cursor, Gemini CLI, Windsurf, Zed and OpenCode read), and adds a
+short section between `<!-- openbase:begin` and `<!-- openbase:end -->` to
+the instructions file the tool always loads (`~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` and so on). Text outside that
+section is never changed. Each prints a `Skill:` and a `Rule:` line naming the
+file; a tool without such a file (Cursor and Copilot keep user rules in their
+settings) gets a `skipped:` line with the reason, and `--project` writes the
+project's copies instead (such as `.agents/skills/` and `AGENTS.md`). A skill of
+the same name that OpenBase did not write is left alone.
+
 Variants:
 
+- `openbase connect "$CLIENT" --no-skill` or `--no-rule` leaves out the skill or the
+  instructions section.
 - `openbase connect "$CLIENT" --dry-run` shows the change as a diff and writes nothing.
   It never prints an API key (keys show as `<OPENBASE_API_KEY>`), so its
   output is safe to read back; do not print key files or `env` yourself.
 - `openbase connect "$CLIENT" --project` writes the project's file (such as
   `.mcp.json` or `.cursor/mcp.json`) in the current directory instead.
-- `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
+- `openbase connect "$CLIENT" --remove` takes the entry, the skill and the
+  instructions section out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
 - `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
@@ -746,13 +763,15 @@ Results are short text meant for a model: one line per item, ids first, actionab
 
 | Group | Tools |
 | --- | --- |
-| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), audio (see [audio.md](audio.md)), camera (see [camera.md](camera.md)), any other `POST /v1/sessions` field in `options`), `sessions_list` (`all`), `session_use` (`force`), `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
+| Sessions | `session_create` (contextId, persistContext, viewport, proxies, recordSession, timeoutSeconds, keepAlive, resourceMapId and resourceMapMode (see [deterministic-runs.md](deterministic-runs.md)), wireTiming, statsTimeline, stealth, mode and humanInput (see [stealth.md](stealth.md)), passkeys (see [passkeys.md](passkeys.md)), audio (see [audio.md](audio.md)), camera (see [camera.md](camera.md)), any other `POST /v1/sessions` field in `options`), `sessions_list` (`all`), `session_use` (`force`), `session_info`, `session_extend`, `session_release`, `live_view`, `recording` |
 | Contexts | `contexts_create` (a named context of cookies, storage and logins), `contexts_list` |
+| Site atlas | `site_atlas` (what this project's agents learned about a site: affordances with locators, endpoints, rate limits and pace, compiled skills; see [site-atlas.md](site-atlas.md)) |
 | Reading | `snapshot` (accessibility tree with stable refs like `[ref=e42]` and accessibility issues), `screenshot` (viewport, full page or element; `save` returns a link), `extract` (Markdown or text), `console_logs`, `network_requests` |
 | Acting | `navigate` (URL, back, forward, reload), `click`, `hover`, `drag` (onto an element, or by `dx`/`dy` pixels for sliders and canvases; real mouse events, plus HTML5 drag-and-drop events for pages that use them, in iframes too; scrolls with the wheel during the drag to reach a target out of view, and says when the drop is unconfirmed), `type`, `fill` (one or many fields), `select_option`, `press`, `scroll`, `wait_for`, `handle_dialog`, `tabs` (list, open, switch, close), `upload_file`, `downloads` (lists the session's files; `read=<id>` returns a text file of at most 64 KB as text), `evaluate` |
 | Site tools | `site_tools` (the tools the page declares through WebMCP, with input schemas; page-provided text is labelled and capped), `site_tool_call` (`name`, `arguments`, `timeoutMs`; requests it makes go through safe-action holds). `navigate` says when a page offers tools. See [webmcp.md](webmcp.md) |
 | Checking | `check_page` (mobile, tablet, desktop: console errors, exceptions, failed requests, horizontal overflow, contrast, accessibility, a screenshot each), `visual_baseline_save`, `visual_compare`, `perf_trace` |
 | Proving | `record_flow` (MP4, GIF and a screenshot per step, with optional captions), `run_start`, `run_end`, `run_info`, `verify_run` (runs a check file like `openbase verify` and returns each claim and a link to the proof; see [verify.md](verify.md#from-an-agent-verify_run)) |
+| Compiled functions | `compile_run` (turns this connection's run, or `runId`, into a compiled function that repeats it with no model), `run_function` (`params`, `version`, `repair`, `hold`), `repair_step` (`selector`, `map` or `abort` for a run paused at one step). Server only. See [compile.md](compile.md) |
 | People and mail | `handoff`, `wait_for_human`, `control_state`, `inbox_create`, `inbox_messages` |
 | Connected accounts | `account_connect` (a person signs in once; saved to a context), `account_wait`, `accounts_list` (domains and last use, never cookie values), `account_delete` (see [embed.md](embed.md#connected-accounts)) |
 | Tunnels | `tunnels_list`, `tunnel_attach` (`force`), `tunnel_open` (`port`, served by the stdio bridge) |
@@ -793,6 +812,8 @@ Element tools recover by themselves from the common ways a step goes wrong:
 A session from `session_create` ends after 30 minutes with no tool call (`timeoutSeconds` sets another window, 60 to 21600 seconds; a value outside that range is clamped and the result says which value it used, as `session_extend seconds` is). Every tool call on it moves the end forward by the window, and a long call (`wait_for`, `wait_for_human`) keeps it alive for as long as it runs, and `session_extend seconds=N` keeps it longer before a pause (and makes N the new window). A session never runs past 24 hours from its creation. When fewer than 60 seconds remain, the result of a call ends with a warning line naming the end time. On the Docker runtime the sandbox also freezes after 2 minutes without browser traffic and thaws on the next call, so a long pause costs no CPU. Passing `timeout` in `options` keeps the old fixed lifetime. A session that ends because its time ran out is `TIMED_OUT` in `session_info` and the REST API, whatever `keepAlive` says; `keepAlive` only decides whether a disconnect ends it. When the client ends its MCP session (HTTP `DELETE`, which `openbase mcp` sends when the agent exits) or the MCP session idles out after an hour, the sessions it created with `session_create` are released; sessions it only chose with `session_use` keep running.
 
 `navigate` starts a session itself when the connection has none, or when its current session was released, with the defaults `session_create` uses, and its result begins `Started session <id> with the defaults because ...`. Other page tools with no session fail with `no current session: navigate to a URL starts one, or call session_create (or pass sessionId)`. When the current session failed (its browser crashed or ran out of memory) or ran out its time, the next call that needs a page (navigate, click, snapshot and the other page tools) starts a session in its place with the same context (its logins) and viewport, reopens the tabs the old one had open, and says which session ended, why, and what it reopened; refs from before do not carry over. A released session is not replaced for other page tools, and a session named by `sessionId` is never replaced: those calls say the session ended and that `navigate` without `sessionId` starts a new one. `session_create` and these automatic starts wait up to 60 seconds for a free slot when the server or project is at capacity, instead of returning `429` at once.
+
+When a tab's page crashes (its renderer ran out of memory or died) the session keeps running: the next call reloads the page at the URL it was on before it acts, and its result says the page crashed, why, and that it was reloaded (page state such as form input is lost). A call that opens another page in that tab does not reload the crashed one first, since a page that crashes each time it loads would crash the tab again during the call: `navigate` to a URL, `back` or `forward`, `perf_trace`, `visual_baseline_save` and `visual_compare` with a `url`, `check_page` with `inTab`, and `record_flow` whose first step is `navigate`. Their result says the page crashed and was not reloaded, and they open their page. A page that crashes again within 30 seconds of being reloaded is not reloaded a third time: the tab is left on `about:blank`, and the result says so and to navigate to another page.
 
 A call on a session that has ended says which session, when and why it ended, the page it was last on, and how to carry on, for example: `session 6f1c… ended at 2026-11-28T10:45:00Z (idle timeout 1800 s); last URL https://shop.example/cart; create a new one with session_create (contextId 1b2e… keeps its logins)`.
 
@@ -848,7 +869,7 @@ HAR files are redacted before they are stored. Headers keep their values only wh
 
 ## Eval runs
 
-Every tool call on a connection is recorded as a step of an eval run (see [spec/runs.md](../spec/runs.md)): tool name, redacted input (anything named like a password, secret, token or file content is replaced by its length), a short output, timing, error and, after page-changing tools, a small JPEG of the page. Values typed or chosen with `type`, `fill` and `select_option` are stored as `[N chars]`, whatever the field; values typed by `record_flow` into password inputs or fields that look secret (by type, autocomplete, name, id, label or placeholder) are stored as `[N chars]` wherever they appear in the step. Field values in stored page text (`value="..."` attributes, and the value a snapshot shows next to a field) are replaced by their length too. Signing keys, handoff, artifact and grader tokens, and OAuth or cloud-storage signatures in URLs are stored as `[redacted]`. `extract` shows password field values as `[hidden]`. The run starts with the first call (task "MCP session from <client>") or explicitly with `run_start task=... model=...`; `run_end status=passed score=1` ends it and returns the grader URL an external grader posts verdicts to. The dashboard shows the run's steps next to the session recording; `GET /v1/x/runs/{id}/export` returns JSONL. When the client ends its MCP session (HTTP `DELETE`), its run ends as `completed`. Runs nobody ended are swept to `aborted` with the outcome `abandoned: no activity` at startup and every 10 minutes: MCP runs idle for 2 hours (the MCP session idles out after one, so it was lost), API runs idle for 24 hours. The grader URL accepts verdicts until 30 days after the run ends; after that it returns 403 and verdicts need an API key.
+Every tool call on a connection is recorded as a step of an eval run (see [spec/runs.md](../spec/runs.md)): tool name, redacted input (anything named like a password, secret, token or file content is replaced by its length), a short output, timing, error and, after page-changing tools, a small JPEG of the page. Values typed or chosen with `type`, `fill` and `select_option` are stored as `[N chars]`, whatever the field; values typed by `record_flow` into password inputs or fields that look secret (by type, autocomplete, name, id, label or placeholder) are stored as `[N chars]` wherever they appear in the step. Field values in stored page text (`value="..."` attributes, and the value a snapshot shows next to a field) are replaced by their length too. Signing keys, handoff, artifact and grader tokens, and OAuth or cloud-storage signatures in URLs are stored as `[redacted]`. `extract` shows password field values as `[hidden]`. In a run started with `run_start compile=true`, outside the `strict` privacy setting, browser steps also store a capture for compiling: the elements acted on and the page's XHR and fetch calls as templates, with typed values as placeholders and answers as their shape only (see [compile.md](compile.md#what-is-recorded)); other runs keep only each call's method, address without the query and field types. The run starts with the first call (task "MCP session from <client>") or explicitly with `run_start task=... model=...`; `run_end status=passed score=1` ends it and returns the grader URL an external grader posts verdicts to. The dashboard shows the run's steps next to the session recording; `GET /v1/x/runs/{id}/export` returns JSONL. When the client ends its MCP session (HTTP `DELETE`), its run ends as `completed`. Runs nobody ended are swept to `aborted` with the outcome `abandoned: no activity` at startup and every 10 minutes: MCP runs idle for 2 hours (the MCP session idles out after one, so it was lost), API runs idle for 24 hours. The grader URL accepts verdicts until 30 days after the run ends; after that it returns 403 and verdicts need an API key.
 
 ## Protocol notes
 
@@ -923,6 +944,16 @@ OpenBase remembers the pages a project's agents reached on each site (host and p
 
 Pages are kept per project, are not recorded for sessions with strict privacy or stealth sessions, expire with OPENBASE_RETENTION_DAYS and are deleted with the project.
 
+### Site atlas
+
+Beyond pages, OpenBase learns how each site works: its search box, login form, pagination and filters (with locators to act on directly), the endpoints its pages call, its rate limits and the pace to keep, and compiled skills registered for it. The first time a connection's navigate reaches an origin the atlas knows, the result ends with a note of at most five lines:
+
+    site atlas for https://shop.example.com (learned by this project's agents; site_atlas lists all):
+    - search: type into input[name="q"] (form GET /search); used before
+    - pacing: HTTP 429 seen 2x; keep 2s between page loads
+
+`site_atlas` lists every entry with its provenance, confidence and expiry. Structure only, never page text, values or secrets. See [site-atlas.md](site-atlas.md).
+
 
 ---
 
@@ -965,8 +996,9 @@ if one runs. When no browser is found, every page tool answers with the
 places it looked and the fix: install Chrome, run `openbase browser install`,
 or set `OPENBASE_CHROME`.
 
-The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
-window), with its own profile under `~/.openbase/local/<profile>`. A
+The browser runs headless by default, with its own profile under
+`~/.openbase/local/<profile>`. `OPENBASE_LOCAL_HEADED` changes how it shows
+itself (see [Headless, headed or off-screen](#headless-headed-or-off-screen)). A
 headless browser presents to sites as the same browser with a window does:
 it never says `HeadlessChrome` in its user agent or client hints (it keeps
 the browser's own brands, versions and platform), `navigator.webdriver` is
@@ -978,6 +1010,52 @@ the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
 agents reach it only through the daemon's socket, which only you can open.
 No other program on the machine, and no other user, can connect to it
 through a port.
+
+## Headless, headed or off-screen
+
+`OPENBASE_LOCAL_HEADED` takes four values:
+
+| Value | Browser |
+|---|---|
+| unset, `false` | headless (`--headless=new`): no window |
+| `true` | headed, its windows on the screen |
+| `offscreen` | headed, its windows off the screen |
+| `auto` | `offscreen` on Windows and on Linux or BSD under X11 (`DISPLAY` set, no `WAYLAND_DISPLAY`); headless elsewhere |
+
+A headless browser hides the plain signs of headless Chrome (see above), but
+some edge bot checks still tell it from a browser with a window and answer
+with "Access Denied" pages or CAPTCHAs where the same Chrome with a window
+gets through. An off-screen
+browser is the full, headed Chrome, so a site sees the same browser you use:
+your installed Chrome (local mode prefers it over a downloaded Chrome for
+Testing, see [Which browser](#which-browser)), your GPU, fonts and screen.
+
+How an off-screen browser behaves:
+
+- Its windows open at a position off every screen at 1280x800 (on Windows,
+  Chrome moves them to the furthest it allows, about -26000,-26000), so
+  nothing appears on your desktop.
+- On Windows a new window does not take the keyboard focus: what you are
+  typing in keeps it. Under X11, focus for new windows is the window
+  manager's choice.
+- Pages behave as in a window you look at: Chrome's occlusion tracking is off
+  for this browser, so `document.visibilityState` is `visible` and animation
+  frames and timers run at full rate. Screenshots work as in headless mode.
+- Like any open window, it can have a taskbar entry.
+- `pdf` needs a headless browser: Chrome prints to PDF only when headless.
+
+`auto` runs headless on macOS, which moves windows back onto a screen, and in
+Wayland sessions, where a program cannot choose its window's position; set
+`true` there to see the window instead. On a machine with no display `auto`
+runs headless, and `offscreen` refuses to start, naming `auto` as the fix.
+
+The handoff window (where a person takes over a page) is always on the
+screen, whatever this setting says.
+
+One browser runs per profile. When a profile's browser already runs in
+another mode for another session, the new session shares it and its result
+says so; use another profile (`OPENBASE_LOCAL_PROFILE`) for a browser in a
+different mode.
 
 ## One browser for many agents
 
@@ -1009,6 +1087,11 @@ shorter directory.
   rest.
 - When the browser crashes, the next page call starts it again and says so
   in its result. Tabs and refs from before do not carry over.
+- When a tab's page crashes, the next page call reloads it and says so; a
+  call that opens another page in that tab (`navigate`, `back`, `forward`)
+  opens it without reloading the crashed page first, and a page that crashes
+  again within 30 seconds of being reloaded is left on `about:blank`
+  instead of being reloaded again ([mcp.md](mcp.md#session-lifetime)).
 
 ## Which mode serves a call
 
@@ -1090,6 +1173,9 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
 | `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
 | `check_page` | server only | page audits store their screenshots as server artifacts |
+| `compile_run` | server only | compiling reads the run's recorded steps, which the server stores |
+| `run_function` | server only | compiled functions run in server sessions |
+| `repair_step` | server only | answers a compiled-function run on the server |
 | `visual_baseline_save` | server only | visual baselines are stored by the server |
 | `visual_compare` | server only | visual baselines are stored by the server |
 | `wait_for_human` | server only | waits on a server handoff link; a local `handoff` already waits for Done |
@@ -1541,7 +1627,11 @@ Files (screenshots, PDFs) are written where the command was run, relative
 paths included, and the path is printed.
 
 If the browser crashes or is closed, the next command starts it again and
-says so: that session's tabs, cookies and refs are gone.
+says so: that session's tabs, cookies and refs are gone. If only a tab's page
+crashes, the next command reloads it and says so in a note; `goto`, `back`
+and `forward` open their page without reloading the crashed one first, and
+a page that crashes again within 30 seconds of being reloaded is left on
+`about:blank`.
 
 ## Privacy
 

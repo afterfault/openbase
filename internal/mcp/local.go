@@ -120,6 +120,10 @@ var localOwn = map[string]bool{"session_create": true, "session_release": true, 
 // to get the tool.
 var RemoteOnly = map[string]string{
 	"session_use":          "local mode has one browser session per connection",
+	"site_atlas":           "the site atlas is kept per project by the server",
+	"compile_run":          "compiling reads the run's recorded steps, which the server stores",
+	"run_function":         "compiled functions run in server sessions",
+	"repair_step":          "answers a compiled-function run on the server",
 	"session_extend":       "local sessions have no idle timeout to extend",
 	"live_view":            "live-view links are served by the server",
 	"recording":            "session recordings are made and stored by the server",
@@ -164,9 +168,11 @@ type LocalOptions struct {
 	Mode string
 	Why  string
 	// Profile is the local browser profile (default "default"); Headed
-	// shows the browser window.
-	Profile string
-	Headed  bool
+	// shows the browser window, and Offscreen keeps a headed browser's
+	// windows off the screen.
+	Profile   string
+	Headed    bool
+	Offscreen bool
 	// Dir is local mode's state directory (default local.Dir()).
 	Dir string
 	// ToolProfile is the tool profile: full or browse.
@@ -466,7 +472,7 @@ func (l *localSide) handler(name string) sdk.ToolHandler {
 
 // run serves a page tool with the server's handler on the local browser.
 func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
-	k := &call{s: l.s, c: l.conn, req: req, tool: name, driving: drives(name, args)}
+	k := &call{s: l.s, c: l.conn, project: l.conn.project, req: req, tool: name, driving: drives(name, args)}
 	res, err := l.tools[name].run(ctx, k, args)
 	// What became of requests held earlier (decided by the person, or
 	// timed out) comes first.
@@ -541,7 +547,7 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 			}
 			l.client = c
 		}
-		rep, err = l.client.Lease(ctx, l.o.Profile, l.o.Headed, found.Path)
+		rep, err = l.client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
 		if err == nil {
 			break
 		}
@@ -808,6 +814,9 @@ func (l *localSide) describeBrowser() string {
 	if l.lease.Headed {
 		mode = "headed"
 	}
+	if l.lease.Offscreen {
+		mode = "headed, off-screen"
+	}
 	return fmt.Sprintf("%s on this machine (%s, %s, profile %s), in a browser context of its own: other sessions on this machine do not see its tabs, cookies or storage", l.found.Kind, l.found.Path, mode, l.o.Profile)
 }
 
@@ -842,6 +851,9 @@ func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct
 	mode := "headless"
 	if l.o.Headed {
 		mode = "headed"
+	}
+	if l.o.Offscreen {
+		mode = "headed, off-screen"
 	}
 	fmt.Fprintf(&sb, "  profile: %s (%s), %s\n", l.o.Profile, local.ProfileDir(l.o.Dir, l.o.Profile), mode)
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)

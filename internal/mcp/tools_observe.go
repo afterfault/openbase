@@ -50,7 +50,7 @@ func (s *Server) observeTools() {
 					q.Set(key, v)
 				}
 			}
-			rep, err := s.d.API.ExplainSlow(ctx, k.c.project, id, q)
+			rep, err := s.d.API.ExplainSlow(ctx, k.project, id, q)
 			if err != nil {
 				return result{}, err
 			}
@@ -59,7 +59,7 @@ func (s *Server) observeTools() {
 
 	add(s, &sdk.Tool{Name: "crash_reports", Description: "List crash reports: renderer or browser crashes, out-of-memory kills and lost sandboxes, with exit code or signal, memory, uptime, the last CDP method names and the Chromium version. Reports hold no page content, URLs or cookies.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in crashIn) (result, error) {
-			list, err := s.d.DB.CrashReports(ctx, k.c.project.ID, in.SessionID, 20)
+			list, err := s.d.DB.CrashReports(ctx, k.project.ID, in.SessionID, 20)
 			if err != nil {
 				return result{}, err
 			}

@@ -76,8 +76,10 @@ func (e errPageHeld) Error() string {
 
 // browserSession resolves the session a browser tool acts on and its
 // browser connection. In a safe-action session it also returns the pending
-// actions, and refuses while one of them holds a page load.
-func (k *call) browserSession(ctx context.Context, id string) (store.Session, *browser.Browser, []contract.Action, error) {
+// actions, and refuses while one of them holds a page load. opening is the
+// page the call is about to load into a tab, if it says before it starts:
+// that tab's crashed page is not reloaded first (browser.Recover).
+func (k *call) browserSession(ctx context.Context, id string, opening ...browser.Opening) (store.Session, *browser.Browser, []contract.Action, error) {
 	if k.s.local != nil {
 		b, notes, err := k.s.local.browser(ctx, id)
 		if err != nil {
@@ -90,7 +92,7 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 		if err != nil {
 			return r, nil, nil, err
 		}
-		k.notes = append(k.notes, b.Recover(ctx)...)
+		k.notes = append(k.notes, b.Recover(ctx, opening...)...)
 		k.b = b
 		k.armWatch()
 		return r, b, pending, nil
@@ -109,13 +111,14 @@ func (k *call) browserSession(ctx context.Context, id string) (store.Session, *b
 	}
 	b.SetHuman(r.Observe.HumanInput)
 	// A crashed page is reloaded before the call uses it, and the response
-	// says so.
-	k.notes = append(k.notes, b.Recover(ctx)...)
+	// says so; not the page the call replaces.
+	k.notes = append(k.notes, b.Recover(ctx, opening...)...)
 	k.b = b
 	if r.Observe.SafeActions == nil {
 		// A held action can wait for a person's decision: no page deadline.
 		k.armWatch()
 	}
+	k.keepBodies(ctx, b)
 	return r, b, pending, nil
 }
 
@@ -312,7 +315,7 @@ func (s *Server) holdNotes(ctx context.Context, k *call) string {
 		}
 		return s.outcomes(k, tracked, list)
 	}
-	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil {
 		return ""
 	}

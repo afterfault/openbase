@@ -131,6 +131,7 @@ know. The JSON Schemas are in [spec/events/](../spec/events/).
 | `session.expiring` | `expiresInMs`, `expiresAt`: about a minute before the session's timeout |
 | `session.ended` | `reason`, `status` |
 | `account.connected`, `account.failed`, `account.cancelled` | `connectId`, `contextId`, `domains`; `error` |
+| `passkey.requested`, `passkey.ended` | a page's [passkey request](passkeys.md) for the person in control: `requestId`, `kind` (`create`, `get`), `rpId`, `origin`, `crossOrigin`, `tab`, `pageId`, `expiresAt`; `outcome` (`completed`, `declined`, `refused`, `expired`, `canceled`, `unanswered`, `failed`) |
 
 `tab` is the id MCP tools show (`t1`); `pageId` is the id of the same tab in
 the live view (`GET /live/{id}/pages`, the screencast's `pageId`). Pointer
@@ -160,6 +161,11 @@ starts.
   `control.changed` and the agent's next call goes through.
 
 A view token can never take control or send input; its `POST` gets `403`.
+
+**Passkeys.** In a session created with `browserSettings.passkeys`, a page's
+passkey request goes to the person holding control, who answers it with their
+own authenticator from the element's card; while the agent holds control it
+is refused. See [passkeys](passkeys.md).
 
 **Other clients are held off too.** While a person holds control, a CDP client
 connected through the session's `connectUrl` (Playwright, Puppeteer) gets a
