@@ -323,6 +323,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 		seq := b.Seq()
 		navs := b.Navs(tab)
 		doc, _ := b.Document(tab)
+		title, url := b.Where(tab)
 		note, err := fn(ctx, b)
 		if err != nil {
 			return result{}, err
@@ -330,9 +331,15 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 		settle := b.Settle(ctx, tab, navs, 10*time.Second)
 		var verdict judged
 		text := pageLine(ctx, b, tab)
-		if note != "" {
-			text = note + "\n" + text
+		if after, ok := b.Document(tab); observe != "none" && ok && after.Seq == doc.Seq && url != "" {
+			// Still the page the agent acted on, under the same title and
+			// URL and with no dialog: the change report says what changed,
+			// and the tab line would say nothing new.
+			if t2, u2 := b.Where(tab); t2 == title && u2 == url && !strings.Contains(text, "\n") {
+				text = ""
+			}
 		}
+		text = joinLines(note, text)
 		// An action that loaded a new document reports its verdict, and a GET
 		// that hit a rate limit is loaded again like navigate does.
 		if after, ok := b.Document(tab); ok && after.Seq != doc.Seq {
@@ -349,7 +356,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 			text = withNote(text, j.line())
 		}
 		k.atlasLearn(ctx, r, b, tab, seq, verdict, 0)
-		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq, k.compact()))
+		text = joinLines(joinLines(text, settle), observePage(ctx, b, tab, observe, seq, k.compact()))
 		return result{text: text, step: true, verdict: verdict}, nil
 	}
 	if r.Observe.SafeActions == nil {

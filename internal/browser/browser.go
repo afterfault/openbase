@@ -178,6 +178,12 @@ type Tab struct {
 	// old holds refs from earlier documents of the tab: Chromium reuses
 	// node IDs across documents, so such a ref may name an unrelated node.
 	old map[int64]bool
+	// sections holds each landmark the compact view showed whole, by its
+	// content without refs, with the refs it showed; alias maps those refs
+	// to the same elements on a later document whose view said the
+	// landmark is the same as before (seen.go).
+	sections map[string][]int64
+	alias    map[int64]int64
 	// busy holds one token while a call acts on the tab (see acquire).
 	busy chan struct{}
 	// heldSince is when the call holding busy took it.

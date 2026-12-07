@@ -13,11 +13,12 @@
 //   node compare.mjs [--runs 5] [--verbose] [--servers openbase,playwright,devtools] [--openbase /path/to/openbase] [--json out.json]
 //
 // OPENBASE_CHROME, or --chrome, picks the browser binary for all three.
-import { mkdtempSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
@@ -27,11 +28,13 @@ const { values: opt } = parseArgs({
   options: {
     runs: { type: "string", default: "5" },
     servers: { type: "string", default: "openbase,playwright,devtools" },
+    tasks: { type: "string", default: "shop,checkout" },
     openbase: { type: "string", default: "openbase" },
     "openbase-args": { type: "string", default: "" },
     label: { type: "string", default: "" },
     chrome: { type: "string", default: process.env.OPENBASE_CHROME || "" },
     json: { type: "string", default: "" },
+    t3: { type: "string", default: "" },
     verbose: { type: "boolean", default: false },
   },
 });
@@ -54,6 +57,24 @@ const servers = {
     snapshot: () => ["snapshot", {}],
     fill: (ref, value) => ["fill", { ref, value }],
     click: (ref) => ["click", { ref }],
+    // fill takes text fields together; a select, radio or checkbox is its
+    // own call.
+    form: (fields) => [
+      [
+        "fill",
+        {
+          fields: fields
+            .filter((f) => f.type === "textbox")
+            .map((f) => ({ ref: f.ref, value: f.value })),
+        },
+      ],
+      ...fields
+        .filter((f) => f.type === "combobox")
+        .map((f) => ["select_option", { ref: f.ref, values: [f.value] }]),
+      ...fields
+        .filter((f) => f.type === "radio" || f.type === "checkbox")
+        .map((f) => ["click", { ref: f.ref }]),
+    ],
     ref: /\[(?:ref=)?(e\d+)\]/,
     // A change report leaves out elements that were only re-rendered:
     // their old refs still find them.
@@ -73,6 +94,19 @@ const servers = {
     snapshot: () => ["browser_snapshot", {}],
     fill: (target, text) => ["browser_type", { target, text }],
     click: (target) => ["browser_click", { target }],
+    form: (fields) => [
+      [
+        "browser_fill_form",
+        {
+          fields: fields.map((f) => ({
+            target: f.ref,
+            name: f.label,
+            type: f.type,
+            value: f.value,
+          })),
+        },
+      ],
+    ],
     ref: /\[ref=((?:f\d+)?e\d+)\]/,
   },
   devtools: {
@@ -90,6 +124,9 @@ const servers = {
     snapshot: () => ["take_snapshot", {}],
     fill: (uid, value) => ["fill", { uid, value }],
     click: (uid) => ["click", { uid }],
+    form: (fields) => [
+      ["fill_form", { elements: fields.map((f) => ({ uid: f.ref, value: f.value })) }],
+    ],
     ref: /uid=(\S+)/,
   },
 };
@@ -136,8 +173,60 @@ async function toolList(name) {
   };
 }
 
-// task runs the shop task once and returns its calls, tokens and timings.
-async function task(name, origin) {
+// The tasks. shop: search a shop, add an item to the cart and sign in, on
+// one page and then a small one. checkout: open a product from a catalog,
+// buy it and fill the checkout form, across four pages of one site that
+// share a header, navigation and footer.
+const tasks = {
+  shop: async ({ s, call, ref, see, newDocument, rerendered, origin }) => {
+    await call("navigate", s.navigate(`${origin}/shop.html`));
+    newDocument();
+    await call("fill", s.fill(await ref("searchbox", "Search products"), "desk"));
+    await call("click", s.click(await ref("button", "Search")));
+    rerendered();
+    const searched = await see("2 results for desk");
+    await call("click", s.click(await ref("button", "Add Desk lamp to cart", { rerender: true })));
+    // Checked outside the task (not counted): the click reached the new button.
+    const added = (await call("check", s.snapshot(), { count: false })).includes("Added Desk lamp");
+    await call("click", s.click(await ref("link", "Sign in")));
+    newDocument();
+    await call("fill", s.fill(await ref("textbox", "Email"), "ada@example.com"));
+    await call("fill", s.fill(await ref("textbox", "Password"), "correct horse"));
+    await call("click", s.click(await ref("button", "Sign in")));
+    newDocument();
+    const signedIn = await see("Welcome, ada@example.com");
+    return searched && added && signedIn;
+  },
+  checkout: async ({ s, call, ref, see, newDocument, origin }) => {
+    await call("navigate", s.navigate(`${origin}/catalog`));
+    newDocument();
+    await call("click", s.click(await ref("link", "View Desk lamp")));
+    newDocument();
+    await call("click", s.click(await ref("link", "Buy now")));
+    newDocument();
+    const fields = [
+      { type: "textbox", label: "Full name", value: "Ada Lovelace" },
+      { type: "textbox", label: "Email", value: "ada@example.com" },
+      { type: "textbox", label: "Address", value: "12 Analytical Way" },
+      { type: "textbox", label: "City", value: "London" },
+      { type: "combobox", label: "Country", value: "United Kingdom" },
+      { type: "radio", label: "Express ($12)", value: "true" },
+      { type: "checkbox", label: "I accept the terms", value: "true" },
+    ];
+    for (const f of fields) f.ref = await ref(f.type, f.label);
+    for (const c of s.form(fields)) await call(/fill/.test(c[0]) ? "fill" : "click", c);
+    await call("click", s.click(await ref("button", "Place order")));
+    newDocument();
+    return (
+      (await see("Order HG-48213 confirmed")) &&
+      (await see("Shipping: exp")) &&
+      (await see("Country: United Kingdom"))
+    );
+  },
+};
+
+// task runs one task once and returns its calls, tokens and timings.
+async function task(name, origin, which) {
   const s = servers[name];
   const c = await connect(s);
   const calls = [];
@@ -197,25 +286,60 @@ async function task(name, origin) {
     return last.includes(want);
   };
   const t0 = performance.now();
-  await call("navigate", s.navigate(`${origin}/shop.html`));
-  newDocument();
-  await call("fill", s.fill(await ref("searchbox", "Search products"), "desk"));
-  await call("click", s.click(await ref("button", "Search")));
-  rerendered();
-  const searched = await see("2 results for desk");
-  await call("click", s.click(await ref("button", "Add Desk lamp to cart", { rerender: true })));
-  // Checked outside the task (not counted): the click reached the new button.
-  const added = (await call("check", s.snapshot(), { count: false })).includes("Added Desk lamp");
-  await call("click", s.click(await ref("link", "Sign in")));
-  newDocument();
-  await call("fill", s.fill(await ref("textbox", "Email"), "ada@example.com"));
-  await call("fill", s.fill(await ref("textbox", "Password"), "correct horse"));
-  await call("click", s.click(await ref("button", "Sign in")));
-  newDocument();
-  const signedIn = await see("Welcome, ada@example.com");
+  const ok = await tasks[which]({
+    s,
+    call,
+    ref,
+    see,
+    newDocument,
+    rerendered,
+    origin,
+    last: () => last,
+  });
   const wall = performance.now() - t0 - unclocked;
   await c.close();
-  return { ok: searched && added && signedIn, calls, wall };
+  return { ok, calls, wall };
+}
+
+// t3 runs T3 Code's arm of the checkout task (t3/checkout.ts) in the
+// t3code checkout at opt.t3, and reads its tool list (t3/tools.ts).
+// The fixture serves from this process, so the run must not block it.
+async function t3(origin, runs) {
+  const dir = join(opt.t3, "apps/server");
+  const here = new URL("./t3/", import.meta.url).pathname;
+  const tmp = mkdtempSync(join(tmpdir(), "t3-bench-"));
+  const node = async (script, out, env = {}) => {
+    copyFileSync(here + script, join(dir, `ob-bench-${script}`));
+    try {
+      await promisify(execFile)("node", [`ob-bench-${script}`], {
+        cwd: dir,
+        env: { ...process.env, ...env, OUT: out, ...(chrome ? { CHROME: chrome } : {}) },
+      });
+    } finally {
+      rmSync(join(dir, `ob-bench-${script}`), { force: true });
+    }
+    return JSON.parse(readFileSync(out, "utf8"));
+  };
+  const tools = await node("tools.ts", join(tmp, "tools.json"));
+  const list = {
+    tools: tools.length,
+    toolTokens: tokens(tools.map((t) => JSON.stringify(t)).join("\n")),
+    instructionTokens: 0,
+    names: tools.map((t) => t.name),
+  };
+  const out = [];
+  for (let i = 0; i < runs; i++) {
+    const r = await node("checkout.ts", join(tmp, `run-${i}.json`), { ORIGIN: origin });
+    const calls = r.out.map((c) => ({
+      kind: c.kind,
+      tool: c.tool,
+      ms: c.ms,
+      tokens: tokens(c.result) + tokens(JSON.stringify(c.args)),
+    }));
+    out.push({ ok: r.ok, calls, wall: calls.reduce((n, c) => n + c.ms, 0) });
+  }
+  rmSync(tmp, { recursive: true, force: true });
+  return { list, runs: out };
 }
 
 const median = (xs) => {
@@ -230,46 +354,57 @@ const median = (xs) => {
 const f = await start();
 const out = { label: opt.label, at: new Date().toISOString(), results: {} };
 try {
-  for (const name of opt.servers.split(",")) {
-    const list = await toolList(name);
-    const runs = [];
-    for (let i = 0; i < Number(opt.runs); i++) runs.push(await task(name, f.origin));
-    const acts = runs.flatMap((r) =>
-      r.calls.filter((c) => c.kind === "fill" || c.kind === "click"),
-    );
-    const r = {
-      ...list,
-      passed: runs.filter((r) => r.ok).length,
-      runs: runs.length,
-      taskCalls: median(runs.map((r) => r.calls.length)),
-      snapshots: median(runs.map((r) => r.calls.filter((c) => c.kind === "snapshot").length)),
-      taskTokens: median(runs.map((r) => r.calls.reduce((n, c) => n + c.tokens, 0))),
-      actionMs: Math.round(median(acts.map((c) => c.ms))),
-      fillMs: Math.round(median(acts.filter((c) => c.kind === "fill").map((c) => c.ms))),
-      clickMs: Math.round(median(acts.filter((c) => c.kind === "click").map((c) => c.ms))),
-      taskMs: Math.round(median(runs.map((r) => r.wall))),
-      perCall: runs[0].calls.map((c) => ({
-        tool: c.tool,
-        kind: c.kind,
-        tokens: c.tokens,
-        ms: Math.round(c.ms),
-      })),
-    };
-    out.results[name] = r;
-    console.error(`${name}: done`);
+  for (const which of opt.tasks.split(",")) {
+    out.results[which] = {};
+    const names = opt.servers.split(",");
+    if (opt.t3 && which === "checkout") names.push("t3code");
+    for (const name of names) {
+      let list;
+      let runs = [];
+      if (name === "t3code") ({ list, runs } = await t3(f.origin, Number(opt.runs)));
+      else {
+        list = await toolList(name);
+        for (let i = 0; i < Number(opt.runs); i++) runs.push(await task(name, f.origin, which));
+      }
+      const acts = runs.flatMap((r) =>
+        r.calls.filter((c) => c.kind === "fill" || c.kind === "click"),
+      );
+      out.results[which][name] = {
+        ...list,
+        passed: runs.filter((r) => r.ok).length,
+        runs: runs.length,
+        taskCalls: median(runs.map((r) => r.calls.length)),
+        snapshots: median(runs.map((r) => r.calls.filter((c) => c.kind === "snapshot").length)),
+        taskTokens: median(runs.map((r) => r.calls.reduce((n, c) => n + c.tokens, 0))),
+        actionMs: Math.round(median(acts.map((c) => c.ms))),
+        fillMs: Math.round(median(acts.filter((c) => c.kind === "fill").map((c) => c.ms))),
+        clickMs: Math.round(median(acts.filter((c) => c.kind === "click").map((c) => c.ms))),
+        taskMs: Math.round(median(runs.map((r) => r.wall))),
+        perCall: runs[0].calls.map((c) => ({
+          tool: c.tool,
+          kind: c.kind,
+          tokens: c.tokens,
+          ms: Math.round(c.ms),
+        })),
+      };
+      console.error(`${which} ${name}: done`);
+    }
   }
 } finally {
   f.close();
 }
 
-console.log(
-  `\n${opt.label ? `${opt.label}\n` : ""}| Server | Tools | Tool list tokens | Task tokens | Calls (snapshots) | Click ms | Fill ms | Task ms | Passed |`,
-);
-console.log("|---|---|---|---|---|---|---|---|---|");
-for (const [name, r] of Object.entries(out.results)) {
+if (opt.label) console.log(`\n${opt.label}`);
+for (const [which, results] of Object.entries(out.results)) {
   console.log(
-    `| ${name} | ${r.tools} | ${r.toolTokens} | ${r.taskTokens} | ${r.taskCalls} (${r.snapshots}) | ${r.clickMs} | ${r.fillMs} | ${r.taskMs} | ${r.passed}/${r.runs} |`,
+    `\n${which}\n| Server | Tools | Tool list tokens | Task tokens | Calls (snapshots) | Click ms | Fill ms | Task ms | Passed |`,
   );
+  console.log("|---|---|---|---|---|---|---|---|---|");
+  for (const [name, r] of Object.entries(results)) {
+    console.log(
+      `| ${name} | ${r.tools} | ${r.toolTokens} | ${r.taskTokens} | ${r.taskCalls} (${r.snapshots}) | ${r.clickMs} | ${r.fillMs} | ${r.taskMs} | ${r.passed}/${r.runs} |`,
+    );
+  }
 }
 if (opt.json) {
   const fs = await import("node:fs");

@@ -184,8 +184,9 @@ func TestLocalMCP(t *testing.T) {
 		t.Fatalf("status: %s", status)
 	}
 
+	// openbase_status said the mode, so later results say it only in _meta.
 	nav, res := a.call("navigate", map[string]any{"url": site.URL + "/"})
-	if res.IsError || !strings.Contains(nav, "Local fixture") || !strings.HasSuffix(nav, "mode: local (this machine's browser)") {
+	if res.IsError || !strings.Contains(nav, "Local fixture") || strings.Contains(nav, "mode: local") {
 		t.Fatalf("navigate: %s", nav)
 	}
 	if m, _ := res.Meta["openbase"].(map[string]any); m["mode"] != "local" {
@@ -215,7 +216,7 @@ func TestLocalMCP(t *testing.T) {
 		t.Fatalf("after fill and click: %s", out)
 	}
 	_, shot := a.call("screenshot", nil)
-	if shot.IsError || len(shot.Content) < 2 {
+	if shot.IsError || len(shot.Content) < 1 {
 		t.Fatalf("screenshot: %+v", shot.Content)
 	}
 	if img, ok := shot.Content[0].(*sdk.ImageContent); !ok || len(img.Data) < 1000 {

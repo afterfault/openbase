@@ -1,0 +1,7 @@
+### MCP
+
+- The compact view no longer repeats what the agent has read. A landmark the tab already showed with the same content, such as a site's header, navigation and footer on its next page, is one line that says it is the same as before, with its `ref`; the refs the agent saw for its elements keep working on the new page. A new page that fits in about 2,000 characters once those landmarks are cut is returned inline after the action, so a product or checkout page usually needs no `snapshot` call.
+- In the compact view a `<select>` is one line with its options, a label that only repeats its control's name is left out, and separators between links (`·`, `|`) no longer stop a long link list from being cut to a count.
+- An action that leaves the tab on the same page leaves out the `tab` line, a `<select>` change no longer lists its options' `[selected]` changes next to its new value, and in local mode only the first result (and errors, and the first after a switch) ends with the `mode` line; `_meta.openbase.mode` is on every result.
+- `bench/mcp` has a second task, a checkout across four pages of one site, and can run T3 Code's browser tools on it (`--t3`). Task tokens with the core profile: shop 2,694 to 1,904, checkout 3,625 to 2,552 (Playwright MCP 6,756 and 7,796; T3 Code 16,622 on checkout).
+- A run's stored steps keep only the length, as typed values already did, of the option `select_option` picked (its `selected [...]` line) and, in the snapshot tree, of a field's value repeated as the field's child text and of a `<select>`'s chosen option.

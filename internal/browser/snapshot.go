@@ -294,6 +294,12 @@ type renderer struct {
 	pathStr   string
 	marks     map[int64]int
 	lineBytes []byte
+	// heads holds the ref of each landmark header line the compact view
+	// wrote, in order (seen.go).
+	heads []int64
+	// lastName is the name of the element line the compact view wrote
+	// last, until text follows it.
+	lastName string
 }
 
 // rline is a snapshot line as find searches it.
@@ -395,6 +401,7 @@ func (r *renderer) line(depth int, s string) {
 	if r.truncated {
 		return
 	}
+	r.lastName = ""
 	if r.max > 0 && r.sb.Len()+len(s) > r.max {
 		r.truncated = true
 		return
@@ -697,6 +704,11 @@ func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (stri
 	case r.sb.Len() == 0:
 		return head + "(the page has no visible content yet)\n", r.issues, nil
 	}
+	if o.Compact {
+		// A part read on its own is shown whole; the whole page says which
+		// landmarks are the same as an earlier view showed them.
+		return head + b.seenBefore(t, r.sb.String(), r.heads, start == tree.root), r.issues, nil
+	}
 	return head + r.sb.String(), r.issues, nil
 }
 
@@ -991,7 +1003,7 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 					r.line(0, fmt.Sprintf("… %d more links%s", rest, where))
 					return
 				}
-			} else {
+			} else if c == nil || c.Role.str() != "StaticText" || !separator(c.Name.str()) {
 				links = 0
 			}
 			r.compactWalk(t, c, pn, nearest)
@@ -1005,8 +1017,14 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 	case "InlineTextBox", "LineBreak", "ListMarker", "img", "image", "graphics-document", "graphics-symbol", "svg":
 		return
 	case "StaticText":
-		if name != "" && !strings.Contains(parentName, name) {
+		if name != "" && !strings.Contains(parentName, name) && !separator(name) {
 			if len(r.text) == 0 {
+				if sameLabel(name, r.lastName) {
+					// The label of the control just written ("[e5] checkbox
+					// I agree" then "I agree"): its name says it already.
+					r.lastName = ""
+					return
+				}
 				r.textRef = nearest
 			}
 			r.text = append(r.text, name)
@@ -1045,6 +1063,9 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 			defer r.leave(n)
 		}
 		r.line(0, "== "+label+" ==")
+		if !r.truncated {
+			r.heads = append(r.heads, n.Backend)
+		}
 		children(name)
 		r.flush()
 		return
@@ -1059,7 +1080,13 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		children(parentName)
 		return
 	}
+	if len(r.text) > 0 && sameLabel(strings.Join(r.text, " "), name) {
+		// The control's label as text right before it ("Email" then
+		// "[e5] textbox Email"): its name says it already.
+		r.text = r.text[:0]
+	}
 	r.flush()
+	r.lastName = name
 	b := append(r.lineBytes[:0], '[')
 	b = appendRef(b, n.Backend)
 	b = append(b, "] "...)
@@ -1089,12 +1116,72 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		b = append(b, " -> "...)
 		b = append(b, href(u, r.base)...)
 	}
+	opts, native := nativeOptions(t, n, role)
+	if native {
+		// A <select>: select_option takes an option's label, so the
+		// options are listed on its line, without refs of their own.
+		b = append(b, " options: "...)
+		b = append(b, opts...)
+	}
 	r.lineBytes = b
 	r.lineFromBytes(0, b)
-	if role == "listbox" || role == "combobox" {
+	if (role == "listbox" || role == "combobox") && !native {
 		children(name)
 		r.flush()
 	}
+}
+
+// selectOptionsMax is the most options a <select>'s line lists.
+const selectOptionsMax = 30
+
+// nativeOptions lists the options of a native <select> (a combobox holding
+// a MenuListPopup of options) for the compact view: "A | B | C", the
+// selected one shown by the combobox's value. ok is false for any other
+// element, whose options keep their own lines and refs.
+func nativeOptions(t *axTree, n *axNode, role string) (string, bool) {
+	if role != "combobox" || len(n.ChildIDs) != 1 {
+		return "", false
+	}
+	popup := t.nodes[n.ChildIDs[0]]
+	if popup == nil || popup.Role.str() != "MenuListPopup" {
+		return "", false
+	}
+	var names []string
+	more := 0
+	// A <select> inside its <label> has an ignored node between the popup
+	// and its options: look through ignored nodes.
+	var walk func(ids []string) bool
+	walk = func(ids []string) bool {
+		for _, id := range ids {
+			c := t.nodes[id]
+			if c == nil {
+				continue
+			}
+			if c.Ignored {
+				if !walk(c.ChildIDs) {
+					return false
+				}
+				continue
+			}
+			if c.Role.str() != "option" {
+				return false
+			}
+			if len(names) == selectOptionsMax {
+				more++
+				continue
+			}
+			names = append(names, quoteless(strings.TrimSpace(c.Name.str()), 60))
+		}
+		return true
+	}
+	if !walk(popup.ChildIDs) || len(names) == 0 {
+		return "", false
+	}
+	out := strings.Join(names, " | ")
+	if more > 0 {
+		out += fmt.Sprintf(" | … %d more (select_option takes any option's label)", more)
+	}
+	return out, true
 }
 
 // onlyLink reports whether a list item holds a single link and nothing else
@@ -1127,4 +1214,29 @@ func onlyLink(t *axTree, n *axNode) bool {
 		return true
 	}
 	return visit(n) && links == 1
+}
+
+// separator reports whether page text is only punctuation that separates
+// links or items ("·", "|", "/"), which the compact view leaves out.
+func separator(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return true
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("·•|/\\-–—,;:>»›‹«<*~ \u00a0", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameLabel reports whether text says what a control's name says, as a
+// visible label does ("Email:" for a textbox named "Email").
+func sameLabel(text, name string) bool {
+	norm := func(s string) string {
+		return strings.ToLower(strings.TrimRight(collapseWS(s), " :*"))
+	}
+	t := norm(text)
+	return t != "" && t == norm(name)
 }

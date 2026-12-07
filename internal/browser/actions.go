@@ -162,7 +162,14 @@ func (b *Browser) nodeBy(ctx context.Context, tab *Tab, t Target, deadline time.
 		b.mu.Lock()
 		_, known := tab.refs[id]
 		earlier := tab.old[id]
+		a, aliased := tab.alias[id]
+		_, here := tab.refs[a]
 		b.mu.Unlock()
+		if aliased && here && !known {
+			// A ref from a landmark an earlier page showed, which this
+			// page's view said is the same as before (seen.go).
+			return a, nil
+		}
 		if seq, _ := splitRef(id); earlier && !known && seq != 0 {
 			return 0, errFrameGone(id)
 		}
@@ -1541,6 +1548,17 @@ func (b *Browser) Page(ctx context.Context, tabID string) (id, title, url string
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return tab.ID, tab.Title, tab.URL, tab.dialog
+}
+
+// Where is the tab's title and URL as last read, without reading the page.
+func (b *Browser) Where(tabID string) (title, url string) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return "", ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return tab.Title, tab.URL
 }
 
 // HandleDialog accepts or dismisses the open JavaScript dialog.
