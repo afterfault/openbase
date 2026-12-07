@@ -43,7 +43,8 @@ MCP 0.0.86, Chrome DevTools MCP 1.15.0.
 
 Click ms is the median over clicks that change the page in place and clicks
 that navigate; Playwright MCP waits after a click for requests it started.
-OpenBase waits up to 120 ms after a click, key press or select for the page's
-first change, since handlers often update the page from a short timer.
+OpenBase waits up to 150 ms after a click, key press or select for the page's
+first change, since handlers often update the page from a short timer, and up
+to 400 ms after typing into a search box for its search request to start.
 OpenBase's results also report what changed, with refs, which is why it needs
 fewer snapshots.

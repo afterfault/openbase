@@ -192,6 +192,11 @@ func TestLocalMCP(t *testing.T) {
 		t.Fatalf("navigate meta: %v", res.Meta)
 	}
 	snap := a.ok("snapshot", nil)
+	// The core profile does not list compact or maxChars; a call that
+	// passes them is still served.
+	if tree := a.ok("snapshot", map[string]any{"compact": false, "maxChars": 4000}); !strings.Contains(tree, "[ref=") {
+		t.Fatalf("snapshot compact: false gave the compact view: %s", tree)
+	}
 	link := localRef(snap, "link", "Open the form")
 	if link == "" {
 		t.Fatalf("no ref for the link in %s", snap)

@@ -153,10 +153,20 @@ type Tab struct {
 	// handler is set by an action that usually runs a page handler (a
 	// click, a key press, a select): Settle waits a little longer for its
 	// first DOM change, which a handler often makes from a timer.
-	handler   bool
-	dialog    *Dialog
-	inflight  map[string]bool
-	idleSince time.Time
+	handler bool
+	// typed is set by an action that puts text into a field (fill, type);
+	// Settle sets search when that field is a search box, for the change
+	// report's longer wait (searchGrace).
+	typed  bool
+	search bool
+	// settledNavs is navs when Settle last returned (settled until a change
+	// report reads it): a navigation that starts after it is waited for by
+	// the change report.
+	settledNavs int
+	settled     bool
+	dialog      *Dialog
+	inflight    map[string]bool
+	idleSince   time.Time
 	// bodies says the tab's network log keeps response bodies (KeepBodies).
 	bodies bool
 	frames *frameSink

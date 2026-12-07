@@ -598,14 +598,20 @@ func (b *Browser) Baseline(ctx context.Context, tabID string) {
 // moment after the action (in an event handler or a timer), and the browser
 // reports the request after that, so when nothing has started yet it waits
 // up to quietGrace for something to start before calling the page quiet.
-func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Duration) {
+func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, navs int, limit time.Duration) {
 	start := time.Now()
 	deadline := start.Add(limit)
 	// The grace counts from the end of the action when Settle saw it: the
 	// time Settle spent watching the DOM is part of it.
 	graceFrom := start
+	grace := quietGrace
 	b.mu.Lock()
-	if a := t.actedAt; !a.IsZero() && start.Sub(a) < settleCap+quietGrace {
+	if t.search {
+		// A search box: pages search a moment after the last key.
+		grace = searchGrace
+		t.search = false
+	}
+	if a := t.actedAt; !a.IsZero() && start.Sub(a) < settleCap+grace {
 		graceFrom = a
 	}
 	b.mu.Unlock()
@@ -620,11 +626,12 @@ func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Durat
 			}
 		}
 		started := b.seq > seq
+		navigating := t.navs != navs
 		b.mu.Unlock()
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		if time.Now().After(deadline) || ctx.Err() != nil || navigating {
 			break
 		}
-		if !busy && (waited || started || time.Since(graceFrom) >= quietGrace) {
+		if !busy && (waited || started || time.Since(graceFrom) >= grace) {
 			break
 		}
 		waited = waited || busy
@@ -642,6 +649,11 @@ func (b *Browser) quiet(ctx context.Context, t *Tab, seq int64, limit time.Durat
 // waited for.
 const quietGrace = 60 * time.Millisecond
 
+// searchGrace is quietGrace after text was put into a search box, whose
+// page usually searches 200 to 300 ms after the last key (a debounce). The
+// fixed waits before gave such a search about 350 ms to start.
+const searchGrace = 400 * time.Millisecond
+
 // Changes reports, in at most limit bytes, what changed on a tab since its
 // last snapshot or change report, after waiting for the fetches started
 // after request seq (from Seq). The refs it shows work like a snapshot's.
@@ -653,7 +665,26 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 		return "", err
 	}
 	defer b.release(t)
-	b.quiet(ctx, t, seq, 2*time.Second)
+	// A navigation that starts after the action settled, or after this
+	// report started when none did, is waited for.
+	b.mu.Lock()
+	navs := t.navs
+	if t.settled {
+		navs, t.settled = t.settledNavs, false
+	}
+	b.mu.Unlock()
+	b.quiet(ctx, t, seq, navs, 2*time.Second)
+	b.mu.Lock()
+	late := t.navs != navs
+	b.mu.Unlock()
+	if late {
+		// The page started a navigation after Settle returned (once a fetch
+		// answered, or from a timer): report the page it lands on.
+		b.committed(ctx, t, 10*time.Second)
+		if _, err := b.waitLoad(ctx, t, 10*time.Second); err != nil {
+			return "", err
+		}
+	}
 	tree, err := b.axTree(ctx, t, "")
 	if err != nil {
 		return "", err
