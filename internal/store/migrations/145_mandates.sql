@@ -16,6 +16,9 @@ CREATE TABLE mandate_signers (
     key_id text NOT NULL CHECK (key_id ~ '^[A-Za-z0-9_-]{43}$'),
     public_key bytea NOT NULL CHECK (length(public_key) = 32),
     label text NOT NULL DEFAULT '' CHECK (length(label) <= 200),
+    -- by_operator: registered with the admin key; in a project with a
+    -- minimum hold policy only these signers' mandates approve payments
+    by_operator boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     revoked_at timestamptz,
     PRIMARY KEY (project_id, key_id)

@@ -40,8 +40,10 @@ type MandateSigner struct {
 	KeyID     string
 	PublicKey []byte
 	Label     string
-	CreatedAt time.Time
-	RevokedAt *time.Time
+	// ByOperator: registered with the admin key, not the project API key.
+	ByOperator bool
+	CreatedAt  time.Time
+	RevokedAt  *time.Time
 }
 
 // Mandate is a registered mandate: the signed file and its bounds in
@@ -83,9 +85,9 @@ func unique(err error) bool {
 // AddMandateSigner registers a public key the project accepts mandates
 // from. ErrSignerExists when it has it already.
 func (s *Store) AddMandateSigner(ctx context.Context, k MandateSigner) (MandateSigner, error) {
-	err := s.db.QueryRow(ctx, `INSERT INTO mandate_signers(project_id, key_id, public_key, label)
-		SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM mandate_signers WHERE project_id=$1) < $5
-		RETURNING created_at`, k.ProjectID, k.KeyID, k.PublicKey, k.Label, MaxMandateSigners).Scan(&k.CreatedAt)
+	err := s.db.QueryRow(ctx, `INSERT INTO mandate_signers(project_id, key_id, public_key, label, by_operator)
+		SELECT $1,$2,$3,$4,$6 WHERE (SELECT count(*) FROM mandate_signers WHERE project_id=$1) < $5
+		RETURNING created_at`, k.ProjectID, k.KeyID, k.PublicKey, k.Label, MaxMandateSigners, k.ByOperator).Scan(&k.CreatedAt)
 	switch {
 	case unique(err):
 		return k, ErrSignerExists
@@ -97,14 +99,25 @@ func (s *Store) AddMandateSigner(ctx context.Context, k MandateSigner) (MandateS
 
 // MandateSigners lists the project's signers, oldest first.
 func (s *Store) MandateSigners(ctx context.Context, project string) ([]MandateSigner, error) {
-	rows, err := s.db.Query(ctx, "SELECT project_id, key_id, public_key, label, created_at, revoked_at FROM mandate_signers WHERE project_id=$1 ORDER BY created_at, key_id", project)
+	rows, err := s.db.Query(ctx, "SELECT "+signerCols+" FROM mandate_signers WHERE project_id=$1 ORDER BY created_at, key_id", project)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MandateSigner, error) {
-		var k MandateSigner
-		return k, r.Scan(&k.ProjectID, &k.KeyID, &k.PublicKey, &k.Label, &k.CreatedAt, &k.RevokedAt)
-	})
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MandateSigner, error) { return scanSigner(r) })
+}
+
+const signerCols = "project_id, key_id, public_key, label, by_operator, created_at, revoked_at"
+
+func scanSigner(r pgx.Row) (MandateSigner, error) {
+	var k MandateSigner
+	return k, r.Scan(&k.ProjectID, &k.KeyID, &k.PublicKey, &k.Label, &k.ByOperator, &k.CreatedAt, &k.RevokedAt)
+}
+
+// MandateSigner returns one of the project's signers.
+// contract.ErrNotFound when the project has no such signer.
+func (s *Store) MandateSigner(ctx context.Context, project, keyID string) (MandateSigner, error) {
+	k, err := scanSigner(s.db.QueryRow(ctx, "SELECT "+signerCols+" FROM mandate_signers WHERE project_id=$1 AND key_id=$2", project, keyID))
+	return k, missing(err)
 }
 
 // RevokeMandateSigner revokes a signer and, with it, every mandate it

@@ -49,18 +49,39 @@ type signerView struct {
 	KeyID     string      `json:"keyId"`
 	PublicKey receipt.JWK `json:"publicKey"`
 	Label     string      `json:"label,omitempty"`
-	CreatedAt time.Time   `json:"createdAt"`
-	RevokedAt *time.Time  `json:"revokedAt,omitempty"`
+	// ByOperator: registered with the admin key; under a minimum hold
+	// policy only these signers' mandates approve payments.
+	ByOperator bool       `json:"byOperator,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
 }
 
 func viewSigner(k store.MandateSigner) signerView {
 	return signerView{KeyID: k.KeyID, PublicKey: receipt.JWK{Kty: "OKP", Crv: "Ed25519", X: base64.RawURLEncoding.EncodeToString(k.PublicKey)},
-		Label: k.Label, CreatedAt: k.CreatedAt, RevokedAt: k.RevokedAt}
+		Label: k.Label, ByOperator: k.ByOperator, CreatedAt: k.CreatedAt, RevokedAt: k.RevokedAt}
 }
 
 // addMandateSigner registers the public half of a person's mandate key:
 // {"publicKey": {"kty":"OKP","crv":"Ed25519","x":...}, "label": ...}.
+// Anyone with the project API key can, an agent included; in a project
+// with a minimum hold policy, only signers the operator registered
+// (adminAddMandateSigner) approve payments.
 func (a *API) addMandateSigner(w http.ResponseWriter, r *http.Request, p store.Project) error {
+	return a.registerSigner(w, r, p.ID, false)
+}
+
+// adminAddMandateSigner registers a mandate signer of project {id} with
+// the admin key: the only signers whose mandates approve payments in a
+// project with a minimum hold policy.
+func (a *API) adminAddMandateSigner(w http.ResponseWriter, r *http.Request) error {
+	id := r.PathValue("id")
+	if _, err := a.db.ProjectByID(r.Context(), id); err != nil {
+		return err
+	}
+	return a.registerSigner(w, r, id, true)
+}
+
+func (a *API) registerSigner(w http.ResponseWriter, r *http.Request, project string, byOperator bool) error {
 	var v struct {
 		PublicKey receipt.JWK `json:"publicKey"`
 		Label     string      `json:"label"`
@@ -75,7 +96,7 @@ func (a *API) addMandateSigner(w http.ResponseWriter, r *http.Request, p store.P
 	if len(v.Label) > 200 || receipt.Text(v.Label, 200) != v.Label {
 		return bad("label accepts at most 200 bytes, without control characters")
 	}
-	k, err := a.db.AddMandateSigner(r.Context(), store.MandateSigner{ProjectID: p.ID, KeyID: receipt.Thumbprint(raw), PublicKey: raw, Label: v.Label})
+	k, err := a.db.AddMandateSigner(r.Context(), store.MandateSigner{ProjectID: project, KeyID: receipt.Thumbprint(raw), PublicKey: raw, Label: v.Label, ByOperator: byOperator})
 	if errors.Is(err, store.ErrSignerExists) {
 		return problem{http.StatusConflict, err.Error()}
 	}
@@ -279,6 +300,14 @@ func (a *API) mandateApprove(ctx context.Context, record store.Session, id strin
 		slog.Warn("mandate approval skipped: receipts need a Web Bot Auth key", "session", record.ID, "action", id)
 		return
 	}
+	// Under a minimum hold policy the operator set, a mandate approves only
+	// when the operator registered its signer: whoever holds the project
+	// API key (the agent, often) can register a key of their own.
+	floor, err := a.holdMinimum(ctx, record.ProjectID)
+	if err != nil {
+		slog.Warn("mandate approval skipped: the project's minimum hold policy could not be read", "session", record.ID, "action", id, "error", err)
+		return
+	}
 	at := now()
 	for _, mid := range sa.Mandates {
 		m, err := a.db.Mandate(ctx, record.ProjectID, mid)
@@ -288,6 +317,11 @@ func (a *API) mandateApprove(ctx context.Context, record store.Session, id strin
 		var e receipt.MandateEnvelope
 		if json.Unmarshal(m.Envelope, &e) != nil || receipt.VerifyMandate(e) != nil || e.Mandate.Project != record.ProjectID || e.Signature.KeyID != m.Signer {
 			continue
+		}
+		if floor != nil {
+			if k, err := a.db.MandateSigner(ctx, record.ProjectID, m.Signer); err != nil || !k.ByOperator {
+				continue
+			}
 		}
 		if why := e.Mandate.Allows(receipt.Bounds{At: at, Kind: t.Kind, Origin: origin, Currency: t.Currency, Amount: amount}); why != "" {
 			continue

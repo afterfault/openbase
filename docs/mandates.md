@@ -62,6 +62,26 @@ It cannot make or change a mandate: changing any field breaks the person's
 signature, which the control plane checks before every charge and a verifier
 checks in every receipt. Revoking a signer revokes every mandate it signed.
 
+### Who can register a signer
+
+Anyone with the project API key can register a signer, and an agent often
+holds that key: an agent could register a key of its own and sign itself a
+mandate. Where that matters, the operator sets a
+[minimum hold policy](safe-actions.md) for the project and registers the
+person's key with the admin key instead:
+
+```sh
+curl -X POST "$OPENBASE_URL/v1/x/admin/projects/$PROJECT/mandates/signers" \
+  -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" \
+  -d '{"publicKey": {"kty":"OKP","crv":"Ed25519","x":"..."}, "label":"Ana"}'
+```
+
+In a project with a minimum hold policy (the project's own, or the server's),
+only mandates signed by a signer the operator registered this way approve
+payments; mandates of signers registered with the project API key leave
+payments held for a person. The signer list shows `byOperator: true`
+for the operator's.
+
 ## What a mandate bounds
 
 A mandate file is `{"mandate": {...}, "signature": {...}}`, signed like a
@@ -181,6 +201,7 @@ moves; point it at a testnet facilitator until you mean to pay.
 | `POST /v1/x/mandates/signers` `{"publicKey": JWK, "label"}` | Registers a signer (201), 409 if it is there |
 | `GET /v1/x/mandates/signers` | Lists them |
 | `POST /v1/x/mandates/signers/{keyId}/revoke` | Revokes one and every mandate it signed |
+| `POST /v1/x/admin/projects/{id}/mandates/signers` (admin key) | Registers a signer the operator vouches for (201): under a minimum hold policy, only these signers' mandates approve payments |
 | `POST /v1/x/mandates` (the signed mandate file) | Registers a mandate (201): it must verify, name this project, be signed by an active signer, not have ended, and scope no wildcard over a public suffix. 409 if it is there |
 | `GET /v1/x/mandates`, `GET /v1/x/mandates/{id}` | Its bounds, `spent`, `remaining`, `uses`, `status` (`active`, `pending`, `expired`, `spent`, `revoked`) and the signed file |
 | `POST /v1/x/mandates/{id}/revoke` | Revokes it at once: no later charge |

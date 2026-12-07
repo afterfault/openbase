@@ -628,3 +628,58 @@ func TestMandateApprovalAttacks(t *testing.T) {
 		}
 	})
 }
+
+// TestMandateUnderMinimumNeedsOperatorSigner: whoever holds the project API
+// key (the agent, often) can register a signer of their own and sign
+// mandates with it. Under a minimum hold policy the operator set, only a
+// signer the operator registered with the admin key approves payments.
+func TestMandateUnderMinimumNeedsOperatorSigner(t *testing.T) {
+	f := mdSetup(t) // its signer is registered with the project API key
+	ctx := t.Context()
+	own := f.register(t, nil)
+	pay := func(mandate string) (store.Session, string) {
+		s := f.session(t, f.p, f.url, mandate)
+		id := f.hold(t, s, "https://shop.test/pay", checkout("10.00", "USD"))
+		f.a.mandateApprove(ctx, s, id)
+		return s, id
+	}
+	if s, id := pay(own); f.status(t, s, id) != contract.ActionApproved || !f.charged(t, s, id) {
+		t.Fatalf("without a minimum, the project's own signer approves: %s", f.status(t, s, id))
+	}
+
+	if err := f.db.SetSafeActionsMinimum(ctx, f.p.ID, &contract.SafeActionsMinimum{Mode: contract.SafeHold}); err != nil {
+		t.Fatal(err)
+	}
+	if s, id := pay(own); f.status(t, s, id) != contract.ActionPending || f.charged(t, s, id) {
+		t.Fatalf("under a minimum, a signer the project API key registered approved a payment: %s", f.status(t, s, id))
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(project string) (int, error) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/v1/x/admin/projects/"+project+"/mandates/signers", strings.NewReader(mdJSON(map[string]any{"publicKey": mdJWK(priv), "label": "operator"})))
+		r.SetPathValue("id", project)
+		err := f.a.adminAddMandateSigner(w, r)
+		return w.Code, err
+	}
+	if _, err := add("prj_missing"); err == nil {
+		t.Fatal("a signer was registered for a project that does not exist")
+	}
+	if code, err := add(f.p.ID); err != nil || code != 201 {
+		t.Fatalf("operator signer: %d %v", code, err)
+	}
+	m := f.mandate(nil)
+	if code, out := f.call(t, f.a.addMandate, f.p, string(f.sign(t, priv, m))); code != 201 {
+		t.Fatalf("register: %d %s", code, out)
+	}
+	if s, id := pay(m.ID); f.status(t, s, id) != contract.ActionApproved || !f.charged(t, s, id) {
+		t.Fatalf("under a minimum, the operator's signer did not approve: %s", f.status(t, s, id))
+	}
+	list, err := f.db.MandateSigners(ctx, f.p.ID)
+	if err != nil || len(list) != 2 || list[0].ByOperator || !list[1].ByOperator {
+		t.Fatalf("signers: %+v %v", list, err)
+	}
+}
