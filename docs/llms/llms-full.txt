@@ -13,6 +13,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 
 ## Using it
 
+- [Guides](https://github.com/afterfault/openbase/blob/main/docs/guides/README.md): task-first setups with a use case, steps and a minimal config: T3 Code, Claude Code, Codex and Cursor, a personal agent over MCP, an agent product or ADE (MCP, CDP, embed), AgentRun's browser provider, a team server
 - [MCP server](https://github.com/afterfault/openbase/blob/main/docs/mcp.md): `openbase connect`, where each tool keeps its config, and every MCP tool
 - [Local mode](https://github.com/afterfault/openbase/blob/main/docs/local-mode.md): `openbase mcp` on a Chrome on your own machine with no server, which tools need a server, and how the mode is chosen
 - [Browse commands](https://github.com/afterfault/openbase/blob/main/docs/cli-browse.md): `openbase b`, shell commands that drive a local browser (goto, snapshot refs, click, screenshot, console, network), how each caller gets its own session, and moving from a browse CLI
@@ -195,6 +196,14 @@ one line each (`ok`, `FAILED` and why, `not connected`). The
 Then start a new session of your tool (or reload its MCP servers); it now has
 the OpenBase tools, such as `session_create`, `navigate`, `screenshot` and
 `session_release`.
+
+## 7. Next: a guide for your setup
+
+[Guides](../guides/README.md) take it from here for a particular setup:
+[T3 Code](../guides/t3-code.md), [coding agents](../guides/coding-agents.md),
+[a personal agent](../guides/personal-agent.md),
+[an agent product or ADE](../guides/agent-product.md),
+[AgentRun](../guides/agentrun.md) and [a team server](../guides/self-hosting.md).
 
 ## Troubleshooting
 

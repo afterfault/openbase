@@ -17,6 +17,7 @@ to swap for a real model.
 | [Puppeteer](node/puppeteer.ts) | `cd node && bun puppeteer.ts` | no model |
 | [Raw REST and CDP](node/cdp.ts), no SDK | `cd node && bun cdp.ts` | no model |
 | [MCP: Claude Code, Cursor, stdio](mcp/README.md) | `cd node && bun mcp.ts` checks the configs | your coding agent |
+| [Personal agent](personal-agent/main.py): Claude plus OpenBase over MCP, local mode | `cd personal-agent && uv run main.py` (no server needed) | `--live` uses `anthropic.Anthropic()` |
 | [Embed a live browser in an ADE](embed-ade/README.md) | `cd embed-ade && bun install && bun server.ts` | no model: a scripted agent over MCP |
 | [Duplex audio stream](audio-stream/main.go), Go | `go run ./audio-stream -page https://example.com` | no model: plug in your speech-to-text and text-to-speech |
 
