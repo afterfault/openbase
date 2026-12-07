@@ -34,6 +34,9 @@ func (a *API) adminRoutes(m *http.ServeMux) {
 		"GET /v1/x/admin/projects/{id}/safe-actions":    a.adminSafeActions,
 		"PUT /v1/x/admin/projects/{id}/safe-actions":    a.adminSafeActions,
 		"DELETE /v1/x/admin/projects/{id}/safe-actions": a.adminSafeActions,
+		// Mandate signers the operator vouches for: under a minimum hold
+		// policy, only their mandates approve payments.
+		"POST /v1/x/admin/projects/{id}/mandates/signers": a.adminAddMandateSigner,
 	} {
 		m.HandleFunc(pattern, a.admin(fn))
 	}

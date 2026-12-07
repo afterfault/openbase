@@ -25,6 +25,9 @@ var (
 	ErrSafeActionsOff = errors.New("safe-action mode is off for this session")
 	// ErrActionDecided means the action already has its one decision.
 	ErrActionDecided = errors.New("the action is already decided")
+	// ErrDecisionRefused means the agent refused the decision itself (an
+	// x402 approval without its payment, say); the action is unchanged.
+	ErrDecisionRefused = errors.New("the agent refused the decision")
 )
 
 // Safe-action webhook events.
@@ -89,6 +92,8 @@ func (s *Service) DecideAction(ctx context.Context, r store.Session, id string, 
 	case http.StatusOK, http.StatusConflict:
 	case http.StatusNotFound:
 		return rec, contract.ErrNotFound
+	case http.StatusBadRequest:
+		return rec, ErrDecisionRefused
 	default:
 		return rec, fmt.Errorf("agent decision returned HTTP %d", resp.StatusCode)
 	}

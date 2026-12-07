@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Afterfault
 # SPDX-License-Identifier: AGPL-3.0-only
 
-# Model-checks SafeAction.tla with TLC (docs/safe-actions.md, "What is
-# formally checked"). Every SafeAction*.cfg must pass. Each Bug*.cfg (the
+# Model-checks SafeAction.tla (docs/safe-actions.md, "What is formally
+# checked") and MandateBudget.tla (docs/mandates.md) with TLC. Every
+# SafeAction*.cfg, MandateBudget.cfg and MandateCount.cfg must pass. Each Bug*.cfg (the
 # code before a fix) and GapCrashRelease.cfg (a documented gap) must fail
 # on its named invariant, which shows the model still catches what it
 # found. TLC, and a JRE when there is no java on PATH or TLA_PINNED_JRE=1,
@@ -49,17 +50,18 @@ fi
 "$java" -version 2>&1 | head -1
 
 failed=0
-# check CFG INVARIANT runs one model; INVARIANT empty means it must pass.
+# check CFG INVARIANT [MODULE] runs one model (of SafeAction.tla unless
+# MODULE says); INVARIANT empty means it must pass.
 # A model that must fail runs on one worker, so TLC's breadth-first search
 # reports the same shortest counterexample, and so the same invariant, each
 # time.
 check() {
-  local cfg=$1 want=$2 start rc states workers=auto
+  local cfg=$1 want=$2 module=${3:-SafeAction.tla} start rc states workers=auto
   [ -n "$want" ] && workers=1
   start=$(date +%s)
   set +e
   "$java" -XX:+UseParallelGC -Xmx"${TLA_HEAP:-4g}" -cp "$jar" tlc2.TLC -workers "$workers" \
-    -metadir "$out/meta-${cfg%.cfg}" -config "$cfg" SafeAction.tla >"$out/${cfg%.cfg}.log" 2>&1
+    -metadir "$out/meta-${cfg%.cfg}" -config "$cfg" "$module" >"$out/${cfg%.cfg}.log" 2>&1
   rc=$?
   set -e
   rm -rf "$out/meta-${cfg%.cfg}"
@@ -87,4 +89,9 @@ check BugReportIdentity.cfg NoCrossRelease
 check BugCheckpointReports.cfg StoredTrue
 check BugForkCopy.cfg NoCrossRelease
 check GapCrashRelease.cfg NoSendWithoutApproval
+check MandateBudget.cfg "" MandateBudget.tla
+check MandateCount.cfg "" MandateBudget.tla
+check BugMandateRace.cfg NoOverspend MandateBudget.tla
+check BugMandateReplay.cfg OneChargePerAction MandateBudget.tla
+check BugMandateLateCharge.cfg NoChargeAfterEnd MandateBudget.tla
 exit $failed

@@ -64,7 +64,15 @@ type safeHold struct {
 	// awaiting maps an approved request's paused session and request ID
 	// to its action, until its response arrives (docs/receipts.md).
 	awaiting map[string]awaited
-	seen     map[string]seenEvent // the last click or submit per CDP session
+	// payments holds an x402 approval's payment until its release reads
+	// it, and paid the payment for each retried request (x402.go).
+	payments map[string]string
+	paid     map[string]paidTicket
+	// passed marks a 402 an x402 hold let through (rejected, timed out
+	// or refused at once), for the other interception stage's pause of
+	// the same response (x402.go).
+	passed map[string]time.Time
+	seen   map[string]seenEvent // the last click or submit per CDP session
 	// watcher is the click watcher's own CDP connection (nil when it could
 	// not connect or was lost) and watched maps its sessions to the
 	// interceptor's. A page can flood a connection that enables Runtime
@@ -103,7 +111,7 @@ func newSafeHold(ctx context.Context, st *state, cfg *contract.SafeActions) (*sa
 	if err != nil || p == nil {
 		return nil, err
 	}
-	h := &safeHold{st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, seen: map[string]seenEvent{}, watched: map[string]string{}, fields: map[string]*pageFields{},
+	h := &safeHold{st: st, ctx: ctx, now: time.Now, tickets: map[string][]ticket{}, awaiting: map[string]awaited{}, payments: map[string]string{}, paid: map[string]paidTicket{}, passed: map[string]time.Time{}, seen: map[string]seenEvent{}, watched: map[string]string{}, fields: map[string]*pageFields{},
 		reports: make(chan queuedReport, safeReportQueue), overflow: map[string]queuedReport{}, newest: map[string]uint64{}, kick: make(chan struct{}, 1), shots: make(chan struct{}, 2)}
 	h.policy.Store(p)
 	h.book = safeaction.NewBook(p, func() time.Time { return h.now() }, h.enqueue)
@@ -314,12 +322,17 @@ func (h *safeHold) addTicket(key, action string) {
 type awaited struct {
 	action string
 	at     time.Time
+	x402   bool // a paid x402 retry: its response carries the settlement
 }
 
 // await asks for the response of a request released at session (each
 // stage that continues an approved request asks for it; the first
 // response counts).
 func (h *safeHold) await(session, requestID, action string) {
+	h.awaitAs(session, requestID, action, false)
+}
+
+func (h *safeHold) awaitAs(session, requestID, action string, x402 bool) {
 	if action == "" {
 		return
 	}
@@ -333,24 +346,27 @@ func (h *safeHold) await(session, requestID, action string) {
 			}
 		}
 	}
-	h.awaiting[session+"\x00"+requestID] = awaited{action: action, at: now}
+	h.awaiting[session+"\x00"+requestID] = awaited{action: action, at: now, x402: x402}
 }
 
 // responded reads the response of an approved request at its
 // response-stage pause, before it continues: the status, the Location, the
 // body (when readable says it is small enough; not for redirects) and the order ID in it,
 // and adds them to the action (safeaction.Book.Complete). Any other
-// response is left alone.
-func (h *safeHold) responded(session string, v pausedRequest) {
+// response is left alone. It reports whether the response was awaited.
+func (h *safeHold) responded(session string, v pausedRequest) bool {
 	key := session + "\x00" + v.RequestID
 	h.mu.Lock()
 	a, ok := h.awaiting[key]
 	delete(h.awaiting, key)
 	h.mu.Unlock()
-	if !ok || v.ResponseErrorReason != "" || v.ResponseStatusCode < 100 || v.ResponseStatusCode > 599 {
-		return
+	if !ok {
+		return false
 	}
-	var location, ctype, encoding string
+	if v.ResponseErrorReason != "" || v.ResponseStatusCode < 100 || v.ResponseStatusCode > 599 {
+		return true
+	}
+	var location, ctype, encoding, settlement string
 	size := -1
 	for _, x := range v.ResponseHeaders {
 		switch strings.ToLower(x.Name) {
@@ -364,6 +380,8 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 			if n, err := strconv.Atoi(strings.TrimSpace(x.Value)); err == nil {
 				size = n
 			}
+		case "payment-response", "x-payment-response":
+			settlement = x.Value
 		}
 	}
 	var body []byte
@@ -393,7 +411,11 @@ func (h *safeHold) responded(session string, v pausedRequest) {
 		c.OrderID, c.OrderIDSource = receipt.OrderID(ctype, location, body)
 		c.OrderID = receipt.Text(c.OrderID, 64)
 	}
+	if a.x402 {
+		c.Settlement = safeaction.X402Settlement(settlement)
+	}
 	h.book.Complete(a.action, c)
+	return true
 }
 
 // readable reports whether a response body is small enough to read for
@@ -417,7 +439,11 @@ func readable(size int, encoding string) bool {
 // intercept classifies one request-stage pause. It reports whether it took
 // the request (held or failed it); false sends it on.
 func (h *safeHold) intercept(session string, v pausedRequest) bool {
-	verdict, rule, warnings := h.policy.Load().ClassifyRequest(v.Request.Method, v.Request.URL, v.Request.Headers)
+	if h.payRetry(session, v) {
+		return true
+	}
+	p := h.policy.Load()
+	verdict, rule, warnings := p.ClassifyRequest(v.Request.Method, v.Request.URL, v.Request.Headers)
 	if verdict == safeaction.Allow {
 		return false
 	}
@@ -432,8 +458,21 @@ func (h *safeHold) intercept(session string, v pausedRequest) bool {
 			return true
 		}
 	}
-	rec := h.book.Hold(safeaction.Record(safeaction.Request{SessionID: h.st.who().ID, Method: v.Request.Method, URL: v.Request.URL, ResourceType: v.ResourceType,
-		Headers: v.Request.Headers, HasPostData: v.Request.HasPostData, Body: requestBody(v)}, rule, warnings),
+	raw := requestBody(v)
+	var txn *contract.ActionTransaction
+	if p.Mandates && verdict == safeaction.Hold {
+		// Only a payment read from structured data can be approved by a
+		// mandate (docs/mandates.md); a payment-like request without one
+		// says so and waits for a person.
+		var warn string
+		if txn, warn = safeaction.Transaction(v.Request.Method, v.Request.URL, v.Request.Headers, raw); warn != "" {
+			warnings = append(warnings, warn)
+		}
+	}
+	act := safeaction.Record(safeaction.Request{SessionID: h.st.who().ID, Method: v.Request.Method, URL: v.Request.URL, ResourceType: v.ResourceType,
+		Headers: v.Request.Headers, HasPostData: v.Request.HasPostData, Body: raw}, rule, warnings)
+	act.Transaction = txn
+	rec := h.book.Hold(act,
 		verdict, session, &cdpRelease{h: h, session: session, v: v, key: key})
 	if rec.Status == contract.ActionPending {
 		go h.details(rec.ID, session, v.FrameID)
@@ -770,6 +809,8 @@ func (h *safeHold) resetAs(rebind func()) {
 	}
 	h.tickets = map[string][]ticket{}
 	h.awaiting = map[string]awaited{}
+	h.payments = map[string]string{}
+	h.paid = map[string]paidTicket{}
 	h.gen++
 	h.overflow = map[string]queuedReport{}
 	h.overflowOrder = nil
@@ -1119,7 +1160,12 @@ func (h *safeHold) serve(w http.ResponseWriter, r *http.Request, path string) {
 		wsrelay.HTTPError(w, 400, "Invalid decision")
 		return
 	}
+	if msg := h.stashPayment(id, d); msg != "" {
+		wsrelay.HTTPError(w, 400, msg)
+		return
+	}
 	rec, err := h.book.Decide(id, d)
+	h.dropPayment(id)
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case errors.Is(err, safeaction.ErrUnknown):

@@ -9,6 +9,7 @@ package safeaction
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,10 @@ type Policy struct {
 	OnTimeout Verdict // Allow (approve) or Block (reject)
 	// Screenshots is whether each held request gets a screenshot.
 	Screenshots bool
+	// Mandates is whether the session names mandates: held requests get
+	// their payment read (Transaction) and 402 responses are held as x402
+	// payments (docs/mandates.md).
+	Mandates bool
 }
 
 const sessionField = "browserSettings.safeActions"
@@ -86,8 +91,8 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 	out.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
 	switch out.Mode {
 	case "", contract.SafeOff:
-		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" || c.MCPApprove || c.Screenshots != nil || c.Minimum != nil {
-			return nil, bad(".mode must be hold or block when rules, timeoutMs, onTimeout, mcpApprove, screenshots or minimum are set")
+		if len(c.Rules) > 0 || c.TimeoutMS != 0 || c.OnTimeout != "" || c.MCPApprove || c.Screenshots != nil || c.Minimum != nil || len(c.Mandates) > 0 {
+			return nil, bad(".mode must be hold or block when rules, timeoutMs, onTimeout, mcpApprove, screenshots, minimum or mandates are set")
 		}
 		return nil, nil
 	case contract.SafeHold, contract.SafeBlock:
@@ -117,6 +122,25 @@ func Normalize(c *contract.SafeActions) (*contract.SafeActions, error) {
 		}
 		if out.Minimum.Mode == contract.SafeOff {
 			out.Minimum = nil
+		}
+	}
+	if len(c.Mandates) > 0 {
+		switch {
+		case out.Mode != contract.SafeHold:
+			return nil, bad(".mandates needs mode hold")
+		case out.OnTimeout == "approve":
+			return nil, bad(".mandates cannot be combined with onTimeout approve: a timeout would approve payments no mandate allows")
+		case len(c.Mandates) > MaxMandates:
+			return nil, bad(".mandates accepts at most %d mandates", MaxMandates)
+		}
+		out.Mandates = make([]string, 0, len(c.Mandates))
+		for _, id := range c.Mandates {
+			if !mandateID.MatchString(id) {
+				return nil, bad(".mandates entry %q is not a mandate ID (mdt_ and 32 hex digits)", id)
+			}
+			if !slices.Contains(out.Mandates, id) {
+				out.Mandates = append(out.Mandates, id)
+			}
 		}
 	}
 	return &out, nil
@@ -241,6 +265,11 @@ func Effective(m *contract.SafeActionsMinimum, s *contract.SafeActions) (*contra
 	return &out, nil
 }
 
+// MaxMandates is the most mandates one session names.
+const MaxMandates = 10
+
+var mandateID = regexp.MustCompile(`^mdt_[0-9a-f]{32}$`)
+
 // token reports whether m is an HTTP method token (RFC 9110 tchar, upper
 // cased), at most 32 characters.
 func token(m string) bool {
@@ -261,7 +290,8 @@ func Compile(c *contract.SafeActions) (*Policy, error) {
 	if err != nil || n == nil {
 		return nil, err
 	}
-	p := &Policy{block: n.Mode == contract.SafeBlock, Timeout: time.Duration(n.TimeoutMS) * time.Millisecond, OnTimeout: Block, Screenshots: n.Screenshots == nil || *n.Screenshots}
+	p := &Policy{block: n.Mode == contract.SafeBlock, Timeout: time.Duration(n.TimeoutMS) * time.Millisecond, OnTimeout: Block, Screenshots: n.Screenshots == nil || *n.Screenshots,
+		Mandates: len(n.Mandates) > 0}
 	if n.OnTimeout == "approve" {
 		p.OnTimeout = Allow
 	}

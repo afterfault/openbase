@@ -295,8 +295,10 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	if v.ResponseStatusCode != 0 || v.ResponseErrorReason != "" {
 		// Response stage: record mode asks for it, and safe-action mode
 		// for the response to an approved request (its receipt).
-		if n.safe != nil {
-			n.safe.responded(session, v)
+		if n.safe != nil && !n.safe.responded(session, v) && n.safe.payRequired(session, v) {
+			// An x402 payment request, held: its decision continues the
+			// 402 or answers it with a redirect that retries it, paid.
+			return
 		}
 		if !n.pin.capture(n.ctx, n.mux, session, v) {
 			_ = n.mux.call(n.ctx, session, "Fetch.continueRequest", map[string]any{"requestId": id}, nil)
@@ -320,7 +322,9 @@ func (n *navigator) paused(session string, v pausedRequest) {
 	if n.safe != nil && n.safe.intercept(session, v) {
 		return
 	}
-	_ = n.proceed(n.ctx, session, v, false)
+	// With mandates, an allowed request's response is paused too, so an
+	// x402 payment request (HTTP 402) can be held (docs/mandates.md).
+	_ = n.proceed(n.ctx, session, v, n.safe != nil && n.safe.policy.Load().Mandates)
 }
 
 // proceed sends a request on to the network, with the headers the outgoing
@@ -328,22 +332,33 @@ func (n *navigator) paused(session string, v pausedRequest) {
 // continues unanswered. respond pauses the request again at its response
 // (an approved safe action's, for its receipt).
 func (n *navigator) proceed(ctx context.Context, session string, v pausedRequest, respond bool) error {
+	return n.proceedWith(ctx, session, v, respond, "", "")
+}
+
+// proceedWith is proceed that also sets the header name to value (an x402
+// payment) when name is not "".
+func (n *navigator) proceedWith(ctx context.Context, session string, v pausedRequest, respond bool, name, value string) error {
 	params := map[string]any{"requestId": v.RequestID}
 	if respond {
 		params["interceptResponse"] = true
 	}
+	var h []map[string]string
 	if n.outgoing != nil {
-		if h := n.outgoing(session, v); h != nil {
-			withHeaders := map[string]any{"headers": h}
-			for k, x := range params {
-				withHeaders[k] = x
-			}
-			if n.mux.call(ctx, session, "Fetch.continueRequest", withHeaders, nil) == nil {
-				return nil
-			}
-			// Chromium refused the headers: the request goes as it was
-			// (unsigned) rather than staying paused.
+		h = n.outgoing(session, v)
+	}
+	if name != "" {
+		h = withHeader(h, v.Request.Headers, name, value)
+	}
+	if h != nil {
+		withHeaders := map[string]any{"headers": h}
+		for k, x := range params {
+			withHeaders[k] = x
 		}
+		if n.mux.call(ctx, session, "Fetch.continueRequest", withHeaders, nil) == nil {
+			return nil
+		}
+		// Chromium refused the headers: the request goes as it was
+		// (unsigned, unpaid) rather than staying paused.
 	}
 	return n.mux.call(ctx, session, "Fetch.continueRequest", params, nil)
 }
@@ -601,4 +616,21 @@ func (v *violations) run(ctx context.Context) {
 			failing = err != nil
 		}
 	}
+}
+
+// withHeader is the header list h (or, when nil, the request's own
+// headers) with name set to value, replacing any header of that name.
+func withHeader(h []map[string]string, own map[string]string, name, value string) []map[string]string {
+	if h == nil {
+		for k, x := range own {
+			h = append(h, map[string]string{"name": k, "value": x})
+		}
+	}
+	out := make([]map[string]string, 0, len(h)+1)
+	for _, x := range h {
+		if !strings.EqualFold(x["name"], name) {
+			out = append(out, x)
+		}
+	}
+	return append(out, map[string]string{"name": name, "value": value})
 }
