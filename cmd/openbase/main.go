@@ -211,6 +211,9 @@ func serve(ctx context.Context) error {
 	}()
 	logger := slog.New(telemetry.LogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
 	telemetry.SetErrorLogger(logger)
+	for _, w := range cfg.PlainTextWarnings() {
+		logger.Warn(w)
+	}
 	if cfg.Telemetry.Enabled() {
 		logger.Info("OpenTelemetry export on", "endpoint", cfg.Telemetry.Endpoint, "traces", cfg.Telemetry.Traces, "metrics", cfg.Telemetry.Metrics, "logs", cfg.Telemetry.Logs)
 	}
