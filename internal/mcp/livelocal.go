@@ -326,4 +326,3 @@ img.addEventListener("error",()=>setTimeout(()=>{img.src="stream?"+Date.now()},1
 addEventListener("load",()=>{img.src="stream"});
 poll();
 </script></body></html>`
-
