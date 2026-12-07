@@ -36,6 +36,9 @@ func TestStepsKeepNoFieldValues(t *testing.T) {
 		"== form ==\n[e12] textbox Shipping address (focused) = \"" + address + "\"\n[e13] button Pay",
 		"<input name=a value='" + address + "'>",
 		"  - textbox \"Note\" [ref=e14]: \"say \\\"" + address + "\\\"\"",
+		// Chromium shows a field's value again as its child text.
+		"- combobox \"Ship to\" [ref=e7]: \"" + address + "\"\n  - MenuListPopup [ref=e8]\n    - option \"Home\" [ref=e9]\n    - option \"" + address + "\" [selected] [ref=e10]",
+		"- main [ref=e10]\n  - LabelText [ref=e11]\n    - text: \"Address\"\n    - textbox \"Address\" [ref=e3]: \"" + address + "\"\n      - text: \"" + address + "\"\n  - heading \"Welcome\" [ref=e4]",
 	} {
 		out := clip(scrub(page, nil), 2000)
 		if strings.Contains(out, "Main Street") {
@@ -44,6 +47,9 @@ func TestStepsKeepNoFieldValues(t *testing.T) {
 		if !strings.Contains(out, " chars]") {
 			t.Errorf("the value's length was not kept: %s", out)
 		}
+	}
+	if got := scrub("  - LabelText [ref=e11]\n    - text: \"Address\"\n    - textbox \"Address\" [ref=e3]: \"x\"\n      - text: \"x\"\n  - text: \"Welcome\"", nil); got != "  - LabelText [ref=e11]\n    - text: \"Address\"\n    - textbox \"Address\" [ref=e3]: [1 chars]\n      - text: [1 chars]\n  - text: \"Welcome\"" {
+		t.Errorf("a field's child text: %q", got)
 	}
 	// Text that only mentions a value is kept.
 	if got := scrub("- heading \"Set value = 3\" [ref=e2]\n- paragraph: Prices", nil); got != "- heading \"Set value = 3\" [ref=e2]\n- paragraph: Prices" {
@@ -70,6 +76,27 @@ func TestStepsKeepNoChangedFieldValues(t *testing.T) {
 		if !strings.Contains(out, " chars]") || !strings.Contains(out, "[ref=e") {
 			t.Errorf("the report lost its shape: %s", out)
 		}
+	}
+	// The compact view (core and browse profiles): a <select>'s line goes on
+	// with its options after the value (PR #190), a new page shown whole
+	// after a click, and a landmark cut to a line.
+	for _, view := range []string{
+		"[e516] combobox Country = \"" + typed + "\" options: Canada | India | United States",
+		"new page, 9 elements:\n== form ==\n[e3] textbox Email = \"" + typed + "\"\n[e4] searchbox Search (focused) = \"" + typed + "\"\n[e5] combobox Size = \"" + typed + "\" options: Small | Large",
+		"== navigation Main == same as before (9 elements, their earlier refs still work; snapshot ref=e544 lists it)\n== main ==\n[e7] textbox Address = \"" + typed + "\"",
+		// select_option's result names the options it picked.
+		"selected [\"" + typed + "\"]\nchanges:\nin main [ref=e23]:\n  ~ combobox \"Size\" [ref=e3]: \"" + typed + "\" (was \"Small\")",
+	} {
+		out := scrub(view, nil)
+		if strings.Contains(out, typed) {
+			t.Errorf("a field value was kept in the step output: %s", out)
+		}
+		if !strings.Contains(out, " chars]") {
+			t.Errorf("the value's length was not kept: %s", out)
+		}
+	}
+	if got := scrub("[e516] combobox Country = \""+typed+"\" options: Canada | India", nil); got != "[e516] combobox Country = [9 chars] options: Canada | India" {
+		t.Errorf("the select line lost its options: %q", got)
 	}
 	const renamed = "~ button \"Save\" [ref=e8] (was \"Edit\")"
 	if got := scrub(renamed, nil); got != renamed {

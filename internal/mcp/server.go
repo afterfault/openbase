@@ -1231,8 +1231,9 @@ var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|live|token|access_
 
 // fieldValue matches the value of a form field in page text: a value="..."
 // attribute, or the quoted value that ends a snapshot line, after an
-// element's ref ([ref=e12]: "..." in the tree, = "..." in the compact form).
-var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\[ref=[^\]\s]+\]: )("(?:[^"\\\n]|\\.)*")[ \t]*$|(^[ \t]*\[[^\]\s]+\] [^\n]*? = )("(?:[^"\\\n]|\\.)*")[ \t]*$`)
+// element's ref ([ref=e12]: "..." in the tree, = "..." in the compact form,
+// where a <select>'s line goes on with " options: A | B").
+var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\[ref=[^\]\s]+\]: )("(?:[^"\\\n]|\\.)*")[ \t]*$|(^[ \t]*\[[^\]\s]+\] [^\n]*? = )("(?:[^"\\\n]|\\.)*")([ \t]*$| options: )`)
 
 // changedField matches an element of the change report after an action
 // whose value changed: `~ textbox "Name" [ref=e5]: "new" (was "old")`, or
@@ -1240,6 +1241,47 @@ var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*
 // old name, state and value in that order, so the old value is the last
 // quoted text there.
 var changedField = regexp.MustCompile(`(?m)^([ \t]*~ ([a-z]+)\b[^\n]*?\[ref=[^\]\s]+\])(?:: ("(?:[^"\\\n]|\\.)*"))? \(was ((?:[^"\n]|"(?:[^"\\\n]|\\.)*")*)\)[ \t]*$`)
+
+// treeField matches a form field with a value in the tree view
+// (`- textbox "Name" [ref=e3]: "Ada"`), and treeText a text line; Chromium
+// shows a field's value again as the field's child text.
+var (
+	treeField = regexp.MustCompile(`^([ \t]*)- [^\n]*\[ref=[^\]\s]+\]: "(?:[^"\\\n]|\\.)*"[ \t]*$`)
+	treeText  = regexp.MustCompile(`^([ \t]*)- text: ("(?:[^"\\\n]|\\.)*")[ \t]*$`)
+	// treeChosen matches the option a <select> has chosen, which is its value.
+	treeChosen = regexp.MustCompile(`^([ \t]*- option )("(?:[^"\\\n]|\\.)*")([^\n]*\[selected\][^\n]*)$`)
+)
+
+// fieldChildText masks the text lines nested under a form field that has a
+// value in the tree view, which repeat the value, and the name of a
+// <select>'s chosen option.
+func fieldChildText(s string) string {
+	if !strings.Contains(s, "]: \"") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	field := -1 // the indent of the field whose children these lines are
+	for i, l := range lines {
+		indent := len(l) - len(strings.TrimLeft(l, " \t"))
+		if field >= 0 && indent > field {
+			if m := treeText.FindStringSubmatch(l); m != nil {
+				lines[i] = m[1] + "- text: " + charsOf(m[2])
+			} else if m := treeChosen.FindStringSubmatch(l); m != nil {
+				lines[i] = m[1] + charsOf(m[2]) + m[3]
+			}
+			continue
+		}
+		field = -1
+		if m := treeField.FindStringSubmatch(l); m != nil {
+			field = len(m[1])
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// selectedOptions matches the first line of select_option's result, which
+// names the options it picked: `selected ["Large"]`.
+var selectedOptions = regexp.MustCompile(`(?m)^(selected )(\[[^\n]*\])[ \t]*$`)
 
 var quotedText = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
 
@@ -1260,6 +1302,7 @@ func charsOf(q string) string {
 // credentials: field values (kept as their length), secret query values in
 // links, and the given typed secrets.
 func scrub(s string, secrets []string) string {
+	s = fieldChildText(s)
 	s = changedField.ReplaceAllStringFunc(s, func(m string) string {
 		g := changedField.FindStringSubmatch(m)
 		line, now, was := g[1], g[3], g[4]
@@ -1276,10 +1319,20 @@ func scrub(s string, secrets []string) string {
 		g := fieldValue.FindStringSubmatch(m)
 		for i := 1; i+1 < len(g); i += 2 {
 			if g[i] != "" {
-				return g[i] + charsOf(g[i+1])
+				// The compact form's last group is what follows its value:
+				// the line's end, or a <select>'s options.
+				tail := ""
+				if i == 5 {
+					tail = g[7]
+				}
+				return g[i] + charsOf(g[i+1]) + tail
 			}
 		}
 		return m
+	})
+	s = selectedOptions.ReplaceAllStringFunc(s, func(m string) string {
+		g := selectedOptions.FindStringSubmatch(m)
+		return g[1] + charsOf(g[2])
 	})
 	s = secretParam.ReplaceAllString(s, "${1}[redacted]")
 	for _, v := range secrets {

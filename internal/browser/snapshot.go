@@ -1148,21 +1148,33 @@ func nativeOptions(t *axTree, n *axNode, role string) (string, bool) {
 	}
 	var names []string
 	more := 0
-	for _, id := range popup.ChildIDs {
-		c := t.nodes[id]
-		if c == nil || c.Ignored {
-			continue
+	// A <select> inside its <label> has an ignored node between the popup
+	// and its options: look through ignored nodes.
+	var walk func(ids []string) bool
+	walk = func(ids []string) bool {
+		for _, id := range ids {
+			c := t.nodes[id]
+			if c == nil {
+				continue
+			}
+			if c.Ignored {
+				if !walk(c.ChildIDs) {
+					return false
+				}
+				continue
+			}
+			if c.Role.str() != "option" {
+				return false
+			}
+			if len(names) == selectOptionsMax {
+				more++
+				continue
+			}
+			names = append(names, quoteless(strings.TrimSpace(c.Name.str()), 60))
 		}
-		if c.Role.str() != "option" {
-			return "", false
-		}
-		if len(names) == selectOptionsMax {
-			more++
-			continue
-		}
-		names = append(names, quoteless(strings.TrimSpace(c.Name.str()), 60))
+		return true
 	}
-	if len(names) == 0 {
+	if !walk(popup.ChildIDs) || len(names) == 0 {
 		return "", false
 	}
 	out := strings.Join(names, " | ")
