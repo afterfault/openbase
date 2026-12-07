@@ -278,6 +278,11 @@ func TestRedact(t *testing.T) {
 	if strings.Contains(got, key) || strings.Contains(got, "custom-key-123") || strings.Count(got, "<OPENBASE_API_KEY>") != 2 {
 		t.Fatal(got)
 	}
+	// A short key is replaced where an entry holds it, not inside words.
+	got = Redact(`{"Authorization": "Bearer dev", "OPENBASE_API_KEY": "dev"} OPENBASE_API_KEY = 'dev' # devices`, "dev")
+	if want := `{"Authorization": "Bearer <OPENBASE_API_KEY>", "OPENBASE_API_KEY": "<OPENBASE_API_KEY>"} OPENBASE_API_KEY = '<OPENBASE_API_KEY>' # devices`; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
 }
 
 // Backups are created with O_EXCL: a file or symlink planted under the
