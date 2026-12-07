@@ -45,6 +45,12 @@ func restore(ctx context.Context, b *browser.Browser, st browser.State) error {
 		return nil
 	}
 	_, tab := b.Tabs()
+	if tab == "" {
+		var err error
+		if tab, err = b.NewTab(ctx, "about:blank"); err != nil {
+			return err
+		}
+	}
 	if err := b.RestoreLocalStorage(ctx, tab, st.Origins); err != nil {
 		return err
 	}

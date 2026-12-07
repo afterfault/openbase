@@ -117,3 +117,31 @@ func TestLocalMCPSavedLogin(t *testing.T) {
 		}
 	}
 }
+
+// A saved login that cannot be read fails the call that starts the
+// session, says why, and gives the browser lease back: the browser does
+// not stay up for a session that never started.
+func TestLocalMCPDamagedLoginReleasesTheBrowser(t *testing.T) {
+	e := newLocalEnv(t)
+	state := ""
+	for _, kv := range e.env {
+		if v, ok := strings.CutPrefix(kv, "OPENBASE_LOCAL_DIR="); ok {
+			state = v
+		}
+	}
+	p := filepath.Join(state, "logins", "broken.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.start("OPENBASE_LOCAL_LOGIN=broken")
+	out, res := a.call("navigate", map[string]any{"url": "about:blank"})
+	if !res.IsError || !strings.Contains(out, "broken") {
+		t.Fatalf("a damaged saved login was taken: %s", out)
+	}
+	if st := a.ok("openbase_status", nil); strings.Contains(st, ", 1 sessions") {
+		t.Fatalf("the failed session kept its browser lease:\n%s", st)
+	}
+}

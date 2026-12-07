@@ -626,6 +626,7 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
 	if err != nil {
 		b.Close()
+		l.releaseLease(ctx)
 		return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
 	}
 	l.hold, l.eff, l.safeNotes = sr.Hold, sr.Settings, sr.Notes
@@ -636,6 +637,7 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 		if err != nil {
 			l.dropHold(ctx)
 			b.Close()
+			l.releaseLease(ctx)
 			return nil, nil, err
 		}
 		l.sync = ls
@@ -660,10 +662,17 @@ func (l *localSide) endLocal(ctx context.Context) bool {
 		l.b.Close()
 		l.b = nil
 	}
+	l.releaseLease(ctx)
+	return had
+}
+
+// releaseLease ends the connection's lease on the local browser, so the
+// daemon closes the browser once no session uses it: when a session ends,
+// and when one fails to start after its lease. Called with l.mu held.
+func (l *localSide) releaseLease(ctx context.Context) {
 	if l.client != nil && l.client.Alive() {
 		_ = l.client.Release(ctx, l.o.Profile)
 	}
-	return had
 }
 
 // forward serves a tool on the server: a server-only tool, or a page tool
