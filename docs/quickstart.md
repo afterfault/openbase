@@ -185,7 +185,9 @@ openbase connect --check claude-code   # starts the MCP server and opens a sessi
 `connect` adds OpenBase to the tool's MCP config and keeps every other
 setting. With no OpenBase server (no Docker, as on many Windows laptops),
 `openbase connect claude-code --local` writes an entry that drives a Chrome on
-your own machine instead ([local mode](local-mode.md)); it needs no key. [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
+your own machine instead ([local mode](local-mode.md)); it needs no key. At a
+terminal it also offers to copy your logins from Chrome, Edge or Brave, for the
+sites you tick, so the agent starts signed in ([setup](local-mode.md#sign-the-agent-in-at-setup)). [agents/SETUP.md](agents/SETUP.md#5-connect-your-agent-tool) lists every
 client, and [mcp.md](mcp.md) every tool.
 
 ### Agent frameworks and SDKs

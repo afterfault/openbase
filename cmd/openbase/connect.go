@@ -23,11 +23,11 @@ import (
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/connect"
-	"github.com/afterfault/openbase/internal/logins"
+	"github.com/afterfault/openbase/internal/cookies"
 )
 
 const connectUsage = "usage: openbase connect CLIENT [--project] [--dir DIR] [--name NAME] [--transport stdio|http] [--command PATH] [--no-skill] [--no-rule] [--dry-run]\n" +
-	"       openbase connect CLIENT --local [--login NAME] [--name NAME] [--command PATH] [--no-skill] [--no-rule] [--dry-run]\n" +
+	"       openbase connect CLIENT --local [--logins-from chrome|edge|brave|chromium|none] [--login NAME|none] [--name NAME] [--command PATH] [--no-skill] [--no-rule] [--dry-run]\n" +
 	"       openbase connect CLIENT --remove [--delete-backups] [--project] [--dir DIR] [--name NAME] [--no-skill] [--no-rule] [--dry-run]\n" +
 	"       openbase connect --print CLIENT|generic [--project] [--transport stdio|http] [--show-key] [--local [--login NAME]]\n" +
 	"       openbase connect --check [CLIENT] [--project] [--dir DIR] [--name NAME] [--command PATH]\n" +
@@ -53,7 +53,7 @@ func connectClients(out io.Writer, e connect.Env, dir string) error {
 func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f := cliFlags("connect")
 	var project, dryRun, remove, printOnly, check, list, showKey, deleteBackups, local, noSkill, noRule bool
-	var dir, name, transport, command, login string
+	var dir, name, transport, command, login, loginsFrom string
 	f.BoolVar(&project, "project", false, "write the project's file instead of the user's")
 	f.StringVar(&dir, "dir", "", "project root (default: the current directory)")
 	f.StringVar(&name, "name", "openbase", "server name in the tool's config")
@@ -67,7 +67,8 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	f.BoolVar(&showKey, "show-key", false, "with --print, show the API key instead of <OPENBASE_API_KEY>")
 	f.BoolVar(&deleteBackups, "delete-backups", false, "with --remove, delete this file's backups that hold an API key")
 	f.BoolVar(&local, "local", false, "drive a Chrome on this machine (local mode): needs no server and no API key")
-	f.StringVar(&login, "login", "", "with --local, a saved login every session starts from and writes back to (OPENBASE_LOCAL_LOGIN), so logins outlast the connection")
+	f.StringVar(&login, "login", "", "with --local, the saved login every session starts from and writes back to (OPENBASE_LOCAL_LOGIN), so logins outlast the connection (default: default once logins are set up; none for none)")
+	f.StringVar(&loginsFrom, "logins-from", "", "with --local, copy logins from this browser (chrome, edge, brave, chromium) into the saved login, for the sites you allow; none skips the question")
 	f.BoolVar(&noSkill, "no-skill", false, "do not install (or remove) the openbase skill in the tool's skills folder")
 	f.BoolVar(&noRule, "no-rule", false, "do not add (or remove) the OpenBase section in the tool's instructions file")
 	pos, err := parseArgs(f, args)
@@ -95,13 +96,8 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return connectClients(out, e, dir)
 	}
-	if login != "" && !local {
-		return errors.New("--login goes with --local")
-	}
-	if login != "" {
-		if err := logins.Valid(login); err != nil {
-			return fmt.Errorf("--login: %w", err)
-		}
+	if (login != "" || loginsFrom != "") && (!local || loginsFrom != "" && printOnly) {
+		return errors.New("--login and --logins-from go with --local (and --logins-from not with --print)")
 	}
 	if local && (project || transport != "stdio" || remove || check) {
 		return errors.New("--local writes a user-scope stdio entry: it does not go with --project, --transport http, --remove or --check (check a local entry with openbase connect --check CLIENT)")
@@ -148,8 +144,15 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var srv connect.Server
 	var secret bool
+	var setup loginSetup
 	if local {
-		srv, err = localServer(command, login)
+		// The saved login is settled first (asking the person, at a
+		// terminal), so the entry names it; the copy itself runs after the
+		// entry is written.
+		if setup, err = planLogins(login, loginsFrom, !printOnly && !dryRun && connectInteractive(out), out); err != nil {
+			return err
+		}
+		srv, err = localServer(command, setup.login)
 	} else if srv, secret, err = connectServer(ctx, transport, command, project, !printOnly && !dryRun); err != nil {
 		if _, cerr := config.LoadClient(); cerr != nil {
 			// No server is configured at all: say that local mode needs none.
@@ -181,7 +184,17 @@ func connectCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err := connectWrite(req, dryRun, secret, false, out); err != nil {
 		return err
 	}
-	return connectGuide(req, dryRun, !noSkill, !noRule, out)
+	if err := connectGuide(req, dryRun, !noSkill, !noRule, out); err != nil {
+		return err
+	}
+	if setup.from != "" {
+		if dryRun {
+			_, err := fmt.Fprintf(out, "Logins: dry run, would copy logins from %s into saved login %s after you allow each site\n", cookies.Browsers[setup.from], setup.login)
+			return err
+		}
+		setup.run(ctx, out)
+	}
+	return nil
 }
 
 // connectGuide installs (or, for --remove, takes out) the two things that

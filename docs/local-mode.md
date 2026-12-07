@@ -364,9 +364,34 @@ sessions, restarts and reboots.
   too (a lock file next to the login serialises the writes).
 - A session keeps the saved login it started with; `stop` it to use another.
 
+### Sign the agent in at setup
+
+`openbase connect CLIENT --local` run at a terminal asks whether to copy your
+logins from a browser on this machine (Chrome, Edge or Brave, whichever has
+a profile here). Pick one and:
+
+1. the entry gets `OPENBASE_LOCAL_LOGIN=default`, so the agent's sessions start
+   with the saved login `default`;
+2. if the browser is running and keeps its cookie file locked, you are asked
+   to quit it and press Enter;
+3. the [consent page](#cookie-import-from-your-browser) opens: tick the sites
+   the agent may use and click **Allow**. Only those are copied, into
+   `~/.openbase/local/logins/default.json`;
+4. for sites whose cookies the browser locks to itself (app-bound
+   encryption on Windows), you can name them and sign in once in a window
+   each; the agent keeps those logins too.
+
+`--logins-from chrome|edge|brave|chromium` picks the browser without the
+question (the consent page still asks about each site), `--logins-from none`
+skips it, and `--login <name>` names another saved login (`none`: sessions
+start signed out). Running `connect` again keeps a `default` login that
+already exists. Add a site later with
+`openbase b --profile default handoff <url>`. An agent that later wants
+cookies from a site you did not pick still has to ask on the consent page.
+
 ## Cookie import from your browser
 
-`openbase b cookies import --from chrome|edge [--domain example.com]` copies
+`openbase b cookies import --from chrome|edge|brave [--domain example.com]` copies
 cookies from your own browser profile (`--browser-profile "Profile 1"` and
 `--user-data-dir` pick another) into the session, and into its saved login
 with `--profile`.
@@ -404,10 +429,10 @@ What can be read depends on the system:
 
 | System | Cookies encrypted with | Import |
 | --- | --- | --- |
-| macOS | a key in your login Keychain ("Chrome Safe Storage") | yes; macOS asks you once to allow Keychain access |
+| macOS | a key in your login Keychain ("Chrome Safe Storage", "Brave Safe Storage", ...) | yes; macOS asks you once to allow Keychain access |
 | Linux | a fixed key (`v10`) or the desktop keyring (`v11`, read with `secret-tool`) | yes; `v11` needs `secret-tool` and an unlocked keyring |
 | Windows | DPAPI (`v10`) | yes, for your own user |
-| Windows, Chrome 127+ and Edge with app-bound encryption (`v20`) | a key only the browser's elevated service can use | no: these cookies are counted on the consent page and left behind; sign in with `handoff` instead |
+| Windows, Chrome 127+, and Edge or Brave with app-bound encryption (`v20`) | a key only the browser's elevated service can use | no: these cookies are counted on the consent page and left behind; sign in with `handoff` instead |
 
 On Windows a running Chrome or Edge can hold its cookie file locked; the
 command then asks you to quit the browser, or to sign in with `handoff`.

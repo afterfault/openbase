@@ -355,6 +355,15 @@ func TestCookieImportNeedsConsent(t *testing.T) {
 	if got := w.ok(s, "cookies"); strings.Contains(got, "example.com") {
 		t.Fatalf("deny left cookies in the session:\n%s", got)
 	}
+	// connect --local's setup imports into a saved login: a denial leaves
+	// the login without the browser's cookies, in a later session too.
+	if out, code = w.both("setup", append([]string{"--profile", "agent"}, args...)...); code == 0 {
+		t.Fatalf("deny imported into the saved login: %s", out)
+	}
+	w.ok("setup", "stop")
+	if got := w.ok("later", "--profile", "agent", "cookies"); strings.Contains(got, "example.com") {
+		t.Fatalf("deny left cookies in the saved login:\n%s", got)
+	}
 
 	t.Setenv("OPENBASE_TEST_CLICK", "")
 	start := time.Now()

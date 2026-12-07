@@ -34,8 +34,14 @@ func TestChromeArgsPresentAsAPersonsBrowser(t *testing.T) {
 				t.Errorf("headed=%v: %s present %v, want %v", headed, want, !headed, slices.Contains(args, want))
 			}
 		}
-		if args[len(args)-1] != "about:blank" {
-			t.Errorf("headed=%v: last argument %q, want about:blank", headed, args[len(args)-1])
+		// An on-screen browser opens no blank start window beside the
+		// windows of its browser contexts.
+		want := map[bool]string{false: "about:blank", true: "--no-startup-window"}[headed]
+		if args[len(args)-1] != want {
+			t.Errorf("headed=%v: last argument %q, want %s", headed, args[len(args)-1], want)
+		}
+		if headed && slices.Contains(args, "about:blank") {
+			t.Errorf("an on-screen browser opens a blank start window: %v", args)
 		}
 	}
 }
