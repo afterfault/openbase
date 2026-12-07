@@ -64,7 +64,7 @@ func lockFile(path string) func() {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return func() {}
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // our own lock file
+	f, err := safefile.OpenLock(path)
 	if err != nil {
 		return func() {}
 	}

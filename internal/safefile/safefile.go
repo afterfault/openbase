@@ -125,6 +125,18 @@ func CreateFile(path string, mode fs.FileMode) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()) //nolint:gosec // O_EXCL: never follows or replaces an existing path
 }
 
+// OpenLock opens the lock file at path, made owner-only when missing, for
+// an advisory lock. A symbolic link planted at path cannot lead it out of
+// path's folder (an os.Root), and it writes nothing.
+func OpenLock(path string) (*os.File, error) {
+	r, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.OpenFile(filepath.Base(path), os.O_RDWR|os.O_CREATE, SecretMode)
+}
+
 // beforeCreate is a test hook, called with each backup name just before it
 // is created.
 var beforeCreate func(name string)
