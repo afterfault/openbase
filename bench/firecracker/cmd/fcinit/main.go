@@ -29,6 +29,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/safefile"
 )
@@ -53,6 +55,9 @@ type request struct {
 	Gateway   string `json:"gw"`
 	UnixNanos int64  `json:"unixNanos"`
 	Session   string `json:"session"`
+	// claim: the warm agent's pool token and the claim to post to it.
+	Token string          `json:"token"`
+	Claim json.RawMessage `json:"claim"`
 }
 
 type reply struct {
@@ -225,6 +230,16 @@ func handle(f *os.File) {
 	} else {
 		switch req.Op {
 		case "status":
+		case "claim":
+			// The host claims the warm agent here, before the clone's tap
+			// joins the bridge: by the time any network can reach the agent,
+			// it refuses the pool token every clone shares.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err := firecracker.AgentPost(ctx, "http://127.0.0.1:9223", req.Token, contract.AgentPathClaim, req.Claim)
+			cancel()
+			if err != nil {
+				rep = reply{Error: err.Error()}
+			}
 		case "rand":
 			rep.Rand = randHex()
 		case "log":

@@ -171,8 +171,17 @@ func run(name string, args ...string) error {
 
 // sessionConfig is the warm agent's launch configuration; a claim must send
 // the same one.
+// sessionConfig is the warm agent's launch settings: FCSPIKE_LAUNCH, the same
+// JSON build-rootfs.sh wrote into the guest, or the spike's headless default.
 func sessionConfig() json.RawMessage {
-	cfg := map[string]any{"viewport": map[string]int{"width": 1280, "height": 720}, "headless": true, "warm": true}
+	cfg := map[string]any{"viewport": map[string]int{"width": 1280, "height": 720}, "headless": true}
+	if s := os.Getenv("FCSPIKE_LAUNCH"); s != "" {
+		cfg = map[string]any{}
+		if err := json.Unmarshal([]byte(s), &cfg); err != nil {
+			log.Fatalf("FCSPIKE_LAUNCH: %v", err)
+		}
+	}
+	cfg["warm"] = true
 	b, _ := json.Marshal(cfg)
 	return b
 }

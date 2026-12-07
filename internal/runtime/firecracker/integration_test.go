@@ -16,11 +16,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 // TestDriverOnKVM runs the driver against a real base snapshot. It needs
@@ -35,6 +37,78 @@ func TestDriverOnKVM(t *testing.T) {
 	}
 	for _, uffd := range []bool{false, true} {
 		t.Run(map[bool]string{false: "file", true: "uffd"}[uffd], func(t *testing.T) { driverOnKVM(t, snap, uffd) })
+	}
+	t.Run("sweep", func(t *testing.T) { sweepOnKVM(t, snap) })
+	if taps := hostTaps(); len(taps) != 0 {
+		t.Fatalf("taps left on the host: %v", taps)
+	}
+}
+
+// hostTaps lists the driver's tap devices on the host.
+func hostTaps() []string {
+	var taps []string
+	links, _ := net.Interfaces()
+	for _, l := range links {
+		if isTap(l.Name) {
+			taps = append(taps, l.Name)
+		}
+	}
+	return taps
+}
+
+func linkExists(name string) bool {
+	_, err := os.Stat("/sys/class/net/" + name)
+	return err == nil
+}
+
+// sweepOnKVM leaves what a crashed control plane would (a Firecracker
+// process with no parent to kill it, its tap and its directory) and checks
+// that Sweep removes all three.
+func sweepOnKVM(t *testing.T, snap string) {
+	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
+	d, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(cfg.Dir, "vms", "fc-stale")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ip("tuntap", "add", "dev", tapName(4000), "mode", "tap"); err != nil {
+		t.Fatal(err)
+	}
+	prog, err := safeexec.Abs(cfg.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := prog.Command(context.Background(), "--api-sock", filepath.Join(stale, "api.sock"), "--id", "fc-stale")
+	if err := orphan.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- orphan.Wait() }()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(stale, "api.sock")); err == nil {
+			break
+		}
+		if time.Since(start) > time.Minute {
+			t.Fatal("the orphan never opened its API socket")
+		}
+	}
+	d.Sweep()
+	select {
+	case err := <-exited:
+		t.Logf("orphan Firecracker ended: %v", err)
+	case <-time.After(10 * time.Second):
+		_ = orphan.Process.Kill()
+		t.Fatal("Sweep left the orphan Firecracker running")
+	}
+	if linkExists(tapName(4000)) {
+		t.Fatal("Sweep left the tap")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("Sweep left the directory: %v", err)
 	}
 }
 
@@ -74,6 +148,53 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 	if got, err := d.Inspect(ctx, inst.ID); err != nil || !got.Running || got.SessionID != launch.SessionID {
 		t.Fatalf("inspect: %+v %v", got, err)
 	}
+	v, _ := d.get(inst.ID)
+	if b, err := os.ReadFile("/sys/class/net/" + v.tap + "/brport/isolated"); err != nil || strings.TrimSpace(string(b)) != "1" {
+		t.Fatalf("tap %s is not an isolated bridge port: %q %v", v.tap, b, err)
+	}
+	if m, err := os.Readlink("/sys/class/net/" + v.tap + "/master"); err != nil || filepath.Base(m) != cfg.Bridge {
+		t.Fatalf("tap %s is not on %s: %q %v", v.tap, cfg.Bridge, m, err)
+	}
+
+	// A second clone of the same snapshot: its kernel RNG must differ (VM
+	// generation ID). Then it crashes: its tap goes at once and the session
+	// layer hears of it.
+	launch2 := runtime.Launch{SessionID: "it-" + randHex(4), Token: randHex(16), ControlURL: d.base.ControlURL, Config: launch.Config}
+	inst2, err := d.Start(ctx, launch2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy(ctx, t, inst2.AgentURL, launch2.Token)
+	v2, _ := d.get(inst2.ID)
+	r1, err1 := GuestCall(ctx, filepath.Join(v.dir, "v.sock"), GuestRequest{Op: "rand"})
+	r2, err2 := GuestCall(ctx, filepath.Join(v2.dir, "v.sock"), GuestRequest{Op: "rand"})
+	if err1 != nil || err2 != nil || r1.Rand == "" || r1.Rand == r2.Rand {
+		t.Fatalf("clone RNG: %q %q %v %v", r1.Rand, r2.Rand, err1, err2)
+	}
+	t.Logf("clone getrandom: %s / %s", r1.Rand, r2.Rand)
+	if err := syscall.Kill(v2.m.Pid(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-d.events:
+		if e.SessionID != launch2.SessionID {
+			t.Fatalf("event for %q", e.SessionID)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event for the crashed microVM")
+	}
+	if linkExists(v2.tap) {
+		t.Fatalf("the crashed microVM's tap %s is still there", v2.tap)
+	}
+	if got, err := d.Inspect(ctx, inst2.ID); err != nil || got.Running {
+		t.Fatalf("crashed microVM: %+v %v", got, err)
+	}
+	if err := d.Remove(ctx, inst2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(v2.dir); !os.IsNotExist(err) {
+		t.Fatalf("the crashed microVM's directory is still there: %v", err)
+	}
 
 	if err := d.Pause(ctx, inst.ID); err != nil {
 		t.Fatal(err)
@@ -107,7 +228,7 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 		}
 		seen[f.AgentURL] = true
 		tok := randHex(16)
-		if err := agentPost(ctx, f.AgentURL, launch.Token, contract.AgentPathRebind, contract.RebindRequest{SessionID: f.SessionID, Token: tok}); err != nil {
+		if err := AgentPost(ctx, f.AgentURL, launch.Token, contract.AgentPathRebind, contract.RebindRequest{SessionID: f.SessionID, Token: tok}); err != nil {
 			t.Fatalf("rebind: %v", err)
 		}
 		healthy(ctx, t, f.AgentURL, tok)
@@ -127,6 +248,9 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 	}
 	if ents, _ := os.ReadDir(filepath.Join(cfg.Dir, "vms")); len(ents) != 0 {
 		t.Fatalf("state left behind: %d", len(ents))
+	}
+	if taps := hostTaps(); len(taps) != 0 {
+		t.Fatalf("taps left behind: %v", taps)
 	}
 }
 

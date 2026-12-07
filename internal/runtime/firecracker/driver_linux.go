@@ -15,9 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -62,6 +60,10 @@ type vm struct {
 	us               *UffdSession
 	console          *os.File
 	paused, removed  bool
+	// release frees the host resources the microVM held (its tap and page
+	// server) exactly once, whether it was removed or crashed. Its slot is
+	// freed only after, so a tap of the same name is never another VM's.
+	release sync.Once
 }
 
 var (
@@ -79,6 +81,9 @@ func New(cfg Config) (*Driver, error) {
 	}
 	if cfg.Dir == "" || cfg.Snapshot == "" || cfg.Binary == "" || cfg.Bridge == "" {
 		return nil, errors.New("firecracker: dir, snapshot, binary and bridge are required")
+	}
+	if err := checkBridge(cfg.Bridge); err != nil {
+		return nil, err
 	}
 	b, err := os.ReadFile(filepath.Join(cfg.Snapshot, "base.json"))
 	if err != nil {
@@ -106,6 +111,39 @@ func New(cfg Config) (*Driver, error) {
 	return d, os.MkdirAll(filepath.Join(cfg.Dir, "vms"), 0o700)
 }
 
+// Sweep removes what a control plane that crashed left on this host: its
+// Firecracker processes (normally killed with it, by Pdeathsig), their tap
+// devices (persistent until deleted) and their directories. Taps are named
+// for this runtime (tapPrefix), so only one control plane per host may run
+// it. The control plane calls it once, before it starts any microVM.
+func (d *Driver) Sweep() {
+	vms := filepath.Join(d.cfg.Dir, "vms") + "/"
+	procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, p := range procs {
+		b, err := os.ReadFile(p) // #nosec G304 -- a numeric /proc entry from the glob above
+		if err != nil {
+			continue
+		}
+		args := strings.Split(string(b), "\x00")
+		for i, a := range args {
+			if a == "--api-sock" && i+1 < len(args) && strings.HasPrefix(args[i+1], vms) {
+				var pid int
+				if _, err := fmt.Sscanf(p, "/proc/%d/cmdline", &pid); err == nil {
+					_ = unix.Kill(pid, unix.SIGKILL)
+				}
+			}
+		}
+	}
+	if links, err := net.Interfaces(); err == nil {
+		for _, l := range links {
+			if isTap(l.Name) {
+				_ = ip("link", "del", l.Name)
+			}
+		}
+	}
+	_ = os.RemoveAll(vms)
+}
+
 // Ping checks KVM, the binary, the snapshot and the bridge.
 func (d *Driver) Ping(context.Context) error {
 	if err := unix.Access("/dev/kvm", unix.R_OK|unix.W_OK); err != nil {
@@ -127,14 +165,10 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 	if err := d.startable(l); err != nil {
 		return runtime.Instance{}, err
 	}
-	v, err := d.restore(ctx, d.cfg.Snapshot, l.SessionID, true)
+	claim := contract.ClaimRequest{SessionID: l.SessionID, Token: l.Token, Config: l.Config}
+	v, err := d.restore(ctx, d.cfg.Snapshot, l.SessionID, &claim)
 	if err != nil {
 		return runtime.Instance{}, err
-	}
-	claim := contract.ClaimRequest{SessionID: l.SessionID, Token: l.Token, Config: l.Config}
-	if err := agentPost(ctx, agentURL(v), d.base.PoolToken, contract.AgentPathClaim, claim); err != nil {
-		d.drop(v)
-		return runtime.Instance{}, fmt.Errorf("firecracker: claim: %w", err)
 	}
 	return d.instance(v), nil
 }
@@ -156,9 +190,13 @@ func (d *Driver) startable(l runtime.Launch) error {
 // restore starts a microVM from a snapshot directory with a new identity:
 // its own tap, MAC and address, the host's clock and the session ID. The
 // guest's kernel reseeds its random number generator itself (VM generation
-// ID). The tap joins the bridge only once the guest has taken its address,
-// so two copies never answer for the same one.
-func (d *Driver) restore(ctx context.Context, snap, session string, base bool) (_ *vm, err error) {
+// ID). For a start from the base snapshot (claim set), the warm agent is
+// claimed over vsock too. Only then does the tap join the bridge, as an
+// isolated port: two copies never answer for the same address, no clone can
+// reach another, and the pool token every clone shares is refused by every
+// agent the network can reach.
+func (d *Driver) restore(ctx context.Context, snap, session string, claim *contract.ClaimRequest) (_ *vm, err error) {
+	base := claim != nil
 	v := &vm{id: "fc-" + randHex(8), session: session}
 	d.mu.Lock()
 	for d.slots[v.slot] {
@@ -174,7 +212,7 @@ func (d *Driver) restore(ctx context.Context, snap, session string, base bool) (
 	if v.addr, v.gateway, v.mac, err = identity(d.cfg.Subnet, v.slot); err != nil {
 		return nil, err
 	}
-	v.tap = fmt.Sprintf("obfc%d", v.slot)
+	v.tap = tapName(v.slot)
 	v.dir = filepath.Join(d.cfg.Dir, "vms", v.id)
 	if err = os.MkdirAll(v.dir, 0o700); err != nil {
 		return nil, err
@@ -183,10 +221,8 @@ func (d *Driver) restore(ctx context.Context, snap, session string, base bool) (
 		return nil, err
 	}
 	_ = ip("link", "del", v.tap)
+	// The tap stays down, carrying nothing, until it joins the bridge.
 	if err = ip("tuntap", "add", "dev", v.tap, "mode", "tap"); err != nil {
-		return nil, err
-	}
-	if err = ip("link", "set", v.tap, "up"); err != nil {
 		return nil, err
 	}
 	r := Restore{State: filepath.Join(snap, "vm.snap"), Mem: filepath.Join(snap, "mem.snap"), Tap: v.tap, Vsock: filepath.Join(v.dir, "v.sock")}
@@ -220,7 +256,23 @@ func (d *Driver) restore(ctx context.Context, snap, session string, base bool) (
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: guest identity: %w", err)
 	}
+	if claim != nil {
+		body, merr := json.Marshal(claim)
+		if merr != nil {
+			return nil, merr
+		}
+		if _, err = GuestCall(ctx, r.Vsock, GuestRequest{Op: "claim", Token: d.base.PoolToken, Claim: body}); err != nil {
+			return nil, fmt.Errorf("firecracker: claim: %w", err)
+		}
+	}
 	if err = ip("link", "set", v.tap, "master", d.cfg.Bridge); err != nil {
+		return nil, err
+	}
+	// Isolated bridge ports forward only to the bridge's own (host) port.
+	if err = ip("link", "set", v.tap, "type", "bridge_slave", "isolated", "on"); err != nil {
+		return nil, err
+	}
+	if err = ip("link", "set", v.tap, "up"); err != nil {
 		return nil, err
 	}
 	d.mu.Lock()
@@ -254,6 +306,9 @@ func (d *Driver) watch(v *vm) {
 	if removed {
 		return
 	}
+	// A crashed microVM gives up its tap at once; the session layer removes
+	// the rest when it ends the session.
+	d.release(v)
 	select {
 	case d.events <- runtime.Event{SessionID: v.session}:
 	default: // the maintenance sweep inspects it anyway
@@ -269,19 +324,29 @@ func (d *Driver) drop(v *vm) {
 	if v.m != nil {
 		v.m.Kill()
 	}
-	if v.us != nil {
-		_ = v.us.Close()
-	}
+	d.release(v)
 	if v.console != nil {
 		_ = v.console.Close()
 	}
-	_ = ip("link", "del", v.tap)
 	if v.dir != "" {
 		_ = os.RemoveAll(v.dir)
 	}
 	d.mu.Lock()
 	delete(d.slots, v.slot)
 	d.mu.Unlock()
+}
+
+// release deletes the microVM's tap (and with it its bridge port) and stops
+// its page server, once.
+func (d *Driver) release(v *vm) {
+	v.release.Do(func() {
+		if v.us != nil {
+			_ = v.us.Close()
+		}
+		if v.tap != "" {
+			_ = ip("link", "del", v.tap)
+		}
+	})
 }
 
 func (d *Driver) instance(v *vm) runtime.Instance {
@@ -409,7 +474,7 @@ func (d *Driver) Restore(ctx context.Context, snapshot, session string) (runtime
 	if _, err := os.Stat(filepath.Join(dir, "vm.snap")); err != nil {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
-	v, err := d.restore(ctx, dir, session, false)
+	v, err := d.restore(ctx, dir, session, nil)
 	if err != nil {
 		return runtime.Instance{}, err
 	}
@@ -441,43 +506,6 @@ func (d *Driver) Host(context.Context) (runtime.Host, error) {
 		return runtime.Host{}, err
 	}
 	return runtime.Host{CPUs: goruntime.NumCPU(), Memory: int64(si.Totalram) * int64(si.Unit)}, nil //nolint:gosec // host memory fits
-}
-
-// agentPost posts body to the agent, retrying while the restored guest's
-// network comes up.
-func agentPost(ctx context.Context, agent, token, path string, body any) error {
-	b, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	var last error
-	for wait := time.Millisecond; ; wait = min(wait*2, 50*time.Millisecond) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, agent+path, bytes.NewReader(b))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
-			last = fmt.Errorf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
-			if resp.StatusCode != http.StatusServiceUnavailable {
-				return last
-			}
-		} else {
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%w (last: %w)", ctx.Err(), last)
-		case <-time.After(wait):
-		}
-	}
 }
 
 func ip(args ...string) error {

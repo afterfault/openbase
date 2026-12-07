@@ -7,9 +7,11 @@ the browser does not boot. A running session can be checkpointed and forked, and
 a fork keeps its pages, JavaScript heap, cookies, storage and the WebSockets it
 holds to servers inside the VM.
 
-It is a spike, not a supported runtime. It needs a Linux host with KVM, it is off
-unless `OPENBASE_FIRECRACKER_EXPERIMENTAL=true`, and it supports only sessions whose
-settings match the snapshot (see [Limits](#limits)). The measurements below
+It is a spike, not a supported runtime, and it is **not isolated for untrusted
+users**: there is no jailer, so every Firecracker process runs as root next to the
+control plane (see [Security and isolation](#security-and-isolation)). It needs a
+Linux host with KVM, it is off unless `OPENBASE_FIRECRACKER_EXPERIMENTAL=true`, and it
+supports only sessions whose settings match the snapshot (see [Limits](#limits)). The measurements below
 come from a busy, nested-virtualised host and are far from what the design is
 for; read [the numbers](#measurements) with that in mind.
 
@@ -27,10 +29,12 @@ for; read [the numbers](#measurements) with that in mind.
   Firecracker process, loads the snapshot with the tap and vsock overridden,
   and sends the guest an identity call over vsock. The guest takes its new MAC
   and address, sets its clock from the host, and the kernel reseeds its RNG from
-  the VM generation ID that changes on every restore. Only then does the tap join
-  the bridge, so two clones never answer for the same address. The driver then
-  claims the warm agent with the session's token, exactly like a Docker warm
-  pool claim.
+  the VM generation ID that changes on every restore. The driver then claims the
+  warm agent with the session's token over the same vsock channel, exactly like a
+  Docker warm pool claim; from then on the agent refuses the snapshot's pool token.
+  Only then does the tap join the bridge, as an isolated port, so two clones never
+  answer for the same address and no clone on the network still accepts the shared
+  pool token.
 - **Guest memory** comes from the snapshot file in one of two ways:
   - `OPENBASE_FIRECRACKER_MEMORY=file` (default): Firecracker maps `mem.snap` privately.
     Pages a clone only reads stay in the host page cache, shared by every clone;
@@ -48,6 +52,11 @@ for; read [the numbers](#measurements) with that in mind.
   layer rebinds it to the new session's token.
 - **Lifecycle.** Firecracker processes are children of the control plane and
   end with it; a dead microVM is reported through `Watch` and ends its session.
+  Taps are named `obfct<slot>`. A microVM that exits by itself gives up its tap and
+  bridge port at once; its directory goes when the session layer removes it. On
+  start the control plane kills Firecracker processes left under
+  `OPENBASE_FIRECRACKER_DIR` by a crashed predecessor and deletes every `obfct*` tap,
+  so run one control plane per host.
 
 ## Setup
 
@@ -59,10 +68,12 @@ Host requirements:
 - Firecracker 1.18 or newer at `OPENBASE_FIRECRACKER_BINARY`, and a guest kernel
   with `CONFIG_VMGENID` (the Firecracker CI 6.1 kernels have it). Without the
   VM generation ID clones share the kernel RNG state until it reseeds by itself.
-- A Linux bridge (`OPENBASE_FIRECRACKER_BRIDGE`, default `obfc0`) holding the first
-  host address of `OPENBASE_FIRECRACKER_SUBNET` (default `10.210.0.0/16`), with
-  forwarding and NAT for whatever the sessions may reach. The control plane must
-  listen on the address in `base.json` for agent callbacks.
+- A Linux bridge (`OPENBASE_FIRECRACKER_BRIDGE`, default `obfc0`; the name must not
+  start with `obfct`) holding the first host address of `OPENBASE_FIRECRACKER_SUBNET`
+  (default `10.210.0.0/16`), with forwarding and NAT for whatever the sessions may
+  reach, and no forwarding from the bridge back to itself, so clones cannot reach
+  each other through the host (for example `iptables -I FORWARD -i obfc0 -o obfc0 -j DROP`).
+  The control plane must listen on the address in `base.json` for agent callbacks.
 - The control plane runs as root (it creates tap devices and `/dev/kvm` VMs).
 
 Build a base snapshot and point OpenBase at it:
@@ -74,6 +85,18 @@ sudo /var/lib/fcspike/bin/fcspike boot -work /var/lib/fcspike   # writes snaps/b
 
 export OPENBASE_RUNTIME=firecracker OPENBASE_FIRECRACKER_EXPERIMENTAL=true
 export OPENBASE_FIRECRACKER_SNAPSHOT=/var/lib/fcspike/snaps/base OPENBASE_FIRECRACKER_BRIDGE=fcbr0
+```
+
+The spike's snapshot runs a headless 1280x720 browser, which no default session
+matches. For sessions the control plane starts, give `build-rootfs.sh` and
+`fcspike boot` the launch settings a warm-pool browser of that control plane
+would get, as JSON in `FCSPIKE_LAUNCH`: the default viewport, its self-connect URL
+(`OPENBASE_CONNECT_URL`; the claim replaces the placeholder key digest) and, unless
+egress is disabled, an empty egress block:
+
+```sh
+export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
+  "selfConnect":{"connectUrl":"wss://openbase.example.com","signingKeySha256":"0000000000000000000000000000000000000000000000000000000000000000"}}'
 ```
 
 | Setting | Default | Meaning |
@@ -111,6 +134,30 @@ The control plane also refuses to start with the runtime when
 filtering yet, and every start is already a restore. Checkpoint and fork are
 implemented in the driver but not yet offered through the session API, which
 enables them only on Modal today. A control-plane restart ends every microVM.
+
+## Security and isolation
+
+Run this runtime only for trusted users on a host that serves nothing else.
+
+- **No jailer.** Firecracker runs as root, as a child of the control plane, with
+  no chroot, cgroup or seccomp set by OpenBase beyond Firecracker's own filters.
+  A guest that escapes Firecracker owns the host. The control plane says so when
+  it starts, and refuses the runtime unless `OPENBASE_FIRECRACKER_EXPERIMENTAL=true`.
+- **Clones and the pool token.** Every clone starts as the snapshot's warm agent,
+  with the pool token in `base.json`. The claim goes over vsock before the tap is
+  on the bridge, so by the time a clone is reachable over the network its agent
+  accepts only its own session token.
+- **Clones and each other.** Taps are isolated bridge ports: the bridge forwards
+  their traffic only to the host, never to another tap. Traffic routed back
+  through the host must be dropped by the host firewall (see [Setup](#setup)).
+  A guest can reach every service the host offers on the bridge address.
+- **Randomness.** The kernel RNG is reseeded on every restore through the VM
+  generation ID (verified: clones of one snapshot read different `getrandom`
+  values). `Math.random` and TLS session tickets are still the same in every
+  clone ([What a clone shares](#what-a-clone-shares-with-its-source)).
+- **No egress filtering.** The control plane refuses to start with
+  `OPENBASE_EGRESS_ALLOW` or warm pools set, rather than run sessions without the
+  filtering those promise.
 
 ## Measurements
 
@@ -273,10 +320,6 @@ external WebSocket too.
 - **The jailer** (chroot, cgroups, seccomp, a uid per VM) instead of running
   Firecracker processes as the control plane's root children, and microVMs that
   survive a control-plane restart (state on disk, re-adopted on start).
-- **Per-clone secrets.** Every clone starts as the same warm agent with the same
-  pool token until it is claimed. Give each restore a fresh pool token over vsock
-  before the tap joins the bridge, and firewall the taps so clones cannot reach
-  each other.
 - **Renew what a clone shares** (table above): reseed `Math.random` (or disable the
   spare renderer before the snapshot), drop TLS session caches, and kill
   connections to outside the VM on fork.

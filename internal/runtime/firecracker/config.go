@@ -4,7 +4,11 @@
 package firecracker
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -31,6 +35,40 @@ type Config struct {
 	Uffd bool
 	// CheckpointTTL is how long Maintain keeps a checkpoint for forks.
 	CheckpointTTL time.Duration
+}
+
+// tapPrefix names the tap devices the driver makes, one per microVM:
+// obfct0, obfct1, ... Every argument the driver passes to ip is one of these
+// names, the operator's bridge (checkBridge) or a fixed word.
+const tapPrefix = "obfct"
+
+func tapName(slot int) string { return tapPrefix + strconv.Itoa(slot) }
+
+// isTap reports whether name is one of the driver's tap devices.
+func isTap(name string) bool {
+	n, ok := strings.CutPrefix(name, tapPrefix)
+	if !ok || n == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 32)
+	return err == nil
+}
+
+// checkBridge accepts a Linux interface name (at most 15 bytes of letters,
+// digits, '_', '.' and '-', not starting with '-' so ip cannot read it as an
+// option) that is not one of the driver's own tap names, which the driver
+// deletes.
+func checkBridge(name string) error {
+	if name == "" || len(name) > 15 || name[0] == '-' || name == "." || name == ".." ||
+		strings.IndexFunc(name, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '.' && r != '-'
+		}) >= 0 {
+		return fmt.Errorf("firecracker: %q is not a valid bridge name", name)
+	}
+	if strings.HasPrefix(name, tapPrefix) {
+		return errors.New("firecracker: the bridge name must not start with " + tapPrefix + ", which names the microVMs' taps")
+	}
+	return nil
 }
 
 // Base is what the base snapshot's warm agent was started with (base.json).

@@ -133,11 +133,19 @@ func (m *Machine) Pid() int { return m.cmd.Process.Pid }
 // Exited is closed once the process has ended.
 func (m *Machine) Exited() <-chan struct{} { return m.exited }
 
-// ExitCode is the process's exit code once Exited is closed, else -1.
+// ExitCode is the process's exit code once Exited is closed, else -1. A
+// process killed by a signal reports 128 plus the signal, as a shell does,
+// never -1: that would read as still running.
 func (m *Machine) ExitCode() int {
 	select {
 	case <-m.exited:
-		return m.cmd.ProcessState.ExitCode()
+		if code := m.cmd.ProcessState.ExitCode(); code >= 0 {
+			return code
+		}
+		if ws, ok := m.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return 128
 	default:
 		return -1
 	}

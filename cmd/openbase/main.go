@@ -585,22 +585,25 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 }
 
 // openFirecracker opens the experimental Firecracker runtime.
+// config.Load has already refused egress allowlists and warm pools for it.
 func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
-	if len(cfg.EgressAllow) > 0 {
-		// Sessions' taps have no firewall yet, so a narrower egress policy
-		// could not be enforced.
-		return nil, nil, errors.New("OPENBASE_EGRESS_ALLOW is not supported with the firecracker runtime")
-	}
 	f := cfg.Firecracker
-	rt, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
+	d, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
 		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
-	if err == nil {
-		err = rt.Ping(start)
-	}
 	if err != nil {
 		return nil, nil, err
 	}
-	logger.Warn("using the experimental firecracker runtime", "snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
+	var rt runtime.Runtime = d
+	// Remove microVMs, taps and directories a crashed control plane left
+	// (only the Linux driver has any).
+	if s, ok := rt.(interface{ Sweep() }); ok {
+		s.Sweep()
+	}
+	if err := rt.Ping(start); err != nil {
+		return nil, nil, err
+	}
+	logger.Warn("using the experimental firecracker runtime: no jailer, Firecracker runs as root; do not serve untrusted users with it",
+		"snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
 	return rt, func() {}, nil
 }
 

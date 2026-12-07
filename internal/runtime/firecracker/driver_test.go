@@ -18,11 +18,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/safeexec"
 )
 
 func TestIdentity(t *testing.T) {
@@ -106,6 +108,39 @@ func TestNew(t *testing.T) {
 			t.Errorf("subnet %s accepted", s)
 		}
 	}
+	for _, b := range []string{"obfct0", "-batch"} {
+		bad := cfg
+		bad.Bridge = b
+		if _, err := New(bad); err == nil {
+			t.Errorf("bridge %s accepted", b)
+		}
+	}
+}
+
+// TestExitCodeOfAKilledProcess: a microVM killed by a signal has ended; its
+// exit code must not be the -1 that means "still running".
+func TestExitCodeOfAKilledProcess(t *testing.T) {
+	prog, err := safeexec.Abs("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := prog.Command(context.Background(), "60")
+	if err := cmd.Start(); err != nil {
+		t.Skip(err)
+	}
+	m := &Machine{cmd: cmd, exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(m.exited) }()
+	if m.ExitCode() != -1 {
+		t.Fatal("a running process has an exit code")
+	}
+	m.Kill()
+	if got := m.ExitCode(); got != 128+int(syscall.SIGKILL) {
+		t.Fatalf("exit code %d", got)
+	}
+	d := &Driver{vms: map[string]*vm{}}
+	if i := d.instance(&vm{id: "x", m: m}); i.Running || i.ExitCode != 137 {
+		t.Fatalf("%+v", i)
+	}
 }
 
 func TestRestoreRefusesForeignSnapshotIDs(t *testing.T) {
@@ -138,14 +173,14 @@ func TestAgentPostRetriesWhileUnavailable(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := agentPost(ctx, srv.URL, "pool", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err != nil {
+	if err := AgentPost(ctx, srv.URL, "pool", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("calls = %d", calls.Load())
 	}
 	// Anything but 503 is final.
-	if err := agentPost(ctx, srv.URL, "wrong", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err == nil || !strings.Contains(err.Error(), "401") {
+	if err := AgentPost(ctx, srv.URL, "wrong", contract.AgentPathClaim, contract.ClaimRequest{SessionID: "s1"}); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -172,7 +207,7 @@ func fakeAPI(t *testing.T) (*Machine, chan [3]string) {
 func TestRestoreRequest(t *testing.T) {
 	m, got := fakeAPI(t)
 	ctx := context.Background()
-	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap", UffdSocket: "/v/uffd.sock", Tap: "obfc3", Vsock: "/v/v.sock"}); err != nil {
+	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap", UffdSocket: "/v/uffd.sock", Tap: "obfct3", Vsock: "/v/v.sock"}); err != nil {
 		t.Fatal(err)
 	}
 	r := <-got
@@ -196,7 +231,7 @@ func TestRestoreRequest(t *testing.T) {
 	}
 	if r[0] != http.MethodPut || r[1] != "/snapshot/load" || body.SnapshotPath != "/s/vm.snap" || body.MemBackend.Type != "Uffd" ||
 		body.MemBackend.Path != "/v/uffd.sock" || !body.ResumeVM || len(body.Net) != 1 || body.Net[0].IfaceID != "eth0" ||
-		body.Net[0].Dev != "obfc3" || body.Vsock.Path != "/v/v.sock" {
+		body.Net[0].Dev != "obfct3" || body.Vsock.Path != "/v/v.sock" {
 		t.Fatalf("%v %+v", r, body)
 	}
 	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap"}); err != nil {

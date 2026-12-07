@@ -19,7 +19,7 @@ const GuestPort = 52
 
 // GuestRequest is one command to the guest init, one JSON line per request.
 type GuestRequest struct {
-	// Op is "status", "identity", "rand" or "log".
+	// Op is "status", "identity", "claim", "rand" or "log".
 	Op string `json:"op"`
 	// Identity: the clone's new MAC, address and prefix, gateway, the host's
 	// wall clock and the session it serves.
@@ -29,6 +29,10 @@ type GuestRequest struct {
 	Gateway   string `json:"gw,omitempty"`
 	UnixNanos int64  `json:"unixNanos,omitempty"`
 	Session   string `json:"session,omitempty"`
+	// Claim: the guest init posts Claim (a contract.ClaimRequest) to its
+	// warm agent with the pool token Token, inside the guest.
+	Token string          `json:"token,omitempty"`
+	Claim json.RawMessage `json:"claim,omitempty"`
 }
 
 // GuestReply answers a GuestRequest.

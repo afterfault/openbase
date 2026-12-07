@@ -34,7 +34,8 @@ type Firecracker struct {
 
 func firecrackerSettings(c *Config) error {
 	if setting("FIRECRACKER_EXPERIMENTAL", "") != "true" {
-		return errors.New("the firecracker runtime is experimental: set OPENBASE_FIRECRACKER_EXPERIMENTAL=true to use it (docs/runtimes/firecracker.md)")
+		return errors.New("the firecracker runtime is experimental and not isolated for untrusted users: there is no jailer, so Firecracker runs as root " +
+			"next to the control plane. Set OPENBASE_FIRECRACKER_EXPERIMENTAL=true to use it anyway (docs/runtimes/firecracker.md)")
 	}
 	f := Firecracker{
 		Dir: setting("FIRECRACKER_DIR", "/var/lib/openbase/firecracker"), Binary: setting("FIRECRACKER_BINARY", "/usr/local/bin/firecracker"),

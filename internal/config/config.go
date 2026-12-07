@@ -515,6 +515,11 @@ func Load() (Config, error) {
 		// pool to keep warm.
 		return c, errors.New("OPENBASE_WARM_POOLS is not supported with the firecracker runtime")
 	}
+	if c.Runtime == RuntimeFirecracker && len(c.EgressAllow) > 0 {
+		// The microVMs' taps have no firewall yet, so a narrower egress
+		// policy could not be enforced.
+		return c, errors.New("OPENBASE_EGRESS_ALLOW is not supported with the firecracker runtime: its microVMs' network has no egress filtering yet")
+	}
 	if c.Telemetry, err = LoadTelemetry(); err != nil {
 		return c, err
 	}

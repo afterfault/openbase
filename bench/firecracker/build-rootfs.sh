@@ -6,6 +6,10 @@
 # the image's files (Chromium, openbase-agent), plus fcinit as /sbin/fcinit,
 # the test app and the warm agent's launch settings. Run as root.
 #   bench/firecracker/build-rootfs.sh WORK IMAGE
+# FCSPIKE_LAUNCH (JSON, optional) is the warm agent's launch settings. The
+# default, a headless 1280x720 browser, is what the spike's measurements used;
+# a snapshot the control plane can start sessions from needs the settings it
+# would give a warm-pool browser (docs/runtimes/firecracker.md#setup).
 set -euo pipefail
 WORK=${1:?work dir}
 IMAGE=${2:?browser image, e.g. openbase/browser:main}
@@ -41,9 +45,11 @@ mkdir -p "$DIR/etc/fcspike"
 # A warm agent's launch settings must equal what claims send: a session with
 # CA certificates needs a fresh browser (contract.WarmBypass), so none here.
 python3 - > "$DIR/etc/fcspike/init.json" <<'PY'
-import json
+import json, os
+cfg = json.loads(os.environ.get("FCSPIKE_LAUNCH") or '{"viewport": {"width": 1280, "height": 720}, "headless": true}')
+cfg["warm"] = True
 # The start timeout only lengthens the boot-time Chromium probe on busy hosts.
-cfg = {"viewport": {"width": 1280, "height": 720}, "headless": True, "warm": True, "startTimeoutMs": 90000}
+cfg.setdefault("startTimeoutMs", 90000)
 print(json.dumps({"agent": {"sessionId": "warm-fcbase", "token": "fcspike-pool-token",
                             "controlUrl": "http://10.210.0.1:18090", "config": cfg},
                   "app": {"addr": "127.0.0.1:8080"}}))

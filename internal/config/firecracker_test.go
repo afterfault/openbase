@@ -14,6 +14,7 @@ func firecrackerEnv(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPENBASE_RUNTIME": "firecracker", "OPENBASE_FIRECRACKER_EXPERIMENTAL": "true", "OPENBASE_FIRECRACKER_SNAPSHOT": "/srv/fc/base",
 		"OPENBASE_FIRECRACKER_SUBNET": "", "OPENBASE_FIRECRACKER_MEMORY": "", "OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "", "OPENBASE_WARM_POOLS": "",
+		"OPENBASE_EGRESS_ALLOW": "", "OPENBASE_FIRECRACKER_BRIDGE": "", "OPENBASE_WARM_POOL_SIZE": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -45,10 +46,67 @@ func TestFirecrackerNeedsTheExperimentalFlag(t *testing.T) {
 	}
 }
 
+// TestFirecrackerOffByDefault: with OPENBASE_RUNTIME unset, nothing of the
+// runtime is configured, even with every OPENBASE_FIRECRACKER_* setting
+// present, and a refused setting there changes nothing.
+func TestFirecrackerOffByDefault(t *testing.T) {
+	baseEnv(t)
+	c, err := Load()
+	if err != nil || c.Runtime != RuntimeDocker || c.Firecracker != (Firecracker{}) {
+		t.Fatalf("defaults: %q %+v %v", c.Runtime, c.Firecracker, err)
+	}
+	for k, v := range map[string]string{
+		"OPENBASE_FIRECRACKER_EXPERIMENTAL": "true", "OPENBASE_FIRECRACKER_SNAPSHOT": "/srv/fc/base", "OPENBASE_FIRECRACKER_SUBNET": "fd00::/64",
+		"OPENBASE_FIRECRACKER_MEMORY": "huge", "OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "-1m", "OPENBASE_FIRECRACKER_BRIDGE": "-batch",
+	} {
+		t.Setenv(k, v)
+	}
+	c, err = Load()
+	if err != nil || c.Runtime != RuntimeDocker || c.Firecracker != (Firecracker{}) {
+		t.Fatalf("with OPENBASE_FIRECRACKER_* set: %q %+v %v", c.Runtime, c.Firecracker, err)
+	}
+}
+
+func TestFirecrackerRefusalSaysThereIsNoJailer(t *testing.T) {
+	firecrackerEnv(t)
+	t.Setenv("OPENBASE_FIRECRACKER_EXPERIMENTAL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "no jailer") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFirecrackerRefusesWarmPools(t *testing.T) {
+	for k, v := range map[string]string{"OPENBASE_WARM_POOLS": "default:size=2", "OPENBASE_WARM_POOL_SIZE": "2"} {
+		firecrackerEnv(t)
+		t.Setenv(k, v)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "not supported with the firecracker runtime") {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
+		// The same pools are fine with the default runtime.
+		t.Setenv("OPENBASE_RUNTIME", "")
+		if _, err := Load(); err != nil {
+			t.Errorf("%s=%s with docker: %v", k, v, err)
+		}
+	}
+}
+
+func TestFirecrackerRefusesEgressAllowlists(t *testing.T) {
+	firecrackerEnv(t)
+	t.Setenv("OPENBASE_EGRESS_ALLOW", "10.0.0.0/8")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "OPENBASE_EGRESS_ALLOW") {
+		t.Fatalf("err = %v", err)
+	}
+	// The same allowlist is fine with the default runtime.
+	t.Setenv("OPENBASE_RUNTIME", "")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFirecrackerRefusesBadSettings(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPENBASE_FIRECRACKER_SNAPSHOT": "", "OPENBASE_FIRECRACKER_SUBNET": "fd00::/64", "OPENBASE_FIRECRACKER_MEMORY": "huge",
-		"OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "-1m", "OPENBASE_WARM_POOLS": "default=2",
+		"OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "-1m",
 	} {
 		firecrackerEnv(t)
 		t.Setenv(k, v)
