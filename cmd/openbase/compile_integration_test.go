@@ -231,6 +231,19 @@ func runCompiled(t *testing.T, f *stack, name string, params map[string]any, rep
 	if code != http.StatusOK {
 		t.Fatalf("run %s: %d %+v", name, code, r)
 	}
+	// A run that answers as ended has already released its session, so
+	// the next run finds the project's concurrency free.
+	if r.Status == "succeeded" || r.Status == "failed" {
+		run, err := f.db.CompiledRun(t.Context(), f.project, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := f.db.Get(t.Context(), f.project, run.SessionID); err != nil {
+			t.Fatal(err)
+		} else if s.Live() {
+			t.Fatalf("run %s answered %s while its session was still %s", name, r.Status, s.Status)
+		}
+	}
 	return r, time.Since(start)
 }
 

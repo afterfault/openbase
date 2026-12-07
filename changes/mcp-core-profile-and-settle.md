@@ -5,3 +5,7 @@
 - The integration guides describe core as the default tool list; `--profile browse` and `--profile full` list more.
 - In the core and browse profiles `snapshot` returns the compact view by default (`compact: false` gives the tree).
 - An action that lands on a small new page (a sign-in form, a confirmation) returns that page in the compact view instead of an outline, so it needs no `snapshot` call.
+
+### Compiled functions
+
+- `POST /v1/x/compiled/{name}/run` answers a run that ended once its session is released, so a run started right after it no longer gets 429 when the project's concurrency is full.
