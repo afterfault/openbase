@@ -184,7 +184,7 @@ func (v *localLive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var nonce [12]byte
 		_, _ = rand.Read(nonce[:])
 		n := hex.EncodeToString(nonce[:])
-		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; connect-src 'self'; style-src 'nonce-"+n+"'; script-src 'nonce-"+n+"'; base-uri 'none'; form-action 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; connect-src 'self'; style-src 'nonce-"+n+"'; script-src 'nonce-"+n+"'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, strings.ReplaceAll(livePage, "NONCE", html.EscapeString(n)))
 	case "stream":

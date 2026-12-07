@@ -160,3 +160,10 @@ func TestLoginsFolderIsTightened(t *testing.T) {
 		t.Fatalf("logins folder mode %v, want 0700", fi.Mode().Perm())
 	}
 }
+
+// shareMachineKey makes every process of a test encrypt with one key, as
+// processes on one machine do, without the real keyring.
+func shareMachineKey(t *testing.T) {
+	t.Helper()
+	useStore(t, &memStore{key: encodeKey([]byte("0123456789abcdef0123456789abcdef"))})
+}
