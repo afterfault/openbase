@@ -286,8 +286,11 @@ this machine.
   calls run as before.
 - It listens on the loopback address only, answers only to its own
   address (`127.0.0.1:PORT` or `localhost:PORT`), and needs the random
-  token in its path. Anyone on this machine with the link can watch, so
-  treat it like the screen. Fields are not masked: it shows what the tab
+  token in its path. A web page cannot reach it through a name of its own
+  that points at `127.0.0.1` (DNS rebinding): any other `Host` is refused
+  before the token is checked. Its page runs only its own script (a strict
+  Content-Security-Policy), cannot be framed and sends no referrer. Anyone
+  on this machine with the link can watch, so treat it like the screen. Fields are not masked: it shows what the tab
   shows.
 - It lasts until the MCP connection ends; calling `live_view` again returns
   the same link.

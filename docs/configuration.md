@@ -112,6 +112,7 @@
 | `OPENBASE_CHROME` | Chrome, Chromium, Edge, then `openbase browser install`'s | Local mode: an absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | Local mode: `true` shows the browser window. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Local mode: which browser and profile directory, e.g. `work`. |
+| `OPENBASE_LOCAL_LOGIN` | none | Local mode, `openbase mcp`: the [saved login](local-mode.md#saved-logins) every session of the connection starts with and writes its cookies and localStorage back to, so logins outlast the connection. A lowercase name such as `work`; `openbase connect CLIENT --local --login NAME` writes it into the entry, and `session_create login` overrides it per session. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | Local mode: the daemon's socket and log, browser profiles and saved screenshots. |
 | `OPENBASE_HOME` | `~/.openbase` | Where `openbase up` keeps `credentials.json` (mode 0600) and each local stack's compose files under `stacks/NAME/`. |
 
