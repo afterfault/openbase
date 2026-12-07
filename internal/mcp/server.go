@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -136,6 +137,9 @@ type conn struct {
 	// rec keeps, per session, what recording for compile needs between
 	// calls (capture.go). Memory only: typed values are never stored.
 	rec map[string]*compile.Recorder
+	// annSeen and annNoted are, per session, the newest annotation the
+	// client has read and been told about (tabowners.go).
+	annSeen, annNoted map[string]int64
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -280,6 +284,7 @@ func (s *Server) registerTools() {
 	s.observeTools()
 	s.verifyTools()
 	s.embedTools()
+	s.addAnnotations()
 	s.audioTools()
 	s.cameraTools()
 	s.compileTools()
@@ -754,7 +759,8 @@ type call struct {
 	b       *browser.Browser
 	notes   []string // crash notes to put at the top of the response
 	// halt stops a driving call, with a *humanInControl cause, when a
-	// person takes control while it runs.
+	// person takes control while it runs, or a *tabOwned one when its tab is
+	// given to someone else.
 	halt context.CancelCauseFunc
 	// arm starts the call's page deadline (watch) once it has its browser.
 	arm func()
@@ -764,6 +770,11 @@ type call struct {
 	targets   []compile.Target
 	navved    bool
 	capturing *bool
+	// watched is the owned tab a driving call acts on (tabGate).
+	watched atomic.Pointer[tabWatch]
+	// tabArg: the tool takes a tab argument (tabGate asks for one while
+	// tabs are owned).
+	tabArg bool
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -815,6 +826,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 	}
 	s.props[t.Name] = schemaProps(schema)
 	s.mu.Unlock()
+	tabArg := hasTabArg(reflect.TypeFor[In]())
 	if s.local != nil {
 		s.local.define(t, schema, func(ctx context.Context, k *call, raw json.RawMessage) (result, error) {
 			var in In
@@ -823,6 +835,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 					return result{}, fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
+			k.tabArg = tabArg
 			run, done := k.watch(ctx, raw)
 			defer done()
 			res, err := h(run, k, in)
@@ -838,7 +851,7 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		c.mu.Lock()
 		project := c.project
 		c.mu.Unlock()
-		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
+		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments), tabArg: tabArg}
 		start := time.Now()
 		run := ctx
 		if k.driving {
@@ -852,8 +865,11 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		defer done()
 		res, err := h(run, k, in)
 		var hic *humanInControl
+		var owned *tabOwned
 		if cause := context.Cause(run); err != nil && errors.As(cause, &hic) {
 			err = hic
+		} else if err != nil && errors.As(cause, &owned) {
+			err = owned
 		}
 		err = stuck(run, err)
 		if res.verdict.has {
@@ -876,14 +892,18 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		notes := withHoldNotes(s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
 		if k.session != "" {
 			notes = withHoldNotes(k.c.takeNotes(k.session), notes)
+			notes = withHoldNotes(s.annotationNote(context.WithoutCancel(ctx), k), notes)
 		}
 		out := &sdk.CallToolResult{}
 		if err != nil {
 			out.IsError = true
 			out.Content = []sdk.Content{&sdk.TextContent{Text: withHoldNotes(notes, describe(err))}}
 			var hic *humanInControl
+			var owned *tabOwned
 			if errors.As(err, &hic) {
 				out.StructuredContent = hic.structured()
+			} else if errors.As(err, &owned) {
+				out.StructuredContent = owned.structured()
 			}
 			out.Meta = exitMeta(err)
 		} else {
@@ -1152,8 +1172,27 @@ func (s *Server) stepShot(ctx context.Context, k *call) []byte {
 	if err != nil {
 		return nil
 	}
+	// The call's own tab; while ownership is active, never a tab private to
+	// another principal (the active tab is shared and may be one).
+	tab := ""
+	if k.req != nil {
+		tab, _ = k.callTab()
+	}
+	if owners, err := s.d.DB.TabOwners(ctx, k.session); err != nil {
+		return nil
+	} else if len(owners) > 0 {
+		page, err := b.TargetOf(tab)
+		if err != nil {
+			return nil
+		}
+		tabs, _ := b.Tabs()
+		if o, _, ok := effectiveOwner(owners, tabs, page); ok && o.Private && (k.c == nil || o.Owner != k.principal()) {
+			return nil
+		}
+		tab = page
+	}
 	shoot := func(ctx context.Context) ([]byte, error) {
-		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
+		return b.Screenshot(ctx, tab, browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
 	}
 	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil || r.Observe.SafeActions == nil {

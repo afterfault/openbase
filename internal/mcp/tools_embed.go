@@ -108,6 +108,10 @@ func (k *call) watchControl(ctx context.Context, session string) {
 					halt(&humanInControl{session: session, ctl: c})
 					return
 				}
+				if err := k.watchTab(ctx); err != nil {
+					halt(err)
+					return
+				}
 			}
 		}
 	}()
@@ -169,8 +173,11 @@ func (s *Server) finished(_ context.Context, k *call, args json.RawMessage, err 
 	if err != nil {
 		data["error"] = clip(scrub(describe(err), k.secrets), 500)
 		var hic *humanInControl
+		var owned *tabOwned
 		if errors.As(err, &hic) {
 			data["errorCode"] = "human_in_control"
+		} else if errors.As(err, &owned) {
+			data["errorCode"] = owned.code()
 		}
 	}
 	if k.verdict.has {

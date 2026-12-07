@@ -137,6 +137,7 @@ var RemoteOnly = map[string]string{
 	"visual_baseline_save": "visual baselines are stored by the server",
 	"visual_compare":       "visual baselines are stored by the server",
 	"wait_for_human":       "a person takes over through the server's live view",
+	"annotations":          "a person points at elements through the server's live view",
 	"control_state":        "control handoff between agent and person is tracked by the server",
 	"upload_file":          "files are copied into the session's sandbox by the server",
 	"downloads":            "downloads are collected from the session's sandbox and stored by the server",

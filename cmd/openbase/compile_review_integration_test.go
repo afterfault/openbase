@@ -126,6 +126,17 @@ func TestCompileReview(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(bad.Message, "hold") {
 		t.Errorf("S8: hold with a session that does not hold answered %d %s", code, bad.Message)
 	}
+	// A session with owned tabs is refused: the run drives whichever tab
+	// is active, which may be another owner's.
+	var tabs struct{ Tabs []struct{ PageID string } }
+	if code := compileAPI(t, f, "GET", "/v1/x/sessions/"+sess.ID+"/tabs", nil, &tabs); code != http.StatusOK || len(tabs.Tabs) == 0 {
+		t.Fatalf("tabs: %d %+v", code, tabs)
+	}
+	compileAPI(t, f, "POST", "/v1/x/sessions/"+sess.ID+"/tabs/"+tabs.Tabs[0].PageID+"/owner", map[string]any{"owner": "human"}, nil)
+	code = compileAPI(t, f, "POST", "/v1/x/compiled/pricing/run", map[string]any{"sessionId": sess.ID, "repair": "none", "waitMs": 60000}, &bad)
+	if code != http.StatusBadRequest || !strings.Contains(bad.Message, "tab_owned") {
+		t.Errorf("a compiled run on a session with owned tabs answered %d %s", code, bad.Message)
+	}
 	compileAPI(t, f, "POST", "/v1/sessions/"+sess.ID, map[string]any{"status": "REQUEST_RELEASE"}, nil)
 
 	// A run whose server stopped is failed by the next server to start; a

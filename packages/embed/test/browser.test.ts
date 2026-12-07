@@ -139,8 +139,96 @@ describe("<openbase-browser>", () => {
     expect(input().length).toBe(2);
   });
 
+  test("shows who owns each tab; the person takes a tab and types in it while the agent keeps control", async () => {
+    server.owners = [{ pageId: "T1", owner: "agent:checkout-bot" }];
+    const el = await mount({ control: "", person: "Ana" });
+    const root = el.shadowRoot as ShadowRoot;
+    const owner = () => root.querySelector(".tab .owner")?.textContent;
+    await until(() => owner() === "checkout-bot", "the owner chip");
+    const take = root.querySelector("button.own") as HTMLButtonElement;
+    expect(take.hidden).toBe(false);
+    expect(take.textContent).toBe("Take tab");
+    const ws = FakeSocket.all[0] as FakeSocket;
+    const input = () => ws.sent.filter((m) => m.method.startsWith("Input."));
+    el.stage.dispatchEvent(new MouseEvent("mousedown", { clientX: 500, clientY: 250, button: 0 }));
+    expect(input()).toEqual([]);
+    expect(await el.toggleTab()).toBe(true);
+    const post = server.requests.find((r) => r.method === "POST" && r.url.endsWith("/tabs/T1/owner"));
+    expect(post?.body).toBe('{"owner":"human","by":"Ana"}');
+    expect(post?.token).toBe("renewed");
+    expect(owner()).toBe("You");
+    expect(take.textContent).toBe("Release tab");
+    // The agent keeps session control; the person owns this tab, so their input goes to it.
+    expect(el.holder).toBe("agent");
+    el.stage.dispatchEvent(new MouseEvent("mousedown", { clientX: 500, clientY: 250, button: 0 }));
+    expect(input().length).toBe(1);
+    // An agent takes it back (tab.owner): input stops, the chip follows.
+    const st = await server.stream(1);
+    st.write(frame(1, "tab.owner", { pageId: "T1", owner: "agent:checkout-bot", previous: "human", via: "api", forced: true }));
+    await until(() => owner() === "checkout-bot", "the agent's chip");
+    el.stage.dispatchEvent(new MouseEvent("mousedown", { clientX: 500, clientY: 250, button: 0 }));
+    expect(input().length).toBe(1);
+    // Released: no chip, and the page title is the whole label.
+    st.write(frame(2, "tab.owner", { pageId: "T1", owner: "", previous: "agent:checkout-bot", via: "mcp" }));
+    await until(() => owner() === undefined, "release");
+    expect(root.querySelector(".tab")?.textContent).toBe("Site");
+  });
+
+  test("without tab ownership on the server nothing changes", async () => {
+    const el = await mount({ control: "" });
+    await until(() => server.requests.some((r) => r.url.endsWith("/tabs")), "the owners read");
+    await tick(10);
+    const root = el.shadowRoot as ShadowRoot;
+    expect(root.querySelector<HTMLButtonElement>("button.own")?.hidden).toBe(true);
+    expect(root.querySelector(".tab .owner")).toBe(null);
+    expect(await el.setTabOwner("T1", "human")).toBe(false);
+  });
+
+  test("point mode sends the clicked point or dragged box with a note, and no input", async () => {
+    const el = await mount({ control: "", person: "Ana" });
+    await el.setControl("human");
+    const root = el.shadowRoot as ShadowRoot;
+    const point = root.querySelector("button.point") as HTMLButtonElement;
+    expect(point.hidden).toBe(false);
+    const got: unknown[] = [];
+    el.addEventListener("openbase-annotation", (e) => got.push((e as CustomEvent).detail));
+    point.click();
+    expect(el.pointing).toBe(true);
+    expect(el.inputOn).toBe(false);
+    const ws = FakeSocket.all[0] as FakeSocket;
+    const input = () => ws.sent.filter((m) => m.method.startsWith("Input."));
+    const mouse = (type: string, x: number, y: number) => el.stage.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, button: 0 }));
+    // A click at the middle of the drawn page is page point 640,400.
+    mouse("mousedown", 500, 250);
+    mouse("mouseup", 500, 250);
+    const form = root.querySelector("form.note") as HTMLFormElement;
+    expect(form.hidden).toBe(false);
+    (form.querySelector("input") as HTMLInputElement).value = "this looks off";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await until(() => got.length === 1, "the first annotation");
+    expect(server.annotations[0]).toEqual({ id: 1, pageId: "T1", x: 640, y: 400, note: "this looks off", by: "Ana" });
+    expect(form.hidden).toBe(true);
+    // A drag from 100,0 to 500,250 on the stage is the box 0,0 640x400 of the page.
+    mouse("mousedown", 500, 250);
+    mouse("mousemove", 100, 0);
+    mouse("mouseup", 100, 0);
+    const box = root.querySelector(".pick") as HTMLElement;
+    expect(box.dataset.kind).toBe("box");
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await until(() => got.length === 2, "the box annotation");
+    expect(server.annotations[1]).toEqual({ id: 2, pageId: "T1", x: 0, y: 0, width: 640, height: 400, note: "", by: "Ana" });
+    expect(input()).toEqual([]);
+    // Escape leaves point mode; input goes to the page again.
+    el.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(el.pointing).toBe(false);
+    mouse("mousedown", 500, 250);
+    expect(input().length).toBe(1);
+  });
+
   test("a view token shows no control button", async () => {
     const el = await mount();
+    expect(el.shadowRoot?.querySelector<HTMLButtonElement>("button.point")?.hidden).toBe(true);
+    expect(await el.annotate({ x: 1, y: 1 })).toBe(undefined);
     expect(el.shadowRoot?.querySelector<HTMLButtonElement>("button.act")?.hidden).toBe(true);
     expect(await el.setControl("human")).toBe(false);
   });

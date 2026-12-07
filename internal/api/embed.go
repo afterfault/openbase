@@ -71,7 +71,7 @@ const (
 // EventTypes are every activity event type, as spec/events documents them.
 var EventTypes = []string{EventStepStarted, EventStepFinished, EventPointer, EventNavigation, EventTabOpened, EventTabClosed,
 	EventTabActivated, EventDialogOpened, EventDialogClosed, EventHoldPending, EventHoldResolved, EventControlChanged,
-	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel, EventPasskeyRequested, EventPasskeyEnded}
+	EventExpiring, EventEnded, EventAccountDone, EventAccountFailed, EventAccountCancel, EventPasskeyRequested, EventPasskeyEnded, EventTabOwner, EventAnnotation}
 
 // eventHub orders and stores published events and wakes the streams of
 // their session on this replica.
@@ -146,6 +146,9 @@ func (a *API) storeEvents() {
 			a.logger().Warn("activity event not stored", "type", p.typ, "error", err.Error())
 		}
 		a.events.wake(p.session)
+		if p.typ == EventTabClosed {
+			a.releaseClosed(p.session, p.data)
+		}
 	}
 }
 

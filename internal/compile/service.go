@@ -199,6 +199,15 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 		if o.Hold && !holds(sess) {
 			return store.CompiledRun{}, fmt.Errorf("%w: hold: session %s does not hold state-changing requests for approval; create it with safeActions mode hold, or leave out sessionId", ErrBad, sess.ID)
 		}
+		// A run drives the session's active tab, which any client can
+		// change: while tabs are owned it could land in another owner's.
+		owners, err := s.DB.TabOwners(ctx, sess.ID)
+		if err != nil {
+			return store.CompiledRun{}, err
+		}
+		if len(owners) > 0 {
+			return store.CompiledRun{}, fmt.Errorf("%w: tab_owned: session %s has owned tabs (see tab ownership), and a compiled run drives whichever tab is active; leave out sessionId to run it in a new session, or release the tabs", ErrBad, sess.ID)
+		}
 	} else {
 		if sess, err = s.Create(ctx, p, o.Hold); err != nil {
 			return store.CompiledRun{}, err

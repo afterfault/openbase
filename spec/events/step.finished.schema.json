@@ -47,7 +47,11 @@
         "errorCode": {
           "type": "string",
           "enum": [
-            "human_in_control"
+            "human_in_control",
+            "tab_owned_by_other",
+            "tab_private",
+            "tab_linked",
+            "tab_required"
           ]
         },
         "page": {

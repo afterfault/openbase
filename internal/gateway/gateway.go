@@ -5,6 +5,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 
@@ -36,6 +37,13 @@ type Options struct {
 	// while one does, commands that act on the page are refused with a
 	// human_in_control error. Nil: never.
 	HumanControl func(ctx context.Context, session string) (bool, error)
+	// TabOwners lists a session's owned tabs by page target id
+	// (docs/tab-ownership.md). While any tab is owned, a command that acts on
+	// a tab another principal owns is refused with tab_owned_by_other, and
+	// every command to another principal's private tab with tab_private. A
+	// connection's principal is the client name it sends in ClientParam or
+	// ClientHeader. Nil, or a session with no owned tabs: no checks.
+	TabOwners func(ctx context.Context, session string) (map[string]TabOwner, error)
 }
 
 // Gateway implements contract.Gateway.
@@ -315,9 +323,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gate := NewControlGate(target.SessionID, g.opts.HumanControl)
+	page, _ := strings.CutPrefix(path, contract.AgentPathPageCDP)
+	if page == path {
+		page = ""
+	}
+	owners := newOwnerGate(target.SessionID, Principal(cmp.Or(r.URL.Query().Get(ClientParam), r.Header.Get(ClientHeader))), page, g.opts.TabOwners).
+		withLinks(func(ctx context.Context) (map[string]string, error) {
+			return PageOpeners(ctx, target.AgentURL, target.AgentToken)
+		})
 	ctx := r.Context()
 	filter := func(msg []byte) ([]byte, []byte) {
 		if reply := gate.Refuse(ctx, msg); reply != nil {
+			return nil, reply
+		}
+		if reply := owners.refuse(ctx, msg); reply != nil {
 			return nil, reply
 		}
 		forward, reply, _ := nav.Message(msg)
@@ -353,7 +372,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.opts.Observer != nil {
 		g.opts.Observer.ClientConnected(target.SessionID, id)
 	}
-	g.bridge(r.Context(), c, pause, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize)
+	g.bridge(r.Context(), c, pause, target.SessionID, path, client, up, []string{target.AgentToken, r.URL.Query().Get("signingKey"), r.URL.Query().Get("apiKey"), r.Header.Get("X-BB-API-Key")}, filter, nav.Oversize, owners.tap())
 }
 
 // CloseSession also cancels handshakes still contacting the agent.
