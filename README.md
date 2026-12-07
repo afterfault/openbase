@@ -13,7 +13,7 @@ every run leaves proof.
 [![Self-hosted: Local, Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Local%20%7C%20Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.3.3](https://img.shields.io/badge/early%20preview-v0.3.3-2448c8)](#early-preview)
 
-[**Live demo**](https://openbase.afterfault.com/demo) · [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Discussions](https://github.com/afterfault/openbase/discussions)
+[**Live demo**](https://openbase.afterfault.com/demo) · [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Self-hosting](#self-hosting) · [Discussions](https://github.com/afterfault/openbase/discussions)
 
 </div>
 
