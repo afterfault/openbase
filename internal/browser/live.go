@@ -27,17 +27,17 @@ func (b *Browser) Watch(ctx context.Context, tabID string, maxWidth int, fn func
 	}
 	tab.live = fn
 	b.mu.Unlock()
-	clear := func() {
+	unwatch := func() {
 		b.mu.Lock()
 		tab.live = nil
 		b.mu.Unlock()
 	}
 	if err := b.call(ctx, tab, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 60, "maxWidth": maxWidth, "maxHeight": maxWidth, "everyNthFrame": 1}, nil); err != nil {
-		clear()
+		unwatch()
 		return nil, err
 	}
 	return func() {
-		clear()
+		unwatch()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = b.call(ctx, tab, "Page.stopScreencast", nil, nil)

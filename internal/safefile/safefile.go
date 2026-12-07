@@ -133,8 +133,9 @@ func OpenLock(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
-	return r.OpenFile(filepath.Base(path), os.O_RDWR|os.O_CREATE, SecretMode)
+	f, err := r.OpenFile(filepath.Base(path), os.O_RDWR|os.O_CREATE, SecretMode)
+	_ = r.Close() // the open file stays usable
+	return f, err
 }
 
 // beforeCreate is a test hook, called with each backup name just before it
