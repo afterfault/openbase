@@ -6,6 +6,51 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.4
+
+### Client setup
+
+- `openbase connect freehand` connects [Freehand](https://github.com/microsoft/FreeHand): it writes the `openbase` entry under `mcp_servers` in `~/.freehand/config.json` (`$FREEHAND_HOME` when set), installs the `openbase` skill in `~/.freehand/skills` and adds the browser-work section to `~/.freehand/AGENTS.md`. The stdio entry sets `"persistent": true`, so Freehand keeps one bridge running and the agent's current session and tunnels last between calls. Freehand has no project file, so `--project` is refused for it.
+
+### Connect
+
+- `openbase connect --print` and `--dry-run` no longer show an API key shorter than 8 characters (a bootstrap key such as `OPENBASE_BOOTSTRAP_API_KEY=devkey`); it prints as `<OPENBASE_API_KEY>`, as a generated key always did.
+
+### Local mode
+
+- After an upgrade, a newer `openbase` no longer refuses local sessions while
+  MCP clients hold a browser daemon an older one started. Clients and the
+  daemon now exchange a protocol version when they connect; a newer client
+  asks an older daemon to hand over, and the daemon takes no new session and
+  exits when its last one ends. The newer client waits up to 15 seconds,
+  then starts its own daemon, or fails naming the clients that still hold
+  sessions. Two daemons never run a browser on the same profile at once.
+- A daemon from v0.3.3 or earlier cannot hand over: the message now names
+  what to restart (the apps running `openbase mcp` with the older
+  `openbase`) instead of only "end it".
+- `openbase browser status` shows the daemon's version and protocol and
+  lists its clients by name, with the profiles they hold sessions on.
+- New: `openbase browser stop` ends the daemon on request.
+
+### Local mode
+
+- `live_view` works in local mode. It returns a watch-only link on `127.0.0.1` that streams the session's active tab while a page is open on it, follows the agent between tabs and across a browser restart, and lasts until the MCP connection ends. It needs the random token in its path and answers only to its own address. A person takes over with `handoff`, as before.
+
+### Local mode
+
+- MCP agents can keep their logins. `OPENBASE_LOCAL_LOGIN=<name>` (written by `openbase connect <client> --local --login <name>`) or `session_create login: "<name>"` starts the session signed in with that saved login and writes back what changes after each driving action and when the session ends, so a login outlasts the connection that made it. Each connection still has its own tabs. `handoff login: "<name>"` saves what the person hands back, and `openbase_status` names the session's login.
+- Saved logins merge localStorage per key, as they do cookies, and serialise writes with a lock file, so two `openbase mcp` processes or `openbase b` sessions that sign in at once both keep what they added.
+
+### Server
+
+- `openbase serve` logs a warning at start when `OPENBASE_PUBLIC_URL` is `http` or `OPENBASE_CONNECT_URL` is `ws` on a host other than loopback: API keys and session signing keys would cross the network unencrypted. The loopback default (`openbase up`) gets no warning.
+
+### Local mode logins
+
+- `openbase connect CLIENT --local` at a terminal offers to sign the agent in: pick Chrome, Edge or Brave, tick the sites on the consent page, and the agent's sessions start with those logins (saved login `default`, written into the entry as `OPENBASE_LOCAL_LOGIN=default`). It asks you to quit a browser that keeps its cookie file locked, and for sites whose cookies the browser locks to itself (app-bound encryption on Windows) it opens a sign-in window for each site you name. `--logins-from chrome|edge|brave|chromium|none` and `--login <name>|none` answer without asking.
+- Cookie import reads Brave: `openbase b cookies import --from brave` and `openbase login --import-from brave`.
+- A browser shown on screen (a `handoff` or consent window, or `OPENBASE_DISPLAY=headed`) no longer opens a blank `about:blank` window beside the page it shows.
+
 ## v0.3.3
 
 ### Compiled functions
