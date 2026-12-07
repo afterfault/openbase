@@ -30,7 +30,9 @@ async function check(name: string, transport: StdioClientTransport | StreamableH
   await client.connect(transport);
   try {
     const { tools } = await client.listTools();
-    for (const tool of ["session_create", "navigate", "session_release"]) {
+    // The stdio bridge lists the core profile, which leaves session_create
+    // out (page tools start a session); it still answers by name below.
+    for (const tool of ["navigate", "session_release"]) {
       if (!tools.some((t) => t.name === tool)) throw new Error(`${name}: tool ${tool} is missing`);
     }
     for (const [tool, args] of [["session_create", {}], ["navigate", { url }], ["session_release", {}]] as const) {

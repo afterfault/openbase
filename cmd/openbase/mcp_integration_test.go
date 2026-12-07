@@ -601,7 +601,9 @@ func TestMCP(t *testing.T) {
 		if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/openbase").CombinedOutput(); err != nil {
 			t.Fatalf("build: %v: %s", err, out)
 		}
-		cmd := exec.CommandContext(t.Context(), bin, "mcp")
+		// The full profile lists every tool; the default (core) lists 13
+		// and forwards the rest by name.
+		cmd := exec.CommandContext(t.Context(), bin, "mcp", "--profile", "full")
 		cmd.Env = append(os.Environ(), "OPENBASE_URL="+f.base, "OPENBASE_API_KEY="+f.key)
 		c := sdk.NewClient(&sdk.Implementation{Name: "integration-stdio", Version: "1"}, nil)
 		cs, err := c.Connect(t.Context(), &sdk.CommandTransport{Command: cmd}, nil)

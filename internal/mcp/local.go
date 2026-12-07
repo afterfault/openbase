@@ -179,7 +179,7 @@ type LocalOptions struct {
 	Login string
 	// Dir is local mode's state directory (default local.Dir()).
 	Dir string
-	// ToolProfile is the tool profile: full or browse.
+	// ToolProfile is the tool profile: core, browse or full ("" is full).
 	ToolProfile string
 	// Remote is the OpenBase server for server-only tools and
 	// session_create where:"remote"; nil when none is configured or the
@@ -191,7 +191,7 @@ type LocalOptions struct {
 	Spawn func(dir string) error
 }
 
-const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. Every result ends with the mode that served it; openbase_status says why.`
+const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. Every result ends with the mode that served it; openbase_status says why.`
 
 // localSide is openbase mcp serving the page tools on this machine's
 // browser, with a server, when configured, for the rest.
@@ -304,9 +304,14 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			t.t = &tt
 		}
 		l.listed[name] = true
-		l.srv.AddTool(t.t, l.handler(name))
+		l.srv.AddTool(listed(o.ToolProfile, t.t), l.handler(name))
 	}
-	sdk.AddTool(l.srv, localStatusTool(), l.status)
+	if o.ToolProfile != ProfileCore {
+		// The core profile leaves it out (unlisted still answers it): every
+		// result already ends with the mode that served it.
+		sdk.AddTool(l.srv, localStatusTool(), l.status)
+		l.listed[localStatusName] = true
+	}
 	l.srv.AddReceivingMiddleware(recovering(o.Logger), l.unlisted, aliasing(l.s.toolProps))
 	return l, nil
 }
@@ -747,10 +752,14 @@ func (l *localSide) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
 			return next(ctx, method, req)
 		}
 		cr, ok := req.(*sdk.CallToolRequest)
-		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || cr.Params.Name == localStatusName {
+		if !ok || cr.Params == nil || l.listed[cr.Params.Name] {
 			return next(ctx, method, req)
 		}
 		name := cr.Params.Name
+		if name == localStatusName {
+			res, _, err := l.status(ctx, cr, struct{}{})
+			return res, err
+		}
 		if t := l.tools[name]; t != nil && (localTools[name] || localOwn[name]) {
 			// Left out of the browse profile: it still answers by name.
 			return l.handler(name)(ctx, cr)

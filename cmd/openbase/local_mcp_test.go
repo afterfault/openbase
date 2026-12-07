@@ -152,8 +152,13 @@ func localFixture(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// localRef finds an element's ref in a snapshot: the tree view's
+// `role "name" [ref=e42]` or the compact view's `[e42] role name`.
 var localRef = func(snap, role, name string) string {
 	m := regexp.MustCompile(regexp.QuoteMeta(role+" \""+name) + `[^\n]*\[ref=(e\d+)\]`).FindStringSubmatch(snap)
+	if m == nil {
+		m = regexp.MustCompile(`\[(e\d+)\] ` + regexp.QuoteMeta(role+" "+name)).FindStringSubmatch(snap)
+	}
 	if m == nil {
 		return ""
 	}
@@ -187,6 +192,11 @@ func TestLocalMCP(t *testing.T) {
 		t.Fatalf("navigate meta: %v", res.Meta)
 	}
 	snap := a.ok("snapshot", nil)
+	// The core profile does not list compact or maxChars; a call that
+	// passes them is still served.
+	if tree := a.ok("snapshot", map[string]any{"compact": false, "maxChars": 4000}); !strings.Contains(tree, "[ref=") {
+		t.Fatalf("snapshot compact: false gave the compact view: %s", tree)
+	}
 	link := localRef(snap, "link", "Open the form")
 	if link == "" {
 		t.Fatalf("no ref for the link in %s", snap)

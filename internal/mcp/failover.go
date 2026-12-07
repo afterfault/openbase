@@ -117,7 +117,7 @@ func (f *localFallback) tools() []*sdk.Tool {
 	var out []*sdk.Tool
 	for _, name := range f.l.order {
 		if f.serves(name) && f.l.listed[name] {
-			out = append(out, f.l.tools[name].t)
+			out = append(out, listed(f.l.o.ToolProfile, f.l.tools[name].t))
 		}
 	}
 	return out

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/browser"
@@ -16,16 +17,41 @@ import (
 
 // Tool profiles. A client picks one with ?profile= on the MCP URL (openbase
 // mcp --profile). The full profile lists every tool. The browse profile lists
-// only the tools an agent needs to use websites, so every turn carries a
-// smaller tool list, and its instructions are about browsing. Tools left out
-// of a profile still answer a call by name.
+// the tools an agent needs to use websites, and the core profile, the default
+// of openbase mcp, only the dozen it uses on almost every task, with their
+// rarely used parameters left out of the listed schemas: every turn carries
+// the tool list, so a small one saves context on every turn. Their
+// instructions are about browsing. Tools left out of a profile, and
+// parameters left out of a listed schema, still answer by name.
 const (
 	ProfileFull   = "full"
 	ProfileBrowse = "browse"
+	ProfileCore   = "core"
 )
 
 // Profiles are the accepted profile names.
-var Profiles = []string{ProfileFull, ProfileBrowse}
+var Profiles = []string{ProfileCore, ProfileBrowse, ProfileFull}
+
+// DefaultStdioProfile is the profile openbase mcp asks for when neither
+// --profile nor OPENBASE_MCP_PROFILE names one. The HTTP endpoint's default
+// stays full, for clients configured with a bare URL.
+const DefaultStdioProfile = ProfileCore
+
+// CoreTools are the tools the core profile lists.
+var CoreTools = map[string]bool{
+	"navigate": true, "snapshot": true, "click": true, "fill": true, "type": true, "press": true,
+	"select_option": true, "query": true, "screenshot": true, "wait_for": true, "tabs": true, "handoff": true,
+	// Page tools start a session by themselves, so session_create (a large
+	// schema) answers by name; ending one frees a server's browser.
+	"session_release": true,
+}
+
+// coreHidden are the parameters the core profile leaves out of every listed
+// schema: few tasks need them, and each costs tokens on every turn. A call
+// that passes one still gets it.
+var coreHidden = map[string]bool{
+	"sessionId": true, "timeoutMs": true, "force": true, "noRetry": true, "hrefs": true, "maxChars": true, "compact": true,
+}
 
 // BrowseTools are the tools the browse profile lists.
 var BrowseTools = map[string]bool{
@@ -36,7 +62,7 @@ var BrowseTools = map[string]bool{
 	"downloads": true, "handoff": true, "wait_for_human": true, "site_tools": true, "site_tool_call": true,
 }
 
-const browseInstructions = `OpenBase runs a real Chromium browser for you. Page tools start a session when none is open; call session_create only to choose options (stealth, a saved context, a viewport). Read a page once with snapshot: it lists elements with refs like [ref=e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. To read data (links, result rows, prices, counts) use query with a CSS selector, which returns JSON with a selector for each match, or extract for a page's text. Take a screenshot only to check how something looks: it does not help find elements. A click that saves a file leaves the page as it was; downloads lists the file and read=<id> returns a small text file. When a site needs a login or a CAPTCHA, call handoff, then wait_for_human.`
+const browseInstructions = `OpenBase runs a real Chromium browser for you. Page tools start a session when none is open; call session_create only to choose options (stealth, a saved context, a viewport). Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. To read data (links, result rows, prices, counts) use query with a CSS selector, which returns JSON with a selector for each match, or extract for a page's text. Take a screenshot only to check how something looks: it does not help find elements. A click that saves a file leaves the page as it was; downloads lists the file and read=<id> returns a small text file. When a site needs a login or a CAPTCHA, call handoff, then wait_for_human.`
 
 // validProfile reports whether name is a profile ("" is full).
 func validProfile(name string) bool { return name == "" || slices.Contains(Profiles, name) }
@@ -52,13 +78,47 @@ func profileOf(req sdk.Request) string {
 
 // inProfile reports whether a profile lists a tool.
 func inProfile(profile, tool string) bool {
-	return profile != ProfileBrowse || BrowseTools[tool]
+	switch profile {
+	case ProfileBrowse:
+		return BrowseTools[tool]
+	case ProfileCore:
+		return CoreTools[tool]
+	}
+	return true
 }
 
-// browseInit gives a browse client the browsing instructions.
+// listed is the tool as a profile lists it: in the core profile, without
+// the parameters it leaves out. t is not changed.
+func listed(profile string, t *sdk.Tool) *sdk.Tool {
+	if profile != ProfileCore {
+		return t
+	}
+	in, ok := t.InputSchema.(*jsonschema.Schema)
+	if !ok || in == nil || len(in.Properties) == 0 {
+		return t
+	}
+	trimmed := *in
+	trimmed.Properties = make(map[string]*jsonschema.Schema, len(in.Properties))
+	trimmed.PropertyOrder = nil
+	for name, p := range in.Properties {
+		if !coreHidden[name] {
+			trimmed.Properties[name] = p
+		}
+	}
+	for _, name := range in.PropertyOrder {
+		if !coreHidden[name] {
+			trimmed.PropertyOrder = append(trimmed.PropertyOrder, name)
+		}
+	}
+	out := *t
+	out.InputSchema = &trimmed
+	return &out
+}
+
+// browseInit gives a browse or core client the browsing instructions.
 func browseInit(res sdk.Result, req sdk.Request) sdk.Result {
 	init, ok := res.(*sdk.InitializeResult)
-	if !ok || init == nil || profileOf(req) != ProfileBrowse {
+	if p := profileOf(req); !ok || init == nil || (p != ProfileBrowse && p != ProfileCore) {
 		return res
 	}
 	out := *init
