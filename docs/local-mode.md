@@ -118,9 +118,11 @@ shorter directory.
 - Every connection gets its own browser context: its own tabs, cookies,
   storage and cache. One agent cannot see, navigate or close another's tabs,
   and an agent whose process dies takes only its own context with it.
-- Logins do not carry over between connections: a context ends with its
-  connection. For a login that more than one agent uses, sign in within one
-  session, or use a server's saved contexts.
+- Logins do not carry over between connections unless you name a
+  [saved login](#saved-logins): a context ends with its connection. With
+  `OPENBASE_LOCAL_LOGIN=work` (or `session_create login: "work"`), every
+  connection that names `work` starts signed in and writes back what
+  changes, while still keeping its own tabs.
 - `OPENBASE_LOCAL_PROFILE=NAME` runs a separate browser with a separate
   profile directory, for work that must not share a browser process with the
   rest.
@@ -177,7 +179,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | Tool | Local | Notes |
 | --- | --- | --- |
 | `openbase_status` | yes | the mode, why it was chosen, the local browser and daemon, and the server when one is configured |
-| `session_create` | yes | starts a fresh browser context on this machine; `where: "remote"` asks for a server session instead |
+| `session_create` | yes | starts a fresh browser context on this machine, signed in with a [saved login](#saved-logins) when `login` names one; `where: "remote"` asks for a server session instead |
 | `session_release` | yes | closes this connection's browser context and its tabs |
 | `session_info` | yes | the local session, its tabs and the browser serving it |
 | `sessions_list` | yes | the one local session of this connection |
@@ -269,12 +271,27 @@ page you left.
 
 ## Saved logins
 
-By default a session starts empty and forgets its cookies when it ends.
-`--profile <name>` on `openbase b` commands names a saved login instead: the
-session starts with the cookies and localStorage last saved under that name
-and writes back what changes after each command, so a login made once (by
-hand with `handoff`, or by import) lasts across sessions, restarts and
-reboots.
+By default a session starts empty and forgets its cookies when it ends. A
+saved login keeps them instead: the session starts with the cookies and
+localStorage last saved under that name and writes back what changes, so a
+login made once (by hand with `handoff`, or by import) lasts across
+sessions, restarts and reboots.
+
+- **MCP:** `OPENBASE_LOCAL_LOGIN=<name>` in the server's env names one for
+  every session of the connection (`openbase connect <client> --local
+  --login <name>` writes it), and `session_create login: "<name>"` names
+  one for a session. The session writes back after each action that can
+  change the page (`navigate`, `click`, `fill`, `evaluate` and the other
+  driving tools, about 2 ms each) and when it ends. `handoff login:
+  "<name>"` saves what the person hands back under that name, so the agent
+  can ask for a sign-in once and every later session starts signed in.
+  `openbase_status` names the session's login.
+- **Shell:** `--profile <name>` on `openbase b` commands names one; the
+  session writes back after each command.
+- Sessions that name the same login share its cookies and storage, and
+  nothing else: each keeps its own tabs. Use a login per account or per
+  kind of work (`github`, `staging-admin`), and none for work that should
+  start signed out.
 
 - Saved logins live in `~/.openbase/local/logins/<name>.json`, readable
   only by you (mode 0600 in a 0700 folder) and encrypted: on Windows for
@@ -288,7 +305,9 @@ reboots.
   encrypted the next time it is saved on a machine with a keyring; an
   encrypted file cannot be read on another machine or after the key is
   removed from the keyring.
-- Two sessions on one saved login each write back only what they changed.
+- Two sessions on one saved login each write back only what they changed:
+  cookies and each localStorage key merge, across `openbase mcp` processes
+  too (a lock file next to the login serialises the writes).
 - A session keeps the saved login it started with; `stop` it to use another.
 
 ## Cookie import from your browser
@@ -476,6 +495,7 @@ audit trail or isolation from your network.
 | `OPENBASE_MODE` | `auto` | `auto`, `local` or `remote`, as above. |
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
+| `OPENBASE_LOCAL_LOGIN` | none | MCP: the [saved login](#saved-logins) every session starts from and writes back to; `session_create login` overrides it per session. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
 | `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |

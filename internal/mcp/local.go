@@ -26,6 +26,7 @@ import (
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/logins"
 	"github.com/afterfault/openbase/internal/onscreen"
 	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/version"
@@ -173,6 +174,9 @@ type LocalOptions struct {
 	Profile   string
 	Headed    bool
 	Offscreen bool
+	// Login is the saved login (OPENBASE_LOCAL_LOGIN) each session of the
+	// connection starts from and writes back to; "" starts sessions empty.
+	Login string
 	// Dir is local mode's state directory (default local.Dir()).
 	Dir string
 	// ToolProfile is the tool profile: full or browse.
@@ -218,6 +222,11 @@ type localSide struct {
 	hold      string
 	eff       *contract.SafeActions
 	safeNotes []string
+	// login is the saved login of the session ("" none): the one
+	// session_create named, else LocalOptions.Login; sync keeps the browser
+	// context in step with it while the context runs.
+	login string
+	sync  *logins.Sync
 }
 
 type localTool struct {
@@ -256,7 +265,12 @@ func newLocal(o LocalOptions) (*localSide, error) {
 	if o.Mode == "" {
 		o.Mode = ModeLocal
 	}
-	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}}
+	if o.Login != "" {
+		if err := logins.Valid(o.Login); err != nil {
+			return nil, fmt.Errorf("OPENBASE_LOCAL_LOGIN: %w", err)
+		}
+	}
+	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login}
 	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
 	l.s.registerTools()
 	if o.Remote != nil {
@@ -320,6 +334,8 @@ func withLocalHandoff(s *jsonschema.Schema) *jsonschema.Schema {
 	c.Required = nil
 	c.Properties["url"] = &jsonschema.Schema{Type: "string", Description: "local: the page to open in the window (default the current page)"}
 	c.Properties["timeoutSeconds"] = &jsonschema.Schema{Type: "integer", Description: "local: how long to wait for the person (default 600, at most 3600)"}
+	c.Properties["login"] = &jsonschema.Schema{Type: "string", Pattern: "^[a-z0-9][a-z0-9_-]{0,39}$",
+		Description: "local: save what the person hands back (cookies, storage) as this saved login, so later sessions start signed in (session_create login)"}
 	return &c
 }
 
@@ -388,6 +404,29 @@ func (l *localSide) handoff(ctx context.Context, in map[string]any) (string, err
 		res.Waited.Round(time.Second), how, len(res.State.Cookies), now, title)), nil
 }
 
+// saveLogin writes what changed in the session's cookies and storage to its
+// saved login, when it has one. It returns a note for the result the first
+// time the login is saved unencrypted. A failure is logged: the call it
+// follows succeeded.
+func (l *localSide) saveLogin() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.saveLoginLocked()
+}
+
+func (l *localSide) saveLoginLocked() string {
+	if l.sync == nil || l.b == nil || !l.b.Alive() {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	note, err := l.sync.Save(ctx, l.b)
+	if err != nil {
+		l.o.Logger.Warn("save the session's login", "err", err)
+	}
+	return note
+}
+
 // withWhere adds session_create's where argument.
 func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 	c := *s
@@ -395,6 +434,8 @@ func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 	if c.Properties == nil {
 		c.Properties = map[string]*jsonschema.Schema{}
 	}
+	c.Properties["login"] = &jsonschema.Schema{Type: "string", Pattern: "^[a-z0-9][a-z0-9_-]{0,39}$",
+		Description: "local: a saved login on this machine (lowercase name). The session starts signed in with its cookies and storage and writes back what changes, so logins outlast this connection; other agents that name it share them. Default: OPENBASE_LOCAL_LOGIN, else none (the session starts empty)"}
 	c.Properties["where"] = &jsonschema.Schema{Type: "string", Enum: []any{"local", "remote"},
 		Description: "local (default): a fresh browser context in this machine's browser; the other arguments are server settings and apply only to remote. remote: a session on the OpenBase server configured for this MCP server (OPENBASE_URL); without one, or when it does not answer, the session is local and the result says why"}
 	return &c
@@ -404,6 +445,7 @@ func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 func (l *localSide) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.saveLoginLocked()
 	if l.b != nil {
 		l.b.Close()
 		l.b = nil
@@ -474,6 +516,11 @@ func (l *localSide) handler(name string) sdk.ToolHandler {
 func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
 	k := &call{s: l.s, c: l.conn, project: l.conn.project, req: req, tool: name, driving: drives(name, args)}
 	res, err := l.tools[name].run(ctx, k, args)
+	if k.driving || name == "evaluate" {
+		if n := l.saveLogin(); n != "" {
+			k.notes = append(k.notes, n)
+		}
+	}
 	// What became of requests held earlier (decided by the person, or
 	// timed out) comes first.
 	notes := withHoldNotes(l.s.holdNotes(ctx, k), strings.Join(k.notes, "\n"))
@@ -571,6 +618,18 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 		return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
 	}
 	l.hold, l.eff, l.safeNotes = sr.Hold, sr.Settings, sr.Notes
+	l.sync = nil
+	if l.login != "" {
+		ls := &logins.Sync{Dir: l.o.Dir, Name: l.login}
+		note, err := ls.Restore(ctx, b)
+		if err != nil {
+			l.dropHold(ctx)
+			b.Close()
+			return nil, nil, err
+		}
+		l.sync = ls
+		notes = append(notes, note)
+	}
 	if rep.Note != "" {
 		notes = append(notes, rep.Note)
 	}
@@ -583,6 +642,8 @@ func (l *localSide) endLocal(ctx context.Context) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	had := l.b != nil
+	l.saveLoginLocked()
+	l.sync = nil
 	l.dropHold(ctx)
 	if l.b != nil {
 		l.b.Close()
@@ -723,12 +784,20 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 			return stamp(toolText(true, err.Error()), ModeLocal, localModeLine)
 		}
 		delete(in, "safeActions")
+		login := l.o.Login
+		if v, ok := in["login"]; ok {
+			login, _ = v.(string)
+			if err := logins.Valid(login); err != nil {
+				return stamp(toolText(true, "login: "+err.Error()), ModeLocal, localModeLine)
+			}
+		}
+		delete(in, "login")
 		l.mu.Lock()
 		l.onRemote = false
 		l.mu.Unlock()
 		replaced := l.endLocal(ctx)
 		l.mu.Lock()
-		l.safe = safe
+		l.safe, l.login = safe, login
 		l.mu.Unlock()
 		b, notes, err := l.browser(ctx, "")
 		if err != nil {
@@ -742,7 +811,13 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		slices.Sort(ignored)
 		text := fmt.Sprintf("session %s started: %s", localSessionID, l.describeBrowser())
 		if replaced {
-			text += "\nthe previous local session ended: its tabs, cookies and storage are gone"
+			text += "\nthe previous local session ended: its tabs are closed"
+			if login == "" {
+				text += ", and its cookies and storage are gone"
+			}
+		}
+		if login != "" {
+			text += "\nlogin: " + login + " (cookies and storage are saved on this machine after each action and when the session ends)"
 		}
 		l.mu.Lock()
 		eff, safeNotes := l.eff, l.safeNotes
@@ -767,22 +842,50 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		}
 		had := l.endLocal(ctx)
 		l.mu.Lock()
-		l.safe = nil
+		login := l.login
+		l.safe, l.login = nil, l.o.Login
 		l.mu.Unlock()
 		if !had {
 			return l.localResult("no local session is open; the next page call starts one")
+		}
+		if login != "" {
+			return l.localResult("session local released: its tabs are closed, and its cookies and storage are saved in login " + login + "; the next page call starts a new session")
 		}
 		return l.localResult("session local released: its tabs, cookies and storage are gone; the next page call starts a new one")
 	case "handoff":
 		if onRemote {
 			delete(in, "url")
 			delete(in, "timeoutSeconds")
+			delete(in, "login")
 			raw, _ := json.Marshal(in)
 			return l.forward(ctx, req, name, raw)
+		}
+		keep, _ := in["login"].(string)
+		if keep != "" {
+			if err := logins.Valid(keep); err != nil {
+				return stamp(toolText(true, "login: "+err.Error()), ModeLocal, localModeLine)
+			}
 		}
 		text, err := l.handoff(ctx, in)
 		if err != nil {
 			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
+		}
+		l.mu.Lock()
+		if keep != "" && (l.sync == nil || l.sync.Name != keep) && l.b != nil {
+			// From now on the session writes to this login; the first save
+			// writes everything the window handed back.
+			l.login, l.sync = keep, &logins.Sync{Dir: l.o.Dir, Name: keep}
+		}
+		login := ""
+		if l.sync != nil {
+			login = l.sync.Name
+		}
+		l.mu.Unlock()
+		if login != "" {
+			text = joinLines(text, "Saved in login "+login+": later sessions that name it (session_create login:\""+login+"\", or OPENBASE_LOCAL_LOGIN) start signed in.")
+			text = joinLines(text, l.saveLogin())
+		} else {
+			text += "\nThese cookies last until the session ends; pass login:\"<name>\" to handoff to keep them for later sessions and other agents."
 		}
 		return l.localResult(text)
 	case "session_info", "sessions_list":
@@ -817,7 +920,11 @@ func (l *localSide) describeBrowser() string {
 	if l.lease.Offscreen {
 		mode = "headed, off-screen"
 	}
-	return fmt.Sprintf("%s on this machine (%s, %s, profile %s), in a browser context of its own: other sessions on this machine do not see its tabs, cookies or storage", l.found.Kind, l.found.Path, mode, l.o.Profile)
+	text := fmt.Sprintf("%s on this machine (%s, %s, profile %s), in a browser context of its own: other sessions on this machine do not see its tabs", l.found.Kind, l.found.Path, mode, l.o.Profile)
+	if l.sync != nil {
+		return text + "; its cookies and storage are kept in saved login " + l.sync.Name + ", which other sessions that name it share"
+	}
+	return text + ", cookies or storage"
 }
 
 const localStatusName = statusName
@@ -856,6 +963,14 @@ func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct
 		mode = "headed, off-screen"
 	}
 	fmt.Fprintf(&sb, "  profile: %s (%s), %s\n", l.o.Profile, local.ProfileDir(l.o.Dir, l.o.Profile), mode)
+	l.mu.Lock()
+	login := l.login
+	l.mu.Unlock()
+	if login != "" {
+		fmt.Fprintf(&sb, "  login: %s (%s), saved after each action\n", login, logins.Path(l.o.Dir, login))
+	} else {
+		sb.WriteString("  login: none (cookies last for the session; session_create login:\"<name>\" keeps them)\n")
+	}
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	c, err := local.Dial(sctx, local.ClientOptions{Dir: l.o.Dir, NoSpawn: true})
 	if err == nil {

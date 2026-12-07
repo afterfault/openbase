@@ -97,3 +97,55 @@ func TestLoadDropsExpired(t *testing.T) {
 		}
 	}
 }
+
+// Two sessions that set different localStorage keys of one origin both keep
+// theirs; a key one session removes is removed.
+func TestUpdateMergesStorageKeys(t *testing.T) {
+	dir := t.TempDir()
+	const site = "https://example.com"
+	st := func(kv ...string) browser.State {
+		var list [][2]string
+		for i := 0; i+1 < len(kv); i += 2 {
+			list = append(list, [2]string{kv[i], kv[i+1]})
+		}
+		return browser.State{Origins: []browser.OriginStorage{{Origin: site, LocalStorage: list}}}
+	}
+	base := st("theme", "dark", "old", "1")
+	if _, err := Update(dir, "work", browser.State{}, base); err != nil {
+		t.Fatal(err)
+	}
+	// Both start from base; one adds a and drops old, the other adds b.
+	if _, err := Update(dir, "work", base, st("theme", "dark", "a", "1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update(dir, "work", base, st("theme", "dark", "old", "1", "b", "2")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir, "work")
+	if err != nil || len(got.Origins) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	m := items(got.Origins[0].LocalStorage)
+	if m["theme"] != "dark" || m["a"] != "1" || m["b"] != "2" || len(m) != 3 {
+		t.Fatalf("merged storage: %v", m)
+	}
+}
+
+// Updates from separate processes are serialised by a lock file next to the
+// login, so none is lost.
+func TestLockFile(t *testing.T) {
+	p := t.TempDir() + "/x.lock"
+	unlock := lockFile(p)
+	done := make(chan struct{})
+	go func() {
+		lockFile(p)()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("a second lock did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	<-done
+}

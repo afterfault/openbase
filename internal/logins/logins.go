@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,15 +40,42 @@ func Valid(profile string) error {
 // Path is a profile's file in the local state directory dir.
 func Path(dir, profile string) string { return filepath.Join(dir, "logins", profile+".json") }
 
-// locks serialises the updates of each file: one daemon serves every
-// session that uses it.
+// locks serialises the updates of each file within this process; lockFile
+// does the same between processes: the browser daemon serves every
+// `openbase b` session, and each MCP connection runs in its own process.
 var locks sync.Map
 
 func lock(path string) func() {
 	m, _ := locks.LoadOrStore(path, &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
-	return mu.Unlock
+	unlockFile := lockFile(path + ".lock")
+	return func() {
+		unlockFile()
+		mu.Unlock()
+	}
+}
+
+// lockFile takes an exclusive lock on the file at path, made (owner-only)
+// when missing, and returns its release. A lock that cannot be taken (a
+// read-only folder) is skipped: the atomic write still keeps the file
+// whole, and only a concurrent update from another process could be lost.
+func lockFile(path string) func() {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // our own lock file
+	if err != nil {
+		return func() {}
+	}
+	if err := flock(f); err != nil {
+		_ = f.Close()
+		return func() {}
+	}
+	return func() {
+		_ = funlock(f)
+		_ = f.Close()
+	}
 }
 
 // Load reads a profile; one never saved is empty. Expired cookies are left
@@ -144,28 +172,28 @@ func Update(dir, profile string, before, after browser.State) (bool, error) {
 		}
 		cur.Cookies = kept
 	}
-	oldOrigins := map[string]string{}
+	// localStorage merges per key, as cookies do: a session writes the
+	// keys it set, changed or removed, and keeps what others saved.
+	oldStore := map[string]map[string]string{}
 	for _, o := range before.Origins {
-		b, _ := json.Marshal(o.LocalStorage)
-		oldOrigins[o.Origin] = string(b)
+		oldStore[o.Origin] = items(o.LocalStorage)
 	}
 	for _, o := range after.Origins {
-		b, _ := json.Marshal(o.LocalStorage)
-		if oldOrigins[o.Origin] == string(b) {
+		was, now := oldStore[o.Origin], items(o.LocalStorage)
+		i := slices.IndexFunc(cur.Origins, func(c browser.OriginStorage) bool { return c.Origin == o.Origin })
+		var have [][2]string
+		if i >= 0 {
+			have = cur.Origins[i].LocalStorage
+		}
+		merged, diff := mergeItems(have, was, now)
+		if !diff {
 			continue
 		}
-		found := false
-		for i := range cur.Origins {
-			if cur.Origins[i].Origin == o.Origin {
-				found = true
-				cb, _ := json.Marshal(cur.Origins[i].LocalStorage)
-				if string(cb) != string(b) {
-					cur.Origins[i], changed = o, true
-				}
-			}
-		}
-		if !found && len(o.LocalStorage) > 0 {
-			cur.Origins, changed = append(cur.Origins, o), true
+		changed = true
+		if i >= 0 {
+			cur.Origins[i].LocalStorage = merged
+		} else {
+			cur.Origins = append(cur.Origins, browser.OriginStorage{Origin: o.Origin, LocalStorage: merged})
 		}
 	}
 	if !changed {
@@ -189,6 +217,55 @@ func Update(dir, profile string, before, after browser.State) (bool, error) {
 		return false, err
 	}
 	return true, safefile.WriteAtomic(p, b, 0o600)
+}
+
+func items(list [][2]string) map[string]string {
+	m := make(map[string]string, len(list))
+	for _, kv := range list {
+		m[kv[0]] = kv[1]
+	}
+	return m
+}
+
+// mergeItems applies to have the keys that went from was to now: set,
+// changed or removed. It reports whether have changed.
+func mergeItems(have [][2]string, was, now map[string]string) ([][2]string, bool) {
+	out := append([][2]string(nil), have...)
+	diff := false
+	at := map[string]int{}
+	for i, kv := range out {
+		at[kv[0]] = i
+	}
+	keys := make([]string, 0, len(now))
+	for k := range now {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		v := now[k]
+		if old, ok := was[k]; ok && old == v {
+			continue
+		}
+		if i, ok := at[k]; ok {
+			if out[i][1] != v {
+				out[i][1], diff = v, true
+			}
+		} else {
+			at[k] = len(out)
+			out, diff = append(out, [2]string{k, v}), true
+		}
+	}
+	kept := out[:0]
+	for _, kv := range out {
+		_, inWas := was[kv[0]]
+		_, inNow := now[kv[0]]
+		if inWas && !inNow {
+			diff = true
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	return kept, diff
 }
 
 // Delete removes a saved profile.
