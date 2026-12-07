@@ -28,6 +28,8 @@ func defaultProfile(home, browser string) (string, error) {
 		dir = "Chromium"
 	case "edge":
 		dir = filepath.Join("Microsoft", "Edge")
+	case "brave":
+		dir = filepath.Join("BraveSoftware", "Brave-Browser")
 	}
 	return filepath.Join(local, dir, "User Data", "Default"), nil
 }

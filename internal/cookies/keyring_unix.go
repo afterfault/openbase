@@ -21,6 +21,8 @@ func defaultProfile(home, browser string) (string, error) {
 		dir = "chromium"
 	case "edge":
 		dir = "microsoft-edge"
+	case "brave":
+		dir = filepath.Join("BraveSoftware", "Brave-Browser")
 	}
 	return filepath.Join(home, ".config", dir, "Default"), nil
 }
@@ -34,6 +36,8 @@ func keyring(ctx context.Context, src Source) (Decrypter, error) {
 		app = "chromium"
 	case "edge":
 		app = "microsoft-edge"
+	case "brave":
+		app = "brave"
 	}
 	return &CBC{Iterations: 1, V10: func() ([]byte, error) { return LinuxV10Password, nil }, V11: func() ([]byte, error) {
 		tool, _ := safeexec.Fixed("secret-tool") // when missing, the zero Program fails below

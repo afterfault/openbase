@@ -105,8 +105,8 @@ func Census(ctx context.Context, profile string, domains []string) ([]Site, erro
 // subdomains. A value that cannot be decrypted is skipped and counted by
 // reason in skipped, so one app-bound cookie does not stop the rest.
 func ReadSites(ctx context.Context, src Source, domains []string) (list []Cookie, skipped map[string]int, err error) {
-	if src.Browser != "chrome" && src.Browser != "chromium" && src.Browser != "edge" {
-		return nil, nil, errors.New("cookie import supports chrome, edge and chromium")
+	if _, ok := Browsers[src.Browser]; !ok {
+		return nil, nil, errors.New("cookie import supports chrome, edge, brave and chromium")
 	}
 	d, err := keyring(ctx, src)
 	if err != nil {

@@ -158,6 +158,14 @@ Then start a new session of your tool (or reload its MCP servers); it now has
 the OpenBase tools, such as `session_create`, `navigate`, `screenshot` and
 `session_release`.
 
+## 7. Next: a guide for your setup
+
+[Guides](../guides/README.md) take it from here for a particular setup:
+[T3 Code](../guides/t3-code.md), [coding agents](../guides/coding-agents.md),
+[a personal agent](../guides/personal-agent.md),
+[an agent product or ADE](../guides/agent-product.md),
+[AgentRun](../guides/agentrun.md) and [a team server](../guides/self-hosting.md).
+
 ## Troubleshooting
 
 | Error (exact text) | Cause | Fix |
