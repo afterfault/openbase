@@ -20,59 +20,21 @@ import (
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/cookies"
 	"github.com/afterfault/openbase/internal/local"
-	"github.com/afterfault/openbase/internal/logins"
 	"github.com/afterfault/openbase/internal/onscreen"
 )
-
-// restore writes a saved login into a new browser context, from its first
-// tab, and leaves that tab blank.
-func restore(ctx context.Context, b *browser.Browser, st browser.State) error {
-	if err := b.SetStateCookies(ctx, st.Cookies, false); err != nil {
-		return err
-	}
-	if len(st.Origins) == 0 {
-		return nil
-	}
-	_, tab := b.Tabs()
-	if err := b.RestoreLocalStorage(ctx, tab, st.Origins); err != nil {
-		return err
-	}
-	_, err := b.Navigate(ctx, tab, "about:blank", 10*time.Second)
-	return err
-}
 
 // save writes what changed in the session's cookies and storage to its
 // login profile. A failure is logged: the command it follows succeeded. It
 // returns a note for the command's output the first time the session
 // writes a login profile unencrypted.
-func (s *session) save(ctx context.Context) (note string) {
-	list, err := s.b.StateCookies(ctx)
+func (s *session) save(ctx context.Context) string {
+	note, err := s.sync.Save(ctx, s.b)
 	if err != nil {
-		s.h.logger.Warn("read the session's cookies for its login profile", "session", s.name, "err", err)
-		return ""
+		s.h.logger.Warn("save login profile", "session", s.name, "err", err)
 	}
-	after := browser.State{Cookies: list, Origins: s.b.LocalStorage(ctx)}
-	changed, err := logins.Update(s.h.dir, s.login, s.synced, after)
-	if err != nil {
-		s.h.logger.Warn("save login profile", "profile", s.login, "err", err)
-		return ""
+	if note != "" {
+		note = "note: " + note
 	}
-	if why := logins.Plain(); changed && why != "" && !s.plainNoted {
-		s.plainNoted = true
-		note = "note: login profile " + s.login + " saved unencrypted: " + why
-	}
-	// Origins no tab shows now keep what was synced for them.
-	merged := after.Origins
-	for _, o := range s.synced.Origins {
-		found := false
-		for _, n := range after.Origins {
-			found = found || n.Origin == o.Origin
-		}
-		if !found {
-			merged = append(merged, o)
-		}
-	}
-	s.synced = browser.State{Cookies: after.Cookies, Origins: merged}
 	return note
 }
 

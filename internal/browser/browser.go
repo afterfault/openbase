@@ -147,6 +147,8 @@ type Tab struct {
 	// bodies says the tab's network log keeps response bodies (KeepBodies).
 	bodies bool
 	frames *frameSink
+	// live gets each screencast frame while the tab is watched (Watch).
+	live func(jpeg []byte)
 	// refs holds what snapshots showed for each ref, to find an element
 	// again after the page re-renders it.
 	refs map[int64]refMeta
@@ -763,6 +765,9 @@ func (b *Browser) handle(e event) {
 			b.c.send(tab.session, "Page.screencastFrameAck", map[string]any{"sessionId": p.SessionID})
 			if tab.frames != nil {
 				tab.frames.add(p.Data, p.Metadata, false)
+			}
+			if tab.live != nil {
+				tab.live(p.Data) // under b.mu: it only keeps the frame
 			}
 		}
 	case e.method == "Page.frameStartedLoading" || e.method == "Page.frameRequestedNavigation":

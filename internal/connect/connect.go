@@ -137,10 +137,23 @@ var keyPattern = regexp.MustCompile(`ob_live_[A-Za-z0-9]{32}`)
 
 // Redact replaces the given keys, and anything shaped like an OpenBase API
 // key, with <OPENBASE_API_KEY>, for output that may land in a transcript.
+//
+// A key of any length is replaced where an entry holds it: quoted as a
+// value, or after "Bearer ". A key of 8 characters or more is replaced
+// everywhere. A short key (a bootstrap key such as "devkey") is not
+// replaced inside other words, which it could match by chance.
 func Redact(text string, keys ...string) string {
+	const mask = "<OPENBASE_API_KEY>"
 	for _, k := range keys {
-		if len(k) >= 8 {
-			text = strings.ReplaceAll(text, k, "<OPENBASE_API_KEY>")
+		switch {
+		case k == "":
+		case len(k) >= 8:
+			text = strings.ReplaceAll(text, k, mask)
+		default:
+			for _, q := range []string{`"`, `'`} {
+				text = strings.ReplaceAll(text, q+k+q, q+mask+q)
+				text = strings.ReplaceAll(text, q+"Bearer "+k+q, q+"Bearer "+mask+q)
+			}
 		}
 	}
 	return keyPattern.ReplaceAllString(text, "<OPENBASE_API_KEY>")

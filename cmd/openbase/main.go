@@ -211,6 +211,9 @@ func serve(ctx context.Context) error {
 	}()
 	logger := slog.New(telemetry.LogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
 	telemetry.SetErrorLogger(logger)
+	for _, w := range cfg.PlainTextWarnings() {
+		logger.Warn(w)
+	}
 	if cfg.Telemetry.Enabled() {
 		logger.Info("OpenTelemetry export on", "endpoint", cfg.Telemetry.Endpoint, "traces", cfg.Telemetry.Traces, "metrics", cfg.Telemetry.Metrics, "logs", cfg.Telemetry.Logs)
 	}
@@ -361,7 +364,7 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		if *port > 0 {
 			logger.Warn("--tunnel is for a server's browser; the local browser reaches localhost directly", "port", *port)
 		}
-		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
+		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 		if os.Getenv("OPENBASE_MODE") == mcp.ModeLocal {
 			o.Mode = mcp.ModeLocal
 		} else if remote != nil {
@@ -395,7 +398,7 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		if herr != nil {
 			return herr
 		}
-		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
+		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 	}
 	return mcp.Bridge(ctx, o)
 }

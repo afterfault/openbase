@@ -73,9 +73,18 @@ func TestCheckRefusesForeignProjectEntry(t *testing.T) {
 
 // --dry-run and --print never show the API key, new or old.
 func TestConnectOutputHidesKey(t *testing.T) {
+	for name, keys := range map[string][2]string{
+		"generated": {"ob_live_" + strings.Repeat("k", 32), "ob_live_" + strings.Repeat("o", 32)},
+		// A bootstrap key (OPENBASE_BOOTSTRAP_API_KEY) can be any string,
+		// short ones too.
+		"short": {"s3kr1t", "0ldk"},
+	} {
+		t.Run(name, func(t *testing.T) { connectOutputHidesKey(t, keys[0], keys[1]) })
+	}
+}
+
+func connectOutputHidesKey(t *testing.T, key, old string) {
 	home := connectEnv(t)
-	key := "ob_live_" + strings.Repeat("k", 32)
-	old := "ob_live_" + strings.Repeat("o", 32)
 	t.Setenv("OPENBASE_URL", "http://127.0.0.1:1")
 	t.Setenv("OPENBASE_API_KEY", key)
 	p := filepath.Join(home, ".cursor", "mcp.json")
