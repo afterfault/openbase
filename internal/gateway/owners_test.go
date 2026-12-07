@@ -212,7 +212,7 @@ func TestOwnerGatePrivateTab(t *testing.T) {
 func TestOwnerGateAttachReplyBeforeEvent(t *testing.T) {
 	o := &owners{}
 	o.set("P1", TabOwner{Owner: "human"})
-	g := newOwnerGate("s", "agent:a", "", o.load)
+	g := newOwnerGate("s", "agent:a", "", o.load).withLinks(pagesOf("P1"))
 	ctx := t.Context()
 	for id, target := range map[int]string{1: "P1", 2: "SOMEWORKER"} {
 		if c := code(t, g.refuse(ctx, cdp(id, "Target.attachToTarget", "", map[string]any{"targetId": target, "flatten": true}))); c != "" {
@@ -266,7 +266,7 @@ func TestOwnerGateLargeMessagesSkipped(t *testing.T) {
 func TestOwnerGatePageConnection(t *testing.T) {
 	o := &owners{}
 	o.set("P1", TabOwner{Owner: "human"})
-	g := newOwnerGate("s", "agent:a", "P1", o.load)
+	g := newOwnerGate("s", "agent:a", "P1", o.load).withLinks(pagesOf("P1", "P2"))
 	if c := code(t, g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", "", nil))); c != "tab_owned_by_other" {
 		t.Errorf("input on the human's page connection: %q", c)
 	}
@@ -278,7 +278,7 @@ func TestOwnerGatePageConnection(t *testing.T) {
 	if c := code(t, g.refuse(t.Context(), cdp(1, "DOM.getDocument", "", nil))); c != "" {
 		t.Errorf("read: %q", c)
 	}
-	other := newOwnerGate("s", "agent:a", "P2", o.load)
+	other := newOwnerGate("s", "agent:a", "P2", o.load).withLinks(pagesOf("P1", "P2"))
 	if c := code(t, other.refuse(t.Context(), cdp(1, "Target.closeTarget", "", map[string]any{"targetId": "P1"}))); c != "tab_owned_by_other" {
 		t.Errorf("closing the human's tab from another page connection: %q", c)
 	}
@@ -289,7 +289,7 @@ func TestOwnerGatePageConnection(t *testing.T) {
 
 func TestOwnerGateReadFailure(t *testing.T) {
 	o := &owners{err: errors.New("db down")}
-	g := newOwnerGate("s", "agent:a", "P1", o.load)
+	g := newOwnerGate("s", "agent:a", "P1", o.load).withLinks(pagesOf("P1", "P9"))
 	reply := g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", "", nil))
 	if code(t, reply) != "tab_owner_unknown" || !strings.Contains(string(reply), "retryable") {
 		t.Fatalf("input with owners unknown: %s", reply)
@@ -382,5 +382,17 @@ func TestPrincipal(t *testing.T) {
 		if got := Principal(in); got != want {
 			t.Errorf("Principal(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// pagesOf lists ids as the browser's page targets, none opened by another
+// (what PageOpeners reads).
+func pagesOf(ids ...string) func(context.Context) (map[string]string, error) {
+	return func(context.Context) (map[string]string, error) {
+		m := make(map[string]string, len(ids))
+		for _, id := range ids {
+			m[id] = ""
+		}
+		return m, nil
 	}
 }

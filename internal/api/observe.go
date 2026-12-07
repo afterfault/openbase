@@ -412,7 +412,11 @@ func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	hidden, err := a.hiddenTabs(r.Context(), record.ID, access)
+	ids := make([]string, 0, len(info.Pages))
+	for _, p := range info.Pages {
+		ids = append(ids, p.ID)
+	}
+	hidden, err := a.hiddenTabs(r.Context(), record, access, ids)
 	if err != nil {
 		fail(w, err)
 		return
@@ -475,7 +479,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	input := access.input
 	target := r.URL.Query().Get("pageId")
-	owned := &humanInput{a: a, session: record.ID, page: target, agent: access.agentSide()}
+	owned := &humanInput{a: a, rec: record, page: target, agent: access.agentSide()}
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
 		return

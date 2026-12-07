@@ -57,6 +57,9 @@ type API struct {
 	log      *slog.Logger
 	// mcpChanged hears that a project's MCP settings changed (OnMCPSettings).
 	mcpChanged func(project string)
+	// pageOpeners reads a session's page targets and their openers (Pages);
+	// nil reads them with gateway.PageOpeners.
+	pageOpeners func(ctx context.Context, rec store.Session) (map[string]string, error)
 }
 
 // OnMCPSettings sets what hears that a project's MCP settings changed. Call

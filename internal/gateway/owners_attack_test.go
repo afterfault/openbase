@@ -37,7 +37,7 @@ func attackOwners() *owners {
 // target's, not the connection's page.
 func TestOwnerGatePageConnectionAttach(t *testing.T) {
 	o := attackOwners()
-	g := newOwnerGate("s", "agent:a", "MINE", o.load)
+	g := newOwnerGate("s", "agent:a", "MINE", o.load).withLinks(pagesOf("MINE", "VICTIM", "PRIV"))
 	ctx := t.Context()
 	if g.tap() == nil {
 		t.Fatal("a page connection must map the sessions it attaches")
@@ -134,7 +134,7 @@ func TestOwnerGateExactKeys(t *testing.T) {
 // sessions: each reply maps the session its own attach named.
 func TestOwnerGatePendingAttachPerSession(t *testing.T) {
 	o := attackOwners()
-	g := newOwnerGate("s", "agent:a", "", o.load)
+	g := newOwnerGate("s", "agent:a", "", o.load).withLinks(pagesOf("MINE", "VICTIM", "PRIV"))
 	ctx := t.Context()
 	feed(g, `{"method":"Target.attachedToTarget","params":{"sessionId":"B","targetInfo":{"targetId":"BROWSER","type":"browser"}}}`)
 	for _, m := range []string{
@@ -172,7 +172,7 @@ func TestOwnerGateSlowRead(t *testing.T) {
 		}
 		return m, err
 	}
-	g := newOwnerGate("s", "agent:a", "P1", load)
+	g := newOwnerGate("s", "agent:a", "P1", load).withLinks(pagesOf("P1"))
 	if c := code(t, g.refuse(t.Context(), cdp(1, "Input.dispatchKeyEvent", "", nil))); c != "" {
 		t.Fatalf("own tab: %q", c)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/tabref"
 )
 
 // Activity events of tab ownership and annotations.
@@ -330,11 +331,18 @@ func (a *API) liveTabs(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if access.agentSide() {
-		for i := range tabs {
-			if tabs[i].Private {
-				tabs[i].URL, tabs[i].Title = "", ""
-			}
+	ids := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		ids = append(ids, t.PageID)
+	}
+	hidden, err := a.hiddenTabs(r.Context(), rec, access, ids)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for i := range tabs {
+		if hidden[tabs[i].PageID] {
+			tabs[i].URL, tabs[i].Title = "", ""
 		}
 	}
 	write(w, 200, map[string]any{"tabs": tabs})
@@ -381,13 +389,15 @@ func (a *API) liveTabOwner(w http.ResponseWriter, r *http.Request) {
 
 // humanInput decides whether a person's live-view input may reach a tab:
 // not while an agent owns the tab, unless the person holds control of the
-// whole session. It reads the owner at most every OwnerCacheFor.
+// whole session. It reads the owners at most every OwnerCacheFor.
 //
 // With agent set the input is the agent's own (liveAccess.agentSide): it
 // is refused on any owned tab, and hidden reports a tab private to anyone.
+// A tab's owner is its own, else that of the page that opened it
+// (tabref.Pages.OwnerOf).
 type humanInput struct {
 	a       *API
-	session string
+	rec     store.Session
 	page    string
 	agent   bool
 	mu      sync.Mutex
@@ -418,41 +428,95 @@ func (h *humanInput) refusal(ctx context.Context) string {
 	h.refused, h.private = "", ""
 	ctx, cancel := context.WithTimeout(ctx, gateway.OwnerReadMax)
 	defer cancel()
-	owners, err := h.a.db.TabOwners(ctx, h.session)
-	switch {
-	case err != nil:
-		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
-		h.private = h.refused
-	case h.agent:
-		for _, o := range owners {
-			if o.PageID != h.page {
-				continue
-			}
-			h.refused = "tab_owned_by_other: " + o.Owner + " owns this tab, and this link is the agent's; the agent drives its own tabs"
-			if o.Private {
-				h.private = "tab_private: this tab is private to " + o.Owner
-			}
-		}
-	default:
-		for _, o := range owners {
-			if o.PageID != h.page || o.Owner == store.OwnerHuman {
-				continue
-			}
-			c, err := h.a.db.Control(ctx, h.session)
-			if err != nil {
-				h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
-			} else if c.Holder != store.HolderHuman {
-				h.refused = "tab_owned_by_other: " + o.Owner + " owns this tab; take it first"
-			}
+	const unread = "tab_owner_unknown: could not check who owns this tab; try again"
+	owners, err := h.a.db.TabOwners(ctx, h.rec.ID)
+	if err == nil && len(owners) > 0 {
+		var pages tabref.Pages
+		if pages, err = h.a.Pages(ctx, h.rec); err == nil {
+			h.refused, h.private, err = liveTabAccess(OwnerMap(owners), pages, h.page, h.agent, func() (bool, error) {
+				c, err := h.a.db.Control(ctx, h.rec.ID)
+				return c.Holder == store.HolderHuman, err
+			})
 		}
 	}
-	if time.Since(at) >= gateway.OwnerReadMax {
-		// Too slow to be sure it is newer than a transfer that has returned.
-		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
-		h.private = h.refused
+	if err != nil || time.Since(at) >= gateway.OwnerReadMax {
+		// Unread, or too slow to be sure it is newer than a transfer that
+		// has returned.
+		h.refused, h.private = unread, unread
 	}
 	h.read = at
 	return h.refused
+}
+
+// liveTabAccess decides the live view's access to page while tabs are
+// owned: refused is why input may not reach it, private why the agent's own
+// credential may not watch it ("" when it may). agent is the agent's own
+// credential; personHolds reads whether a person holds the session's
+// control.
+func liveTabAccess(owners map[string]tabref.Owner, pages tabref.Pages, page string, agent bool, personHolds func() (bool, error)) (refused, private string, err error) {
+	if len(owners) == 0 {
+		return "", "", nil
+	}
+	ref := pages.Lookup(page)
+	if ref.Kind() == tabref.Unknown {
+		why := "tab_owner_unknown_target: " + page + " is not an open tab of this session"
+		return why, why, nil
+	}
+	o, via, owned := pages.OwnerOf(owners, ref)
+	from := ""
+	if via != "" {
+		from = " (it was opened from tab " + via + ")"
+	}
+	if agent {
+		if owned {
+			refused = "tab_owned_by_other: " + o.Owner + " owns this tab" + from + ", and this link is the agent's; the agent drives its own tabs"
+			if o.Private {
+				private = "tab_private: this tab is private to " + o.Owner + from
+			}
+			return refused, private, nil
+		}
+		if linked, x, ok := pages.Linked(owners, ref, ""); ok {
+			refused = "tab_linked: this tab and tab " + linked + ", which " + x.Owner + " owns, are linked by window.opener, and this link is the agent's"
+		}
+		return refused, "", nil
+	}
+	if !owned || o.Owner == store.OwnerHuman {
+		return "", "", nil
+	}
+	holds, err := personHolds()
+	if err != nil {
+		return "", "", err
+	}
+	if !holds {
+		refused = "tab_owned_by_other: " + o.Owner + " owns this tab" + from + "; take it first"
+	}
+	return refused, "", nil
+}
+
+// OwnerMap is a session's tab owners by page target id.
+func OwnerMap(list []store.TabOwner) map[string]tabref.Owner {
+	m := make(map[string]tabref.Owner, len(list))
+	for _, o := range list {
+		m[o.PageID] = tabref.Owner{Owner: o.Owner, Private: o.Private}
+	}
+	return m
+}
+
+// Pages reads the page targets of a running session's browser and the page
+// that opened each (gateway.PageOpeners): the only list a tab id is checked
+// against.
+func (a *API) Pages(ctx context.Context, rec store.Session) (tabref.Pages, error) {
+	read := a.pageOpeners
+	if read == nil {
+		read = func(ctx context.Context, rec store.Session) (map[string]string, error) {
+			return gateway.PageOpeners(ctx, rec.AgentURL, a.signer.AgentToken(rec.ID))
+		}
+	}
+	m, err := read(ctx, rec)
+	if err != nil {
+		return tabref.Pages{}, err
+	}
+	return tabref.Listed(m), nil
 }
 
 type annotateBody struct {
@@ -565,7 +629,7 @@ func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": note, "ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path}
-	if owners, err := a.db.TabOwners(ctx, rec.ID); err != nil || slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.PageID == v.PageID && o.Private }) {
+	if a.privateTab(ctx, rec, v.PageID) {
 		// The session's event stream is shared: what a private tab shows
 		// stays out of it (the annotations list filters it per caller).
 		event = map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": "", "ref": "", "path": "", "private": true}
@@ -612,21 +676,51 @@ func (a *API) tabRoutes(m *http.ServeMux) {
 	}
 }
 
-// hiddenTabs is the tabs whose URL and title the credential may not see:
-// for the agent's own credentials (agentSide), the private ones.
-func (a *API) hiddenTabs(ctx context.Context, session string, access liveAccess) (map[string]bool, error) {
+// hiddenTabs is the tabs, of ids, whose URL and title the credential may
+// not see: for the agent's own credentials (agentSide), those private to
+// anyone, by their own owner or the one of the page that opened them. An id
+// that is not an open page is hidden too.
+func (a *API) hiddenTabs(ctx context.Context, rec store.Session, access liveAccess, ids []string) (map[string]bool, error) {
 	if !access.agentSide() {
 		return nil, nil
 	}
-	owners, err := a.db.TabOwners(ctx, session)
+	owners, err := a.db.TabOwners(ctx, rec.ID)
 	if err != nil {
 		return nil, err
 	}
+	if !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.Private }) {
+		return nil, nil
+	}
+	pages, err := a.Pages(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
+	om := OwnerMap(owners)
 	hidden := map[string]bool{}
-	for _, o := range owners {
-		if o.Private {
-			hidden[o.PageID] = true
+	for _, id := range ids {
+		ref := pages.Lookup(id)
+		o, _, owned := pages.OwnerOf(om, ref)
+		if ref.Kind() == tabref.Unknown || owned && o.Private {
+			hidden[id] = true
 		}
 	}
 	return hidden, nil
+}
+
+// privateTab reports whether page is private to anyone, by its own owner
+// or the one of the page that opened it; true when that can't be read.
+func (a *API) privateTab(ctx context.Context, rec store.Session, page string) bool {
+	owners, err := a.db.TabOwners(ctx, rec.ID)
+	if err != nil {
+		return true
+	}
+	if !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.Private }) {
+		return false
+	}
+	pages, err := a.Pages(ctx, rec)
+	if err != nil {
+		return true
+	}
+	o, _, owned := pages.OwnerOf(OwnerMap(owners), pages.Lookup(page))
+	return owned && o.Private
 }

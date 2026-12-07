@@ -88,3 +88,70 @@ func TestEffectiveOwner(t *testing.T) {
 		}
 	}
 }
+
+// TestClaimInheritedTab: a popup with no owner row is its opener's owner's,
+// so claiming it is claiming from that owner: never from a person, from
+// another agent only by force. Before, only the popup's own row was read,
+// so the person's popup was claimable, and then opener.location drove the
+// person's tab.
+func TestClaimInheritedTab(t *testing.T) {
+	owners := []store.TabOwner{{PageID: "H", Owner: "human"}, {PageID: "B", Owner: "agent:b"}, {PageID: "A", Owner: "agent:a"}}
+	tabs := []browser.Tab{{TargetID: "H"}, {TargetID: "POP", Opener: "H"}, {TargetID: "POP2", Opener: "POP"}, {TargetID: "B"}, {TargetID: "BPOP", Opener: "B"},
+		{TargetID: "A"}, {TargetID: "APOP", Opener: "A"}, {TargetID: "FREE"}}
+	for _, c := range []struct {
+		page          string
+		cur           *store.TabOwner
+		force         bool
+		refused, took bool
+	}{
+		{"POP", nil, false, true, false},
+		{"POP", nil, true, true, false},
+		{"POP2", nil, true, true, false},
+		{"BPOP", nil, false, true, false},
+		{"BPOP", nil, true, false, true},
+		{"APOP", nil, false, false, false},
+		{"FREE", nil, false, false, false},
+		{"POP", &store.TabOwner{PageID: "POP", Owner: "agent:a"}, false, false, false},
+		{"H", &store.TabOwner{PageID: "H", Owner: "human"}, true, true, false},
+	} {
+		forced, err := claimRefusal(c.cur, owners, tabs, c.page, "agent:a", c.force)
+		if (err != nil) != c.refused || forced != c.took {
+			t.Errorf("claim %s (force %v): forced %v, err %v", c.page, c.force, forced, err)
+		}
+	}
+}
+
+// TestTabRefusalLinks: a tab is not driven while another owner has a tab it
+// can script through window.opener, up its opener chain or down through
+// the pages it opened; reading still works. A page id that is no open tab
+// is refused, not taken for an unowned tab.
+func TestTabRefusalLinks(t *testing.T) {
+	owners := []store.TabOwner{{PageID: "H", Owner: "human"}, {PageID: "POP", Owner: "agent:a"}, {PageID: "G", Owner: "human"}, {PageID: "SOLO", Owner: "agent:a"}}
+	tabs := []browser.Tab{{TargetID: "H"}, {TargetID: "POP", Opener: "H"}, {TargetID: "A"}, {TargetID: "C", Opener: "A"}, {TargetID: "G", Opener: "C"},
+		{TargetID: "SOLO"}}
+	for _, c := range []struct {
+		page, code, linked string
+		driving            bool
+	}{
+		{"POP", "tab_linked", "H", true},
+		{"POP", "", "", false},
+		{"A", "tab_linked", "G", true},
+		{"SOLO", "", "", true},
+		{"H", "tab_owned_by_other", "", true},
+	} {
+		e, err := tabRefusal(owners, tabs, c.page, "agent:a", c.driving)
+		if err != nil {
+			t.Fatalf("%s: %v", c.page, err)
+		}
+		got, linked := "", ""
+		if e != nil {
+			got, linked = e.code(), e.linked
+		}
+		if got != c.code || linked != c.linked {
+			t.Errorf("%s (driving %v): %q linked %q, want %q %q", c.page, c.driving, got, linked, c.code, c.linked)
+		}
+	}
+	if _, err := tabRefusal(owners, tabs, "OOPIF", "agent:a", true); err == nil {
+		t.Error("a frame id was taken for a tab")
+	}
+}

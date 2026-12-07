@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/store"
+	"github.com/afterfault/openbase/internal/tabref"
 )
 
 // principal is the owner name of the call's MCP client.
@@ -34,7 +36,8 @@ type tabOwned struct {
 	// opener: the tab is unowned, but a page of owner's tab opened it and
 	// can script it, so it is owner's (effectiveOwner).
 	opener string
-	// linked: the tab opened this one, which owner has, and can script it.
+	// linked: a tab owner has that this one can script through
+	// window.opener (it opened this one, or this one opened it).
 	linked string
 }
 
@@ -61,8 +64,8 @@ func (e *tabOwned) Error() string {
 			"List them with tabs action=list; %s.", e.tab, next)
 	}
 	if e.linked != "" {
-		return fmt.Sprintf("tab_linked: tab %s opened tab %s, which %s owns, and its pages can script that tab, so this agent cannot drive tab %s "+
-			"until %s is given back or closed. Reading tools still work on it.", e.tab, e.linked, e.owner, e.tab, e.linked)
+		return fmt.Sprintf("tab_linked: tab %s and tab %s, which %s owns, are linked by window.opener (one opened the other), so pages of tab %s can script it; "+
+			"this agent cannot drive tab %s until %s is given back or closed. Reading tools still work on it.", e.tab, e.linked, e.owner, e.tab, e.tab, e.linked)
 	}
 	what := "is owned by " + e.owner + ", so this agent cannot drive it"
 	if e.private {
@@ -172,58 +175,74 @@ type tabWatch struct {
 func (k *call) ownedError(owners []store.TabOwner, b *browser.Browser, tab, page string) error {
 	me := k.principal()
 	tabs, _ := b.Tabs()
-	o, via, owned := effectiveOwner(owners, tabs, page)
 	if tab == "" {
 		tab = shortTab(b, page)
 	}
-	if !owned || o.Owner == me {
-		if !k.driving {
-			return nil
-		}
-		// A tab whose page opened another owner's tab can script it.
-		for _, t := range tabs {
-			if t.Opener != page || t.TargetID == page {
-				continue
-			}
-			if x, _, ok := effectiveOwner(owners, tabs, t.TargetID); ok && x.Owner != me {
-				return &tabOwned{tab: tab, page: page, owner: x.Owner, linked: t.ID, mine: myTabs(owners, b, me)}
-			}
-		}
+	e, err := tabRefusal(owners, tabs, page, me, k.driving)
+	if err != nil {
+		return fmt.Errorf("tab %s %w", tab, err)
+	}
+	if e == nil {
 		return nil
 	}
-	if !o.Private && !k.driving {
-		return nil
+	e.tab, e.mine = tab, myTabs(owners, b, me)
+	if e.linked != "" {
+		e.linked = shortTab(b, e.linked)
 	}
-	e := &tabOwned{tab: tab, page: page, owner: o.Owner, private: o.Private, mine: myTabs(owners, b, me)}
-	if via != "" {
-		e.opener = shortTab(b, via)
+	if e.opener != "" {
+		e.opener = shortTab(b, e.opener)
 	}
 	return e
 }
 
+// tabRefusal is why principal me may not use page, among the browser's
+// open tabs (nil when it may); driving is a call that changes the tab. Its
+// linked and opener are page target ids.
+func tabRefusal(owners []store.TabOwner, tabs []browser.Tab, page, me string, driving bool) (*tabOwned, error) {
+	pages, om := pagesOf(tabs), api.OwnerMap(owners)
+	ref := pages.Lookup(page)
+	if ref.Kind() == tabref.Unknown {
+		return nil, errors.New("is not an open tab of this session; list them with tabs action=list")
+	}
+	o, via, owned := pages.OwnerOf(om, ref)
+	if !owned || o.Owner == me {
+		if !driving {
+			return nil, nil
+		}
+		// A tab can script the page that opened it and the pages it
+		// opened: while another owner has one, it is not driven.
+		if linked, x, ok := pages.Linked(om, ref, me); ok {
+			return &tabOwned{tab: page, page: page, owner: x.Owner, linked: linked}, nil
+		}
+		return nil, nil
+	}
+	if !o.Private && !driving {
+		return nil, nil
+	}
+	return &tabOwned{tab: page, page: page, owner: o.Owner, private: o.Private, opener: via}, nil
+}
+
+// pagesOf is the browser's open tabs as tabref.Pages: the list a tab id is
+// checked against.
+func pagesOf(tabs []browser.Tab) tabref.Pages {
+	m := make(map[string]string, len(tabs))
+	for _, t := range tabs {
+		m[t.TargetID] = t.Opener
+	}
+	return tabref.Listed(m)
+}
+
 // effectiveOwner is the owner of a page: its own, else that of the page
 // that opened it and can still script it (window.opener), and so on up.
-// via is the owned page it comes from when that is not page itself.
+// via is the owned page it comes from when that is not page itself. A page
+// not among tabs has none.
 func effectiveOwner(owners []store.TabOwner, tabs []browser.Tab, page string) (o store.TabOwner, via string, ok bool) {
-	opener := make(map[string]string, len(tabs))
-	for _, t := range tabs {
-		opener[t.TargetID] = t.Opener
+	pages := pagesOf(tabs)
+	x, via, ok := pages.OwnerOf(api.OwnerMap(owners), pages.Lookup(page))
+	if !ok {
+		return store.TabOwner{}, "", false
 	}
-	p := page
-	for range 16 {
-		if i := slices.IndexFunc(owners, func(o store.TabOwner) bool { return o.PageID == p }); i >= 0 {
-			if p != page {
-				via = p
-			}
-			return owners[i], via, true
-		}
-		next := opener[p]
-		if next == "" || next == page {
-			break
-		}
-		p = next
-	}
-	return store.TabOwner{}, "", false
+	return store.TabOwner{PageID: cmp.Or(via, page), Owner: x.Owner, Private: x.Private}, via, true
 }
 
 // mayDrive reports, for crash recovery, whether the call may drive a tab:
@@ -340,17 +359,18 @@ func (s *Server) transferTab(ctx context.Context, k *call, r store.Session, b *b
 	switch in.Action {
 	case "claim":
 		t.Owner = me
+		// A tab with no owner of its own is that of the page that opened
+		// it (window.opener reaches back into it): claiming it takes it
+		// from that owner.
+		owners, err := s.d.DB.TabOwners(ctx, r.ID)
+		if err != nil {
+			return result{}, err
+		}
+		tabs, _ := b.Tabs()
 		allow = func(cur *store.TabOwner, t *store.TabTransfer) error {
-			switch {
-			case cur == nil || cur.Owner == me:
-				return nil
-			case cur.Owner == store.OwnerHuman:
-				return errors.New("a person owns this tab; only they can give it to you")
-			case !in.Force:
-				return fmt.Errorf("tab is owned by %s; pass force=true to take it (the change is logged)", cur.Owner)
-			}
-			t.Forced = true
-			return nil
+			forced, err := claimRefusal(cur, owners, tabs, page, me, in.Force)
+			t.Forced = forced
+			return err
 		}
 	case "release", "give":
 		if in.Action == "give" {
@@ -370,6 +390,30 @@ func (s *Server) transferTab(ctx context.Context, k *call, r store.Session, b *b
 		return result{}, err
 	}
 	return result{text: k.ownedTabList(ctx, r.ID, b)}, nil
+}
+
+// claimRefusal is why principal me may not claim page (nil when it may),
+// and whether the claim takes it by force. cur is the page's own owner row
+// (nil for none); a page with none is that of the page that opened it
+// (window.opener reaches back into it), so claiming it takes it from that
+// owner. Agents never take a person's tab, and take another agent's only
+// with force.
+func claimRefusal(cur *store.TabOwner, owners []store.TabOwner, tabs []browser.Tab, page, me string, force bool) (forced bool, err error) {
+	owner, from := "", ""
+	if cur != nil {
+		owner = cur.Owner
+	} else if o, via, ok := effectiveOwner(owners, tabs, page); ok {
+		owner, from = o.Owner, " (a page in its tab "+via+" opened it and can script it)"
+	}
+	switch {
+	case owner == "" || owner == me:
+		return false, nil
+	case owner == store.OwnerHuman:
+		return false, errors.New("a person owns this tab" + from + "; only they can give it to you")
+	case !force:
+		return false, fmt.Errorf("tab is owned by %s%s; pass force=true to take it (the change is logged)", owner, from)
+	}
+	return true, nil
 }
 
 // claimOpened gives a tab the caller just opened to the caller, when the
@@ -501,8 +545,9 @@ func annotationText(n store.Annotation) (string, string) {
 }
 
 // visibleAnnotations drops the annotations made on tabs private to a
-// principal other than the caller: a private tab hides its reads, and an
-// annotation is one (the page's URL, title, element and a crop).
+// principal other than the caller, by their own owner or the one of the
+// page that opened them: a private tab hides its reads, and an annotation is
+// one (the page's URL, title, element and a crop).
 func (s *Server) visibleAnnotations(ctx context.Context, k *call, session string, list []store.Annotation) ([]store.Annotation, error) {
 	if len(list) == 0 {
 		return list, nil
@@ -512,8 +557,26 @@ func (s *Server) visibleAnnotations(ctx context.Context, k *call, session string
 		return nil, err
 	}
 	me := k.principal()
+	if !slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.Private && o.Owner != me }) {
+		return list, nil
+	}
+	r, err := k.sessionID(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	pages, err := s.d.API.Pages(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	om := api.OwnerMap(owners)
 	return slices.DeleteFunc(slices.Clone(list), func(n store.Annotation) bool {
-		return slices.ContainsFunc(owners, func(o store.TabOwner) bool { return o.PageID == n.PageID && o.Private && o.Owner != me })
+		o, _, owned := pages.OwnerOf(om, pages.Lookup(n.PageID))
+		if !owned {
+			// A closed tab: only its own row, if it is still there, says.
+			x, own := om[n.PageID]
+			o, owned = x, own
+		}
+		return owned && o.Private && o.Owner != me
 	}), nil
 }
 

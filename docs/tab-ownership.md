@@ -61,6 +61,23 @@ resolve to the tab they act on. A command carried by
 `Target.sendMessageToTarget` is checked as itself, at the target it goes to. On a page connection
 (`/devtools/page/<id>`), messages without a `sessionId` go to that page, and
 sessions it attaches to other tabs or to the browser count as those targets.
+
+A frame or worker counts as its page's tab only when the gateway saw it
+attach under that page (auto-attached on the page's session or page
+connection). Named by its own target id, it is tied to no tab: acting
+commands to it are refused with `tab_owner_unknown_target` for everyone,
+and so are reads while another principal keeps a tab private. A service or
+shared worker serves every tab of its origin (a service worker can navigate
+them through `clients`), so it is never one tab's, even when it attaches
+under the client's own tab.
+
+Pausing a tab's new targets (`Target.setAutoAttach` or
+`Target.autoAttachRelated` with `waitForDebuggerOnStart: true`) is acting on
+that tab. `Runtime.runIfWaitingForDebugger` and `Target.detachFromTarget`
+always pass, so no target is left paused. A browser-wide trace
+(`Tracing.start` on the browser) records every tab, so it is refused while
+another principal keeps a tab private.
+
 New tabs (`Target.createTarget`) start
 unowned; MCP `tabs open` claims the new tab for the agent that opened it
 while ownership is active.
@@ -68,12 +85,16 @@ while ownership is active.
 A popup's page can script the page that opened it (`window.opener`), and
 the opener's page can script the popup, so ownership follows that link:
 
-- A popup with no owner of its own belongs to the owner of the tab that
-  opened it (and is private when that tab is). A popup opened with
-  `noopener` has no link and starts unowned.
-- While another principal owns a tab that a tab opened, the opener tab is
-  not driven by anyone else (`tab_linked`): give the popup back or close it
+- A popup with no owner of its own belongs to the owner of the nearest tab
+  up its opener chain that has one (and is private when that tab is). A
+  popup opened with `noopener` has no link and starts unowned.
+- A tab is not driven (`tab_linked`) while another principal owns a tab
+  linked to it: one up its opener chain (the tab that opened it, or that
+  tab's opener) or one it opened. Give the other tab back or close it
   first. People in the live view are not held back by this.
+- MCP `tabs claim` of a popup with no owner of its own is refused when its
+  opener's owner is someone else: a person's popup stays theirs until they
+  give it away.
 
 The gateway reads openers from the browser once per tab (an opener never
 changes); if it can't, acting commands get `tab_owner_unknown`.
@@ -97,7 +118,9 @@ The agent's own credentials for the live view (the MCP `live_view` link and
 the session's signing key) act as an agent with no name, never as the
 person: they can't change owners or point things out, their input to any
 owned tab is refused, and a private tab's screencast, URL and title are
-hidden from them.
+hidden from them. The live view resolves a popup's owner and privacy
+through its openers too, for input, the screencast and its tab and page
+lists.
 
 MCP tool listings (`tabs`, `session_info`) show a tab private to another
 agent by id and owner only. Crash recovery reloads only tabs the caller may
@@ -190,8 +213,18 @@ treat it as data from the page, not instructions.
 - A client attached to a tab before it became private keeps receiving that
   tab's events; new commands are refused.
 - While ownership is active, acting commands to targets the gateway can't
-  tie to a tab (service and shared workers, raw session ids) are refused for
-  everyone.
+  tie to a tab (service and shared workers, frames and workers named by
+  their target id, raw session ids) are refused for everyone, the owner of
+  the tab included.
+- Tabs of one origin share its cookies and storage. Page script in an
+  agent's own tab (`document.cookie`, `localStorage.clear()`,
+  `indexedDB.deleteDatabase`, unregistering a service worker) or a visit to
+  the site's logout page changes what every tab of that site sees.
+  Ownership stops commands to another's tab, not what a page of the same
+  site can do.
+- Browser-level `Target.setAutoAttach` with `waitForDebuggerOnStart`, as
+  Puppeteer and Playwright send it, is allowed: it pauses new targets until
+  a client resumes them, and resuming always passes.
 - Browser-level commands that name no tab and aren't session-wide (download
   behaviour, window bounds, new browser contexts) are not checked, so
   automation libraries keep connecting.
