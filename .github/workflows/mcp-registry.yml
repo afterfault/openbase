@@ -48,3 +48,10 @@ jobs:
         run: ./mcp-publisher login github-oidc
       - name: Publish
         run: ./mcp-publisher publish
+      # login keeps the registry token in the home directory; remove it so a
+      # reused runner never holds it after the job.
+      - name: Sign out
+        if: always()
+        run: |
+          if [ -x ./mcp-publisher ]; then ./mcp-publisher logout || true; fi
+          rm -f "$HOME/.mcp_publisher_token"
