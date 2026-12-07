@@ -162,7 +162,7 @@ func loginCommand(ctx context.Context, args []string, out io.Writer, in io.Reade
 	f.StringVar(&o.Context, "context", "", "context name or ID")
 	f.BoolVar(&noOpen, "no-open", false, "print the sign-in link only")
 	f.DurationVar(&o.Wait, "wait", 30*time.Minute, "how long to wait for Done")
-	f.StringVar(&importFrom, "import-from", "", "experimental: import cookies from a local browser (chrome or chromium)")
+	f.StringVar(&importFrom, "import-from", "", "experimental: import cookies from a local browser (chrome, edge, brave or chromium)")
 	f.StringVar(&domain, "domain", "", "the site whose cookies to import")
 	f.StringVar(&profile, "profile", "", "browser profile directory")
 	f.BoolVar(&yes, "yes", false, "import without asking")

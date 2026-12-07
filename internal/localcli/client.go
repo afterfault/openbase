@@ -39,7 +39,7 @@ Inspect    console [--errors] [--warnings] [--clear] | network [--failed] [--cle
            attrs <@eN|selector> | css <@eN|selector> <property>...
            is <visible|hidden|enabled|disabled|checked|editable|focused> <@eN|selector>
 Logins     cookies import <file> [--domain d]  (JSON or Netscape cookies.txt)
-           cookies import --from chrome|edge [--domain d]  (asks the person first)
+           cookies import --from chrome|edge|brave [--domain d]  (asks the person first)
            handoff [url] [--timeout 10m] | handback
 Approve    pending [--all] | approve <id> [--reason text] | reject <id> [--reason text]
            (requests a safe-action session holds for a person's decision)
@@ -517,7 +517,7 @@ func prepare(args []string, tmp string) ([]string, string, error) {
 				i++
 			default:
 				if strings.HasPrefix(a, "-") || script != "" {
-					return nil, "", usage("cookies import <file> [--domain d] | cookies import --from chrome|edge [--domain d]")
+					return nil, "", usage("cookies import <file> [--domain d] | cookies import --from chrome|edge|brave [--domain d]")
 				}
 				b, err := os.ReadFile(a) //nolint:gosec // the file the caller named
 				if err != nil {

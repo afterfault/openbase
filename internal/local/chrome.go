@@ -40,9 +40,15 @@ var getenv = os.Getenv
 // startWait bounds how long a browser has to answer on its debugging pipe.
 var startWait = 30 * time.Second
 
-// chromeArgs is what a local browser starts with: chromeFlags, then the
-// page it opens.
+// chromeArgs is what a local browser starts with: chromeFlags, then how it
+// starts. A headless or off-screen browser starts on about:blank. One on
+// the screen starts with no window: every page it shows is in a browser
+// context of its own, which opens its own window, so a start window would
+// only sit beside it, blank (a handoff showed two windows).
 func chromeArgs(profileDir string, headed, offscreen bool) []string {
+	if headed && !offscreen {
+		return append(chromeFlags(profileDir, headed, offscreen), "--no-startup-window")
+	}
 	return append(chromeFlags(profileDir, headed, offscreen), "about:blank")
 }
 
