@@ -61,7 +61,7 @@ func downloadText(d store.Download, r io.Reader) (result, error) {
 
 type navigateIn struct {
 	URL       string `json:"url" jsonschema:"URL to open, or back, forward or reload"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty" jsonschema:"default the current session"`
 	Tab       string `json:"tab,omitempty" jsonschema:"tab id like t2; default the active tab"`
 	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"load timeout (default 30000)"`
@@ -74,7 +74,7 @@ type snapshotIn struct {
 	Ref         string `json:"ref,omitempty" jsonschema:"only this element's subtree"`
 	Selector    string `json:"selector,omitempty" jsonschema:"only the subtree of the first element matching this CSS selector, like main or #content"`
 	Interactive bool   `json:"interactive,omitempty" jsonschema:"only interactive elements and headings (smaller)"`
-	Compact     bool   `json:"compact,omitempty" jsonschema:"experimental: a flatter view about a third the size, same refs; long link lists are cut to a count"`
+	Compact     *bool  `json:"compact,omitempty" jsonschema:"flat view about a third the size of the tree, same refs, long link lists cut to a count (default true in the core and browse profiles; false gives the indented tree)"`
 	Hrefs       *bool  `json:"hrefs,omitempty" jsonschema:"show where links go (-> /path); default true, except in interactive mode"`
 	Find        string `json:"find,omitempty" jsonschema:"text or regular expression (case-insensitive) to search the whole page for: returns only the matching elements, with refs, each under its landmark path and with a few lines of context. Use it on long pages instead of reading them whole"`
 	MaxChars    int    `json:"maxChars,omitempty" jsonschema:"the most this answer may hold (default 12000), not a size setting: a longer page starts with an outline of every landmark with its ref and size, then as much as fits. Read the rest with ref or find rather than raising it; lowering it only hides more of the page"`
@@ -82,12 +82,12 @@ type snapshotIn struct {
 
 type clickIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (text=Sign in, role=button[name='Save']) when no ref"`
 	Button    string `json:"button,omitempty" jsonschema:"left (default), right or middle"`
 	Double    bool   `json:"double,omitempty" jsonschema:"double-click"`
 	Force     bool   `json:"force,omitempty" jsonschema:"click even if another element covers the target"`
-	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"ms to wait for the element (default 3000, max 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -100,27 +100,27 @@ type dragIn struct {
 	DX             float64 `json:"dx,omitempty" jsonschema:"with no drop target: horizontal pixels to move (sliders, canvases)"`
 	DY             float64 `json:"dy,omitempty" jsonschema:"with no drop target: vertical pixels to move"`
 	Steps          int     `json:"steps,omitempty" jsonschema:"mouse moves between press and release (default 12)"`
-	Observe        string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	Observe        string  `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID      string  `json:"sessionId,omitempty"`
 	Tab            string  `json:"tab,omitempty"`
 }
 
 type targetIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot, like e42"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
-	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (text=Sign in, role=button[name='Save']) when no ref"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"ms to wait for the element (default 3000, max 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
 
 type typeIn struct {
 	Ref       string `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
-	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
+	Selector  string `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (text=Sign in, role=button[name='Save']) when no ref"`
 	Text      string `json:"text" jsonschema:"text to type key by key at the end of the field"`
 	Submit    bool   `json:"submit,omitempty" jsonschema:"press Enter afterwards"`
-	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	TimeoutMs int    `json:"timeoutMs,omitempty" jsonschema:"ms to wait for the element (default 3000, max 30000)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -133,11 +133,11 @@ type field struct {
 
 type fillIn struct {
 	Ref       string  `json:"ref,omitempty" jsonschema:"element ref from snapshot"`
-	Selector  string  `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (button:has-text('Save'), text=Sign in, role=button[name='Save']), used when no ref is given"`
+	Selector  string  `json:"selector,omitempty" jsonschema:"CSS or Playwright-style selector (text=Sign in, role=button[name='Save']) when no ref"`
 	Value     string  `json:"value,omitempty" jsonschema:"value that replaces the field's content"`
 	Fields    []field `json:"fields,omitempty" jsonschema:"several fields to fill in order, instead of ref/selector/value"`
-	TimeoutMs int     `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	TimeoutMs int     `json:"timeoutMs,omitempty" jsonschema:"ms to wait for the element (default 3000, max 30000)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -146,8 +146,8 @@ type selectIn struct {
 	Ref       string   `json:"ref,omitempty"`
 	Selector  string   `json:"selector,omitempty"`
 	Values    []string `json:"values" jsonschema:"option values or labels to select"`
-	TimeoutMs int      `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the element to appear and be ready, in ms (default 3000, at most 30000)"`
-	Observe   string   `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	TimeoutMs int      `json:"timeoutMs,omitempty" jsonschema:"ms to wait for the element (default 3000, max 30000)"`
+	Observe   string   `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string   `json:"sessionId,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
 }
@@ -156,7 +156,7 @@ type pressIn struct {
 	Key       string `json:"key" jsonschema:"key or chord: Enter, Escape, Tab, ArrowDown, Control+a, Meta+Shift+K"`
 	Ref       string `json:"ref,omitempty" jsonschema:"focus this element first"`
 	Selector  string `json:"selector,omitempty"`
-	Observe   string `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	Observe   string `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -166,7 +166,7 @@ type scrollIn struct {
 	Selector  string  `json:"selector,omitempty"`
 	DX        float64 `json:"dx,omitempty" jsonschema:"horizontal pixels"`
 	DY        float64 `json:"dy,omitempty" jsonschema:"vertical pixels (default one screen down when no target)"`
-	Observe   string  `json:"observe,omitempty" jsonschema:"what the result reports about the page afterwards: diff (default: what changed since the last snapshot, with refs to use next; usually a few lines), snapshot (the whole page), or none (only the tab's title and URL, so seeing the page then costs a snapshot call: use none only when the next step does not depend on what changed)"`
+	Observe   string  `json:"observe,omitempty" jsonschema:"what the result shows afterwards: diff (default: what changed, with refs), snapshot (the whole page) or none (title and URL only; use it only when the next step does not depend on what changed)"`
 	SessionID string  `json:"sessionId,omitempty"`
 	Tab       string  `json:"tab,omitempty"`
 }
@@ -349,7 +349,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 			text = withNote(text, j.line())
 		}
 		k.atlasLearn(ctx, r, b, tab, seq, verdict, 0)
-		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq))
+		text = withNote(withNote(text, settle), observePage(ctx, b, tab, observe, seq, k.compact()))
 		return result{text: text, step: true, verdict: verdict}, nil
 	}
 	if r.Observe.SafeActions == nil {
@@ -373,26 +373,39 @@ func checkObserve(observe string) error {
 // the changes since the last snapshot (diff, the default; an outline on a
 // new page), nothing, or a full snapshot. seq is the request counter from
 // before the action, so the report waits for the fetches it started.
-func observePage(ctx context.Context, b *browser.Browser, tab, observe string, seq int64) string {
+func observePage(ctx context.Context, b *browser.Browser, tab, observe string, seq int64, compact bool) string {
 	switch observe {
 	case "none":
 		return ""
 	case "snapshot":
-		snap, _, err := b.Snapshot(ctx, tab, browser.SnapshotOptions{MaxChars: 12000})
+		snap, _, err := b.Snapshot(ctx, tab, browser.SnapshotOptions{Compact: compact, MaxChars: 12000})
 		if err != nil {
 			return "snapshot failed: " + err.Error()
 		}
 		return strings.TrimRight(snap, "\n")
 	}
-	out, err := b.Changes(ctx, tab, seq, changesBudget)
+	out, err := b.Changes(ctx, tab, seq, changesBudget, compact)
 	if err != nil {
 		return "changes not read (" + err.Error() + "); call snapshot"
 	}
 	return out
 }
 
+// compact reports whether the call's client reads the compact snapshot view
+// by default: the core and browse profiles do.
+func (k *call) compact() bool {
+	p := ""
+	switch {
+	case k.s.local != nil:
+		p = k.s.local.o.ToolProfile
+	case k.req != nil:
+		p = profileOf(k.req)
+	}
+	return p == ProfileCore || p == ProfileBrowse
+}
+
 func (s *Server) pageTools() {
-	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load. With no current session, or after the current one was released, it starts one with the defaults and says so. For localhost apps, call tunnel_open first (or run 'openbase tunnel <port>' on your machine, then tunnel_attach)."},
+	add(s, &sdk.Tool{Name: "navigate", Description: "Open a URL in the current tab (or back, forward, reload) and wait for it to load; it starts a session when none is open. A cloud browser reaches your localhost through tunnel_open."},
 		func(ctx context.Context, k *call, in navigateIn) (result, error) {
 			// The tab's page is replaced: a crashed one is not reloaded first.
 			r, b, pending, err := k.browserSession(ctx, in.SessionID, browser.Opening{Tab: in.Tab, URL: in.URL})
@@ -455,7 +468,7 @@ func (s *Server) pageTools() {
 				k.atlasLearn(ctx, r, b, in.Tab, seq, j, gap)
 				text := withNote(withNote(withNote(withNote(pageLine(ctx, b, in.Tab), j.line()), k.recallPages(ctx, j, requested)), atlasNote), note)
 				text = withNote(text, siteOffer(b.SiteToolCount(ctx, in.Tab)))
-				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq)), step: true, verdict: j}, nil
+				return result{text: withNote(text, observePage(ctx, b, in.Tab, in.Observe, seq, k.compact())), step: true, verdict: j}, nil
 			}
 			if !safe {
 				return run(ctx)
@@ -463,7 +476,7 @@ func (s *Server) pageTools() {
 			return s.actHeld(ctx, k, r, pending, run)
 		})
 
-	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page as an accessibility tree. Each element has a ref like [ref=e42] for click, type, fill and the other element tools. Refs stay valid while the element exists. Take one when you reach a page; after that, actions report what changed. On long pages use find (search) or ref (one part) instead of reading it all.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "snapshot", Description: "Read the page from its accessibility tree, one line per element. Each element has a ref like [e42] for click, fill and the other element tools; refs stay valid while the element exists. Take one when you reach a page; after that, actions report what changed. On long pages use find (search) or ref (one part).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in snapshotIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -473,7 +486,14 @@ func (s *Server) pageTools() {
 			if maxChars <= 0 {
 				maxChars = 12000
 			}
-			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: in.Compact, Hrefs: in.Hrefs, MaxChars: maxChars, Find: in.Find})
+			// The core and browse profiles read the compact view by default;
+			// the tree is for interactive and find, which are built on its
+			// lines, for the full profile, or when asked for.
+			compact := k.compact() && !in.Interactive && in.Find == ""
+			if in.Compact != nil {
+				compact = *in.Compact
+			}
+			text, issues, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{Ref: in.Ref, Selector: in.Selector, Interactive: in.Interactive, Compact: compact, Hrefs: in.Hrefs, MaxChars: maxChars, Find: in.Find})
 			if err != nil {
 				return result{}, err
 			}

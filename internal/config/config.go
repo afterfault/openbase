@@ -166,6 +166,8 @@ type Config struct {
 	Kubernetes Kubernetes
 	// Modal holds the modal driver's settings.
 	Modal Modal
+	// Firecracker holds the experimental firecracker driver's settings.
+	Firecracker Firecracker
 	// Replica and Warm configure horizontal scaling and warm sandbox pools.
 	Replica Replica
 	Warm    Pools
@@ -518,6 +520,16 @@ func Load() (Config, error) {
 	}
 	if c.Runtime == RuntimeModal && len(c.Warm.Pools) > 0 {
 		return c, errors.New("OPENBASE_WARM_POOLS is not supported with the modal runtime")
+	}
+	if c.Runtime == RuntimeFirecracker && len(c.Warm.Pools) > 0 {
+		// Every start restores a snapshot of a ready browser: there is no
+		// pool to keep warm.
+		return c, errors.New("OPENBASE_WARM_POOLS is not supported with the firecracker runtime")
+	}
+	if c.Runtime == RuntimeFirecracker && len(c.EgressAllow) > 0 {
+		// The microVMs' taps have no firewall yet, so a narrower egress
+		// policy could not be enforced.
+		return c, errors.New("OPENBASE_EGRESS_ALLOW is not supported with the firecracker runtime: its microVMs' network has no egress filtering yet")
 	}
 	if c.Telemetry, err = LoadTelemetry(); err != nil {
 		return c, err

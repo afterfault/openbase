@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -39,6 +40,7 @@ import (
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
+	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/runtime/modal"
 	"github.com/afterfault/openbase/internal/safefile"
@@ -70,7 +72,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status|stop | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | mandates keygen|signers|create|list|show|revoke | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile core|browse|full] | browser install|status|stop | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | mandates keygen|signers|create|list|show|revoke | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -336,12 +338,12 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	f.SetOutput(io.Discard)
 	port := f.Int("tunnel", 0, "also tunnel this local port")
 	exit := f.String("exit", os.Getenv("OPENBASE_EXIT"), "home exit for every new session (default $OPENBASE_EXIT)")
-	profile := f.String("profile", os.Getenv("OPENBASE_MCP_PROFILE"), "tool profile: full or browse (default $OPENBASE_MCP_PROFILE, else full)")
+	profile := f.String("profile", cmp.Or(os.Getenv("OPENBASE_MCP_PROFILE"), mcp.DefaultStdioProfile), "tool profile: core (a dozen page tools), browse or full (default $OPENBASE_MCP_PROFILE, else core)")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 || *port < 0 || *port > 65535 {
 		return errors.New(usage)
 	}
 	if *profile != "" && !slices.Contains(mcp.Profiles, *profile) {
-		return fmt.Errorf("--profile must be full or browse, not %q", *profile)
+		return fmt.Errorf("--profile must be core, browse or full, not %q", *profile)
 	}
 	logger, closeLog := mcpLogger()
 	defer closeLog()
@@ -503,6 +505,9 @@ func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Lo
 	if cfg.Runtime == config.RuntimeModal {
 		return openModal(start, cfg, logger)
 	}
+	if cfg.Runtime == config.RuntimeFirecracker {
+		return openFirecracker(start, cfg, logger)
+	}
 	if cfg.Runtime == config.RuntimeKubernetes {
 		rt, err := kubernetes.New(*cfg)
 		if err != nil {
@@ -580,6 +585,29 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 		return nil
 	}
 	return err
+}
+
+// openFirecracker opens the experimental Firecracker runtime.
+// config.Load has already refused egress allowlists and warm pools for it.
+func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	f := cfg.Firecracker
+	d, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
+		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
+	if err != nil {
+		return nil, nil, err
+	}
+	var rt runtime.Runtime = d
+	// Remove microVMs, taps and directories a crashed control plane left
+	// (only the Linux driver has any).
+	if s, ok := rt.(interface{ Sweep() }); ok {
+		s.Sweep()
+	}
+	if err := rt.Ping(start); err != nil {
+		return nil, nil, err
+	}
+	logger.Warn("using the experimental firecracker runtime: no jailer, Firecracker runs as root; do not serve untrusted users with it",
+		"snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
+	return rt, func() {}, nil
 }
 
 // openModal connects to Modal and checks the token, environment and image.

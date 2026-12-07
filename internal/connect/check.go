@@ -76,7 +76,9 @@ func Check(ctx context.Context, s Server, prog safeexec.Program) (CheckResult, e
 		return res, explain("tools/list failed", err, &stderr)
 	}
 	res.Tools = len(tools.Tools)
-	want := map[string]bool{"session_create": false, "session_release": false}
+	// The core profile, openbase mcp's default, leaves session_create out of
+	// its list (page tools start a session); it still answers by name.
+	want := map[string]bool{"navigate": false, "session_release": false}
 	for _, tool := range tools.Tools {
 		if _, ok := want[tool.Name]; ok {
 			want[tool.Name] = true

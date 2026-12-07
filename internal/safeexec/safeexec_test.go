@@ -9,8 +9,46 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
+
+// TestFixedListIsExact pins the fixed list: a tool joins it only in a
+// change that edits this test too, so a review sees every addition.
+func TestFixedListIsExact(t *testing.T) {
+	want := []string{
+		"certutil", "git", "launchctl", "open", "rundll32", "schtasks", "secret-tool", "security", "systemctl", "xdg-open",
+		"ldd", "iptables-nft-restore", "iptables-restore", "ip6tables-nft-restore", "ip6tables-restore",
+		"ip", // the experimental Firecracker runtime's tap devices
+	}
+	if len(fixed) != len(want) {
+		t.Fatalf("fixed has %d tools, want %d: %v", len(fixed), len(want), fixed)
+	}
+	for _, name := range want {
+		if !fixed[name] {
+			t.Errorf("%s is missing from the fixed list", name)
+		}
+	}
+}
+
+func TestFixedFindsIPInASystemFolder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ip is a Linux tool")
+	}
+	p, err := Fixed("ip")
+	if err != nil {
+		t.Skipf("ip is not installed: %v", err)
+	}
+	if dir := filepath.Dir(p.Path()); !slices.Contains(systemDirs(), dir) {
+		t.Fatalf("ip found in %s, outside the system folders", dir)
+	}
+	// A look-alike name is still refused.
+	for _, name := range []string{"ip ", "ip6", "/sbin/ip", "../ip"} {
+		if _, err := Fixed(name); err == nil {
+			t.Errorf("Fixed(%q) accepted", name)
+		}
+	}
+}
 
 func TestFixedRefusesNamesOffTheList(t *testing.T) {
 	for _, name := range []string{"sh", "bash", "./git", "/usr/bin/git", "git/../sh", "", "curl", "GIT"} {

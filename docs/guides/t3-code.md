@@ -69,9 +69,9 @@ and able to keep logins on your machine between runs.
 - **Many threads, one Chrome.** In local mode every `openbase mcp` shares one
   Chrome, and each session is a browser context of its own. A thread costs
   about 55 MB more, not another browser.
-- **A smaller tool list.** Add `"--profile", "browse"` to `args` to list only
-  the tools for using websites. Keep the full list if you want console,
-  network and dev-server tunnels.
+- **A longer tool list.** `openbase mcp` lists 13 core tools. Add
+  `"--profile", "full"` to `args` for console, network and dev-server
+  tunnels, or `"--profile", "browse"` for the 22 tools for using websites.
 - **See the browser.** `OPENBASE_LOCAL_HEADED=true` in `env` shows the window
   ([local mode](../local-mode.md#headless-headed-or-off-screen)).
 - **A team server instead.** Point the entry at a shared server with
