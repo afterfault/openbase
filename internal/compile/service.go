@@ -242,11 +242,19 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 			s.mu.Unlock()
 			close(done)
 		}()
-		defer release()
+		var once sync.Once
+		end := func() { once.Do(release) }
+		defer end()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 		defer cancel()
 		go s.heartbeat(rctx, p.ID, run.ID)
-		s.finish(rctx, p, c, run, sess.ID, o.Repair == "command" && !hold, r.Run(rctx, c.Manifest, o.Params))
+		out := r.Run(rctx, c.Manifest, o.Params)
+		// The session ends before the outcome is recorded: a caller sees
+		// the run end from that record and may start the next run at
+		// once, and the project's concurrency limit counts this session
+		// until it is released.
+		end()
+		s.finish(rctx, p, c, run, sess.ID, o.Repair == "command" && !hold, out)
 	}()
 	wait := time.Duration(o.WaitMs) * time.Millisecond
 	if wait <= 0 {
