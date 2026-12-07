@@ -44,6 +44,10 @@ func TestTransaction(t *testing.T) {
 		{"stripe without currency", "POST", "https://api.stripe.com/v1/payment_intents", formH, "amount=1999", "", true},
 		{"stripe twice", "POST", "https://api.stripe.com/v1/payment_intents", formH, "amount=1&amount=1999&currency=usd", "", true},
 		{"paypal two units", "POST", "https://api-m.paypal.com/v2/checkout/orders", jsonH, `{"purchase_units":[{"amount":{"currency_code":"USD","value":"1.00"}},{"amount":{"currency_code":"USD","value":"2.00"}}]}`, "", true},
+		{"past int64", "POST", shop, jsonH, `{"amount":"99999999999999999999","currency":"USD"}`, "", true},
+		{"stripe past int64", "POST", "https://api.stripe.com/v1/payment_intents", formH, "amount=99999999999999999999&currency=usd", "", true},
+		{"stripe decimal in minor units", "POST", "https://api.stripe.com/v1/payment_intents", formH, "amount=19.99&currency=usd", "", true},
+		{"stripe negative", "POST", "https://api.stripe.com/v1/payment_intents", formH, "amount=-100&currency=usd", "", true},
 		{"too deep", "POST", shop, jsonH, strings.Repeat("[", 40) + `{"amount":"5","currency":"USD"}` + strings.Repeat("]", 40), "", true},
 
 		{"get", "GET", shop, jsonH, `{"amount":"5","currency":"USD"}`, "", false},

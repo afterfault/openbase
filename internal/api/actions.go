@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -322,6 +323,19 @@ func (a *API) receiveAction(w http.ResponseWriter, r *http.Request) {
 	a.service.ActionStored(record.ProjectID, before, after, v.Action)
 	if after == contract.ActionApproved {
 		a.issueReceipt(r.Context(), record, v)
+	}
+	if (v.Action.Status == contract.ActionRejected || v.Action.Status == contract.ActionGone) && after == v.Action.Status {
+		// The agent ended the action without sending it (rejected, timed
+		// out, its page gone). A mandate charged for it by an approval that
+		// never reached the agent (the control plane stopped between the
+		// charge and the decision, say) gets the charge back. Only the
+		// agent's own report counts: the sweep that closes the actions of
+		// an ended session cannot know whether a payment was sent.
+		if ok, err := a.db.RefundMandate(r.Context(), id, v.Action.ID); err != nil {
+			slog.Warn("mandate refund failed", "session", id, "action", v.Action.ID, "error", err)
+		} else if ok {
+			slog.Info("mandate charge refunded: the agent did not send the payment", "session", id, "action", v.Action.ID)
+		}
 	}
 	if before == "" && after == contract.ActionPending && v.Action.Transaction != nil {
 		// A new held payment: a mandate of the session may approve it.

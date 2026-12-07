@@ -93,4 +93,5 @@ check MandateBudget.cfg "" MandateBudget.tla
 check MandateCount.cfg "" MandateBudget.tla
 check BugMandateRace.cfg NoOverspend MandateBudget.tla
 check BugMandateReplay.cfg OneChargePerAction MandateBudget.tla
+check BugMandateLateCharge.cfg NoChargeAfterEnd MandateBudget.tla
 exit $failed

@@ -179,8 +179,8 @@ func (s *Store) RevokeMandate(ctx context.Context, project, id string) (Mandate,
 // ChargeMandate charges one action's payment to a mandate, atomically: in
 // one statement the mandate must be unrevoked, valid at at, in currency,
 // with amount within its per-payment cap, its remaining budget and its
-// remaining count, and the charge row makes a second charge for the same
-// action impossible. A charge the action already has is returned as it
+// remaining count, the action must still be pending, and the charge row
+// makes a second charge for the same action impossible. A charge the action already has is returned as it
 // is (a replayed approval charges nothing more), with charged false.
 // ErrMandateRefused when the mandate does not cover the payment.
 func (s *Store) ChargeMandate(ctx context.Context, project, mandate, session, action string, amount int64, currency, digest string, at time.Time) (c MandateCharge, charged bool, err error) {
@@ -188,6 +188,11 @@ func (s *Store) ChargeMandate(ctx context.Context, project, mandate, session, ac
 		return c, false, ErrMandateRefused
 	}
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// The session's safe-action lock (PutSafeAction): a report that ends
+		// the action, and the refund after it, cannot pass this charge.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('safe-actions'), hashtext($1))", session); err != nil {
+			return err
+		}
 		prior, err := charge(ctx, tx, session, action)
 		if err == nil {
 			c = prior
@@ -201,7 +206,8 @@ func (s *Store) ChargeMandate(ctx context.Context, project, mandate, session, ac
 			WHERE id=$1 AND project_id=$2 AND revoked_at IS NULL AND currency=$3
 				AND not_before <= $5 AND $5 < not_after
 				AND $4 <= per_minor AND spent_minor + $4 <= max_minor AND uses < max_count
-			RETURNING spent_minor - $4, uses`, mandate, project, currency, amount, at).Scan(&c.SpentBefore, &c.Use)
+				AND EXISTS (SELECT FROM safe_actions WHERE session_id=$6 AND id=$7 AND status='pending')
+			RETURNING spent_minor - $4, uses`, mandate, project, currency, amount, at, session, action).Scan(&c.SpentBefore, &c.Use)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrMandateRefused
 		}
@@ -245,7 +251,8 @@ func (s *Store) MandateCharge(ctx context.Context, session, action string) (Mand
 
 // RefundMandate takes back an action's charge, for an approval the agent
 // definitely refused (another decision came first, or the action is
-// gone): the budget and the count it took are given back. An approval
+// gone), or for an action the agent reports it ended without sending
+// (rejected or gone): the budget and the count it took are given back. An approval
 // whose fate is unknown is never refunded, so a payment that may have
 // been made stays charged. It reports whether there was a charge.
 func (s *Store) RefundMandate(ctx context.Context, session, action string) (bool, error) {
