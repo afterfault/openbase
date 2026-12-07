@@ -39,6 +39,7 @@ import (
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
+	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/runtime/kubernetes"
 	"github.com/afterfault/openbase/internal/runtime/modal"
 	"github.com/afterfault/openbase/internal/safefile"
@@ -501,6 +502,9 @@ func openRuntime(ctx, start context.Context, cfg *config.Config, logger *slog.Lo
 	if cfg.Runtime == config.RuntimeModal {
 		return openModal(start, cfg, logger)
 	}
+	if cfg.Runtime == config.RuntimeFirecracker {
+		return openFirecracker(start, cfg, logger)
+	}
 	if cfg.Runtime == config.RuntimeKubernetes {
 		rt, err := kubernetes.New(*cfg)
 		if err != nil {
@@ -578,6 +582,29 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 		return nil
 	}
 	return err
+}
+
+// openFirecracker opens the experimental Firecracker runtime.
+// config.Load has already refused egress allowlists and warm pools for it.
+func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
+	f := cfg.Firecracker
+	d, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
+		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
+	if err != nil {
+		return nil, nil, err
+	}
+	var rt runtime.Runtime = d
+	// Remove microVMs, taps and directories a crashed control plane left
+	// (only the Linux driver has any).
+	if s, ok := rt.(interface{ Sweep() }); ok {
+		s.Sweep()
+	}
+	if err := rt.Ping(start); err != nil {
+		return nil, nil, err
+	}
+	logger.Warn("using the experimental firecracker runtime: no jailer, Firecracker runs as root; do not serve untrusted users with it",
+		"snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
+	return rt, func() {}, nil
 }
 
 // openModal connects to Modal and checks the token, environment and image.

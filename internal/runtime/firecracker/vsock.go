@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Afterfault
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package firecracker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"time"
+)
+
+// GuestPort is the vsock port the guest init answers on.
+const GuestPort = 52
+
+// GuestRequest is one command to the guest init, one JSON line per request.
+type GuestRequest struct {
+	// Op is "status", "identity", "claim", "rand" or "log".
+	Op string `json:"op"`
+	// Identity: the clone's new MAC, address and prefix, gateway, the host's
+	// wall clock and the session it serves.
+	MAC       string `json:"mac,omitempty"`
+	IP        string `json:"ip,omitempty"`
+	Prefix    int    `json:"prefix,omitempty"`
+	Gateway   string `json:"gw,omitempty"`
+	UnixNanos int64  `json:"unixNanos,omitempty"`
+	Session   string `json:"session,omitempty"`
+	// Claim: the guest init posts Claim (a contract.ClaimRequest) to its
+	// warm agent with the pool token Token, inside the guest.
+	Token string          `json:"token,omitempty"`
+	Claim json.RawMessage `json:"claim,omitempty"`
+}
+
+// GuestReply answers a GuestRequest.
+type GuestReply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	Ready bool   `json:"ready"`
+	// BeforeNanos is the guest's wall clock when the identity arrived, before
+	// it was corrected; AfterNanos after.
+	BeforeNanos int64 `json:"beforeNanos,omitempty"`
+	AfterNanos  int64 `json:"afterNanos,omitempty"`
+	// Rand is 16 bytes of the guest kernel's getrandom, hex.
+	Rand       string `json:"rand,omitempty"`
+	BootID     string `json:"bootId,omitempty"`
+	TookMicros int64  `json:"tookMicros,omitempty"`
+	Log        string `json:"log,omitempty"`
+}
+
+// DialVsock connects to a guest vsock port through Firecracker's host socket.
+func DialVsock(ctx context.Context, uds string, port uint32) (net.Conn, *bufio.Reader, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", uds)
+	if err != nil {
+		return nil, nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	if _, err := fmt.Fprintf(c, "CONNECT %d\n", port); err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	br := bufio.NewReader(c)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	if !strings.HasPrefix(line, "OK ") {
+		_ = c.Close()
+		return nil, nil, fmt.Errorf("vsock connect: %q", strings.TrimSpace(line))
+	}
+	return c, br, nil
+}
+
+// GuestCall sends one request to the guest init, retrying the connection
+// until ctx ends: right after a restore the guest's vsock transport resets.
+func GuestCall(ctx context.Context, uds string, req GuestRequest) (GuestReply, error) {
+	var last error
+	for wait := 500 * time.Microsecond; ; wait = min(wait*2, 20*time.Millisecond) {
+		rep, err := guestCallOnce(ctx, uds, req)
+		if err == nil {
+			if !rep.OK {
+				return rep, errors.New("guest: " + rep.Error)
+			}
+			return rep, nil
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+			return GuestReply{}, fmt.Errorf("%w (last: %w)", ctx.Err(), last)
+		case <-time.After(wait):
+		}
+	}
+}
+
+func guestCallOnce(ctx context.Context, uds string, req GuestRequest) (GuestReply, error) {
+	one, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	c, br, err := DialVsock(one, uds, GuestPort)
+	if err != nil {
+		return GuestReply{}, err
+	}
+	defer c.Close() //nolint:errcheck // one request per connection
+	b, _ := json.Marshal(req)
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		return GuestReply{}, err
+	}
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		return GuestReply{}, err
+	}
+	var rep GuestReply
+	return rep, json.Unmarshal(line, &rep)
+}

@@ -1905,7 +1905,9 @@ Source: https://github.com/afterfault/openbase/blob/main/docs/choosing-a-runtime
 OpenBase runs each browser session in its own sandbox. Where that sandbox runs
 is the runtime, chosen with `OPENBASE_RUNTIME`. The API, SDKs, CDP, MCP and
 `openbase connect` are the same on all three, so you can start on one and
-move later.
+move later. A fourth runtime, Firecracker microVMs restored from a memory
+snapshot, is an experiment and is not in the table; see
+[below](#experimental-firecracker).
 
 | | Docker | Kubernetes | Modal |
 |---|---|---|---|
@@ -1952,3 +1954,15 @@ context (and `keepAlive` when the agent comes back later). On **Docker** and
 Postgres; on **Kubernetes** you also get node-loss handling and replicas. Modal
 sandboxes run on Modal's infrastructure, so keep accounts there to the ones
 you are allowed to move off your network.
+
+## Experimental: Firecracker
+
+`OPENBASE_RUNTIME=firecracker` (with `OPENBASE_FIRECRACKER_EXPERIMENTAL=true`)
+starts each session by restoring a microVM from a snapshot of a running
+Chromium, so there is no warm pool and no browser boot, and it can fork a
+running session with its page state, heap and in-VM connections. It needs a
+Linux host with KVM, supports only sessions whose settings match the snapshot,
+and is not wired into checkpoint and fork in the API yet. On the shared,
+nested-virtualised test host it started single sessions in 0.9-3 s and woke
+hibernated ones in 1.5-4.2 s, and started 100 sessions at once, all answering CDP within 8.8 minutes on the 1.4 cores the busy host left it. Use it to evaluate the
+approach, not for production: [runtimes/firecracker.md](runtimes/firecracker.md).
