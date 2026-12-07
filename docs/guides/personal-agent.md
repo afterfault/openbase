@@ -10,8 +10,7 @@ Every morning your agent checks three sites you use (your bank's statement
 page, a school portal, a delivery tracker), reads what changed, and messages
 you a summary. When a site asks for a login, the agent calls `handoff`; you
 sign in once in the window it opens, and the agent carries on. With a saved
-context, later runs start signed in, and the login stays encrypted on your
-machine.
+login, later runs start signed in, and the login stays on your machine.
 
 ## Setup
 
@@ -91,12 +90,28 @@ The tools work best with a short system prompt:
 
 ## Keeping logins
 
-In local mode a login lasts as long as the agent's connection: each
-`openbase mcp` gets a fresh browser context, and it is gone when the process
-exits. That suits a task that signs in and finishes in one run.
+Without a saved login, each `openbase mcp` starts with an empty browser
+context and forgets its cookies when it exits. Name a saved login in the
+agent's `env` to keep them between runs:
 
-For logins that last between runs, run a server on the same machine and let
-the agent use a named context (saved cookies and storage, encrypted at rest):
+```python
+env={**os.environ, "OPENBASE_MODE": "local", "OPENBASE_LOCAL_LOGIN": "personal"},
+```
+
+Every session then starts with the cookies and localStorage last saved under
+`personal` and writes back what changes after each action. When a site asks
+for a sign-in, the agent calls `handoff` with `login: "personal"`; you sign
+in once in the window it opens, and later runs start signed in. For an MCP
+client such as Claude Code, `openbase connect <client> --local --login
+personal` writes the same variable into its config.
+
+Saved logins stay in `~/.openbase/local/logins/`, readable only by you and
+encrypted with your OS keychain or keyring where there is one
+([saved logins](../local-mode.md#saved-logins)). Use one login per account or
+kind of work, and none for work that should start signed out.
+
+To share logins between machines or people, run a server and use a named
+context (saved cookies and storage, encrypted at rest) instead:
 
 ```sh
 openbase up                                  # Docker; saves an API key for this machine
@@ -119,8 +134,8 @@ single machine with `openbase b --profile NAME`
 ## Benefits
 
 - Nothing to host to get started: the browser is the Chrome on your machine,
-  and the agent starts it on demand. Add `openbase up` when you want logins
-  kept between runs.
+  and the agent starts it on demand. Add `openbase up` when several machines
+  or people need the same logins.
 - Your sessions and logins never leave your machine.
 - A person is one `handoff` away whenever a site needs one.
 - Running several agents costs about 55 MB each, not a browser each.
