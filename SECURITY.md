@@ -19,7 +19,7 @@ ships. We credit reporters in the advisory unless you prefer otherwise.
 
 | Version | Security fixes |
 | --- | --- |
-| Latest release (0.2.x) | Yes |
+| Latest release (0.3.x) | Yes |
 | `main` | Yes; fixes land here first |
 | Older releases (0.1.x) | No; upgrade to the latest release |
 

@@ -396,6 +396,20 @@ func TestObserve(t *testing.T) {
 		c := dial(t, b.ConnectURL)
 		defer func() { _ = c.CloseNow() }()
 		s := openPage(t, c)
+		// No process in the sandbox may dump core: on hosts whose
+		// kernel.core_pattern pipes to systemd-coredump or apport, a crashed
+		// renderer stays alive until the host has read its whole memory, and
+		// the crash below would be reported minutes late, if at all.
+		limits := command(t, "exec", "openbase-session-"+b.ID, "sh", "-c", "cat /proc/[0-9]*/limits 2>/dev/null | grep 'Max core file size'")
+		lines := strings.Split(limits, "\n")
+		for _, l := range lines {
+			if f := strings.Fields(strings.TrimPrefix(l, "Max core file size")); len(f) < 2 || f[0] != "0" || f[1] != "0" {
+				t.Fatalf("a process in the sandbox can dump core: %q", l)
+			}
+		}
+		if len(lines) < 3 {
+			t.Fatalf("read the core limits of only %d processes in the sandbox: %q", len(lines), limits)
+		}
 		if err := wsjson.Write(ctx, c, map[string]any{"id": 5, "method": "Page.crash", "params": map[string]any{}, "sessionId": s}); err != nil {
 			t.Fatal(err)
 		}

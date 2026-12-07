@@ -142,6 +142,19 @@ type Config struct {
 	InboxSMTPAddr, InboxDomain string
 	// InboxMaxBytes caps one received message.
 	InboxMaxBytes int64
+	// CompileRepairCommand, when set, is the program that repairs a step of a
+	// compiled function for runs that ask for repair "command"
+	// (docs/compile.md); CompileRepairArgs are its arguments.
+	CompileRepairCommand string
+	CompileRepairArgs    []string
+	// CompileRepairEnv names server environment variables the repair
+	// command also gets (it gets only PATH, HOME and the like otherwise).
+	CompileRepairEnv []string
+	// CompileRepairProjects lists the projects whose runs may use the
+	// repair command ("*" for all; empty for none).
+	CompileRepairProjects []string
+	// CompileRepairConcurrency is how many repair commands run at once.
+	CompileRepairConcurrency int
 	// Runtime selects the session driver (docker, kubernetes or modal); Kubernetes
 	// holds that driver's settings.
 	Runtime    string
@@ -481,6 +494,13 @@ func Load() (Config, error) {
 	if err = c.LogLevel.UnmarshalText([]byte(setting("LOG_LEVEL", "info"))); err != nil {
 		return c, errors.New("invalid OPENBASE_LOG_LEVEL")
 	}
+	c.CompileRepairCommand = setting("COMPILE_REPAIR_COMMAND", "")
+	c.CompileRepairArgs = strings.Fields(setting("COMPILE_REPAIR_ARGS", ""))
+	c.CompileRepairEnv = strings.FieldsFunc(setting("COMPILE_REPAIR_ENV", ""), func(r rune) bool { return r == ',' || r == ' ' })
+	c.CompileRepairProjects = strings.FieldsFunc(setting("COMPILE_REPAIR_PROJECTS", ""), func(r rune) bool { return r == ',' || r == ' ' })
+	if c.CompileRepairConcurrency, err = strconv.Atoi(setting("COMPILE_REPAIR_CONCURRENCY", "2")); err != nil || c.CompileRepairConcurrency < 1 || c.CompileRepairConcurrency > 64 {
+		return c, errors.New("invalid OPENBASE_COMPILE_REPAIR_CONCURRENCY: use 1 to 64")
+	}
 	if err = inboxSettings(&c); err != nil {
 		return c, err
 	}
@@ -635,4 +655,32 @@ func egressSettings(c *Config) error {
 		return errors.New("OPENBASE_SESSION_FIREWALL must be on or off")
 	}
 	return nil
+}
+
+// PlainTextWarnings name the public addresses that clients reach without
+// TLS from another machine: an http PUBLIC_URL or a ws CONNECT_URL whose
+// host is not a loopback address. API keys, signing keys and live-view
+// tokens cross those in the clear. A loopback address (openbase up's
+// default) never leaves the machine and gets no warning.
+func (c Config) PlainTextWarnings() []string {
+	var out []string
+	for _, v := range []struct{ name, raw, plain, tls string }{
+		{"OPENBASE_PUBLIC_URL", c.PublicURL, "http", "https"},
+		{"OPENBASE_CONNECT_URL", c.ConnectURL, "ws", "wss"},
+	} {
+		u, err := url.Parse(v.raw)
+		if err != nil || u.Scheme != v.plain || loopbackHost(u.Hostname()) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s is %s, and clients on other machines reach it without TLS: API keys and session signing keys cross the network in the clear. Put the server behind TLS and set %s://", v.name, v.raw, v.tls))
+	}
+	return out
+}
+
+func loopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }

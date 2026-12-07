@@ -64,7 +64,7 @@ func (s *Server) audioTools() {
 				return result{}, err
 			}
 			name := "speaker-" + time.Now().UTC().Format("20060102T150405Z") + ".wav"
-			a, err := s.saveArtifact(ctx, k.c.project.ID, r.ID, "audio", name, "audio/wav", bytes.NewReader(wav))
+			a, err := s.saveArtifact(ctx, k.project.ID, r.ID, "audio", name, "audio/wav", bytes.NewReader(wav))
 			if err != nil {
 				return result{}, err
 			}

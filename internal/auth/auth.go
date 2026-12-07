@@ -81,22 +81,39 @@ func (s Signer) VerifyAgent(id, token string) bool {
 	return hmac.Equal([]byte(s.AgentToken(id)), []byte(token))
 }
 
+// LiveScope is what a live-view token allows. It is signed into the token,
+// so a holder cannot widen it.
+type LiveScope byte
+
+const (
+	// LiveView only watches.
+	LiveView LiveScope = 'v'
+	// LiveAgent watches and sends input, but never acts as the person: it
+	// cannot take control as a person, answer passkey requests or approve
+	// held actions. It is the scope of links minted for the agent, such as
+	// the MCP live_view tool's, which the agent itself can open.
+	LiveAgent LiveScope = 'a'
+	// LivePerson is a control link minted for a person (an embed token, the
+	// API's debug links): input, and acting as the person in control.
+	LivePerson LiveScope = 'c'
+)
+
 // LiveToken signs a live-view link for one session that cannot be renewed
 // past its expiry: LiveTokenUntil with until = expires.
-func (s Signer) LiveToken(id string, epoch, expires int64, control bool) string {
-	return s.LiveTokenUntil(id, epoch, expires, expires, control)
+func (s Signer) LiveToken(id string, epoch, expires int64, scope LiveScope) string {
+	return s.LiveTokenUntil(id, epoch, expires, expires, scope)
 }
 
 // LiveTokenUntil signs a live-view link for one session: it opens a view
 // until expires (Unix seconds) while the session's link epoch is epoch. until
 // is the latest expiry a renewal of the token may get, so renewing never
-// outlives the lifetime the token was minted with. A control link may send
-// input; a view link may only watch.
-func (s Signer) LiveTokenUntil(id string, epoch, expires, until int64, control bool) string {
-	mode := "v"
-	if control {
-		mode = "c"
+// outlives the lifetime the token was minted with. scope says what the link
+// may do; an unknown scope signs a watch-only link.
+func (s Signer) LiveTokenUntil(id string, epoch, expires, until int64, scope LiveScope) string {
+	if scope != LiveAgent && scope != LivePerson {
+		scope = LiveView
 	}
+	mode := string(rune(scope))
 	until = max(until, expires)
 	exp, capped := strconv.FormatInt(expires, 10), strconv.FormatInt(until, 10)
 	return exp + "." + mode + "." + capped + "." +
@@ -105,8 +122,12 @@ func (s Signer) LiveTokenUntil(id string, epoch, expires, until int64, control b
 
 // LiveGrant is what a verified live-view token allows.
 type LiveGrant struct {
-	// Control: the token may send input and take control.
+	// Scope is the token's scope.
+	Scope LiveScope
+	// Control: the token may send input (LiveAgent or LivePerson).
 	Control bool
+	// Person: the token may act as the person in control (LivePerson).
+	Person bool
 	// Expires is when the token stops working; Until is the latest expiry a
 	// renewal may give (Unix seconds).
 	Expires, Until int64
@@ -114,10 +135,16 @@ type LiveGrant struct {
 
 // VerifyLiveGrant checks a live-view token for a session in constant time.
 // It refuses the token once now is past its expiry or the session's links
-// were revoked (a newer epoch).
+// were revoked (a newer epoch). It is the only verifier of live tokens: a
+// handler that acts for the person checks the grant's Person, not Control
+// (an agent's live_view link has Control too).
 func (s Signer) VerifyLiveGrant(id, token string, epoch int64, now time.Time) (LiveGrant, bool) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 4 || id == "" || (parts[1] != "v" && parts[1] != "c") {
+	if len(parts) != 4 || id == "" || len(parts[1]) != 1 {
+		return LiveGrant{}, false
+	}
+	scope := LiveScope(parts[1][0])
+	if scope != LiveView && scope != LiveAgent && scope != LivePerson {
 		return LiveGrant{}, false
 	}
 	expires, err1 := strconv.ParseInt(parts[0], 10, 64)
@@ -125,17 +152,10 @@ func (s Signer) VerifyLiveGrant(id, token string, epoch int64, now time.Time) (L
 	if err1 != nil || err2 != nil || until < expires || now.Unix() > expires {
 		return LiveGrant{}, false
 	}
-	if !hmac.Equal([]byte(s.LiveTokenUntil(id, epoch, expires, until, parts[1] == "c")), []byte(token)) {
+	if !hmac.Equal([]byte(s.LiveTokenUntil(id, epoch, expires, until, scope)), []byte(token)) {
 		return LiveGrant{}, false
 	}
-	return LiveGrant{Control: parts[1] == "c", Expires: expires, Until: until}, true
-}
-
-// VerifyLive is VerifyLiveGrant that says only whether the token may send
-// input.
-func (s Signer) VerifyLive(id, token string, epoch int64, now time.Time) (control, ok bool) {
-	g, ok := s.VerifyLiveGrant(id, token, epoch, now)
-	return g.Control, ok
+	return LiveGrant{Scope: scope, Control: scope != LiveView, Person: scope == LivePerson, Expires: expires, Until: until}, true
 }
 
 // MediaToken signs a session's recording segment and MP4 download URLs

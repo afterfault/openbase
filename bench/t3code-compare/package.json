@@ -1,0 +1,10 @@
+{
+  "name": "t3code-compare",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "js-tiktoken": "^1.0.0"
+  }
+}

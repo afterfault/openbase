@@ -4,6 +4,8 @@
 package local
 
 import (
+	"bufio"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -41,6 +43,7 @@ func TestDialStartsOneDaemon(t *testing.T) {
 					return
 				}
 				defer c.Close() //nolint:errcheck // test
+				go answerHello(c)
 			}
 		}()
 		return nil
@@ -75,6 +78,24 @@ func TestDialStartsOneDaemon(t *testing.T) {
 	mu.Lock()
 	_ = ln.Close()
 	mu.Unlock()
+}
+
+// answerHello answers what a daemon of this openbase answers to hello, and
+// nothing else.
+func answerHello(c net.Conn) {
+	r := bufio.NewReader(c)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var req Request
+		if json.Unmarshal(line, &req) != nil || req.Op != "hello" {
+			continue
+		}
+		b, _ := json.Marshal(Reply{Hello: &Hello{Protocol: ProtocolVersion, Name: "test daemon"}})
+		_, _ = c.Write(append(b, '\n'))
+	}
 }
 
 func TestSpawnLockStale(t *testing.T) {

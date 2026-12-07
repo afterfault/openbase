@@ -8,7 +8,7 @@
 | `OPENBASE_INTERNAL_LISTEN_ADDR` | Session bridge gateway, port `8081` | Bind address for authenticated agent downloads, e.g. `172.30.0.1:8081`. Only session containers need to reach it: never publish it on a host port or a public Service (see [Internal listener](#internal-listener)). |
 | `OPENBASE_LIVE_ALLOWED_ORIGINS` | Unset | Comma-separated web origins (`https://app.example.com`) whose pages may open the live viewer's WebSocket in addition to the public URL's own origin. An `<iframe>` of `/live/{id}` connects from the public URL and needs no entry; list only custom viewers served elsewhere. Other origins get `403`. |
 | `OPENBASE_INTERNAL_URL` | HTTP URL of the internal listener | Address reachable from the browser network, e.g. `http://openbase:8081` in Compose. Sessions keep the URL of the replica that started them, so with several replicas use an address that reaches any live replica (a load-balanced Service), or a dead replica's sessions lose their callbacks (extensions, context saves) after adoption. |
-| `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. |
+| `OPENBASE_PUBLIC_URL` | `http://127.0.0.1:8080` | Client-visible base URL for REST links, e.g. `https://browser.example.org` behind TLS. The server logs a warning at start when this or `OPENBASE_CONNECT_URL` is plain `http`/`ws` on a host other than loopback, since keys would cross the network in the clear. |
 | `OPENBASE_CONNECT_URL` | Public URL with `ws` or `wss` scheme | Client-visible CDP base URL, e.g. `wss://browser.example.org`. Stagehand 4 requires this address to be reachable from its browser extension as well as the SDK client. |
 | `OPENBASE_DATABASE_URL` | Required | Postgres DSN, e.g. `postgres://openbase@127.0.0.1/openbase`. Compose uses its private Unix socket, as role `openbase_app`. |
 | `OPENBASE_DATABASE_MIGRATE_URL` | Unset | DSN of the role that owns the schema, e.g. `postgres://openbase@127.0.0.1/openbase`. When set, `serve` and `migrate` apply migrations as it and then grant the role of `OPENBASE_DATABASE_URL` (which must be a different, non-superuser role) read and write on every table except the usage ledger, where it may only read and insert: the ledger is then append-only by privilege, which the control plane cannot undo. Unset, the control plane's own role owns the schema; the ledger's triggers refuse updates and deletes, but that role could drop them, and `serve` logs a warning. Compose sets it; Helm and the operator do not yet, so set both variables yourself there for the stronger guarantee. |
@@ -72,6 +72,11 @@
 | `OPENBASE_FUNCTION_CONCURRENCY` | `4` | Builds and invocations running at once on this server, 1 to 256. |
 | `OPENBASE_FUNCTION_PROJECT_CONCURRENCY` | `2` | Builds and invocations running at once per project on this server. |
 | `OPENBASE_FUNCTION_QUEUE_MAX` | `50` | Deploys and invocations per project that may wait for a slot; more answer `429`. |
+| `OPENBASE_COMPILE_REPAIR_COMMAND` | unset | Program that repairs a step of a compiled function for runs with `repair=command`, as an absolute path or a name on `PATH`, e.g. `claude`. It gets the problem on standard input and prints a JSON answer. See [compile.md](compile.md#repair-one-step). |
+| `OPENBASE_COMPILE_REPAIR_ARGS` | none | Arguments for `OPENBASE_COMPILE_REPAIR_COMMAND`, split on spaces, e.g. `-p --model opus`. |
+| `OPENBASE_COMPILE_REPAIR_ENV` | none | Names of server environment variables `OPENBASE_COMPILE_REPAIR_COMMAND` also gets, separated by commas or spaces; it otherwise gets only `PATH`, `HOME` and the like. |
+| `OPENBASE_COMPILE_REPAIR_PROJECTS` | none | Project ids whose runs may use `OPENBASE_COMPILE_REPAIR_COMMAND`, separated by commas or spaces; `*` allows every project. |
+| `OPENBASE_COMPILE_REPAIR_CONCURRENCY` | `2` | How many repair commands run at once, 1 to 64. |
 | `OPENBASE_FUNCTION_QUEUE_TIMEOUT` | `5m` | Longest wait for a slot before the work fails with `TIMED_OUT`. |
 | `OPENBASE_FUNCTION_LEASE` | `60s` | Lease on running function work (at least `3s`); other servers fail the work of a server that stopped renewing it for this long. |
 | `OPENBASE_WEBHOOK_MAX_ENDPOINTS` | `20` | Webhook endpoints per project, 1 to 1000. |
@@ -107,6 +112,7 @@
 | `OPENBASE_CHROME` | Chrome, Chromium, Edge, then `openbase browser install`'s | Local mode: an absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | Local mode: `true` shows the browser window. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Local mode: which browser and profile directory, e.g. `work`. |
+| `OPENBASE_LOCAL_LOGIN` | none | Local mode, `openbase mcp`: the [saved login](local-mode.md#saved-logins) every session of the connection starts with and writes its cookies and localStorage back to, so logins outlast the connection. A lowercase name such as `work`; `openbase connect CLIENT --local --login NAME` writes it into the entry, and `session_create login` overrides it per session. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | Local mode: the daemon's socket and log, browser profiles and saved screenshots. |
 | `OPENBASE_HOME` | `~/.openbase` | Where `openbase up` keeps `credentials.json` (mode 0600) and each local stack's compose files under `stacks/NAME/`. |
 

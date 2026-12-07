@@ -112,7 +112,7 @@ func lacksSandbox(ctx context.Context, path string) bool {
 	defer cancel()
 	// --dump-dom: a browser that starts prints the page and exits by itself.
 	cmd := prog.Command(ctx)
-	cmd.Args = append(cmd.Args, chromeFlags(dir, false)...)
+	cmd.Args = append(cmd.Args, chromeFlags(dir, false, false)...)
 	cmd.Args = append(cmd.Args, "--dump-dom", "about:blank")
 	stderr := &startLog{out: io.Discard}
 	cmd.Stderr, cmd.WaitDelay = stderr, 2*time.Second

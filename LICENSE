@@ -7,6 +7,7 @@ top, and CI checks that the line matches the table below (make license-check).
   -------------------------  --------------  ------------------------------------
   examples/                  Apache-2.0      LICENSE-APACHE-2.0 (copy: examples/LICENSE)
   images/functions/shim/     Apache-2.0      LICENSE-APACHE-2.0 (copy in that directory)
+  skills/                    Apache-2.0      LICENSE-APACHE-2.0
   internal/agent/rrweb/      MIT             internal/agent/rrweb/LICENSE (third party)
   spec/browserbase/          see NOTICE      Browserbase's published API reference (third party)
   everything else            AGPL-3.0-only   LICENSE-AGPL-3.0

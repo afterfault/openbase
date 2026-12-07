@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/local"
+	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/safefile"
 )
 
@@ -102,12 +103,13 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "%v", err)
 	}
-	headed, err := headedSetting()
+	display, err := localdisplay.FromEnv()
 	if err != nil {
 		return fail(2, "%v", err)
 	}
+	headed, offscreen := display != localdisplay.Headless, display == localdisplay.Offscreen
 	base := local.RunRequest{Session: caller.Session, Why: caller.Why, Anchor: caller.Anchor, JSON: jsonOut,
-		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, Login: login, TestClick: os.Getenv("OPENBASE_TEST_CLICK")}
+		Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, Offscreen: offscreen, Login: login, TestClick: os.Getenv("OPENBASE_TEST_CLICK")}
 	if rest[0] == "chain" {
 		return runChain(ctx, base, caller, rest[1:], stdout, stderr)
 	}
@@ -187,7 +189,7 @@ func (r *chainRunner) run(ctx context.Context, base local.RunRequest, caller Cal
 	defer cancel()
 	if r.client == nil || !r.client.Alive() {
 		r.close()
-		c, derr := dialDaemon(ctx, local.ClientOptions{Dir: r.dir, NoSpawn: inspect})
+		c, derr := dialDaemon(ctx, local.ClientOptions{Dir: r.dir, NoSpawn: inspect, Progress: func(msg string) { _, _ = fmt.Fprintln(stderr, "openbase: "+msg) }})
 		if derr != nil {
 			if cmd == "handback" {
 				return fail(1, "no handoff is waiting: the local browser daemon is not running")
@@ -220,7 +222,7 @@ func (r *chainRunner) run(ctx context.Context, base local.RunRequest, caller Cal
 			if st, serr := c.Status(ctx); serr == nil {
 				pid = st.Pid
 			}
-			return fail(1, "the local browser daemon running now (pid %d) is from an older openbase and cannot run browse commands: end it (it also exits by itself a minute after its last client leaves), then run the command again", pid)
+			return fail(1, "the local browser daemon running now (pid %d) is from an older openbase and cannot run browse commands: restart the apps that run openbase mcp with the older openbase, or run openbase browser stop to end it, then run the command again (it also exits by itself a minute after its last client leaves)", pid)
 		}
 		return fail(1, "%v", err)
 	}
@@ -358,17 +360,6 @@ func notRunning(cmd string, caller Caller, out io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(out, "daemon: not running (the first page command starts it)")
 	return 0
-}
-
-func headedSetting() (bool, error) {
-	switch v := os.Getenv("OPENBASE_LOCAL_HEADED"); v {
-	case "", "0", "false", "no":
-		return false, nil
-	case "1", "true", "yes":
-		return true, nil
-	default:
-		return false, fmt.Errorf("OPENBASE_LOCAL_HEADED must be true or false, not %q", v)
-	}
 }
 
 // imageExt reports a path that names an image file.

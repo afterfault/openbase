@@ -26,6 +26,8 @@ type Client struct {
 	mu   sync.Mutex
 	conn net.Conn
 	r    *bufio.Reader
+	// daemon is what the daemon said in its hello (hello.go).
+	daemon Hello
 }
 
 // ClientOptions configure Dial.
@@ -36,19 +38,33 @@ type ClientOptions struct {
 	// with NoSpawn set: never start one.
 	Spawn   func(dir string) error
 	NoSpawn bool
+	// Name says who this client is, in openbase browser status and in
+	// what a newer openbase says while it waits for this client's
+	// sessions to end; default: this program, its pid and the program
+	// that started it.
+	Name string
+	// Progress, when set, hears once what Dial waits for while a daemon
+	// of an older openbase hands over (at most 15 seconds).
+	Progress func(msg string)
 }
 
 // spawnWait bounds how long Dial waits for a daemon it started.
 var spawnWait = 10 * time.Second
 
-// Dial connects to the daemon, starting it when none runs.
+// Dial connects to the daemon, starting it when none runs. A daemon of an
+// older openbase is asked to hand over first (hello.go); with NoSpawn set,
+// Dial connects to whichever daemon runs.
 func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	sockets, err := socketPaths(o.Dir)
 	if err != nil {
 		return nil, err
 	}
 	if c, err := dialAny(ctx, sockets); err == nil {
-		return c, nil
+		got, err := c.greet(ctx, o, sockets, true)
+		if got != nil || err != nil {
+			return got, err
+		}
+		// It handed over and is gone: start one.
 	}
 	if o.NoSpawn {
 		return nil, errNoDaemon
@@ -63,7 +79,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	if release, ok := spawnLock(o.Dir); ok {
 		defer release()
 		if c, err := dialAny(ctx, sockets); err == nil {
-			return c, nil // started while this client took the lock
+			return c.started(ctx, o, sockets) // started while this client took the lock
 		}
 		if err := spawn(o.Dir); err != nil {
 			return nil, fmt.Errorf("start the local browser daemon: %w", err)
@@ -75,7 +91,7 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 	for time.Now().Before(deadline) {
 		c, err := dialAny(ctx, sockets)
 		if err == nil {
-			return c, nil
+			return c.started(ctx, o, sockets)
 		}
 		last = err
 		select {
@@ -86,6 +102,15 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		wait = min(wait*2, 100*time.Millisecond)
 	}
 	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+}
+
+// started greets a daemon that has just started.
+func (c *Client) started(ctx context.Context, o ClientOptions, sockets []string) (*Client, error) {
+	got, err := c.greet(ctx, o, sockets, false)
+	if got == nil && err == nil {
+		err = errors.New("the local browser daemon that just started went away again; its log is " + filepath.Join(o.Dir, "daemon.log"))
+	}
+	return got, err
 }
 
 // dialAny connects to the daemon on the first of sockets that answers.
@@ -204,7 +229,13 @@ func (c *Client) Alive() bool {
 // and holds it until Release or Close. Asking again for a profile the
 // client holds does not add a lease; it restarts a browser that exited.
 func (c *Client) Lease(ctx context.Context, profile string, headed bool, browserPath string) (Reply, error) {
-	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed, Browser: browserPath})
+	return c.LeaseOffscreen(ctx, profile, headed, false, browserPath)
+}
+
+// LeaseOffscreen is Lease that can ask for a headed browser with its
+// windows off the screen (localdisplay.Offscreen).
+func (c *Client) LeaseOffscreen(ctx context.Context, profile string, headed, offscreen bool, browserPath string) (Reply, error) {
+	return c.do(ctx, Request{Op: "lease", Profile: profile, Headed: headed || offscreen, Offscreen: offscreen, Browser: browserPath})
 }
 
 // LeaseWindow returns the profile's on-screen browser: headed, with a
@@ -258,7 +289,7 @@ func (c *Client) Safe(ctx context.Context, r *SafeRequest) (*SafeReply, error) {
 	rep, err := c.do(ctx, Request{Op: "safe", Safe: r})
 	if err != nil {
 		if strings.Contains(err.Error(), "unknown op") || strings.Contains(err.Error(), "does not hold safe actions") {
-			return nil, errors.New("the local browser daemon running now is from an older openbase and cannot hold safe actions: end it (it exits by itself a minute after its last client leaves) and start the session again")
+			return nil, errors.New("the local browser daemon running now is from an older openbase and cannot hold safe actions: restart the apps that run openbase mcp with the older openbase, or run openbase browser stop to end it, then start the session again (it also exits by itself a minute after its last client leaves)")
 		}
 		return nil, err
 	}

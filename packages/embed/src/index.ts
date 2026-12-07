@@ -11,6 +11,7 @@ export { OpenBaseBrowser, defineBrowser, parseViewerURL, type Viewer } from "./b
 export { connect, SSEParser, TOKEN_HEADER, type CloseReason, type Connection, type ConnectionState, type ConnectOptions } from "./client";
 export { OpenBaseConnect, defineConnect, type ConnectStart, type ConnectStatus } from "./connect";
 export * from "./events";
+export { answerPasskey, overrideRefused, PasskeyError, type AnswerOptions, type PasskeyRequest, type PasskeyRoute } from "./passkey";
 
 defineBrowser();
 defineConnect();

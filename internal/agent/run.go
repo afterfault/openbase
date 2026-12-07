@@ -27,6 +27,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
+	"github.com/afterfault/openbase/internal/passkey"
 	"github.com/afterfault/openbase/internal/resmap"
 	"github.com/coder/websocket"
 )
@@ -181,6 +182,11 @@ func waitFor(ctx context.Context, process <-chan struct{}, probe func() bool) bo
 
 // Run owns the listener, child processes, and private session directory until exit.
 func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
+	// First, before any child process exists (coredump.go).
+	if err := disableCoreDumps(); err != nil {
+		logger.Error("cannot turn off core dumps", "error", err.Error())
+		return contract.AgentExitBrowserStart
+	}
 	if cfg.Browser.Firewall {
 		if err := waitFirewall(ctx, contract.FirewallMarker, 30*time.Second); err != nil {
 			logger.Error("sandbox firewall unavailable", "error", err.Error())
@@ -329,6 +335,18 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 		ext = append(ext, dir)
 	}
+	if cfg.Browser.Passkeys {
+		if err := passkey.Conflicts(ext); err != nil {
+			logger.Error("passkey relay refused: " + err.Error())
+			return contract.AgentExitConfigInvalid
+		}
+		dir, err := passkey.Write(work)
+		if err != nil {
+			logger.Error("passkey relay could not be set up")
+			return contract.AgentExitConfigInvalid
+		}
+		ext = append(ext, dir)
+	}
 	st := api.state
 	if err := st.restoreProfile(ctx); err != nil {
 		logger.Error("saved context unavailable or invalid")
@@ -418,6 +436,11 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 	}) {
 		logger.Error("Chromium failed its startup probe")
 		return contract.AgentExitBrowserStart
+	}
+	// Chromium has put its browser process and zygotes at oom_score_adj 0;
+	// back to the sandbox's floor, below every tab (oomscore.go).
+	if _, err := restoreOOMFloor("/proc"); err != nil {
+		logger.Warn("some sandbox processes still rank with the tabs for the out-of-memory killer", "error", err.Error())
 	}
 	if err := restoreSessionCookies(startup, ready.Endpoint, profile); err != nil {
 		logger.Warn("saved session cookies could not be restored")

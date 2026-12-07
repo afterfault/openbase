@@ -35,6 +35,8 @@ type fake struct {
 	setTagsErr   error
 	// onTerminate runs before a terminate takes effect (to stage races).
 	onTerminate func(id string)
+	// lists counts List calls.
+	lists int
 }
 
 type fakeBox struct {
@@ -115,6 +117,7 @@ func (f *fake) Terminate(_ context.Context, id string) error {
 func (f *fake) List(_ context.Context, tags map[string]string) ([]Box, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -317,7 +320,20 @@ func TestSandboxDiesMidSession(t *testing.T) {
 	}
 	events := make(chan runtime.Event, 4)
 	go func() { _ = d.Watch(ctx, func(e runtime.Event) { events <- e }) }()
-	time.Sleep(30 * time.Millisecond) // let Watch see the sandbox
+	// Watch reports a sandbox that was running at its last list and is gone
+	// from this one, so the sandbox ends only after Watch has listed it.
+	// A fixed sleep here was not enough on a loaded host: Watch's first
+	// list then came after the exit and never saw the sandbox running.
+	listed := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.lists > 0
+	}
+	for deadline := time.Now().Add(10 * time.Second); !listed(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Watch never listed the sandboxes")
+		}
+	}
 	f.mu.Lock()
 	code := 139
 	f.boxes[inst.ID].exit = &code

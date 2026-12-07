@@ -434,6 +434,193 @@ func TestEmbed(t *testing.T) {
 		f.json(t.Context(), "POST", path, f.key, `{}`).expect(t, 409, nil)
 	})
 
+	t.Run("passkey relay", func(t *testing.T) {
+		// A session without the relay has no passkey endpoints.
+		plain := f.create(t, f.key, `{}`)
+		defer f.release(t, f.key, plain.ID)
+		var pl embedLinks
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/embed-tokens", f.key, `{"scope":"control"}`).expect(t, 201, &pl)
+		hdr := func(l embedLinks) map[string]string { return map[string]string{"X-OpenBase-Embed-Token": l.Token} }
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+plain.ID+"/control", f.key, `{"holder":"human"}`).expect(t, 200, nil)
+		f.call(t.Context(), "GET", "/live/"+plain.ID+"/passkeys", "", nil, hdr(pl)).expect(t, 404, nil)
+
+		b := f.create(t, f.key, `{"browserSettings":{"passkeys":true}}`)
+		defer f.release(t, f.key, b.ID)
+		path := "/v1/x/sessions/" + b.ID + "/embed-tokens"
+		var view, ctl embedLinks
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"view"}`).expect(t, 201, &view)
+		f.json(t.Context(), "POST", path, f.key, `{"scope":"control"}`).expect(t, 201, &ctl)
+		list := "/live/" + b.ID + "/passkeys"
+		// Only a control link, and only while a person holds control.
+		f.call(t.Context(), "GET", list, "", nil, hdr(view)).expect(t, 403, nil)
+		f.call(t.Context(), "GET", list, "", nil, hdr(ctl)).expect(t, 409, nil)
+		f.call(t.Context(), "GET", list, "", nil, nil).expect(t, 401, nil)
+		f.call(t.Context(), "GET", "/live/"+plain.ID+"/passkeys", "", nil, hdr(ctl)).expect(t, 401, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 409, nil)
+		// The session's signing key is the agent's credential: it cannot
+		// take control as a person, nor read or answer a request.
+		sk := "?signingKey=" + url.QueryEscape(b.SigningKey)
+		f.call(t.Context(), "POST", "/live/"+b.ID+"/control"+sk, "", strings.NewReader(`{"holder":"human","by":"Alice"}`), nil).expect(t, 403, nil)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"human"}`).expect(t, 200, nil)
+		f.call(t.Context(), "GET", list+sk, "", nil, nil).expect(t, 403, nil)
+		f.call(t.Context(), "POST", list+"/5"+sk, "", strings.NewReader(`{"decline":true}`), nil).expect(t, 403, nil)
+		// The session's browser runs the relay: nothing waits yet.
+		var got struct{ Requests []map[string]any }
+		f.call(t.Context(), "GET", list, "", nil, hdr(ctl)).expect(t, 200, &got)
+		if got.Requests == nil || len(got.Requests) != 0 {
+			t.Fatalf("requests %v", got.Requests)
+		}
+		f.call(t.Context(), "GET", list+"/5", "", nil, hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "POST", list+"/x", "", strings.NewReader(`{"decline":true}`), hdr(ctl)).expect(t, 404, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"decline":true,"response":{}}`), hdr(ctl)).expect(t, 400, nil)
+		f.call(t.Context(), "POST", list+"/5", "", strings.NewReader(`{"response":{"id":"a"}}`), hdr(ctl)).expect(t, 410, nil)
+		f.call(t.Context(), "OPTIONS", list+"/5", "", nil, map[string]string{"Origin": liveEmbedOrigin}).expect(t, 204, nil)
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"agent"}`).expect(t, 200, nil)
+	})
+
+	t.Run("an agent's live_view link is not a person", func(t *testing.T) {
+		b := f.create(t, f.key, `{"browserSettings":{"passkeys":true,"safeActions":{"mode":"hold"}}}`)
+		defer f.release(t, f.key, b.ID)
+		a := connectHTTP(t, f, f.key)
+		a.call("session_use", map[string]any{"sessionId": b.ID})
+		out, _ := a.call("live_view", map[string]any{"sessionId": b.ID})
+		var agentLink string
+		for line := range strings.SplitSeq(out, "\n") {
+			if l, ok := strings.CutPrefix(line, "watch and control: "); ok {
+				agentLink = l
+			}
+		}
+		u, err := url.Parse(agentLink)
+		if err != nil || u.Query().Get("live") == "" {
+			t.Fatalf("live_view gave no control link: %s", out)
+		}
+		live := "?live=" + url.QueryEscape(u.Query().Get("live"))
+		base := "/live/" + b.ID
+		var ctl embedLinks
+		f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/embed-tokens", f.key, `{"scope":"control"}`).expect(t, 201, &ctl)
+		person := map[string]string{"X-OpenBase-Embed-Token": ctl.Token}
+		holder := func(want string) {
+			t.Helper()
+			var c struct{ Holder string }
+			f.json(t.Context(), "GET", "/v1/x/sessions/"+b.ID+"/control", f.key, "").expect(t, 200, &c)
+			if c.Holder != want {
+				t.Fatalf("holder %q, want %q", c.Holder, want)
+			}
+		}
+
+		toAgent := func() {
+			t.Helper()
+			f.json(t.Context(), "POST", "/v1/x/sessions/"+b.ID+"/control", f.key, `{"holder":"agent"}`).expect(t, 200, nil)
+		}
+
+		t.Run("it still watches and sends input", func(t *testing.T) {
+			f.json(t.Context(), "GET", base+"/pages"+live, "", "").expect(t, 200, nil)
+			f.json(t.Context(), "GET", base+"/control"+live, "", "").expect(t, 200, nil)
+			c := openLive(t, f, base+live)
+			defer func() { _ = c.CloseNow() }()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			if err := wsjson.Write(ctx, c, map[string]any{"id": 7, "method": "Input.dispatchKeyEvent", "params": map[string]any{"type": "keyDown", "key": "a"}}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				var reply struct {
+					ID    int64
+					Error *struct{ Message string }
+				}
+				if err := wsjson.Read(ctx, c, &reply); err != nil {
+					t.Fatal(err)
+				}
+				if reply.ID == 7 {
+					if reply.Error != nil {
+						t.Fatalf("the agent's control link could not send input: %s", reply.Error.Message)
+					}
+					return
+				}
+			}
+		})
+
+		t.Run("it cannot take control as a person", func(t *testing.T) {
+			defer toAgent()
+			f.call(t.Context(), "POST", base+"/control"+live, "", strings.NewReader(`{"holder":"human","by":"Alice"}`), nil).expect(t, 403, nil)
+			holder("agent")
+			// The person's embed control link can.
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			// The agent's link gives control back.
+			f.call(t.Context(), "POST", base+"/control"+live, "", strings.NewReader(`{"holder":"agent"}`), nil).expect(t, 200, nil)
+			holder("agent")
+		})
+
+		t.Run("it only watches while a person holds control", func(t *testing.T) {
+			defer toAgent()
+			agentView := openLive(t, f, base+live)
+			defer func() { _ = agentView.CloseNow() }()
+			personView := openLive(t, f, base+"?live="+url.QueryEscape(ctl.Token))
+			defer func() { _ = personView.CloseNow() }()
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			// The agent's link cannot drive the page the person is using:
+			// no navigation to a sign-in page, no click on its passkey
+			// button.
+			for i, m := range []struct {
+				method string
+				params map[string]any
+			}{
+				{"Page.navigate", map[string]any{"url": site + "/login"}},
+				{"Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": 10, "y": 10, "button": "left", "clickCount": 1}},
+				{"Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}},
+				{"Page.reload", map[string]any{}},
+			} {
+				if _, msg := cdpTry(t, agentView, 100+i, m.method, m.params, ""); !strings.HasPrefix(msg, "human_in_control") {
+					t.Fatalf("the agent's link sent %s while a person holds control: %q", m.method, msg)
+				}
+			}
+			// It still watches.
+			if _, msg := cdpTry(t, agentView, 110, "Page.startScreencast", map[string]any{"format": "jpeg", "everyNthFrame": 30}, ""); msg != "" {
+				t.Fatalf("the agent's link cannot watch while a person holds control: %s", msg)
+			}
+			_, _ = cdpTry(t, agentView, 111, "Page.stopScreencast", map[string]any{}, "")
+			// The person's link drives it.
+			if _, msg := cdpTry(t, personView, 112, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}, ""); msg != "" {
+				t.Fatalf("the person's link could not send input: %s", msg)
+			}
+			// Back in the agent's turn, its link drives the page again.
+			toAgent()
+			time.Sleep(500 * time.Millisecond)
+			if _, msg := cdpTry(t, agentView, 113, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"}, ""); msg != "" {
+				t.Fatalf("the agent's link could not send input in its turn: %s", msg)
+			}
+		})
+
+		t.Run("it cannot read or answer passkey requests", func(t *testing.T) {
+			defer toAgent()
+			f.call(t.Context(), "POST", base+"/control", "", strings.NewReader(`{"holder":"human"}`), person).expect(t, 200, nil)
+			holder("human")
+			f.call(t.Context(), "GET", base+"/passkeys"+live, "", nil, nil).expect(t, 403, nil)
+			f.call(t.Context(), "GET", base+"/passkeys/5"+live, "", nil, nil).expect(t, 403, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5"+live, "", strings.NewReader(`{"response":{"id":"a"}}`), nil).expect(t, 403, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5"+live, "", strings.NewReader(`{"decline":true}`), nil).expect(t, 403, nil)
+			// The person's link reads and answers them.
+			f.call(t.Context(), "GET", base+"/passkeys", "", nil, person).expect(t, 200, nil)
+			f.call(t.Context(), "POST", base+"/passkeys/5", "", strings.NewReader(`{"decline":true}`), person).expect(t, 410, nil)
+		})
+
+		t.Run("it approves only what decide_action may", func(t *testing.T) {
+			// mcpApprove is off: the agent's link may reject but not approve;
+			// the person's link may approve.
+			var acts struct{ CanDecide, CanApprove bool }
+			f.json(t.Context(), "GET", base+"/actions"+live, "", "").expect(t, 200, &acts)
+			if !acts.CanDecide || acts.CanApprove {
+				t.Errorf("agent link actions panel %+v", acts)
+			}
+			f.json(t.Context(), "POST", base+"/actions/x/approve"+live, "", "{}").expect(t, 403, nil)
+			f.json(t.Context(), "POST", base+"/actions/x/reject"+live, "", "{}").expect(t, 404, nil)
+			f.call(t.Context(), "POST", base+"/actions/x/approve", "", strings.NewReader("{}"), person).expect(t, 404, nil)
+		})
+	})
+
 	t.Run("hand-over limits", func(t *testing.T) {
 		b := f.create(t, f.key, `{}`)
 		defer f.release(t, f.key, b.ID)
@@ -486,9 +673,49 @@ func TestEmbed(t *testing.T) {
 			}
 			break
 		}
+		// Nor run code in the page, rewrite what the network returns or
+		// attach to a target, nor hide an acting command behind a second
+		// "Method" key that only a case-insensitive reader would take.
+		var targets struct {
+			TargetInfos []struct{ TargetID, Type string }
+		}
+		cdp(t, c, "Target.getTargets", map[string]any{}, "", &targets)
+		page := ""
+		for _, ti := range targets.TargetInfos {
+			if ti.Type == "page" {
+				page = ti.TargetID
+			}
+		}
+		gated := []struct {
+			method string
+			params map[string]any
+		}{
+			{"Fetch.enable", map[string]any{"patterns": []map[string]any{{"urlPattern": "*openbase-test-matches-nothing*"}}}},
+			{"Fetch.fulfillRequest", map[string]any{"requestId": "1", "responseCode": 200}},
+			{"Target.attachToTarget", map[string]any{"targetId": page, "flatten": true}},
+			{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": "document.title = 'x'"}},
+			{"Debugger.setScriptSource", map[string]any{"scriptId": "1", "scriptSource": "x"}},
+			{"Debugger.evaluateOnCallFrame", map[string]any{"callFrameId": "1", "expression": "1"}},
+		}
+		for i, g := range gated {
+			if _, msg := cdpTry(t, c, 200+i, g.method, g.params, ""); !strings.HasPrefix(msg, "human_in_control") {
+				t.Fatalf("%s while a person holds control: %q", g.method, msg)
+			}
+		}
+		if msg := rawTry(t, c, 230, `{"id":230,"method":"Target.createTarget","Method":"Target.getTargets","params":{"url":"about:blank"}}`); !strings.HasPrefix(msg, "human_in_control") {
+			t.Fatalf("Target.createTarget behind a second Method key while a person holds control: %q", msg)
+		}
 		control("agent")
 		time.Sleep(500 * time.Millisecond)
 		cdp(t, c, "Target.createTarget", map[string]any{"url": "about:blank"}, "", nil)
+		// In the agent's turn they reach the browser (which may still
+		// refuse a made-up request or script id).
+		for i, g := range gated {
+			if _, msg := cdpTry(t, c, 240+i, g.method, g.params, ""); strings.HasPrefix(msg, "human_in_control") {
+				t.Fatalf("%s refused in the agent's turn: %q", g.method, msg)
+			}
+		}
+		cdp(t, c, "Fetch.disable", map[string]any{}, "", nil)
 
 		// A person taking control stops a long driving call at its next
 		// step, with human_in_control.
@@ -573,6 +800,12 @@ func TestEmbed(t *testing.T) {
 		var view embedLinks
 		f.json(t.Context(), "POST", "/v1/x/sessions/"+c.SessionID+"/embed-tokens", f.key, `{"scope":"view"}`).expect(t, 201, &view)
 		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/done?token="+url.QueryEscape(view.Token), "", `{}`).expect(t, 403, nil)
+		// The agent's live_view link sends input, but finishing or
+		// abandoning the person's sign-in is the person's.
+		agentTok := agentLiveToken(t, f, c.SessionID)
+		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/done?token="+url.QueryEscape(agentTok), "", `{}`).expect(t, 403, nil)
+		f.json(t.Context(), "POST", "/v1/x/accounts/connect/"+c.ConnectID+"/cancel?token="+url.QueryEscape(agentTok), "", "").expect(t, 403, nil)
+		f.json(t.Context(), "GET", "/v1/x/accounts/connect/"+c.ConnectID+"?token="+url.QueryEscape(agentTok), "", "").expect(t, 200, nil)
 		f.json(t.Context(), "GET", "/v1/x/accounts/connect/"+c.ConnectID, f.otherKey, "").expect(t, 404, nil)
 		u, _ := url.Parse(c.DoneURL)
 		done := f.json(t.Context(), "POST", u.Path+"?"+u.RawQuery, "", `{}`)
@@ -643,4 +876,49 @@ func TestEmbed(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	})
+}
+
+// agentLiveToken returns the live token of the control link the MCP
+// live_view tool gives the agent for session.
+func agentLiveToken(t *testing.T, f *stack, session string) string {
+	t.Helper()
+	a := connectHTTP(t, f, f.key)
+	a.call("session_use", map[string]any{"sessionId": session, "force": true})
+	out, _ := a.call("live_view", map[string]any{"sessionId": session})
+	for line := range strings.SplitSeq(out, "\n") {
+		if l, ok := strings.CutPrefix(line, "watch and control: "); ok {
+			if u, err := url.Parse(l); err == nil && u.Query().Get("live") != "" {
+				return u.Query().Get("live")
+			}
+		}
+	}
+	t.Fatalf("live_view gave no control link: %s", out)
+	return ""
+}
+
+// rawTry sends raw, a CDP command as written, and returns the error
+// message of the reply to id ("" when it succeeded).
+func rawTry(t *testing.T, c *websocket.Conn, id int, raw string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var reply struct {
+			ID    int
+			Error *struct{ Message string }
+		}
+		if err := wsjson.Read(ctx, c, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.ID != id {
+			continue
+		}
+		if reply.Error == nil {
+			return ""
+		}
+		return reply.Error.Message
+	}
 }

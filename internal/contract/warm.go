@@ -42,6 +42,9 @@ func WarmBypass(launch, cfg SessionConfig) string {
 	case cfg.Camera:
 		// Chromium reads the camera file the agent writes before it starts.
 		return "camera"
+	case cfg.Passkeys:
+		// The relay extension is loaded at launch.
+		return "passkeys"
 	case cfg.Stealth != nil:
 		// Pooled browsers run as automation browsers on a display the size
 		// of their viewport; stealth changes the command line and the display.

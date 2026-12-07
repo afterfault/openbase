@@ -34,6 +34,7 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/inbox"
@@ -56,7 +57,13 @@ type Deps struct {
 	Inbox    *inbox.Service   // nil disables the inbox tools
 	// Exits says which home exits are connected; nil leaves an exit's
 	// navigation errors without its state (exitreach.go).
-	Exits  ExitLinks
+	Exits ExitLinks
+	// Compile compiles runs and runs compiled functions; nil disables
+	// its tools.
+	Compile *compile.Service
+	// Driver, when set, is the browser driver to share (compile uses the
+	// same connections).
+	Driver *browser.Driver
 	Logger *slog.Logger
 }
 
@@ -70,6 +77,11 @@ type Server struct {
 	mu    sync.Mutex
 	conns map[string]*conn  // cached state by Mcp-Session-Id
 	urls  map[string]string // session id: the page it was last on
+
+	// atlasLast is when each session last loaded a page of each origin, and
+	// atlasNoted which MCP connections had each origin's atlas note (atlas.go).
+	atlasLast  map[string]time.Time
+	atlasNoted map[string]bool
 
 	stop context.CancelFunc
 	done chan struct{}
@@ -108,6 +120,7 @@ type conn struct {
 	owned   map[string]bool // sessions this connection created or chose to use, all in the project
 	run     string          // active run, created on the first recorded call
 	shots   bool            // screenshot the page after each browser step
+	compile bool            // the run records calls for compile with their values (run_start compile:true)
 	// tabs are the URLs each session had open after its last browser call,
 	// to name them when the session dies.
 	tabs map[string][]string
@@ -120,6 +133,9 @@ type conn struct {
 	// replaced maps an ended or unknown session a call named to the session
 	// started in its place, which later calls naming it get (replace).
 	replaced map[string]string
+	// rec keeps, per session, what recording for compile needs between
+	// calls (capture.go). Memory only: typed values are never stored.
+	rec map[string]*compile.Recorder
 }
 
 // saved records the version a write-through change returned. c.mu is held.
@@ -139,7 +155,7 @@ func (c *conn) saved(v int64, err error) error {
 // load replaces the copy with stored state newer than it. c.mu is held.
 func (c *conn) load(m store.MCPSession) {
 	if m.Version > c.version {
-		c.client, c.key, c.label, c.session, c.run, c.shots, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Version
+		c.client, c.key, c.label, c.session, c.run, c.shots, c.compile, c.version = m.Client, m.Key, m.Label, m.Session, m.Run, m.Screenshots, m.Capture, m.Version
 		c.owned = make(map[string]bool, len(m.Owned))
 		for _, id := range m.Owned {
 			c.owned[id] = true
@@ -199,7 +215,10 @@ func New(d Deps) *Server {
 	}
 	s := &Server{d: d, log: d.Logger, conns: map[string]*conn{}}
 	s.evaluateOn = d.DB.MCPEvaluate
-	s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	s.driver = d.Driver
+	if s.driver == nil {
+		s.driver = browser.NewDriver(d.Sessions.BrowserEndpoint, d.Logger)
+	}
 	if d.Config.WebMCP {
 		// Sessions run with Chromium's WebMCP feature; a browser without it
 		// gets the polyfill (docs/webmcp.md).
@@ -214,6 +233,15 @@ func New(d Deps) *Server {
 			defer cancel()
 			_, _ = s.driver.Get(ctx, id)
 		})
+		// Passkey requests go to a person in control, never to the agent
+		// alone (docs/passkeys.md).
+		if d.DB != nil {
+			s.driver.OnPasskey(func(ctx context.Context, id string) (bool, error) {
+				c, err := d.DB.Control(ctx, id)
+				return c.Holder == store.HolderHuman, err
+			})
+		}
+		d.API.SetPasskeyRelay(passkeyRelay{s.driver})
 	}
 	s.register()
 	if d.API != nil {
@@ -245,6 +273,7 @@ func (s *Server) registerTools() {
 	s.challengeTools()
 	s.pageTools()
 	s.siteTools()
+	s.atlasTools()
 	s.queryTool()
 	s.devTools()
 	s.runTools()
@@ -253,6 +282,7 @@ func (s *Server) registerTools() {
 	s.embedTools()
 	s.audioTools()
 	s.cameraTools()
+	s.compileTools()
 }
 
 // hiddenTools are the tools a project's settings turn off. They are left out
@@ -350,8 +380,16 @@ func (s *Server) sweepRuns(ctx context.Context) {
 			if _, err := s.d.DB.ExpireSitePages(sctx, time.Duration(days)*24*time.Hour); err != nil && ctx.Err() == nil {
 				s.log.Warn("could not expire remembered pages; will retry", "error", err.Error())
 			}
+			if _, err := s.d.DB.ExpireCompiledRuns(sctx, time.Duration(days)*24*time.Hour); err != nil && ctx.Err() == nil {
+				s.log.Warn("could not expire compiled-function runs; will retry", "error", err.Error())
+			}
 			cancel()
 		}
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if _, err := s.d.DB.ExpireSiteAtlas(sctx, time.Duration(s.d.Config.RetentionDays)*24*time.Hour); err != nil && ctx.Err() == nil {
+			s.log.Warn("could not expire site atlas entries; will retry", "error", err.Error())
+		}
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
@@ -684,7 +722,7 @@ func (s *Server) openable(ctx context.Context, k *call, raw string) error {
 	if !scriptURL(raw) || s.local != nil {
 		return nil
 	}
-	on, err := s.d.DB.MCPEvaluate(ctx, k.c.project.ID)
+	on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)
 	if err != nil {
 		return err
 	}
@@ -696,8 +734,12 @@ func (s *Server) openable(ctx context.Context, k *call, raw string) error {
 
 // call is one tool invocation.
 type call struct {
-	s       *Server
-	c       *conn
+	s *Server
+	c *conn
+	// project is the connection's project as the call started. Work the
+	// call leaves running (a held action's page load) reads it, never
+	// c.project, which the connection's next call rewrites.
+	project store.Project
 	req     *sdk.CallToolRequest
 	tool    string   // the tool's name
 	driving bool     // the call drives the browser: refused while a person holds control
@@ -716,6 +758,12 @@ type call struct {
 	halt context.CancelCauseFunc
 	// arm starts the call's page deadline (watch) once it has its browser.
 	arm func()
+	// targets are the elements the call acted on, navved whether it loaded
+	// a new document, capturing whether recording for compile is on
+	// (capture.go).
+	targets   []compile.Target
+	navved    bool
+	capturing *bool
 }
 
 // typed notes a value about to be typed into t; when the field takes a
@@ -787,7 +835,10 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		if err != nil {
 			return nil, nil, err
 		}
-		k := &call{s: s, c: c, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
+		c.mu.Lock()
+		project := c.project
+		c.mu.Unlock()
+		k := &call{s: s, c: c, project: project, req: req, tool: t.Name, driving: drives(t.Name, req.Params.Arguments)}
 		start := time.Now()
 		run := ctx
 		if k.driving {
@@ -920,7 +971,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 	k.c.mu.Unlock()
 	if id == "" {
 		if last != "" {
-			if r, err := k.s.d.DB.Get(ctx, k.c.project.ID, last); err == nil && r.Status != store.Running {
+			if r, err := k.s.d.DB.Get(ctx, k.project.ID, last); err == nil && r.Status != store.Running {
 				k.session = r.ID
 				return k.replace(ctx, r, tool, force, starts, false, true)
 			}
@@ -939,7 +990,7 @@ func (k *call) sessionFor(ctx context.Context, id, tool string, force bool) (sto
 		// it behind a new session.
 		return store.Session{}, fmt.Errorf("%q is not a session id", id)
 	}
-	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, id)
+	r, err := k.s.d.DB.Get(ctx, k.project.ID, id)
 	if err != nil {
 		if !named || !starts || !errors.Is(err, contract.ErrNotFound) {
 			return r, err
@@ -980,7 +1031,7 @@ func (k *call) lost(ctx context.Context, err error) error {
 	// The sandbox's exit reaches the session row a moment after the
 	// connection drops.
 	for range 10 {
-		r, gerr := k.s.d.DB.Get(ctx, k.c.project.ID, k.session)
+		r, gerr := k.s.d.DB.Get(ctx, k.project.ID, k.session)
 		if gerr != nil {
 			return err
 		}
@@ -1033,9 +1084,10 @@ func (k *call) use(ctx context.Context, id string) {
 	k.started()
 }
 
-// browser returns the session's browser connection.
-func (k *call) browser(ctx context.Context, id string) (*browser.Browser, error) {
-	_, b, _, err := k.browserSession(ctx, id)
+// browser returns the session's browser connection; opening is as in
+// browserSession.
+func (k *call) browser(ctx context.Context, id string, opening ...browser.Opening) (*browser.Browser, error) {
+	_, b, _, err := k.browserSession(ctx, id, opening...)
 	return b, err
 }
 
@@ -1051,7 +1103,15 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 	if callErr != nil {
 		st.Error = clip(scrub(describe(callErr), k.secrets), 2000)
 	} else {
-		st.Output, _ = json.Marshal(map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)})
+		out := map[string]any{"text": clip(scrub(res.text, k.secrets), 2000), "images": len(res.images)}
+		if c := s.capture(ctx, k, name); c != nil {
+			if raw, err := json.Marshal(c); err == nil {
+				if hid, ok := hideSecrets(raw, k.secrets); ok {
+					out["capture"] = json.RawMessage(hid)
+				}
+			}
+		}
+		st.Output, _ = json.Marshal(out)
 	}
 	shot := k.shot
 	k.c.mu.Lock()
@@ -1065,15 +1125,15 @@ func (s *Server) record(ctx context.Context, k *call, name string, args json.Raw
 		cancel()
 	}
 	if shot != nil {
-		if a, err := s.saveArtifact(ctx, k.c.project.ID, k.session, "screenshot", name+".jpg", "image/jpeg", bytes.NewReader(shot)); err == nil {
+		if a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", name+".jpg", "image/jpeg", bytes.NewReader(shot)); err == nil {
 			st.ScreenshotID = a.ID
 		}
 	}
-	if _, err := s.d.DB.AddStep(ctx, k.c.project.ID, run, st); err != nil {
+	if _, err := s.d.DB.AddStep(ctx, k.project.ID, run, st); err != nil {
 		if errors.Is(err, store.ErrRunEnded) {
 			k.c.mu.Lock()
 			if k.c.run == run {
-				k.c.run = ""
+				k.c.run, k.c.compile = "", false
 				_ = k.c.saved(s.d.DB.ClearMCPRun(ctx, k.c.id, run))
 			}
 			k.c.mu.Unlock()
@@ -1095,7 +1155,7 @@ func (s *Server) stepShot(ctx context.Context, k *call) []byte {
 	shoot := func(ctx context.Context) ([]byte, error) {
 		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
 	}
-	r, err := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil || r.Observe.SafeActions == nil {
 		img, _ := shoot(ctx)
 		return img
@@ -1130,7 +1190,7 @@ func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {
 	if k.c.client != "" {
 		task = "MCP session from " + k.c.client
 	}
-	r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.c.project.ID, SessionID: k.session, Source: "mcp", Task: task, Metadata: meta})
+	r, err := s.d.DB.CreateRun(ctx, store.Run{ProjectID: k.project.ID, SessionID: k.session, Source: "mcp", Task: task, Metadata: meta})
 	if err != nil {
 		return "", err
 	}
@@ -1139,7 +1199,7 @@ func (s *Server) ensureRun(ctx context.Context, k *call) (string, error) {
 	m, err := s.d.DB.ClaimMCPRun(ctx, k.c.id, r.ID)
 	if err != nil || m.Run != r.ID {
 		status := store.RunCompleted
-		_, _ = s.d.DB.UpdateRun(ctx, k.c.project.ID, r.ID, store.RunUpdate{Status: &status})
+		_, _ = s.d.DB.UpdateRun(ctx, k.project.ID, r.ID, store.RunUpdate{Status: &status})
 	}
 	if err != nil {
 		return "", err
@@ -1162,7 +1222,7 @@ var secretKeys = []string{"password", "secret", "token", "contentbase64", "conte
 
 // typedKeys hold values a tool types into a field or selects; a step keeps
 // only their length, whatever the field.
-var typedKeys = []string{"value", "text", "values"}
+var typedKeys = []string{"value", "text", "values", "params"}
 
 // secretParam matches a URL query parameter that carries a credential:
 // signing keys of CDP links, live-view, handoff, artifact and grader
@@ -1174,21 +1234,49 @@ var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|live|token|access_
 // element's ref ([ref=e12]: "..." in the tree, = "..." in the compact form).
 var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\[ref=[^\]\s]+\]: )("(?:[^"\\\n]|\\.)*")[ \t]*$|(^[ \t]*\[[^\]\s]+\] [^\n]*? = )("(?:[^"\\\n]|\\.)*")[ \t]*$`)
 
+// changedField matches an element of the change report after an action
+// whose value changed: `~ textbox "Name" [ref=e5]: "new" (was "old")`, or
+// `(was "old")` alone for a field that was emptied. The parentheses list the
+// old name, state and value in that order, so the old value is the last
+// quoted text there.
+var changedField = regexp.MustCompile(`(?m)^([ \t]*~ ([a-z]+)\b[^\n]*?\[ref=[^\]\s]+\])(?:: ("(?:[^"\\\n]|\\.)*"))? \(was ((?:[^"\n]|"(?:[^"\\\n]|\\.)*")*)\)[ \t]*$`)
+
+var quotedText = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+
+// valueRoles are the roles whose old value a change report lists even when
+// the field is empty now.
+var valueRoles = map[string]bool{"textbox": true, "searchbox": true, "combobox": true, "spinbutton": true, "slider": true, "listbox": true}
+
+// charsOf is a quoted value as its length.
+func charsOf(q string) string {
+	v, err := strconv.Unquote(q)
+	if err != nil {
+		v = q[1 : len(q)-1]
+	}
+	return fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v))
+}
+
 // scrub removes from text kept in a step what a page's fields hold and
 // credentials: field values (kept as their length), secret query values in
 // links, and the given typed secrets.
 func scrub(s string, secrets []string) string {
+	s = changedField.ReplaceAllStringFunc(s, func(m string) string {
+		g := changedField.FindStringSubmatch(m)
+		line, now, was := g[1], g[3], g[4]
+		if now != "" {
+			line += ": " + charsOf(now)
+		}
+		if q := quotedText.FindAllStringIndex(was, -1); len(q) > 0 && (now != "" || valueRoles[g[2]]) {
+			last := q[len(q)-1]
+			was = was[:last[0]] + charsOf(was[last[0]:last[1]]) + was[last[1]:]
+		}
+		return line + " (was " + was + ")"
+	})
 	s = fieldValue.ReplaceAllStringFunc(s, func(m string) string {
 		g := fieldValue.FindStringSubmatch(m)
 		for i := 1; i+1 < len(g); i += 2 {
 			if g[i] != "" {
-				v := g[i+1]
-				if u, err := strconv.Unquote(v); err == nil {
-					v = u
-				} else {
-					v = v[1 : len(v)-1]
-				}
-				return g[i] + fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v))
+				return g[i] + charsOf(g[i+1])
 			}
 		}
 		return m
@@ -1211,6 +1299,13 @@ func mask(v any) any {
 		for i := range x {
 			x[i] = mask(x[i])
 		}
+	case map[string]any:
+		// A compiled function's params: every value, at any depth.
+		for k, val := range x {
+			x[k] = mask(val)
+		}
+	case float64, bool:
+		return fmt.Sprintf("[%d chars]", len(fmt.Sprint(x)))
 	}
 	return v
 }

@@ -16,6 +16,8 @@ export class Server {
   requests: { method: string; url: string; body?: string; token?: string }[] = [];
   pages = [{ id: "T1", url: "https://site.test/", title: "Site" }];
   control = { holder: "agent", by: "" };
+  /** Passkey requests waiting, by id, with their options. */
+  passkeys = new Map<string, Record<string, unknown>>();
   eventsStatus = 200;
   private waiters: (() => void)[] = [];
 
@@ -62,6 +64,18 @@ export class Server {
         this.control = { holder: v.holder, by: v.by ?? "viewer" };
       }
       return Response.json(this.control);
+    }
+    const pk = path.match(/\/passkeys(?:\/([^/]+))?$/);
+    if (pk) {
+      if (this.control.holder !== "human") return Response.json({ message: "take control first" }, { status: 409 });
+      if (!pk[1]) return Response.json({ requests: [...this.passkeys.values()].map(({ options, ...r }) => r) });
+      const r = this.passkeys.get(decodeURIComponent(pk[1]));
+      if (!r) return Response.json({ message: "the passkey request has ended" }, { status: 410 });
+      if (method === "POST") {
+        this.passkeys.delete(String(r.requestId));
+        return Response.json({ requestId: r.requestId, outcome: JSON.parse(String(init.body)).decline ? "declined" : "completed" });
+      }
+      return Response.json(r);
     }
     if (path.endsWith("/done")) return Response.json({ status: "saving" });
     if (path.endsWith("/cancel")) return Response.json({ status: "cancelled" });

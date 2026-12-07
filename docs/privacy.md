@@ -130,6 +130,17 @@ curl -X POST http://127.0.0.1:8080/v1/sessions -H "X-BB-API-Key: $KEY" \
   address in a table. Standard covers form fields; for pages like these,
   use strict.
 
+## Recording for compiled functions
+
+A run is recorded for [compiling](compile.md#what-is-recorded) only when the
+agent asks for it with `run_start compile=true`. Without it, a standard
+session's run stores, of each call the page made, only its method, its
+address without the query, its status and the types of its body fields:
+never a query, header or body value. With it, the run stores each call as a
+template: values typed become placeholders and answers keep only their
+shape, but other values the page put in the call are stored. Under `strict`
+nothing is recorded for compiling, with or without `compile=true`.
+
 ## Links and sessions shared within a project
 
 - **Leaked links.** `POST /v1/x/sessions/{id}/links/revoke` ends every

@@ -35,8 +35,9 @@ if one runs. When no browser is found, every page tool answers with the
 places it looked and the fix: install Chrome, run `openbase browser install`,
 or set `OPENBASE_CHROME`.
 
-The browser runs headless by default (`OPENBASE_LOCAL_HEADED=true` shows its
-window), with its own profile under `~/.openbase/local/<profile>`. A
+The browser runs headless by default, with its own profile under
+`~/.openbase/local/<profile>`. `OPENBASE_LOCAL_HEADED` changes how it shows
+itself (see [Headless, headed or off-screen](#headless-headed-or-off-screen)). A
 headless browser presents to sites as the same browser with a window does:
 it never says `HeadlessChrome` in its user agent or client hints (it keeps
 the browser's own brands, versions and platform), `navigator.webdriver` is
@@ -48,6 +49,52 @@ the daemon drives it over a private pipe (`--remote-debugging-pipe`), and
 agents reach it only through the daemon's socket, which only you can open.
 No other program on the machine, and no other user, can connect to it
 through a port.
+
+## Headless, headed or off-screen
+
+`OPENBASE_LOCAL_HEADED` takes four values:
+
+| Value | Browser |
+|---|---|
+| unset, `false` | headless (`--headless=new`): no window |
+| `true` | headed, its windows on the screen |
+| `offscreen` | headed, its windows off the screen |
+| `auto` | `offscreen` on Windows and on Linux or BSD under X11 (`DISPLAY` set, no `WAYLAND_DISPLAY`); headless elsewhere |
+
+A headless browser hides the plain signs of headless Chrome (see above), but
+some edge bot checks still tell it from a browser with a window and answer
+with "Access Denied" pages or CAPTCHAs where the same Chrome with a window
+gets through. An off-screen
+browser is the full, headed Chrome, so a site sees the same browser you use:
+your installed Chrome (local mode prefers it over a downloaded Chrome for
+Testing, see [Which browser](#which-browser)), your GPU, fonts and screen.
+
+How an off-screen browser behaves:
+
+- Its windows open at a position off every screen at 1280x800 (on Windows,
+  Chrome moves them to the furthest it allows, about -26000,-26000), so
+  nothing appears on your desktop.
+- On Windows a new window does not take the keyboard focus: what you are
+  typing in keeps it. Under X11, focus for new windows is the window
+  manager's choice.
+- Pages behave as in a window you look at: Chrome's occlusion tracking is off
+  for this browser, so `document.visibilityState` is `visible` and animation
+  frames and timers run at full rate. Screenshots work as in headless mode.
+- Like any open window, it can have a taskbar entry.
+- `pdf` needs a headless browser: Chrome prints to PDF only when headless.
+
+`auto` runs headless on macOS, which moves windows back onto a screen, and in
+Wayland sessions, where a program cannot choose its window's position; set
+`true` there to see the window instead. On a machine with no display `auto`
+runs headless, and `offscreen` refuses to start, naming `auto` as the fix.
+
+The handoff window (where a person takes over a page) is always on the
+screen, whatever this setting says.
+
+One browser runs per profile. When a profile's browser already runs in
+another mode for another session, the new session shares it and its result
+says so; use another profile (`OPENBASE_LOCAL_PROFILE`) for a browser in a
+different mode.
 
 ## One browser for many agents
 
@@ -71,14 +118,49 @@ shorter directory.
 - Every connection gets its own browser context: its own tabs, cookies,
   storage and cache. One agent cannot see, navigate or close another's tabs,
   and an agent whose process dies takes only its own context with it.
-- Logins do not carry over between connections: a context ends with its
-  connection. For a login that more than one agent uses, sign in within one
-  session, or use a server's saved contexts.
+- Logins do not carry over between connections unless you name a
+  [saved login](#saved-logins): a context ends with its connection. With
+  `OPENBASE_LOCAL_LOGIN=work` (or `session_create login: "work"`), every
+  connection that names `work` starts signed in and writes back what
+  changes, while still keeping its own tabs.
 - `OPENBASE_LOCAL_PROFILE=NAME` runs a separate browser with a separate
   profile directory, for work that must not share a browser process with the
   rest.
 - When the browser crashes, the next page call starts it again and says so
   in its result. Tabs and refs from before do not carry over.
+- When a tab's page crashes, the next page call reloads it and says so; a
+  call that opens another page in that tab (`navigate`, `back`, `forward`)
+  opens it without reloading the crashed page first, and a page that crashes
+  again within 30 seconds of being reloaded is left on `about:blank`
+  instead of being reloaded again ([mcp.md](mcp.md#session-lifetime)).
+
+### After an upgrade
+
+Every client says which daemon protocol it speaks when it connects, and the
+daemon answers with its own. When you upgrade `openbase` while MCP clients
+still hold a daemon that an older `openbase` started:
+
+- A client of the newer `openbase` asks the older daemon to hand over. The
+  older daemon starts no new sessions, lets the sessions it has finish, and
+  exits when the last one ends, closing its browser before its socket goes.
+  The newer client waits for that, up to 15 seconds, then starts a daemon of
+  its own; two daemons never run a browser on the same profile at once.
+- If sessions still hold the older daemon after 15 seconds, the call fails
+  with a message that names the clients holding them (for example
+  `openbase mcp (pid 4120), started by claude (pid 4100)`). End those
+  sessions (`session_release`, or restart those apps) or run
+  `openbase browser stop`, and try again. Until then the older daemon keeps
+  handing over, and a client of the older `openbase` that asks for a new
+  session is told so.
+- A client of an older `openbase` that meets a newer daemon uses it, as
+  before; it never makes a newer daemon hand over.
+- A daemon started by an `openbase` from before this hand-over existed
+  (v0.3.3 and earlier) cannot hand over. The newer `openbase` does not use it,
+  and says what to restart: the apps that run `openbase mcp` with the older
+  `openbase`, with the `openbase` processes running now and the programs
+  that started them. On Linux and macOS `openbase browser stop` ends it at
+  once; on Windows, restart those apps. It also exits by itself a minute
+  after its last client leaves.
 
 ## Which mode serves a call
 
@@ -116,7 +198,7 @@ server serves every tool (`remote`, or `auto` on a server box),
 
 ## Tools
 
-With no server configured, local mode lists 25 tools. A server lists each
+With no server configured, local mode lists 26 tools. A server lists each
 tool below that its configuration turns on (the inbox tools need a mail
 domain, for example). The server-only tools answer a call by name with what they need and
 how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
@@ -125,7 +207,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | Tool | Local | Notes |
 | --- | --- | --- |
 | `openbase_status` | yes | the mode, why it was chosen, the local browser and daemon, and the server when one is configured |
-| `session_create` | yes | starts a fresh browser context on this machine; `where: "remote"` asks for a server session instead |
+| `session_create` | yes | starts a fresh browser context on this machine, signed in with a [saved login](#saved-logins) when `login` names one; `where: "remote"` asks for a server session instead |
 | `session_release` | yes | closes this connection's browser context and its tabs |
 | `session_info` | yes | the local session, its tabs and the browser serving it |
 | `sessions_list` | yes | the one local session of this connection |
@@ -153,13 +235,16 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
 | `session_use` | server only | local mode has one browser session per connection |
 | `session_extend` | server only | local sessions have no idle timeout to extend |
-| `live_view` | server only | live-view links are served by the server |
+| `live_view` | yes | a watch-only page on `127.0.0.1` that streams the session's active tab (see [live view](#live-view)); on a server session, the server's live-view links |
 | `recording` | server only | session recordings are made and stored by the server |
 | `audio_record` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `audio_play` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
 | `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
 | `check_page` | server only | page audits store their screenshots as server artifacts |
+| `compile_run` | server only | compiling reads the run's recorded steps, which the server stores |
+| `run_function` | server only | compiled functions run in server sessions |
+| `repair_step` | server only | answers a compiled-function run on the server |
 | `visual_baseline_save` | server only | visual baselines are stored by the server |
 | `visual_compare` | server only | visual baselines are stored by the server |
 | `wait_for_human` | server only | waits on a server handoff link; a local `handoff` already waits for Done |
@@ -212,14 +297,55 @@ page you left.
   (`--timeout`, default 10 minutes, at most an hour) also end it; the session
   keeps what the window held then.
 
+## Live view
+
+A local browser is headless by default, so you cannot see what the agent
+does. `live_view` returns a link such as
+`http://127.0.0.1:41873/5f0c…/` that shows the session's active tab as it
+changes, with its title and address above it. Open it in any browser on
+this machine.
+
+- It only shows. For a person to take over the page, use
+  [handoff](#handoff).
+- It follows the agent: to another tab, and to a browser that started
+  again after a crash.
+- It streams only while a page is open on it (Chromium's screencast, JPEG,
+  at most 1280 pixels wide), and takes no lock on the tab, so the agent's
+  calls run as before.
+- It listens on the loopback address only, answers only to its own
+  address (`127.0.0.1:PORT` or `localhost:PORT`), and needs the random
+  token in its path. A web page cannot reach it through a name of its own
+  that points at `127.0.0.1` (DNS rebinding): any other `Host` is refused
+  before the token is checked. Its page runs only its own script (a strict
+  Content-Security-Policy), cannot be framed and sends no referrer. Anyone
+  on this machine with the link can watch, so treat it like the screen. Fields are not masked: it shows what the tab
+  shows.
+- It lasts until the MCP connection ends; calling `live_view` again returns
+  the same link.
+
 ## Saved logins
 
-By default a session starts empty and forgets its cookies when it ends.
-`--profile <name>` on `openbase b` commands names a saved login instead: the
-session starts with the cookies and localStorage last saved under that name
-and writes back what changes after each command, so a login made once (by
-hand with `handoff`, or by import) lasts across sessions, restarts and
-reboots.
+By default a session starts empty and forgets its cookies when it ends. A
+saved login keeps them instead: the session starts with the cookies and
+localStorage last saved under that name and writes back what changes, so a
+login made once (by hand with `handoff`, or by import) lasts across
+sessions, restarts and reboots.
+
+- **MCP:** `OPENBASE_LOCAL_LOGIN=<name>` in the server's env names one for
+  every session of the connection (`openbase connect <client> --local
+  --login <name>` writes it), and `session_create login: "<name>"` names
+  one for a session. The session writes back after each action that can
+  change the page (`navigate`, `click`, `fill`, `evaluate` and the other
+  driving tools, about 2 ms each) and when it ends. `handoff login:
+  "<name>"` saves what the person hands back under that name, so the agent
+  can ask for a sign-in once and every later session starts signed in.
+  `openbase_status` names the session's login.
+- **Shell:** `--profile <name>` on `openbase b` commands names one; the
+  session writes back after each command.
+- Sessions that name the same login share its cookies and storage, and
+  nothing else: each keeps its own tabs. Use a login per account or per
+  kind of work (`github`, `staging-admin`), and none for work that should
+  start signed out.
 
 - Saved logins live in `~/.openbase/local/logins/<name>.json`, readable
   only by you (mode 0600 in a 0700 folder) and encrypted: on Windows for
@@ -233,7 +359,9 @@ reboots.
   encrypted the next time it is saved on a machine with a keyring; an
   encrypted file cannot be read on another machine or after the key is
   removed from the keyring.
-- Two sessions on one saved login each write back only what they changed.
+- Two sessions on one saved login each write back only what they changed:
+  cookies and each localStorage key merge, across `openbase mcp` processes
+  too (a lock file next to the login serialises the writes).
 - A session keeps the saved login it started with; `stop` it to use another.
 
 ## Cookie import from your browser
@@ -421,6 +549,7 @@ audit trail or isolation from your network.
 | `OPENBASE_MODE` | `auto` | `auto`, `local` or `remote`, as above. |
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
+| `OPENBASE_LOCAL_LOGIN` | none | MCP: the [saved login](#saved-logins) every session starts from and writes back to; `session_create login` overrides it per session. |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
 | `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |
@@ -430,7 +559,13 @@ audit trail or isolation from your network.
 - `openbase b <command>`: drive the same local browser from the shell, one
   command per step, for agents and scripts that run shell commands. See
   [browse commands](cli-browse.md).
-- `openbase browser status`: the browser found and the daemon's browsers and clients.
+- `openbase browser status`: the browser found; the daemon's version and
+  protocol, whether it is handing over to a newer `openbase`, its clients
+  (each with its name, pid, version and the profiles it holds a session on)
+  and its browsers.
+- `openbase browser stop`: ends the daemon now. Its sessions end, its
+  browsers close, and it exits; each MCP client's next page call starts a
+  new one, in a fresh browser context.
 - `openbase browser install`: downloads the current stable Chrome for Testing
   into `~/.openbase/browsers`, for machines without Chrome or Edge. Chrome for
   Testing does not bring the system libraries it needs, which a Linux server

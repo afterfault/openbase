@@ -466,14 +466,23 @@ func (a *API) connectAccess(r *http.Request, change bool) (store.AccountConnect,
 	if err != nil {
 		return c, contract.ErrUnauthorized
 	}
-	control, ok := a.signer.VerifyLive(c.SessionID, tok, epoch, time.Now())
+	return c, a.connectLink(c.SessionID, tok, epoch, change)
+}
+
+// connectLink checks a sign-in's link token: any live link of the session
+// reads its state; only a link minted for the person (the sign-in's control
+// token, an embed control token) presses Done or cancels it. A link the
+// agent minted with live_view sends input, but finishing or abandoning the
+// person's sign-in is the person's decision.
+func (a *API) connectLink(session, tok string, epoch int64, change bool) error {
+	g, ok := a.signer.VerifyLiveGrant(session, tok, epoch, time.Now())
 	if !ok {
-		return c, contract.ErrUnauthorized
+		return contract.ErrUnauthorized
 	}
-	if change && !control {
-		return c, problem{http.StatusForbidden, "this token can only watch; the sign-in's control token can press Done"}
+	if change && !g.Person {
+		return problem{http.StatusForbidden, "only the person's control token can press Done or cancel a sign-in; this one can only watch, or was made for the agent (live_view)"}
 	}
-	return c, nil
+	return nil
 }
 
 func (a *API) listAccounts(w http.ResponseWriter, r *http.Request, p store.Project) error {

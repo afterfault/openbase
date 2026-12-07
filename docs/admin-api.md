@@ -42,6 +42,8 @@ curl -s -X DELETE -H "Authorization: Bearer $OPENBASE_ADMIN_KEY"   "http://127.0
 
 `GET /v1/x/admin/projects/{id}/mcp` returns `{"projectId": "...", "evaluate": false}`. `PUT` with `{"evaluate": true}` lets the project's MCP clients run the `evaluate` tool (arbitrary JavaScript in their pages); it is off by default. See [mcp.md](mcp.md).
 
+`GET /v1/x/admin/projects/{id}/site-atlas` returns `{"projectId": "...", "shareGroup": ""}`. `PUT` with `{"shareGroup": "team-a"}` puts the project in a site atlas share group: projects in the same group read each other's site atlas entries. `""` takes it out. See [site-atlas.md](site-atlas.md#sharing).
+
 ## Minimum hold policy
 
 `PUT /v1/x/admin/projects/{id}/safe-actions` sets the least safe-action hold every

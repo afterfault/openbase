@@ -28,12 +28,14 @@ import (
 	"github.com/afterfault/openbase/internal/api"
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob/fs"
+	"github.com/afterfault/openbase/internal/compile"
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/exit"
 	"github.com/afterfault/openbase/internal/gateway"
 	"github.com/afterfault/openbase/internal/inbox"
 	"github.com/afterfault/openbase/internal/keys"
 	"github.com/afterfault/openbase/internal/localcli"
+	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/mcp"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
@@ -69,7 +71,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile full|browse] | browser install|status|stop | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -130,6 +132,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return exitCommand(ctx, args[1:], out)
 	case "embed":
 		return embedCommand(ctx, args[1:], out)
+	case "compile":
+		return compileCommand(ctx, args[1:], out)
+	case "compiled":
+		return compiledCommand(ctx, args[1:], out)
 	case "migrate", "projects", "keys":
 	default:
 		return errors.New(usage)
@@ -206,6 +212,9 @@ func serve(ctx context.Context) error {
 	}()
 	logger := slog.New(telemetry.LogHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
 	telemetry.SetErrorLogger(logger)
+	for _, w := range cfg.PlainTextWarnings() {
+		logger.Warn(w)
+	}
 	if cfg.Telemetry.Enabled() {
 		logger.Info("OpenTelemetry export on", "endpoint", cfg.Telemetry.Endpoint, "traces", cfg.Telemetry.Traces, "metrics", cfg.Telemetry.Metrics, "logs", cfg.Telemetry.Logs)
 	}
@@ -286,7 +295,15 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer platform.Wait()
-	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Logger: logger})
+	compiler, driver, err := compileService(cfg, db, a, svc, logger)
+	if err != nil {
+		return err
+	}
+	go compiler.Sweep(ctx)
+	for _, route := range compile.Routes {
+		public.Handle(route, compiler.Handler(a.Authenticate))
+	}
+	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Compile: compiler, Driver: driver, Logger: logger})
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/llms.txt", llmsHandler(llms.Index))
@@ -341,14 +358,14 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		return merr
 	}
 	if mode == mcp.ModeLocal {
-		headed, herr := headedSetting()
+		display, herr := localdisplay.FromEnv()
 		if herr != nil {
 			return herr
 		}
 		if *port > 0 {
 			logger.Warn("--tunnel is for a server's browser; the local browser reaches localhost directly", "port", *port)
 		}
-		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 		if os.Getenv("OPENBASE_MODE") == mcp.ModeLocal {
 			o.Mode = mcp.ModeLocal
 		} else if remote != nil {
@@ -378,11 +395,11 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 	}
 	o := mcp.BridgeOptions{BaseURL: c.URL, APIKey: c.APIKey.Reveal(), Logger: logger, Exit: *exit, Profile: *profile}
 	if fallback {
-		headed, herr := headedSetting()
+		display, herr := localdisplay.FromEnv()
 		if herr != nil {
 			return herr
 		}
-		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Headed: headed, ToolProfile: *profile, Logger: logger}
+		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 	}
 	return mcp.Bridge(ctx, o)
 }

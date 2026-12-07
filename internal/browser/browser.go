@@ -32,6 +32,8 @@ type Driver struct {
 	shim ShimMode
 	// activity receives what happens in sessions' browsers (OnActivity).
 	activity func(session string, a Activity)
+	// passkeyGate decides who answers passkey requests (OnPasskey).
+	passkeyGate PasskeyGate
 }
 
 // Activity is something that happened in a session's browser, for its
@@ -69,7 +71,7 @@ func (d *Driver) Get(ctx context.Context, sessionID string) (*Browser, error) {
 	if fn := d.activity; fn != nil {
 		emit = func(a Activity) { fn(sessionID, a) }
 	}
-	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim)
+	b, err = connectIn(ctx, sessionID, endpoint, token, d.logger, emit, false, d.shim, func(b *Browser) { b.gate = d.passkeyGate })
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +144,11 @@ type Tab struct {
 	dialog    *Dialog
 	inflight  map[string]bool
 	idleSince time.Time
-	frames    *frameSink
+	// bodies says the tab's network log keeps response bodies (KeepBodies).
+	bodies bool
+	frames *frameSink
+	// live gets each screencast frame while the tab is watched (Watch).
+	live func(jpeg []byte)
 	// refs holds what snapshots showed for each ref, to find an element
 	// again after the page re-renders it.
 	refs map[int64]refMeta
@@ -166,8 +172,19 @@ type Tab struct {
 	// redirect chain), for "requests since the last navigation".
 	doc    *Request
 	navSeq int64
-	// crashed holds why the tab's renderer died, until Recover reloads it.
-	crashed string
+	// crashed holds why the tab's renderer died, until Recover reloads it;
+	// crashedAt is when.
+	crashed   string
+	crashedAt time.Time
+	// reloaded is the URL Recover last reloaded after a crash, at
+	// reloadedAt, to tell a page that crashes each time it loads.
+	reloaded   string
+	reloadedAt time.Time
+	// unpaired counts the renderer deaths reported by one of their two
+	// events whose other has not arrived yet, per event (crashTarget,
+	// crashInspector); unpairedAt is when a count last grew.
+	unpaired   [2]int
+	unpairedAt time.Time
 	// ready is closed once attaching the tab has turned its CDP domains on
 	// (or failed to); nil for a tab made outside attach.
 	ready chan struct{}
@@ -193,7 +210,7 @@ type Tab struct {
 // markCrashed records a renderer crash and ends the calls waiting on the
 // tab. b.mu is held.
 func (t *Tab) markCrashed(reason string) {
-	t.crashed = reason
+	t.crashed, t.crashedAt = reason, time.Now()
 	if t.dead != nil {
 		select {
 		case <-t.dead:
@@ -201,6 +218,38 @@ func (t *Tab) markCrashed(reason string) {
 			close(t.dead)
 		}
 	}
+}
+
+// The two events Chromium sends for one renderer death.
+const (
+	crashTarget    = iota // Target.targetCrashed, with the termination status
+	crashInspector        // Inspector.targetCrashed, on the page's session
+)
+
+// crashTwinWindow is how long after one event of a renderer death the other
+// is still expected.
+const crashTwinWindow = time.Minute
+
+// crashEvent records one of the two events Chromium sends for a renderer
+// death. They come in either order and, on a busy machine, far enough apart
+// that a call can run in between. The first marks the tab crashed; the
+// second is the same death and only adds the termination status while the
+// crash is not yet handled. Marking the tab again after Recover handled the
+// first would end the next call on a renderer that works. b.mu is held.
+func (t *Tab) crashEvent(kind int, reason string) {
+	if time.Since(t.unpairedAt) > crashTwinWindow {
+		t.unpaired = [2]int{}
+	}
+	if other := 1 - kind; t.unpaired[other] > 0 {
+		t.unpaired[other]--
+		if kind == crashTarget && t.crashed != "" {
+			t.crashed = reason
+		}
+		return
+	}
+	t.unpaired[kind]++
+	t.unpairedAt = time.Now()
+	t.markCrashed(reason)
 }
 
 // Dialog is an open JavaScript dialog.
@@ -295,6 +344,14 @@ type Browser struct {
 
 	// shim is when the connection installs the WebMCP polyfill.
 	shim ShimMode
+	// The passkey relay (passkey.go): the CDP session of its service
+	// worker and that worker's target, closed relayUp when first attached,
+	// the requests this connection claimed, and who may answer them.
+	relay   string
+	relayID string
+	relayUp chan struct{}
+	claims  map[int64]*passkeyClaim
+	gate    PasskeyGate
 }
 
 // note reports activity; it never blocks.
@@ -315,8 +372,8 @@ func (b *Browser) activate(t *Tab) {
 	}
 }
 
-func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity)) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff)
+func connect(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), setup ...func(*Browser)) (*Browser, error) {
+	return connectIn(ctx, sessionID, endpoint, token, logger, emit, false, ShimOff, setup...)
 }
 
 // ConnectContext connects to a browser's CDP endpoint (ws://.../devtools/
@@ -337,11 +394,14 @@ func (b *Browser) mine(t targetInfo) bool {
 	return b.browserContext == "" || t.BrowserContext == b.browserContext
 }
 
-func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode) (*Browser, error) {
+func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *slog.Logger, emit func(Activity), ownContext bool, shim ShimMode, setup ...func(*Browser)) (*Browser, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(), shim: shim}
+	for _, fn := range setup {
+		fn(b)
+	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	c, err := dial(ctx, endpoint, token, b.handle)
 	if err != nil {
@@ -370,6 +430,8 @@ func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *s
 			if err := b.attach(ctx, t); err != nil {
 				b.logger.Debug("attach page", "err", err)
 			}
+		} else if b.relayTarget(t) {
+			b.work.Go(func() { b.attachRelay(t) })
 		}
 	}
 	if err := c.call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
@@ -481,7 +543,9 @@ func (b *Browser) enable(ctx context.Context, tab *Tab, step time.Duration) erro
 		{"Page.enable", nil},
 		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
 		{"Runtime.enable", nil},
-		{"Network.enable", map[string]any{"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}},
+		// A small buffer keeps recent JSON bodies for ResponseBody (the
+		// site atlas hashes their shape); larger bodies are not kept.
+		{"Network.enable", map[string]any{"maxTotalBufferSize": 4 << 20, "maxResourceBufferSize": 256 << 10}},
 		{"Log.enable", nil},
 		// Inspector.targetCrashed tells this session when its renderer dies.
 		{"Inspector.enable", nil},
@@ -579,8 +643,17 @@ func (b *Browser) addLog(e LogEntry) {
 // handle runs on the connection's reader goroutine.
 func (b *Browser) handle(e event) {
 	switch e.method {
+	case "Runtime.bindingCalled":
+		if b.relayEvent(e) {
+			return
+		}
 	case "Target.targetCreated":
 		var p struct{ TargetInfo targetInfo }
+		if json.Unmarshal(e.params, &p) == nil && b.relayTarget(p.TargetInfo) {
+			t := p.TargetInfo
+			b.work.Go(func() { b.attachRelay(t) })
+			return
+		}
 		if json.Unmarshal(e.params, &p) == nil && p.TargetInfo.Type == "page" && b.mine(p.TargetInfo) {
 			b.mu.Lock()
 			known := b.attached[p.TargetInfo.TargetID]
@@ -605,6 +678,7 @@ func (b *Browser) handle(e event) {
 	case "Target.targetDestroyed":
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
+			b.relayGone(p.TargetID)
 			b.mu.Lock()
 			b.removeTab(p.TargetID)
 			b.mu.Unlock()
@@ -617,6 +691,7 @@ func (b *Browser) handle(e event) {
 		b.frameDetached(e.params)
 		var p struct{ TargetID string }
 		if json.Unmarshal(e.params, &p) == nil {
+			b.relayGone(p.TargetID)
 			b.mu.Lock()
 			b.removeTab(p.TargetID)
 			b.mu.Unlock()
@@ -632,7 +707,7 @@ func (b *Browser) handle(e event) {
 			b.mu.Lock()
 			for _, t := range b.tabs {
 				if t.TargetID == p.TargetID {
-					t.markCrashed(crashReason(p.Status, p.ErrorCode))
+					t.crashEvent(crashTarget, crashReason(p.Status, p.ErrorCode))
 				}
 				if t.oop != nil {
 					if f := t.oop.byFrameID(p.TargetID); f != nil {
@@ -691,6 +766,9 @@ func (b *Browser) handle(e event) {
 			if tab.frames != nil {
 				tab.frames.add(p.Data, p.Metadata, false)
 			}
+			if tab.live != nil {
+				tab.live(p.Data) // under b.mu: it only keeps the frame
+			}
 		}
 	case e.method == "Page.frameStartedLoading" || e.method == "Page.frameRequestedNavigation":
 		var p struct {
@@ -741,11 +819,7 @@ func (b *Browser) handle(e event) {
 			b.addLog(LogEntry{Tab: tab.ID, Level: "info", Source: "dialog", Text: p.Type + " dialog: " + p.Message})
 		}
 	case e.method == "Inspector.targetCrashed":
-		// Target.targetCrashed, which carries the termination status, may
-		// already have said why.
-		if tab.crashed == "" {
-			tab.markCrashed("crashed")
-		}
+		tab.crashEvent(crashInspector, "crashed")
 	case e.method == "Page.javascriptDialogClosed":
 		var p struct {
 			Result bool `json:"result"`

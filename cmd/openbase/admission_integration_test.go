@@ -106,6 +106,12 @@ func TestAdmissionOverCapacity(t *testing.T) {
 // saying how many sessions are starting and how long to wait, never a start
 // timeout. Retrying the refused ones after Retry-After runs all ten.
 //
+// Each admitted session is released once it is seen running. The session
+// cap the host derives is below ten on a small host: two sessions per CPU
+// at the default two CPUs each (HostCapacity) is 8 on a 4-CPU GitHub-hosted
+// runner, and sessions held to the end left the last two creates refused for
+// good with "all 8 sessions in use".
+//
 // "At once" is the server's own time, from its Server-Timing: the creates
 // of one project take their turns at admission, and a refusal must not wait
 // for the turns of those queued ahead of it. The time the test's client
@@ -132,7 +138,6 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 	})
 
 	starting := regexp.MustCompile(`capacity: (\d+) starting, retry in (\d+) s`)
-	var running []browser
 	pending := burst
 	deadline := time.Now().Add(4 * time.Minute)
 	for round := 0; pending > 0; round++ {
@@ -164,7 +169,7 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 				if b.Status != "RUNNING" {
 					t.Fatalf("admitted session %s is %s", b.ID, b.Status)
 				}
-				running = append(running, b)
+				f.release(t, f.key, b.ID)
 			case 429:
 				if refused++; refused == 1 {
 					t.Logf("refused: %s", r.data)
@@ -192,9 +197,6 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 		if pending > 0 {
 			time.Sleep(2 * time.Second)
 		}
-	}
-	for _, b := range running {
-		f.release(t, f.key, b.ID)
 	}
 }
 

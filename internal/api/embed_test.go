@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -139,15 +141,15 @@ func TestEmbedTokenScopes(t *testing.T) {
 		if l.Scope != scope || l.SessionID != rec.ID {
 			t.Fatalf("links %+v", l)
 		}
-		got, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch, time.Now())
-		if !ok || got != control {
-			t.Fatalf("%s token: ok %v control %v", scope, ok, got)
+		got, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, time.Now())
+		if !ok || got.Control != control || got.Person != control {
+			t.Fatalf("%s token: ok %v grant %+v", scope, ok, got)
 		}
 		// Revoking links bumps the epoch, which retires every token.
-		if _, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch+1, time.Now()); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch+1, time.Now()); ok {
 			t.Fatal("a token outlived its epoch")
 		}
-		if _, ok := a.signer.VerifyLive(rec.ID, l.Token, rec.LinkEpoch, time.Now().Add(6*time.Minute)); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, l.Token, rec.LinkEpoch, time.Now().Add(6*time.Minute)); ok {
 			t.Fatal("a token outlived its ttl")
 		}
 		raw, _ := json.Marshal(l)
@@ -188,11 +190,11 @@ func TestRenewalStopsAtTheMintedLifetime(t *testing.T) {
 			t.Fatalf("renewal %+v of %+v", next, g)
 		}
 	}
-	if _, ok := a.signer.VerifyLive(rec.ID, tok, rec.LinkEpoch, time.Now().Add(32*time.Second)); ok {
+	if _, ok := a.signer.VerifyLiveGrant(rec.ID, tok, rec.LinkEpoch, time.Now().Add(32*time.Second)); ok {
 		t.Fatal("a renewed token outlived the 30 s it was minted with")
 	}
 	// A live link renews for 15 min at a time, up to liveLinkMaxAge.
-	u, _ := url.Parse(a.liveLink(rec, false, ""))
+	u, _ := url.Parse(a.liveLink(rec, auth.LiveView, ""))
 	g, ok = a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
 	if !ok || time.Until(time.Unix(g.Expires, 0)) > liveLinkTTL || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
 		t.Fatalf("live link grant %+v", g)
@@ -217,7 +219,7 @@ func TestExplicitTTLIsTheRenewalLimit(t *testing.T) {
 		if !ok || next.Until != g.Until || next.Expires > g.Until {
 			t.Fatalf("ttl %s: renewed grant %+v of %+v", ttl, next, g)
 		}
-		if _, ok := a.signer.VerifyLive(rec.ID, renewed, rec.LinkEpoch, time.Unix(g.Until+1, 0)); ok {
+		if _, ok := a.signer.VerifyLiveGrant(rec.ID, renewed, rec.LinkEpoch, time.Unix(g.Until+1, 0)); ok {
 			t.Fatalf("ttl %s: renewed token works past its ttl", ttl)
 		}
 		// Raising the lifetime inside the token breaks its signature.
@@ -230,10 +232,114 @@ func TestExplicitTTLIsTheRenewalLimit(t *testing.T) {
 			t.Fatalf("ttl %s: a token with an edited lifetime verifies", ttl)
 		}
 	}
-	u, _ := url.Parse(a.liveLink(rec, true, ""))
+	u, _ := url.Parse(a.liveLink(rec, auth.LivePerson, ""))
 	g, ok := a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
 	if !ok || time.Until(time.Unix(g.Until, 0)) < liveLinkMaxAge-time.Minute {
 		t.Fatalf("a live link without a ttl renews only to %s", time.Unix(g.Until, 0))
+	}
+}
+
+// The control link the MCP live_view tool hands the agent sends input but
+// never acts as the person, and an open view renewing it keeps it so; the
+// links minted for a person (embed control tokens, the API's debug links)
+// do act as the person.
+func TestAgentLinksAreNotAPerson(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000004", LinkEpoch: 1, Status: store.Running}
+	grant := func(link string) auth.LiveGrant {
+		t.Helper()
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, ok := a.signer.VerifyLiveGrant(rec.ID, u.Query().Get("live"), rec.LinkEpoch, time.Now())
+		if !ok {
+			t.Fatalf("link %s does not verify", link)
+		}
+		return g
+	}
+	_, watch, control := a.Links(rec)
+	if g := grant(watch); g.Control || g.Person {
+		t.Fatalf("live_view watch link %+v", g)
+	}
+	g := grant(control)
+	if !g.Control || g.Person || g.Scope != auth.LiveAgent {
+		t.Fatalf("live_view control link %+v: want input without person authority", g)
+	}
+	access := liveAccess{input: g.Control, person: g.Person, link: true, epoch: rec.LinkEpoch, until: g.Until}
+	if !access.agentLink() {
+		t.Fatal("a live_view control link is not seen as the agent's")
+	}
+	renewed, ok := a.signer.VerifyLiveGrant(rec.ID, a.renewedLive(rec.ID, access), rec.LinkEpoch, time.Now())
+	if !ok || !renewed.Control || renewed.Person {
+		t.Fatalf("renewing an agent link gave %+v", renewed)
+	}
+	for name, l := range map[string]string{"embed control token": a.Embed(rec, true, time.Minute).ViewerURL, "debug control link": a.liveLink(rec, auth.LivePerson, "")} {
+		g := grant(l)
+		access := liveAccess{input: g.Control, person: g.Person, link: true, epoch: rec.LinkEpoch, until: g.Until}
+		if !g.Person || access.agentLink() {
+			t.Fatalf("%s %+v is not a person's", name, g)
+		}
+		if r, _ := a.signer.VerifyLiveGrant(rec.ID, a.renewedLive(rec.ID, access), rec.LinkEpoch, time.Now()); !r.Person {
+			t.Fatalf("renewing the %s dropped the person scope", name)
+		}
+	}
+	if (liveAccess{input: true, key: true}).agentLink() || !(liveAccess{input: true, person: true, hand: &store.Handoff{}}).person {
+		t.Fatal("the signing key and handoff links have their own rules")
+	}
+}
+
+// TestAgentLinkCannotFinishThePersonsSignIn: pressing Done on, or
+// cancelling, a connected-account sign-in is the person's: an agent's
+// live_view link (which may send input) and a watch link are refused; the
+// sign-in's own control token and an embed control token work.
+func TestAgentLinkCannotFinishThePersonsSignIn(t *testing.T) {
+	a := &API{cfg: config.Config{PublicURL: "https://ob.test"}, signer: auth.NewSigner("secret-key-value")}
+	rec := store.Session{ID: "7f9c1b3e-0000-4000-8000-000000000005", LinkEpoch: 3, Status: store.Running}
+	exp := time.Now().Add(time.Minute).Unix()
+	tok := func(s auth.LiveScope) string { return a.signer.LiveToken(rec.ID, rec.LinkEpoch, exp, s) }
+	for name, c := range map[string]struct {
+		token          string
+		change, status int
+	}{
+		"agent link":  {tok(auth.LiveAgent), http.StatusForbidden, 0},
+		"watch link":  {tok(auth.LiveView), http.StatusForbidden, 0},
+		"person link": {tok(auth.LivePerson), 0, 0},
+		"other epoch": {a.signer.LiveToken(rec.ID, rec.LinkEpoch+1, exp, auth.LivePerson), http.StatusUnauthorized, http.StatusUnauthorized},
+	} {
+		code := func(change bool) int {
+			err := a.connectLink(rec.ID, c.token, rec.LinkEpoch, change)
+			var p problem
+			switch {
+			case err == nil:
+				return 0
+			case errors.As(err, &p):
+				return p.code
+			case errors.Is(err, contract.ErrUnauthorized):
+				return http.StatusUnauthorized
+			}
+			t.Fatalf("%s: %v", name, err)
+			return -1
+		}
+		if got := code(true); got != c.change {
+			t.Errorf("%s: Done/cancel gave %d, want %d", name, got, c.change)
+		}
+		if got := code(false); got != c.status {
+			t.Errorf("%s: reading the sign-in gave %d, want %d", name, got, c.status)
+		}
+	}
+}
+
+// A link the agent minted approves a held action only where the agent's
+// own decide_action could (safeActions.mcpApprove); a person's link always
+// may.
+func TestAgentLinkApprovesOnlyWhatTheAgentMay(t *testing.T) {
+	agent := liveAccess{input: true, link: true}
+	person := liveAccess{input: true, person: true, link: true}
+	off := store.Session{Observe: store.ObserveOptions{SafeActions: &contract.SafeActions{Mode: "hold"}}}
+	on := store.Session{Observe: store.ObserveOptions{SafeActions: &contract.SafeActions{Mode: "hold", MCPApprove: true}}}
+	if !agentApproveOff(off, agent) || agentApproveOff(on, agent) || agentApproveOff(off, person) || agentApproveOff(off, liveAccess{input: true, key: true}) {
+		t.Fatal("agentApproveOff")
 	}
 }
 

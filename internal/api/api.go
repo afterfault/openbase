@@ -52,7 +52,9 @@ type API struct {
 	// streams counts the open activity streams per session and per token.
 	streams streamCounts
 	watch   func(ctx context.Context, session string)
-	log     *slog.Logger
+	// passkeys reaches sessions' passkey relays (SetPasskeyRelay).
+	passkeys PasskeyRelay
+	log      *slog.Logger
 	// mcpChanged hears that a project's MCP settings changed (OnMCPSettings).
 	mcpChanged func(project string)
 }
@@ -323,6 +325,7 @@ func (a *API) Public() http.Handler {
 	a.accountRoutes(m)
 	a.navigationRoutes(m)
 	a.privacyRoutes(m)
+	a.atlasRoutes(m)
 	a.encryptionRoutes(m)
 	a.botAuthRoutes(m)
 	for pattern, fn := range a.stealthRoutes() {

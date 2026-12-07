@@ -16,11 +16,14 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/localdisplay"
+	"github.com/afterfault/openbase/internal/version"
 )
 
 // The daemon owns the local browsers: one per profile, started on the first
@@ -28,16 +31,21 @@ import (
 // over a Unix socket in Dir, one JSON object per line each way. A lease lasts
 // until the client releases it or its connection closes (the client exited
 // or crashed). The daemon exits once no client has been connected for a
-// while.
+// while, or, after a client of a newer openbase asked it to retire, once its
+// last lease ends (see hello.go).
 
 // Request is a client's message to the daemon.
 type Request struct {
-	// Op is lease, release, status, run or cdp. cdp turns the connection
-	// into a CDP connection to the profile's running browser: after the
-	// reply, NUL-terminated CDP messages each way.
+	// Op is hello, lease, release, status, run, safe, retire, stop or cdp.
+	// cdp turns the connection into a CDP connection to the profile's
+	// running browser: after the reply, NUL-terminated CDP messages each
+	// way.
 	Op      string `json:"op"`
 	Profile string `json:"profile,omitempty"`
 	Headed  bool   `json:"headed,omitempty"`
+	// Offscreen asks for a headed browser with its windows off the screen
+	// (localdisplay.Offscreen). The on-screen browser (Window) ignores it.
+	Offscreen bool `json:"offscreen,omitempty"`
 	// Window asks for the profile's on-screen browser instead: a headed
 	// one of its own (profile directory <profile>.window), which shows a
 	// person a window to take over in (handoff) or to answer a consent page.
@@ -56,6 +64,8 @@ type Request struct {
 	Run *RunRequest `json:"run,omitempty"`
 	// Safe is a safe-action request for op safe.
 	Safe *SafeRequest `json:"safe,omitempty"`
+	// Hello is the client's, for op hello.
+	Hello *Hello `json:"hello,omitempty"`
 }
 
 // SafeRequest is about the safe-action holds of a browser context
@@ -113,10 +123,11 @@ type RunRequest struct {
 	// Script is the content of eval's file, read by the caller.
 	Script string `json:"script,omitempty"`
 	JSON   bool   `json:"json,omitempty"`
-	// Profile, Headed and Browser start the session's browser, as a lease
-	// does; BrowserError is why the caller found no browser.
+	// Profile, Headed, Offscreen and Browser start the session's browser,
+	// as a lease does; BrowserError is why the caller found no browser.
 	Profile      string `json:"profile,omitempty"`
 	Headed       bool   `json:"headed,omitempty"`
+	Offscreen    bool   `json:"offscreen,omitempty"`
 	Browser      string `json:"browser,omitempty"`
 	BrowserError string `json:"browserError,omitempty"`
 	// Login names the saved login profile (openbase b --profile) the
@@ -152,6 +163,8 @@ type Reply struct {
 	Browser  string `json:"browser,omitempty"`
 	Pid      int    `json:"pid,omitempty"`
 	Headed   bool   `json:"headed,omitempty"`
+	// Offscreen: the browser's windows are off the screen.
+	Offscreen bool `json:"offscreen,omitempty"`
 	// Started is set when this lease started the browser.
 	Started bool `json:"started,omitempty"`
 	// Note explains a lease that differs from the request (headed asked
@@ -163,6 +176,8 @@ type Reply struct {
 	Run *RunReply `json:"run,omitempty"`
 	// Safe: a safe-action request's answer.
 	Safe *SafeReply `json:"safe,omitempty"`
+	// Hello: the daemon's answer to op hello.
+	Hello *Hello `json:"hello,omitempty"`
 }
 
 // Status describes the daemon.
@@ -171,6 +186,29 @@ type Status struct {
 	Socket   string     `json:"socket"`
 	Clients  int        `json:"clients"`
 	Browsers []Instance `json:"browsers"`
+	// Version and Protocol are the daemon's; a daemon from before the
+	// hello exchange sends neither.
+	Version  string `json:"version,omitempty"`
+	Protocol int    `json:"protocol,omitempty"`
+	// Retiring: a newer openbase asked the daemon to hand over; it starts
+	// no new sessions and exits when its last lease ends.
+	Retiring bool `json:"retiring,omitempty"`
+	// Attached are the connections that said hello or hold a lease.
+	Attached []Attached `json:"attached,omitempty"`
+}
+
+// Attached is a client connected to the daemon.
+type Attached struct {
+	// Name, Pid, Version and Protocol are what the client said in its
+	// hello; a client from before the hello exchange says nothing.
+	Name     string `json:"name,omitempty"`
+	Pid      int    `json:"pid,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Protocol int    `json:"protocol,omitempty"`
+	// Leases are the profiles it holds a lease on.
+	Leases []string `json:"leases,omitempty"`
+	// Self marks the connection that asked for the status.
+	Self bool `json:"self,omitempty"`
 }
 
 // Instance is one profile's browser.
@@ -215,6 +253,10 @@ type DaemonOptions struct {
 	// the browser closed. An error stops the browser: nothing runs
 	// unguarded.
 	Guard func(ctx context.Context, profile string, conn net.Conn, kill func()) (stop func(), err error)
+
+	// protocol is the protocol the daemon says it speaks (default
+	// ProtocolVersion); tests set it to play an older or newer daemon.
+	protocol int
 }
 
 // ErrDaemonRunning means another daemon already serves the socket.
@@ -232,6 +274,20 @@ type daemon struct {
 	browsers map[string]*instance
 	// consent is the open consent page's lease, if any.
 	consent *consentLease
+	// peers are the open connections, by number.
+	peers map[int]*peer
+	// retiring: a client of a newer openbase asked the daemon to hand
+	// over (op retire), or one asked it to stop. It takes no new lease
+	// and exits when the last one ends.
+	retiring bool
+}
+
+// peer is an open connection: its hello, once it said one, and the
+// profiles it leases. leased is written by the connection's own goroutine
+// with d.mu held.
+type peer struct {
+	hello  *Hello
+	leased map[string]bool
 }
 
 // consentLease is an open consent page: its connection, on-screen browser
@@ -311,6 +367,9 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
+	if o.protocol == 0 {
+		o.protocol = ProtocolVersion
+	}
 	if err := ensureDir(o.Dir); err != nil {
 		return err
 	}
@@ -336,25 +395,48 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 	_ = os.Chmod(socket, 0o600)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	d := &daemon{o: o, socket: socket, stop: stop, browsers: map[string]*instance{}}
+	d := &daemon{o: o, socket: socket, stop: stop, browsers: map[string]*instance{}, peers: map[int]*peer{}}
 	d.idle = time.AfterFunc(o.Idle, d.idleExit)
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-	o.Logger.Info("local browser daemon listening", "socket", socket, "pid", os.Getpid())
+	o.Logger.Info("local browser daemon listening", "socket", socket, "pid", os.Getpid(), "version", version.Version, "protocol", o.protocol)
 	if o.Ready != nil {
 		o.Ready()
 	}
-	var wg sync.WaitGroup
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			break
+	// The socket goes last: once ctx ends, connections close, then the
+	// browsers, and only then the listener, which removes the socket. A
+	// client of a newer openbase waits for the socket to go before it
+	// starts a daemon of its own, so two daemons never run a browser on
+	// the same profile directory.
+	var (
+		wg     sync.WaitGroup
+		connMu sync.Mutex
+		closed bool
+	)
+	accepting := make(chan struct{})
+	go func() {
+		defer close(accepting)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connMu.Lock()
+			if closed {
+				connMu.Unlock()
+				_ = c.Close()
+				continue
+			}
+			wg.Go(func() { d.serve(ctx, c) })
+			connMu.Unlock()
 		}
-		wg.Go(func() { d.serve(ctx, c) })
+	}()
+	select {
+	case <-ctx.Done():
+	case <-accepting: // the listener failed
 	}
 	stop()
+	connMu.Lock()
+	closed = true
+	connMu.Unlock()
 	wg.Wait()
 	d.mu.Lock()
 	all := d.browsers
@@ -365,6 +447,8 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 		d.closeBrowser(in)
 		in.start.Unlock()
 	}
+	_ = ln.Close()
+	<-accepting
 	o.Logger.Info("local browser daemon stopped")
 	return nil
 }
@@ -386,8 +470,9 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 	d.conns++
 	conn := d.conns
 	d.idle.Stop()
-	d.mu.Unlock()
 	leased := map[string]bool{}
+	d.peers[conn] = &peer{leased: leased}
+	d.mu.Unlock()
 	defer func() {
 		_ = c.Close()
 		if d.o.Left != nil {
@@ -400,6 +485,8 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 		if d.consent != nil && d.consent.conn == conn {
 			d.consent = nil
 		}
+		delete(d.peers, conn)
+		d.retireIfDoneLocked() // its leases may have been the last
 		d.clients--
 		if d.clients == 0 {
 			d.idle.Reset(d.o.Idle)
@@ -428,13 +515,60 @@ func (d *daemon) serve(ctx context.Context, c net.Conn) {
 		if enc.Encode(rep) != nil {
 			return
 		}
+		// A stop, or a retire, release or failed lease that leaves a
+		// retiring daemon with no lease, ends it once the reply is out:
+		// the connections close, then the browsers, then the socket
+		// (RunDaemon).
+		d.mu.Lock()
+		if req.Op == "stop" && rep.Error == "" {
+			d.stop()
+		} else {
+			d.retireIfDoneLocked()
+		}
+		d.mu.Unlock()
 	}
 }
 
 func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool, conn int) Reply {
 	switch req.Op {
 	case "status":
-		return Reply{Status: d.status()}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return Reply{Status: d.statusLocked(conn)}
+	case "hello":
+		if req.Hello == nil {
+			return Reply{Error: "hello: the request has no hello"}
+		}
+		h := Hello{Protocol: req.Hello.Protocol, Version: clean(req.Hello.Version, 40), Name: clean(req.Hello.Name, 160), Pid: req.Hello.Pid}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.peers[conn].hello = &h
+		return Reply{Hello: &Hello{Protocol: d.o.protocol, Version: version.Version, Name: "openbase browser daemon", Pid: os.Getpid(), Retiring: d.retiring}}
+	case "retire":
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		p := d.peers[conn]
+		if p.hello == nil || p.hello.Protocol <= d.o.protocol {
+			// An older client never retires a newer daemon, nor one
+			// client another of the same openbase.
+			return Reply{Error: fmt.Sprintf("only a client of a newer openbase can retire this daemon (protocol %d)", d.o.protocol)}
+		}
+		if !d.retiring {
+			d.retiring = true
+			d.o.Logger.Info("a newer openbase asked the daemon to hand over: it starts no new sessions and exits when its last lease ends", "by", p.hello.Name, "version", p.hello.Version, "protocol", p.hello.Protocol, "leases", d.leasesLocked())
+		}
+		// With no lease left it exits once the reply is out (serve).
+		return Reply{Status: d.statusLocked(conn)}
+	case "stop":
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.retiring = true
+		who := "a client from an older openbase"
+		if p := d.peers[conn]; p.hello != nil {
+			who = p.hello.Name
+		}
+		d.o.Logger.Info("asked to stop; closing every session", "by", who, "leases", d.leasesLocked())
+		return Reply{Status: d.statusLocked(conn)}
 	case "safe":
 		if d.o.Safe == nil || req.Safe == nil {
 			return Reply{Error: "this daemon does not hold safe actions"}
@@ -464,8 +598,8 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 			req.Profile += windowSuffix
 		}
 		if leased[req.Profile] {
-			delete(leased, req.Profile)
 			d.mu.Lock()
+			delete(leased, req.Profile)
 			if d.consent != nil && d.consent.conn == conn && d.consent.profile == req.Profile {
 				d.consent = nil
 			}
@@ -482,8 +616,8 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 		}
 		if req.Window {
 			req.Profile += windowSuffix
-			req.Headed = true
 		}
+		leaseDisplay(&req)
 		token, err := d.windowGate(req, leased, conn)
 		if err != nil {
 			return Reply{Error: err.Error()}
@@ -497,7 +631,9 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 			}
 			return Reply{Error: err.Error()}
 		}
+		d.mu.Lock()
 		leased[req.Profile] = true
+		d.mu.Unlock()
 		rep.Endpoint = CDPEndpoint(d.socket, req.Profile, token)
 		return rep
 	}
@@ -510,6 +646,10 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 // browser closed.
 func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, error) {
 	d.mu.Lock()
+	if count && d.retiring {
+		d.mu.Unlock()
+		return Reply{}, errRetiring
+	}
 	in := d.browsers[req.Profile]
 	if in == nil {
 		in = &instance{profile: req.Profile}
@@ -539,7 +679,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 			d.closeBrowser(in)
 		}
 		var err error
-		c, err = Launch(ctx, req.Browser, req.Profile, ProfileDir(d.o.Dir, req.Profile), req.Headed, d.o.Log)
+		c, err = Launch(ctx, req.Browser, req.Profile, ProfileDir(d.o.Dir, req.Profile), req.Headed, req.Offscreen, d.o.Log)
 		if err != nil {
 			d.undo(in, count)
 			return Reply{}, err
@@ -556,18 +696,14 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 		in.guard = stop
 		d.mu.Unlock()
 		started = true
-		d.o.Logger.Info("started local browser", "profile", req.Profile, "browser", c.Path, "pid", c.Pid, "headed", c.Headed)
+		d.o.Logger.Info("started local browser", "profile", req.Profile, "browser", c.Path, "pid", c.Pid, "headed", c.Headed, "offscreen", c.Offscreen)
 		d.mu.Lock()
 		in.chrome = c
 		d.mu.Unlock()
 	}
-	rep := Reply{Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Started: started}
-	if req.Headed != c.Headed {
-		mode := "headless"
-		if c.Headed {
-			mode = "headed"
-		}
-		rep.Note = fmt.Sprintf("profile %s's browser already runs %s for another session, so this one is %s too; use another profile (OPENBASE_LOCAL_PROFILE) for a %s one", req.Profile, mode, mode, map[bool]string{true: "headed", false: "headless"}[req.Headed])
+	rep := Reply{Browser: c.Path, Pid: c.Pid, Headed: c.Headed, Offscreen: c.Offscreen, Started: started}
+	if want, have := displayMode(req.Headed, req.Offscreen), displayMode(c.Headed, c.Offscreen); want != have {
+		rep.Note = fmt.Sprintf("profile %s's browser already runs %s for another session, so this one is %s too; use another profile (OPENBASE_LOCAL_PROFILE) for a %s one", req.Profile, have, have, want)
 	}
 	return rep, nil
 }
@@ -592,6 +728,11 @@ func (d *daemon) release(profile string) {
 	if in.leases > 0 {
 		return
 	}
+	if d.retiring && d.leasesLocked() == 0 {
+		// The daemon exits once the reply to this release is out
+		// (serve), and closes the browser then.
+		return
+	}
 	in.close = time.AfterFunc(d.o.Grace, func() {
 		in.start.Lock()
 		defer in.start.Unlock()
@@ -607,16 +748,57 @@ func (d *daemon) release(profile string) {
 	})
 }
 
-func (d *daemon) status() *Status {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	st := &Status{Pid: os.Getpid(), Socket: d.socket, Clients: d.clients, Browsers: []Instance{}}
+// statusLocked describes the daemon to connection conn. d.mu is held.
+func (d *daemon) statusLocked(conn int) *Status {
+	st := &Status{Pid: os.Getpid(), Socket: d.socket, Clients: d.clients, Browsers: []Instance{}, Version: version.Version, Protocol: d.o.protocol, Retiring: d.retiring}
 	for _, in := range d.browsers {
 		if in.chrome != nil && in.chrome.answers() {
 			st.Browsers = append(st.Browsers, Instance{Profile: in.profile, Browser: in.chrome.Path, Pid: in.chrome.Pid, Headed: in.chrome.Headed, Leases: in.leases, Since: in.chrome.Started})
 		}
 	}
+	for id, p := range d.peers {
+		if p.hello == nil && len(p.leased) == 0 {
+			continue // a CDP connection, or a client that only asks
+		}
+		a := Attached{Self: id == conn, Leases: []string{}}
+		if p.hello != nil {
+			a.Name, a.Pid, a.Version, a.Protocol = p.hello.Name, p.hello.Pid, p.hello.Version, p.hello.Protocol
+		}
+		for profile := range p.leased {
+			a.Leases = append(a.Leases, profile)
+		}
+		slices.Sort(a.Leases)
+		st.Attached = append(st.Attached, a)
+	}
+	slices.SortFunc(st.Attached, func(a, b Attached) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return a.Pid - b.Pid
+	})
 	return st
+}
+
+// errRetiring refuses a new lease while the daemon hands over.
+var errRetiring = errors.New("this local browser daemon is handing over to a newer openbase and starts no new sessions; it exits when its last session ends, and the next session starts on the newer openbase")
+
+// leasesLocked counts the leases held and being taken. d.mu is held.
+func (d *daemon) leasesLocked() int {
+	n := 0
+	for _, in := range d.browsers {
+		n += in.leases
+	}
+	return n
+}
+
+// retireIfDoneLocked stops a retiring daemon that has no lease left: its
+// connections close, then its browsers, then its socket. d.mu is held.
+func (d *daemon) retireIfDoneLocked() {
+	if !d.retiring || d.leasesLocked() > 0 {
+		return
+	}
+	d.o.Logger.Info("the last session ended; the daemon hands over and exits")
+	d.stop()
 }
 
 // windowGate keeps a consent page alone on the screen. A consent lease is
@@ -820,4 +1002,27 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 		b.r = nil
 	}
 	return b.Conn.Read(p)
+}
+
+// displayMode names how a browser shows itself, for notes.
+func displayMode(headed, offscreen bool) string {
+	switch {
+	case offscreen:
+		return localdisplay.Offscreen.String()
+	case headed:
+		return localdisplay.Headed.String()
+	}
+	return localdisplay.Headless.String()
+}
+
+// leaseDisplay settles how a lease's browser shows itself. A person takes
+// over in the on-screen browser (Window), so it is headed and never off the
+// screen, whatever else the request asks; an off-screen browser is headed.
+func leaseDisplay(req *Request) {
+	if req.Window {
+		req.Headed, req.Offscreen = true, false
+	}
+	if req.Offscreen {
+		req.Headed = true
+	}
 }

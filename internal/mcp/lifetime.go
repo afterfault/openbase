@@ -68,7 +68,7 @@ func (k *call) ended(ctx context.Context, r store.Session) error {
 		sb.WriteString("; last URL " + u)
 	}
 	if k.s.d.DB != nil {
-		if list, err := k.s.d.DB.CrashReports(ctx, k.c.project.ID, r.ID, 1); err == nil && len(list) > 0 {
+		if list, err := k.s.d.DB.CrashReports(ctx, k.project.ID, r.ID, 1); err == nil && len(list) > 0 {
 			c := list[0]
 			how := c.Status
 			if c.Signal != "" {
@@ -161,7 +161,7 @@ func (s *Server) endedCall(ctx context.Context, k *call, err error) error {
 	if k.session == "" || errors.As(err, &e) || (!errors.Is(err, contract.ErrNotRunning) && !errors.Is(err, browser.ErrClosed)) {
 		return err
 	}
-	r, gerr := s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, gerr := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if gerr != nil || r.Status == store.Running {
 		return err
 	}
@@ -174,7 +174,7 @@ func (k *call) touch(ctx context.Context) {
 	if k.kept || k.session == "" {
 		return
 	}
-	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, k.session)
+	r, err := k.s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil || r.Status != store.Running {
 		return
 	}
@@ -188,12 +188,12 @@ func (k *call) hold(ctx context.Context, id string) (stop func()) {
 	if id == "" {
 		return func() {}
 	}
-	r, err := k.s.d.DB.Get(ctx, k.c.project.ID, id)
+	r, err := k.s.d.DB.Get(ctx, k.project.ID, id)
 	if err != nil || r.ActivityTimeoutSec <= 0 {
 		return func() {}
 	}
 	return holdEvery(ctx, holdInterval(r.ActivityTimeoutSec), func(ctx context.Context) {
-		_, _ = k.s.d.DB.ExtendSession(ctx, k.c.project.ID, id, r.ActivityTimeoutSec, false)
+		_, _ = k.s.d.DB.ExtendSession(ctx, k.project.ID, id, r.ActivityTimeoutSec, false)
 	})
 }
 
@@ -231,9 +231,9 @@ func holdEvery(ctx context.Context, every time.Duration, extend func(context.Con
 func (k *call) keep(ctx context.Context, r store.Session) (store.Session, error) {
 	k.kept = true
 	if r.ActivityTimeoutSec > 0 {
-		end, err := k.s.d.DB.ExtendSession(ctx, k.c.project.ID, r.ID, r.ActivityTimeoutSec, false)
+		end, err := k.s.d.DB.ExtendSession(ctx, k.project.ID, r.ID, r.ActivityTimeoutSec, false)
 		if errors.Is(err, contract.ErrNotRunning) {
-			if cur, gerr := k.s.d.DB.Get(ctx, k.c.project.ID, r.ID); gerr == nil {
+			if cur, gerr := k.s.d.DB.Get(ctx, k.project.ID, r.ID); gerr == nil {
 				return cur, k.ended(ctx, cur)
 			}
 		}
@@ -250,7 +250,7 @@ func (k *call) keep(ctx context.Context, r store.Session) (store.Session, error)
 				return r, ctx.Err()
 			case <-time.After(250 * time.Millisecond):
 			}
-			cur, err := k.s.d.DB.Get(ctx, k.c.project.ID, r.ID)
+			cur, err := k.s.d.DB.Get(ctx, k.project.ID, r.ID)
 			if err != nil {
 				return r, err
 			}

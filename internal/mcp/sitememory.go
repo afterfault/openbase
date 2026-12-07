@@ -79,7 +79,7 @@ func (k *call) rememberPage(ctx context.Context, r store.Session, j judged, titl
 	if !ok || k.strict(ctx) {
 		return
 	}
-	project := k.c.project.ID
+	project := k.project.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -116,7 +116,7 @@ func (k *call) recallPages(ctx context.Context, j judged, requested string) stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	pages, err := k.s.d.DB.SitePages(ctx, k.c.project.ID, site, since)
+	pages, err := k.s.d.DB.SitePages(ctx, k.project.ID, site, since)
 	if err != nil || len(pages) == 0 {
 		return ""
 	}

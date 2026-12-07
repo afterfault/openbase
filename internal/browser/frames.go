@@ -79,9 +79,9 @@ func (b *Browser) StartRecording(ctx context.Context, tabID, dir string, maxWidt
 	}
 	sink := &frameSink{dir: dir, max: maxFrames}
 	b.mu.Lock()
-	if tab.frames != nil {
+	if tab.frames != nil || tab.live != nil {
 		b.mu.Unlock()
-		return nil, fmt.Errorf("tab %s is already being recorded", tab.ID)
+		return nil, fmt.Errorf("tab %s is already being recorded or watched", tab.ID)
 	}
 	tab.frames = sink
 	b.mu.Unlock()

@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/config"
@@ -20,11 +21,12 @@ import (
 	"github.com/afterfault/openbase/internal/localcli"
 	"github.com/afterfault/openbase/internal/localsafe"
 	"github.com/afterfault/openbase/internal/mcp"
+	"github.com/afterfault/openbase/internal/version"
 )
 
-// browserCommand runs openbase browser install | status | daemon.
+// browserCommand runs openbase browser install | status | stop | daemon.
 func browserCommand(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase browser install | status"
+	const usage = "usage: openbase browser install | status | stop"
 	if len(args) != 1 {
 		return errors.New(usage)
 	}
@@ -34,6 +36,17 @@ func browserCommand(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	case "status":
 		return browserStatus(ctx, out)
+	case "stop":
+		dir, err := local.Dir()
+		if err != nil {
+			return err
+		}
+		msg, err := local.Stop(ctx, dir)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, msg)
+		return nil
 	case "daemon":
 		// Started by local clients (openbase mcp); not for people.
 		dir, err := local.Dir()
@@ -81,7 +94,41 @@ func browserStatus(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "daemon: pid %d, %d clients, socket %s\n", st.Pid, st.Clients-1, st.Socket)
+	h := c.Daemon()
+	if h.Protocol == 0 {
+		_, _ = fmt.Fprintf(out, "daemon: pid %d, from an openbase before daemons could hand over to a newer one, %d clients, socket %s\n", st.Pid, st.Clients-1, st.Socket)
+		_, _ = fmt.Fprintf(out, "  this openbase (%s) does not use it: restart the apps that run openbase mcp with the older openbase, or run openbase browser stop\n", version.Version)
+	} else {
+		_, _ = fmt.Fprintf(out, "daemon: pid %d, openbase %s (protocol %d), socket %s\n", st.Pid, st.Version, st.Protocol, st.Socket)
+		switch {
+		case st.Retiring:
+			_, _ = fmt.Fprintln(out, "  handing over to a newer openbase: it starts no new sessions and exits when its last session ends")
+		case st.Protocol < local.ProtocolVersion:
+			_, _ = fmt.Fprintf(out, "  older than this openbase (%s, protocol %d): the next session this openbase starts asks it to hand over\n", version.Version, local.ProtocolVersion)
+		}
+		n := 0
+		for _, a := range st.Attached {
+			if a.Self {
+				continue
+			}
+			n++
+			name, v := a.Name, ""
+			if name == "" {
+				name = "a client of an openbase from before the hello exchange"
+			}
+			if a.Version != "" {
+				v = ", openbase " + a.Version
+			}
+			leases := "no session"
+			if len(a.Leases) > 0 {
+				leases = "sessions on " + strings.Join(a.Leases, ", ")
+			}
+			_, _ = fmt.Fprintf(out, "  client: %s%s: %s\n", name, v, leases)
+		}
+		if others := st.Clients - 1 - n; others > 0 {
+			_, _ = fmt.Fprintf(out, "  %d other %s (browser connections, or clients that only asked)\n", others, map[bool]string{true: "connection", false: "connections"}[others == 1])
+		}
+	}
 	for _, in := range st.Browsers {
 		_, _ = fmt.Fprintf(out, "  profile %s: pid %d, %d sessions, %s\n", in.Profile, in.Pid, in.Leases, in.Browser)
 	}
@@ -135,16 +182,4 @@ func answers(base string) bool {
 	}
 	_ = res.Body.Close()
 	return res.StatusCode < 500
-}
-
-// headedSetting reads OPENBASE_LOCAL_HEADED.
-func headedSetting() (bool, error) {
-	switch v := os.Getenv("OPENBASE_LOCAL_HEADED"); v {
-	case "", "0", "false", "no":
-		return false, nil
-	case "1", "true", "yes":
-		return true, nil
-	default:
-		return false, fmt.Errorf("OPENBASE_LOCAL_HEADED must be true or false, not %q", v)
-	}
 }

@@ -75,6 +75,7 @@ Pick the tool the agent runs in:
 | `roo` | Roo Code |
 | `zed` | Zed |
 | `opencode` | OpenCode |
+| `freehand` | Freehand |
 
 ```sh
 CLIENT=claude-code
@@ -87,14 +88,30 @@ and setting, backs the old file up next to it, and writes no API key (the
 entry runs `openbase mcp`, which reads the key `openbase up` saved). Running
 it again prints `already connected`.
 
+The same command gives the agent what it needs to pick OpenBase for browser
+work. It installs the `openbase` skill into the tool's skills folder (for
+example `~/.claude/skills/openbase/SKILL.md`, or `~/.agents/skills/openbase/SKILL.md`,
+which Codex, Cursor, Gemini CLI, Windsurf, Zed and OpenCode read), and adds a
+short section between `<!-- openbase:begin` and `<!-- openbase:end -->` to
+the instructions file the tool always loads (`~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` and so on). Text outside that
+section is never changed. Each prints a `Skill:` and a `Rule:` line naming the
+file; a tool without such a file (Cursor and Copilot keep user rules in their
+settings) gets a `skipped:` line with the reason, and `--project` writes the
+project's copies instead (such as `.agents/skills/` and `AGENTS.md`). A skill of
+the same name that OpenBase did not write is left alone.
+
 Variants:
 
+- `openbase connect "$CLIENT" --no-skill` or `--no-rule` leaves out the skill or the
+  instructions section.
 - `openbase connect "$CLIENT" --dry-run` shows the change as a diff and writes nothing.
   It never prints an API key (keys show as `<OPENBASE_API_KEY>`), so its
   output is safe to read back; do not print key files or `env` yourself.
 - `openbase connect "$CLIENT" --project` writes the project's file (such as
   `.mcp.json` or `.cursor/mcp.json`) in the current directory instead.
-- `openbase connect "$CLIENT" --remove` takes the entry out again. If a backup
+- `openbase connect "$CLIENT" --remove` takes the entry, the skill and the
+  instructions section out again. If a backup
   of the file still holds an API key, it names the backup;
   `--remove --delete-backups` deletes those backups.
 - `openbase connect "$CLIENT" --local` writes an entry for [local mode](../local-mode.md)
