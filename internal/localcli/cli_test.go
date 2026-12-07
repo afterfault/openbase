@@ -519,9 +519,13 @@ func TestBrowserCrashRestarts(t *testing.T) {
 func TestGotoLeavesACrashingPage(t *testing.T) {
 	w := newWorld(t)
 	// A Chromium with a small JavaScript heap, so the page below runs out of
-	// it at once, the way an out-of-memory kill takes a tab.
+	// it at once, the way an out-of-memory kill takes a tab. It cannot dump
+	// core: on a host whose kernel.core_pattern pipes to systemd-coredump (as
+	// on GitHub's Ubuntu runners), the crashed renderer is streamed to that
+	// handler first, which on CI took four minutes and wrote gigabytes, and
+	// the writeback stalled the Docker tests running beside this one.
 	wrapper := filepath.Join(t.TempDir(), "chrome")
-	script := "#!/bin/sh\nexec '" + testChrome(t) + "' --js-flags=--max-old-space-size=32 \"$@\"\n"
+	script := "#!/bin/sh\nulimit -c 0\nexec '" + testChrome(t) + "' --js-flags=--max-old-space-size=32 \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { // #nosec G306 -- the test's own launcher script
 		t.Fatal(err)
 	}

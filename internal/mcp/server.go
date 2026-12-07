@@ -1234,21 +1234,49 @@ var secretParam = regexp.MustCompile(`(?i)([?&;](?:signingkey|live|token|access_
 // element's ref ([ref=e12]: "..." in the tree, = "..." in the compact form).
 var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\[ref=[^\]\s]+\]: )("(?:[^"\\\n]|\\.)*")[ \t]*$|(^[ \t]*\[[^\]\s]+\] [^\n]*? = )("(?:[^"\\\n]|\\.)*")[ \t]*$`)
 
+// changedField matches an element of the change report after an action
+// whose value changed: `~ textbox "Name" [ref=e5]: "new" (was "old")`, or
+// `(was "old")` alone for a field that was emptied. The parentheses list the
+// old name, state and value in that order, so the old value is the last
+// quoted text there.
+var changedField = regexp.MustCompile(`(?m)^([ \t]*~ ([a-z]+)\b[^\n]*?\[ref=[^\]\s]+\])(?:: ("(?:[^"\\\n]|\\.)*"))? \(was ((?:[^"\n]|"(?:[^"\\\n]|\\.)*")*)\)[ \t]*$`)
+
+var quotedText = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+
+// valueRoles are the roles whose old value a change report lists even when
+// the field is empty now.
+var valueRoles = map[string]bool{"textbox": true, "searchbox": true, "combobox": true, "spinbutton": true, "slider": true, "listbox": true}
+
+// charsOf is a quoted value as its length.
+func charsOf(q string) string {
+	v, err := strconv.Unquote(q)
+	if err != nil {
+		v = q[1 : len(q)-1]
+	}
+	return fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v))
+}
+
 // scrub removes from text kept in a step what a page's fields hold and
 // credentials: field values (kept as their length), secret query values in
 // links, and the given typed secrets.
 func scrub(s string, secrets []string) string {
+	s = changedField.ReplaceAllStringFunc(s, func(m string) string {
+		g := changedField.FindStringSubmatch(m)
+		line, now, was := g[1], g[3], g[4]
+		if now != "" {
+			line += ": " + charsOf(now)
+		}
+		if q := quotedText.FindAllStringIndex(was, -1); len(q) > 0 && (now != "" || valueRoles[g[2]]) {
+			last := q[len(q)-1]
+			was = was[:last[0]] + charsOf(was[last[0]:last[1]]) + was[last[1]:]
+		}
+		return line + " (was " + was + ")"
+	})
 	s = fieldValue.ReplaceAllStringFunc(s, func(m string) string {
 		g := fieldValue.FindStringSubmatch(m)
 		for i := 1; i+1 < len(g); i += 2 {
 			if g[i] != "" {
-				v := g[i+1]
-				if u, err := strconv.Unquote(v); err == nil {
-					v = u
-				} else {
-					v = v[1 : len(v)-1]
-				}
-				return g[i] + fmt.Sprintf("[%d chars]", utf8.RuneCountInString(v))
+				return g[i] + charsOf(g[i+1])
 			}
 		}
 		return m
