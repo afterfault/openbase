@@ -5,6 +5,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -293,6 +294,12 @@ func (a *API) humanControl(ctx context.Context, session string) (bool, error) {
 // (auth.LiveAgent): it sends input but may not act as the person.
 func (l liveAccess) agentLink() bool { return l.link && l.input && !l.person }
 
+// agentSide reports whether the credential is the agent's own: a link
+// minted for the agent or the session's signing key. For tab ownership it
+// is an agent with no name: it never acts as the person, never drives an
+// owned tab and never sees a private one.
+func (l liveAccess) agentSide() bool { return l.key || l.agentLink() }
+
 // scope is the scope a renewal of a live link keeps.
 func (l liveAccess) scope() auth.LiveScope {
 	switch {
@@ -405,8 +412,16 @@ func (a *API) livePages(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	hidden, err := a.hiddenTabs(r.Context(), record.ID, access)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	pages := make([]map[string]string, 0, len(info.Pages))
 	for _, p := range info.Pages {
+		if hidden[p.ID] {
+			p.Title, p.URL = "", ""
+		}
 		pages = append(pages, map[string]string{"id": p.ID, "title": p.Title, "url": p.URL})
 	}
 	write(w, 200, pages)
@@ -460,7 +475,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	input := access.input
 	target := r.URL.Query().Get("pageId")
-	owned := &humanInput{a: a, session: record.ID, page: target}
+	owned := &humanInput{a: a, session: record.ID, page: target, agent: access.agentSide()}
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
 		return
@@ -507,7 +522,13 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		for {
 			_, data, err := up.Read(ctx)
-			if err != nil || client.Write(ctx, websocket.MessageText, data) != nil {
+			if err != nil {
+				return
+			}
+			if owned.agent && bytes.Contains(data, []byte("Page.screencastFrame")) && owned.hidden(ctx) != "" {
+				continue // a tab made private while the agent watched
+			}
+			if client.Write(ctx, websocket.MessageText, data) != nil {
 				return
 			}
 		}
@@ -532,12 +553,20 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if !watchMethods[msg.Method] {
+		if !watchMethods[msg.Method] || owned.agent {
 			// A link minted for the agent waits for the agent's turn, and
 			// an agent's tab takes a person's input only once they take
-			// the tab, or control of the whole session.
-			reply := gate.RefuseCommand(ctx, json.RawMessage(strconv.FormatInt(msg.ID, 10)), "", msg.Method)
-			if why := owned.refusal(ctx); reply == nil && why != "" {
+			// the tab, or control of the whole session. The agent's own
+			// credentials drive no owned tab and watch no private one.
+			var reply []byte
+			if !watchMethods[msg.Method] {
+				reply = gate.RefuseCommand(ctx, json.RawMessage(strconv.FormatInt(msg.ID, 10)), "", msg.Method)
+			}
+			why := owned.hidden(ctx)
+			if why == "" && !watchMethods[msg.Method] {
+				why = owned.refusal(ctx)
+			}
+			if reply == nil && why != "" {
 				reply, _ = json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32000, "message": why}})
 			}
 			if reply != nil {

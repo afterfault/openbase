@@ -31,11 +31,19 @@ type tabOwned struct {
 	mine             []string // the caller's own tabs
 	// required: the call named no tab while tabs are owned (tabRequired).
 	required bool
+	// opener: the tab is unowned, but a page of owner's tab opened it and
+	// can script it, so it is owner's (effectiveOwner).
+	opener string
+	// linked: the tab opened this one, which owner has, and can script it.
+	linked string
 }
 
 func (e *tabOwned) code() string {
 	if e.required {
 		return "tab_required"
+	}
+	if e.linked != "" {
+		return "tab_linked"
 	}
 	if e.private {
 		return "tab_private"
@@ -52,9 +60,16 @@ func (e *tabOwned) Error() string {
 		return fmt.Sprintf("tab_required: tabs of this session are owned, so pass tab: the active tab (now %s) can change to another owner's tab while this call runs. "+
 			"List them with tabs action=list; %s.", e.tab, next)
 	}
+	if e.linked != "" {
+		return fmt.Sprintf("tab_linked: tab %s opened tab %s, which %s owns, and its pages can script that tab, so this agent cannot drive tab %s "+
+			"until %s is given back or closed. Reading tools still work on it.", e.tab, e.linked, e.owner, e.tab, e.linked)
+	}
 	what := "is owned by " + e.owner + ", so this agent cannot drive it"
 	if e.private {
 		what = "is private to " + e.owner + ", so this agent cannot use it"
+	}
+	if e.opener != "" {
+		what += " (a page in " + e.owner + "'s tab " + e.opener + " opened it and can script it)"
 	}
 	if e.owner == store.OwnerHuman {
 		what += " (a person is working in it)"
@@ -156,18 +171,73 @@ type tabWatch struct {
 
 func (k *call) ownedError(owners []store.TabOwner, b *browser.Browser, tab, page string) error {
 	me := k.principal()
-	i := slices.IndexFunc(owners, func(o store.TabOwner) bool { return o.PageID == page })
-	if i < 0 || owners[i].Owner == me {
-		return nil
-	}
-	o := owners[i]
-	if !o.Private && !k.driving {
-		return nil
-	}
+	tabs, _ := b.Tabs()
+	o, via, owned := effectiveOwner(owners, tabs, page)
 	if tab == "" {
 		tab = shortTab(b, page)
 	}
-	return &tabOwned{tab: tab, page: page, owner: o.Owner, private: o.Private, mine: myTabs(owners, b, me)}
+	if !owned || o.Owner == me {
+		if !k.driving {
+			return nil
+		}
+		// A tab whose page opened another owner's tab can script it.
+		for _, t := range tabs {
+			if t.Opener != page || t.TargetID == page {
+				continue
+			}
+			if x, _, ok := effectiveOwner(owners, tabs, t.TargetID); ok && x.Owner != me {
+				return &tabOwned{tab: tab, page: page, owner: x.Owner, linked: t.ID, mine: myTabs(owners, b, me)}
+			}
+		}
+		return nil
+	}
+	if !o.Private && !k.driving {
+		return nil
+	}
+	e := &tabOwned{tab: tab, page: page, owner: o.Owner, private: o.Private, mine: myTabs(owners, b, me)}
+	if via != "" {
+		e.opener = shortTab(b, via)
+	}
+	return e
+}
+
+// effectiveOwner is the owner of a page: its own, else that of the page
+// that opened it and can still script it (window.opener), and so on up.
+// via is the owned page it comes from when that is not page itself.
+func effectiveOwner(owners []store.TabOwner, tabs []browser.Tab, page string) (o store.TabOwner, via string, ok bool) {
+	opener := make(map[string]string, len(tabs))
+	for _, t := range tabs {
+		opener[t.TargetID] = t.Opener
+	}
+	p := page
+	for range 16 {
+		if i := slices.IndexFunc(owners, func(o store.TabOwner) bool { return o.PageID == p }); i >= 0 {
+			if p != page {
+				via = p
+			}
+			return owners[i], via, true
+		}
+		next := opener[p]
+		if next == "" || next == page {
+			break
+		}
+		p = next
+	}
+	return store.TabOwner{}, "", false
+}
+
+// mayDrive reports, for crash recovery, whether the call may drive a tab:
+// one it owns or nobody owns (an empty owners list: every tab).
+func (k *call) mayDrive(owners []store.TabOwner, b *browser.Browser) func(string) bool {
+	if len(owners) == 0 {
+		return nil
+	}
+	me := k.principal()
+	tabs, _ := b.Tabs()
+	return func(page string) bool {
+		o, _, ok := effectiveOwner(owners, tabs, page)
+		return !ok || o.Owner == me
+	}
 }
 
 func shortTab(b *browser.Browser, page string) string {
@@ -204,36 +274,49 @@ func (k *call) watchTab(ctx context.Context) error {
 	return k.ownedError(owners, w.b, w.tab, w.page)
 }
 
-// ownedTabList is tabList with each tab's owner.
+// ownedTabList is tabList with each tab's owner. A tab private to another
+// principal shows its id and owner only.
 func (k *call) ownedTabList(ctx context.Context, session string, b *browser.Browser) string {
-	list := tabList(ctx, b)
 	if k.s.local != nil {
-		return list
+		return tabList(ctx, b)
 	}
 	owners, err := k.s.d.DB.TabOwners(ctx, session)
 	if err != nil || len(owners) == 0 {
-		return list
+		return tabList(ctx, b)
 	}
 	me := k.principal()
-	tabs, _ := b.Tabs()
-	lines := strings.Split(list, "\n")
-	for i, line := range lines {
-		for _, t := range tabs {
-			if !strings.HasPrefix(strings.TrimLeft(line, "* "), t.ID+" ") {
-				continue
-			}
-			j := slices.IndexFunc(owners, func(o store.TabOwner) bool { return o.PageID == t.TargetID })
-			switch {
-			case j < 0:
-				lines[i] += "  [unowned]"
-			case owners[j].Owner == me:
-				lines[i] += "  [yours" + privateMark(owners[j]) + "]"
-			default:
-				lines[i] += "  [owned by " + owners[j].Owner + privateMark(owners[j]) + "]"
-			}
+	b.RefreshTabs(ctx)
+	tabs, active := b.Tabs()
+	var sb strings.Builder
+	for _, t := range tabs {
+		mark := "  "
+		if t.ID == active {
+			mark = "* "
 		}
+		o, via, owned := effectiveOwner(owners, tabs, t.TargetID)
+		if owned && o.Private && o.Owner != me {
+			fmt.Fprintf(&sb, "%s%s  [owned by %s, private]\n", mark, t.ID, o.Owner)
+			continue
+		}
+		fmt.Fprintf(&sb, "%s%s %q %s", mark, t.ID, clip(t.Title, 80), t.URL)
+		from := ""
+		if via != "" {
+			from = ", opened from " + shortTab(b, via)
+		}
+		switch {
+		case !owned:
+			sb.WriteString("  [unowned]")
+		case o.Owner == me:
+			sb.WriteString("  [yours" + privateMark(o) + from + "]")
+		default:
+			sb.WriteString("  [owned by " + o.Owner + privateMark(o) + from + "]")
+		}
+		sb.WriteByte('\n')
 	}
-	return strings.Join(lines, "\n") + "\nyou are " + me
+	if sb.Len() == 0 {
+		return "no open tabs\nyou are " + me
+	}
+	return sb.String() + "you are " + me
 }
 
 func privateMark(o store.TabOwner) string {
@@ -348,7 +431,7 @@ func (s *Server) addAnnotations() {
 					k.c.annotationSeen(r.ID, after)
 				}
 				if len(shown) > 0 || !time.Now().Before(deadline) {
-					return s.annotationResult(ctx, k, shown), nil
+					return s.annotationResult(ctx, shown), nil
 				}
 				if len(list) > 0 {
 					continue // all private to someone else: look further
@@ -434,7 +517,7 @@ func (s *Server) visibleAnnotations(ctx context.Context, k *call, session string
 	}), nil
 }
 
-func (s *Server) annotationResult(ctx context.Context, k *call, list []store.Annotation) result {
+func (s *Server) annotationResult(ctx context.Context, list []store.Annotation) result {
 	if len(list) == 0 {
 		return result{text: "no new annotations; a person adds one by pointing at an element in the live view"}
 	}

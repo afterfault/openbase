@@ -7,12 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/coder/websocket"
+
+	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/exactjson"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
 	"github.com/afterfault/openbase/internal/navpolicy"
 )
@@ -65,9 +71,22 @@ func Principal(name string) string {
 // sessionWide are commands that change every tab of the session at once:
 // refused while another principal owns a tab.
 var sessionWide = map[string]bool{
-	"Browser.close": true, "Browser.crash": true, "Browser.crashGpuProcess": true,
-	"Storage.clearCookies": true, "Storage.clearDataForOrigin": true, "Storage.clearDataForStorageKey": true,
-	"Network.clearBrowserCookies": true, "Network.clearBrowserCache": true, "Target.disposeBrowserContext": true,
+	"Browser.close": true, "Browser.crash": true, "Browser.crashGpuProcess": true, "Target.disposeBrowserContext": true,
+	// The tabs share one cookie jar and one store per origin: clearing or
+	// writing them changes another owner's tab too (signs it out, say).
+	"Storage.clearCookies": true, "Storage.setCookies": true, "Storage.clearDataForOrigin": true, "Storage.clearDataForStorageKey": true,
+	"Storage.clearSharedStorageEntries": true, "Storage.deleteSharedStorageEntry": true, "Storage.setSharedStorageEntry": true,
+	"Storage.clearTrustTokens": true, "Storage.deleteStorageBucket": true,
+	"Network.clearBrowserCookies": true, "Network.clearBrowserCache": true, "Network.deleteCookies": true,
+	"Network.setCookie": true, "Network.setCookies": true,
+	"DOMStorage.clear": true, "DOMStorage.removeDOMStorageItem": true, "DOMStorage.setDOMStorageItem": true,
+	"IndexedDB.clearObjectStore": true, "IndexedDB.deleteDatabase": true, "IndexedDB.deleteObjectStoreEntries": true,
+	"CacheStorage.deleteCache": true, "CacheStorage.deleteEntry": true,
+	"ServiceWorker.unregister": true, "ServiceWorker.stopAllWorkers": true, "ServiceWorker.stopWorker": true,
+	"ServiceWorker.skipWaiting": true, "ServiceWorker.updateRegistration": true, "ServiceWorker.deliverPushMessage": true,
+	"ServiceWorker.dispatchSyncEvent": true, "ServiceWorker.dispatchPeriodicSyncEvent": true,
+	// Permissions are the browser's, per origin, for every tab.
+	"Browser.grantPermissions": true, "Browser.setPermission": true, "Browser.resetPermissions": true,
 }
 
 // ownerActing are commands that change another client's tab besides the
@@ -78,9 +97,17 @@ var ownerActing = map[string]bool{
 	"Network.setExtraHTTPHeaders": true, "Network.setBlockedURLs": true, "Network.setUserAgentOverride": true,
 }
 
-// drivesTab reports whether a command changes the tab it goes to.
-func drivesTab(method string) bool {
-	if acting(method) || ownerActing[method] {
+// drivesTab reports whether a command changes the tab it goes to. It is
+// the control gate's allowlist (watching): any command not listed there as
+// only watching, including any Chromium adds later, drives the tab. Attach
+// and create commands are judged by the target they lead to, and a message
+// sent to a target by the one it carries (decide).
+func drivesTab(method string, params exactjson.Members) bool {
+	switch method {
+	case "Target.attachToTarget", "Target.attachToBrowserTarget", "Target.createTarget", "Target.sendMessageToTarget":
+		return false
+	}
+	if ownerActing[method] {
 		return true
 	}
 	for _, p := range []string{"Emulation.", "Fetch.", "Debugger."} {
@@ -88,8 +115,11 @@ func drivesTab(method string) bool {
 			return true
 		}
 	}
-	return false
+	return !watching(method, params)
 }
+
+// nestLimit bounds Target.sendMessageToTarget inside one another.
+const ownerNestLimit = 4
 
 // Where a CDP session leads, besides a page target id.
 const (
@@ -109,6 +139,10 @@ type ownerGate struct {
 	principal string
 	page      string // the page of a /devtools/page/<id> connection; "" on a browser connection
 	load      func(ctx context.Context, session string) (map[string]TabOwner, error)
+	// links reads every page target's opener ("" for none): a page another
+	// owner's page opened can script it, so it is that owner's too. Nil
+	// knows no openers.
+	links func(ctx context.Context) (map[string]string, error)
 
 	mu       sync.Mutex
 	read     time.Time
@@ -117,13 +151,23 @@ type ownerGate struct {
 	unknown  bool              // the last read failed
 	sessions map[string]string // CDP session id: page target id, browserLevel or unknownTarget
 	pending  map[string]string // pendingKey of an attach command: the target it attaches to (browserLevel for attachToBrowserTarget)
+	openers  map[string]string // page target id: the page that opened it and can script it ("" for none); a target's opener never changes
 }
 
 func newOwnerGate(session, principal, page string, load func(ctx context.Context, session string) (map[string]TabOwner, error)) *ownerGate {
 	if load == nil {
 		return nil
 	}
-	return &ownerGate{session: session, principal: principal, page: page, load: load, sessions: map[string]string{}, pending: map[string]string{}}
+	return &ownerGate{session: session, principal: principal, page: page, load: load, sessions: map[string]string{}, pending: map[string]string{},
+		openers: map[string]string{}}
+}
+
+// withLinks sets how the gate reads the session's page openers.
+func (g *ownerGate) withLinks(links func(ctx context.Context) (map[string]string, error)) *ownerGate {
+	if g != nil {
+		g.links = links
+	}
+	return g
 }
 
 // cdpMessage is what the gate reads of a client message.
@@ -135,6 +179,8 @@ type cdpMessage struct {
 		TargetID  string
 		SessionID string
 	}
+	// params is the params object by exact key (nil when there is none).
+	params exactjson.Members
 }
 
 // parseCDP reads a client message the way Chromium does: exact, unique keys
@@ -161,6 +207,11 @@ func parseCDP(msg []byte) (m cdpMessage, ok bool) {
 	params, err := navpolicy.Object(raw)
 	if err != nil {
 		return m, false
+	}
+	m.params = exactjson.Members(params)
+	if m.Method == "Page.screencastFrameAck" {
+		// Its sessionId is the screencast frame's number, not a CDP session.
+		return m, stringField(params, "targetId", &m.Params.TargetID)
 	}
 	return m, stringField(params, "targetId", &m.Params.TargetID) && stringField(params, "sessionId", &m.Params.SessionID)
 }
@@ -233,70 +284,182 @@ func (g *ownerGate) refuse(ctx context.Context, msg []byte) []byte {
 		if loaded && !unknown && len(owners) == 0 {
 			return nil
 		}
-		return ownerError(m, "tab_owner_malformed: tabs of this session are owned, and this message is not a JSON object with unique, exact keys "+
-			"whose method, sessionId, params.targetId and params.sessionId are strings", false)
+		return ownerError(m, malformed, false)
 	}
-	if unknown && !loaded {
-		// Nothing is known yet: acting commands wait for a good read.
-		if drivesTab(m.Method) || sessionWide[m.Method] {
-			return ownerError(m, "tab_owner_unknown: could not check who owns the tabs of this session; retry "+m.Method+" shortly", true)
-		}
-		return nil
-	}
-	if len(owners) == 0 {
-		if unknown && (drivesTab(m.Method) || sessionWide[m.Method]) {
-			return ownerError(m, "tab_owner_unknown: could not check who owns the tabs of this session; retry "+m.Method+" shortly", true)
-		}
-		return nil
-	}
-	if sessionWide[m.Method] {
-		if unknown {
-			return ownerError(m, "tab_owner_unknown: could not check who owns the tabs of this session; retry "+m.Method+" shortly", true)
-		}
-		for page, o := range owners {
-			if o.Owner != g.principal {
-				return ownerError(m, "tab_owned_by_other: "+m.Method+" changes every tab, and tab "+page+" is owned by "+o.Owner, false)
-			}
-		}
-	}
-	target := g.targetOf(m, owners)
-	if target == unknownTarget {
-		if drivesTab(m.Method) {
-			return ownerError(m, "tab_owner_unknown_target: tabs of this session are owned, and "+m.Method+" goes to a target that is not a tab this gateway knows; attach to the page target", false)
-		}
-		if m.Method != "Target.detachFromTarget" {
-			for page, o := range owners {
-				if o.Private && o.Owner != g.principal {
-					return ownerError(m, "tab_private: tab "+page+" is private to "+o.Owner+", and "+m.Method+" goes to a target this gateway cannot tell apart from it", false)
-				}
-			}
-		}
-		return nil
-	}
-	if target == "" || target == browserLevel {
-		return nil
-	}
-	o, ok := owners[target]
-	if !ok || o.Owner == g.principal {
-		if unknown && drivesTab(m.Method) {
-			return ownerError(m, "tab_owner_unknown: could not check who owns tab "+target+"; retry "+m.Method+" shortly", true)
-		}
-		return nil
-	}
-	if o.Private && m.Method != "Target.detachFromTarget" {
-		return ownerError(m, "tab_private: tab "+target+" is private to "+o.Owner+"; "+m.Method+" is refused", false)
-	}
-	if drivesTab(m.Method) {
-		return ownerError(m, "tab_owned_by_other: tab "+target+" is owned by "+o.Owner+"; "+m.Method+" is refused (reading commands still work)", false)
+	if why, retry := g.decide(ctx, m, owners, loaded, unknown, g.page, 0); why != "" {
+		return ownerError(m, why, retry)
 	}
 	return nil
 }
 
+const malformed = "tab_owner_malformed: tabs of this session are owned, and this message is not a JSON object with unique, exact keys " +
+	"whose method, sessionId, params.targetId and params.sessionId are strings"
+
+// decide returns why m may not be sent ("" when it may), and whether a
+// retry can succeed. base is where m goes when it names no session or
+// target: the connection's page, or for a message carried by
+// Target.sendMessageToTarget the target that carries it.
+func (g *ownerGate) decide(ctx context.Context, m cdpMessage, owners map[string]TabOwner, loaded, unknown bool, base string, depth int) (string, bool) {
+	if m.Method == "Target.sendMessageToTarget" && (len(owners) > 0 || unknown) {
+		// Judged by the message it carries, at the target it goes to.
+		if depth >= ownerNestLimit {
+			return malformed, false
+		}
+		raw, err := m.params.String("message")
+		inner, ok := parseCDP([]byte(raw))
+		if err != nil || !ok {
+			return malformed, false
+		}
+		// It goes to the session or target its params name, wherever it
+		// is sent from.
+		to := g.targetOf(ctx, cdpMessage{Params: m.Params}, owners, "")
+		return g.decide(ctx, inner, owners, loaded, unknown, to, depth+1)
+	}
+	driving := drivesTab(m.Method, m.params)
+	retry := "could not check who owns the tabs of this session; retry " + m.Method + " shortly"
+	if unknown && !loaded {
+		// Nothing is known yet: acting commands wait for a good read.
+		if driving || sessionWide[m.Method] {
+			return "tab_owner_unknown: " + retry, true
+		}
+		return "", false
+	}
+	if len(owners) == 0 {
+		if unknown && (driving || sessionWide[m.Method]) {
+			return "tab_owner_unknown: " + retry, true
+		}
+		return "", false
+	}
+	if sessionWide[m.Method] {
+		if unknown {
+			return "tab_owner_unknown: " + retry, true
+		}
+		for page, o := range owners {
+			if o.Owner != g.principal {
+				return "tab_owned_by_other: " + m.Method + " changes every tab, and tab " + page + " is owned by " + o.Owner, false
+			}
+		}
+	}
+	target := g.targetOf(ctx, m, owners, base)
+	if target == unknownTarget {
+		if driving {
+			return "tab_owner_unknown_target: tabs of this session are owned, and " + m.Method + " goes to a target that is not a tab this gateway knows; attach to the page target", false
+		}
+		if m.Method != "Target.detachFromTarget" {
+			for page, o := range owners {
+				if o.Private && o.Owner != g.principal {
+					return "tab_private: tab " + page + " is private to " + o.Owner + ", and " + m.Method + " goes to a target this gateway cannot tell apart from it", false
+				}
+			}
+		}
+		return "", false
+	}
+	if target == "" || target == browserLevel {
+		return "", false
+	}
+	o, owned, err := g.ownerOf(ctx, owners, target)
+	if err != nil {
+		if driving || anyPrivate(owners, g.principal) {
+			return "tab_owner_unknown: could not read which tab opened tab " + target + "; retry " + m.Method + " shortly", true
+		}
+		return "", false
+	}
+	if !owned || o.Owner == g.principal {
+		if unknown && driving {
+			return "tab_owner_unknown: could not check who owns tab " + target + "; retry " + m.Method + " shortly", true
+		}
+		if driving {
+			// A page this tab opened can be scripted from it (its
+			// window.open handle, or by name): while another owner has
+			// that page, this tab is not driven.
+			for page, x := range owners {
+				if page == target || x.Owner == g.principal {
+					continue
+				}
+				op, err := g.openerOf(ctx, page)
+				if err != nil {
+					return "tab_owner_unknown: could not read which tab opened tab " + page + "; retry " + m.Method + " shortly", true
+				}
+				if op == target {
+					return "tab_linked: tab " + target + " opened tab " + page + ", which " + x.Owner + " owns, and its pages can script that tab; " +
+						m.Method + " is refused until " + page + " is given back or closed", false
+				}
+			}
+		}
+		return "", false
+	}
+	via := ""
+	if _, own := owners[target]; !own {
+		via = " (it was opened from a tab " + o.Owner + " owns)"
+	}
+	if o.Private && m.Method != "Target.detachFromTarget" {
+		return "tab_private: tab " + target + " is private to " + o.Owner + via + "; " + m.Method + " is refused", false
+	}
+	if driving {
+		return "tab_owned_by_other: tab " + target + " is owned by " + o.Owner + via + "; " + m.Method + " is refused (reading commands still work)", false
+	}
+	return "", false
+}
+
+func anyPrivate(owners map[string]TabOwner, principal string) bool {
+	for _, o := range owners {
+		if o.Private && o.Owner != principal {
+			return true
+		}
+	}
+	return false
+}
+
+// ownerOf is the owner of a page target: its own, else that of the page
+// that opened it (window.opener reaches back into it), and so on up.
+func (g *ownerGate) ownerOf(ctx context.Context, owners map[string]TabOwner, target string) (TabOwner, bool, error) {
+	t := target
+	for range 16 {
+		if o, ok := owners[t]; ok {
+			return o, true, nil
+		}
+		next, err := g.openerOf(ctx, t)
+		if err != nil {
+			return TabOwner{}, false, err
+		}
+		if next == "" || next == target {
+			return TabOwner{}, false, nil
+		}
+		t = next
+	}
+	return TabOwner{}, false, nil
+}
+
+// openerOf is the page that opened target and can script it, read once per
+// target (an opener never changes).
+func (g *ownerGate) openerOf(ctx context.Context, target string) (string, error) {
+	if op, ok := g.openers[target]; ok {
+		return op, nil
+	}
+	if g.links == nil {
+		return "", nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, OwnerReadMax)
+	all, err := g.links(rctx)
+	cancel()
+	if err != nil {
+		return "", err
+	}
+	for t, op := range all {
+		g.openers[t] = op
+	}
+	if _, ok := g.openers[target]; !ok {
+		g.openers[target] = "" // not a page now (closed, or a frame): nothing opened it
+	}
+	return g.openers[target], nil
+}
+
 // targetOf is the page target a message acts on: "" when it names none.
-func (g *ownerGate) targetOf(m cdpMessage, owners map[string]TabOwner) string {
-	if g.page != "" && m.SessionID == "" && m.Params.TargetID == "" && m.Params.SessionID == "" {
+// base is where a message goes that names no session or target.
+func (g *ownerGate) targetOf(_ context.Context, m cdpMessage, owners map[string]TabOwner, base string) string {
+	if base != "" && m.SessionID == "" && m.Params.TargetID == "" && m.Params.SessionID == "" {
 		// A page connection's own traffic goes to its page.
-		return g.page
+		return base
 	}
 	if m.SessionID != "" {
 		t, ok := g.sessions[m.SessionID]
@@ -395,8 +558,10 @@ func (g *ownerGate) observe(data []byte) {
 		Params struct {
 			SessionID  string `json:"sessionId"`
 			TargetInfo struct {
-				TargetID string `json:"targetId"`
-				Type     string `json:"type"`
+				TargetID        string `json:"targetId"`
+				Type            string `json:"type"`
+				OpenerID        string `json:"openerId"`
+				CanAccessOpener *bool  `json:"canAccessOpener"`
 			} `json:"targetInfo"`
 		} `json:"params"`
 	}
@@ -411,6 +576,9 @@ func (g *ownerGate) observe(data []byte) {
 		if m.SessionID == "" && g.page != "" {
 			// Auto-attached from a page connection's own session.
 			parent, hasParent = g.page, true
+		}
+		if info.Type == "page" && info.TargetID != "" {
+			g.openers[info.TargetID] = LinkedOpener(info.OpenerID, info.CanAccessOpener)
 		}
 		switch {
 		case info.Type == "page":
@@ -474,4 +642,69 @@ func ownerError(m cdpMessage, text string, retryable bool) []byte {
 	}
 	b, _ := json.Marshal(r)
 	return b
+}
+
+// LinkedOpener is the opener a page can script: openerId, unless Chromium
+// says the page cannot reach it (noopener). A browser that does not say is
+// taken to allow it.
+func LinkedOpener(openerID string, canAccess *bool) string {
+	if canAccess != nil && !*canAccess {
+		return ""
+	}
+	return openerID
+}
+
+// PageOpeners reads every page target of a session's browser and the page
+// that opened it, when it can still script that page (LinkedOpener): one
+// Target.getTargets on the agent's browser endpoint. agentURL is the
+// session agent's base URL.
+func PageOpeners(ctx context.Context, agentURL, token string) (map[string]string, error) {
+	u, err := url.Parse(agentURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("invalid session agent endpoint")
+	}
+	u.Scheme = "ws" + strings.TrimPrefix(u.Scheme, "http")
+	u.Path, u.RawPath, u.RawQuery, u.Fragment = strings.TrimRight(u.Path, "/")+contract.AgentPathBrowserCDP, "", "", ""
+	c, err := wsrelay.Dial(ctx, u.String(), token, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer c.CloseNow() //nolint:errcheck // teardown
+	c.SetReadLimit(wsrelay.ReadLimit)
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Target.getTargets"}`)); err != nil {
+		return nil, err
+	}
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var reply struct {
+			ID    int64 `json:"id"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Result struct {
+				TargetInfos []struct {
+					TargetID        string `json:"targetId"`
+					Type            string `json:"type"`
+					OpenerID        string `json:"openerId"`
+					CanAccessOpener *bool  `json:"canAccessOpener"`
+				} `json:"targetInfos"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(data, &reply) != nil || reply.ID != 1 {
+			continue // an event
+		}
+		if reply.Error != nil {
+			return nil, errors.New("Target.getTargets: " + reply.Error.Message)
+		}
+		out := map[string]string{}
+		for _, t := range reply.Result.TargetInfos {
+			if t.Type == "page" {
+				out[t.TargetID] = LinkedOpener(t.OpenerID, t.CanAccessOpener)
+			}
+		}
+		return out, nil
+	}
 }

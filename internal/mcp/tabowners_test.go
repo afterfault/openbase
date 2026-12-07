@@ -60,3 +60,31 @@ func TestTabRequired(t *testing.T) {
 		}
 	}
 }
+
+// TestEffectiveOwner follows window.opener links: a popup with no owner is
+// its opener's owner's, up the chain, and an opener loop ends.
+func TestEffectiveOwner(t *testing.T) {
+	owners := []store.TabOwner{{PageID: "H", Owner: "human"}, {PageID: "P", Owner: "agent:b", Private: true}, {PageID: "OWN", Owner: "agent:a"}}
+	tabs := []browser.Tab{
+		{TargetID: "H"}, {TargetID: "P"}, {TargetID: "POP", Opener: "H"}, {TargetID: "POP2", Opener: "POP"},
+		{TargetID: "PPOP", Opener: "P"}, {TargetID: "FREE"}, {TargetID: "OWN", Opener: "H"}, {TargetID: "L1", Opener: "L2"}, {TargetID: "L2", Opener: "L1"},
+	}
+	for _, c := range []struct {
+		page, owner, via string
+		private, ok      bool
+	}{
+		{"H", "human", "", false, true},
+		{"POP", "human", "H", false, true},
+		{"POP2", "human", "H", false, true},
+		{"PPOP", "agent:b", "P", true, true},
+		{"OWN", "agent:a", "", false, true}, // its own owner wins over its opener's
+		{"FREE", "", "", false, false},
+		{"L1", "", "", false, false},
+		{"GONE", "", "", false, false},
+	} {
+		o, via, ok := effectiveOwner(owners, tabs, c.page)
+		if ok != c.ok || o.Owner != c.owner || via != c.via || o.Private != c.private {
+			t.Errorf("%s: got %+v via %q ok %v", c.page, o, via, ok)
+		}
+	}
+}

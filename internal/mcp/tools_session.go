@@ -263,7 +263,7 @@ func (s *Server) sessionTools() {
 					text += "\n" + controlLine(c)
 				}
 				if b, err := s.driver.Get(ctx, r.ID); err == nil {
-					text += "\n" + tabList(ctx, b)
+					text += "\n" + k.ownedTabList(ctx, r.ID, b)
 				}
 			}
 			return result{text: text}, nil

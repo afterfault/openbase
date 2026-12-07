@@ -327,7 +327,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if page == path {
 		page = ""
 	}
-	owners := newOwnerGate(target.SessionID, Principal(cmp.Or(r.URL.Query().Get(ClientParam), r.Header.Get(ClientHeader))), page, g.opts.TabOwners)
+	owners := newOwnerGate(target.SessionID, Principal(cmp.Or(r.URL.Query().Get(ClientParam), r.Header.Get(ClientHeader))), page, g.opts.TabOwners).
+		withLinks(func(ctx context.Context) (map[string]string, error) {
+			return PageOpeners(ctx, target.AgentURL, target.AgentToken)
+		})
 	ctx := r.Context()
 	filter := func(msg []byte) ([]byte, []byte) {
 		if reply := gate.Refuse(ctx, msg); reply != nil {

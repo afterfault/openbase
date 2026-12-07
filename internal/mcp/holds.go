@@ -114,8 +114,16 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 	}
 	b.SetHuman(r.Observe.HumanInput)
 	// A crashed page is reloaded before the call uses it, and the response
-	// says so; not the page the call replaces.
-	k.notes = append(k.notes, b.Recover(ctx, opening...)...)
+	// says so; not the page the call replaces, nor a tab another owner has.
+	var keep func(string) bool
+	if k.req != nil && k.c != nil {
+		owners, err := k.s.d.DB.TabOwners(ctx, r.ID)
+		if err != nil {
+			return r, nil, nil, err
+		}
+		keep = k.mayDrive(owners, b)
+	}
+	k.notes = append(k.notes, b.RecoverTabs(ctx, keep, opening...)...)
 	k.b = b
 	if r.Observe.SafeActions == nil {
 		// A held action can wait for a person's decision: no page deadline.

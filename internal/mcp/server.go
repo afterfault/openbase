@@ -1172,8 +1172,27 @@ func (s *Server) stepShot(ctx context.Context, k *call) []byte {
 	if err != nil {
 		return nil
 	}
+	// The call's own tab; while ownership is active, never a tab private to
+	// another principal (the active tab is shared and may be one).
+	tab := ""
+	if k.req != nil {
+		tab, _ = k.callTab()
+	}
+	if owners, err := s.d.DB.TabOwners(ctx, k.session); err != nil {
+		return nil
+	} else if len(owners) > 0 {
+		page, err := b.TargetOf(tab)
+		if err != nil {
+			return nil
+		}
+		tabs, _ := b.Tabs()
+		if o, _, ok := effectiveOwner(owners, tabs, page); ok && o.Private && (k.c == nil || o.Owner != k.principal()) {
+			return nil
+		}
+		tab = page
+	}
 	shoot := func(ctx context.Context) ([]byte, error) {
-		return b.Screenshot(ctx, "", browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
+		return b.Screenshot(ctx, tab, browser.ScreenshotOptions{Format: "jpeg", Quality: 45, Mask: true})
 	}
 	r, err := s.d.DB.Get(ctx, k.project.ID, k.session)
 	if err != nil || r.Observe.SafeActions == nil {

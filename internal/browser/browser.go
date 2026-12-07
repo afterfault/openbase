@@ -137,10 +137,13 @@ func (d *Driver) Close() {
 type Tab struct {
 	ID       string // short, stable for the connection: t1, t2...
 	TargetID string
-	session  string
-	URL      string
-	Title    string
-	navs     int // main-frame navigations started
+	// Opener is the page target that opened this one and that its page can
+	// still script through window.opener ("" for none, or noopener).
+	Opener  string
+	session string
+	URL     string
+	Title   string
+	navs    int // main-frame navigations started
 	// settleCtx is the isolated world Settle watches the DOM from, made
 	// for document settleDoc (see docs).
 	settleCtx int
@@ -493,6 +496,9 @@ type targetInfo struct {
 	URL      string `json:"url"`
 	Title    string `json:"title"`
 	Opener   string `json:"openerId"`
+	// CanAccessOpener is false for a page opened with noopener; nil from
+	// a browser that does not say.
+	CanAccessOpener *bool `json:"canAccessOpener"`
 	// BrowserContext is the browser context the target is in.
 	BrowserContext string `json:"browserContextId"`
 	// created marks a target this client just created: its renderer may
@@ -519,7 +525,11 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 	}
 	b.mu.Lock()
 	b.tabSeq++
-	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{}), ready: make(chan struct{})}
+	opener := t.Opener
+	if t.CanAccessOpener != nil && !*t.CanAccessOpener {
+		opener = ""
+	}
+	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, Opener: opener, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{}), ready: make(chan struct{})}
 	b.tabs = append(b.tabs, tab)
 	b.note("tab.opened", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "url": tab.URL, "title": tab.Title})
 	if b.active == nil || t.Opener != "" {
@@ -969,7 +979,7 @@ func (b *Browser) Tabs() (list []Tab, active string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, t := range b.tabs {
-		list = append(list, Tab{ID: t.ID, TargetID: t.TargetID, URL: t.URL, Title: t.Title})
+		list = append(list, Tab{ID: t.ID, TargetID: t.TargetID, Opener: t.Opener, URL: t.URL, Title: t.Title})
 	}
 	if b.active != nil {
 		active = b.active.ID

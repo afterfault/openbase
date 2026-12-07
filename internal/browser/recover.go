@@ -56,6 +56,13 @@ func (o Opening) replaces() string {
 // new page in (opening), and a page that crashed again within
 // crashLoopWindow of Recover reloading it, which is left on about:blank.
 func (b *Browser) Recover(ctx context.Context, opening ...Opening) []string {
+	return b.RecoverTabs(ctx, nil, opening...)
+}
+
+// RecoverTabs is Recover for the tabs keep accepts (by target id; nil
+// keeps all): a crashed tab it does not keep stays crashed, for a caller
+// that may drive it.
+func (b *Browser) RecoverTabs(ctx context.Context, keep func(targetID string) bool, opening ...Opening) []string {
 	type dead struct {
 		tab         *Tab
 		reason, url string
@@ -74,7 +81,7 @@ func (b *Browser) Recover(ctx context.Context, opening ...Opening) []string {
 	b.mu.Lock()
 	var list []dead
 	for _, t := range b.tabs {
-		if t.crashed != "" {
+		if t.crashed != "" && (keep == nil || keep(t.TargetID)) {
 			d := dead{tab: t, reason: t.crashed, url: t.URL}
 			if t == replaced {
 				d.replaces = replaces

@@ -772,7 +772,7 @@ func (s *Server) pageTools() {
 				if err := b.SwitchTab(ctx, in.Tab); err != nil {
 					return result{}, err
 				}
-				return result{text: tabList(ctx, b), step: true}, nil
+				return result{text: k.ownedTabList(ctx, r.ID, b), step: true}, nil
 			case "close":
 				if in.Tab == "" {
 					return result{}, errors.New("pass the tab to close")
@@ -780,7 +780,7 @@ func (s *Server) pageTools() {
 				if err := b.CloseTab(ctx, in.Tab); err != nil {
 					return result{}, err
 				}
-				return result{text: tabList(ctx, b)}, nil
+				return result{text: k.ownedTabList(ctx, r.ID, b)}, nil
 			}
 			return result{}, errors.New("action must be list, open, switch, close, claim, release or give")
 		})

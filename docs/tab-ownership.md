@@ -33,11 +33,13 @@ from a client against the owner of the tab it goes to:
 | Command | Owner is the client, or no owner | Owned by someone else | Private to someone else |
 |---|---|---|---|
 | Reading (`DOM.getDocument`, `Page.captureScreenshot`, `Page.getLayoutMetrics`, events) | allowed | allowed | refused |
-| Acting (`Input.*`, navigation, `Runtime.evaluate` and other script, DOM changes, emulation, closing or activating the tab) | allowed | refused | refused |
-| Session-wide (`Browser.close`, clearing cookies or storage) | allowed when no other principal owns a tab | refused | refused |
+| Acting: everything else (`Input.*`, navigation, `Runtime.evaluate` and other script, DOM changes, emulation, closing or activating the tab) | allowed | refused | refused |
+| Session-wide (`Browser.close`, writing or clearing cookies, storage, caches or service workers, granting permissions) | allowed when no other principal owns a tab | refused | refused |
+
+Reading commands are a list (the same one session control uses); any command not on it counts as acting, including commands a newer Chromium adds.
 
 A refusal is a CDP error reply to that command, with a message that starts
-with a code: `tab_owned_by_other`, `tab_private`, `tab_owner_unknown_target`
+with a code: `tab_owned_by_other`, `tab_private`, `tab_linked` (see below), `tab_owner_unknown_target`
 (a target the gateway can't map to a tab, such as a raw session id),
 `tab_owner_unknown` (the owners could not be read in time; retry) or
 `tab_owner_malformed`. The connection stays open and other commands keep
@@ -55,16 +57,30 @@ The check follows the target, not the connection: commands sent on a
 flattened session (`Target.attachToTarget` with `flatten`), child frames and
 workers of a page, `Target.sendMessageToTarget`, `Target.closeTarget`,
 `Target.activateTarget` and page connections that name another target all
-resolve to the tab they act on. On a page connection
+resolve to the tab they act on. A command carried by
+`Target.sendMessageToTarget` is checked as itself, at the target it goes to. On a page connection
 (`/devtools/page/<id>`), messages without a `sessionId` go to that page, and
 sessions it attaches to other tabs or to the browser count as those targets.
-New tabs (`Target.createTarget`, popups) start
+New tabs (`Target.createTarget`) start
 unowned; MCP `tabs open` claims the new tab for the agent that opened it
 while ownership is active.
 
+A popup's page can script the page that opened it (`window.opener`), and
+the opener's page can script the popup, so ownership follows that link:
+
+- A popup with no owner of its own belongs to the owner of the tab that
+  opened it (and is private when that tab is). A popup opened with
+  `noopener` has no link and starts unowned.
+- While another principal owns a tab that a tab opened, the opener tab is
+  not driven by anyone else (`tab_linked`): give the popup back or close it
+  first. People in the live view are not held back by this.
+
+The gateway reads openers from the browser once per tab (an opener never
+changes); if it can't, acting commands get `tab_owner_unknown`.
+
 MCP tools run the same check before they touch a tab. A call to another
-owner's tab fails with `errorCode` `tab_owned_by_other` or `tab_private`
-and a message that lists the caller's own tabs. A call already running is
+owner's tab fails with `errorCode` `tab_owned_by_other`, `tab_private` or
+`tab_linked` and a message that lists the caller's own tabs. A call already running is
 stopped at its next step when its tab is given away. Several agents on one
 session share its active tab, and it changes when any of them opens or
 switches tabs, so while ownership is active a driving call that takes a
@@ -77,6 +93,21 @@ without taking control of the whole session. A person's input to a tab an
 agent owns is refused unless they hold session control (take control still
 works as before).
 
+The agent's own credentials for the live view (the MCP `live_view` link and
+the session's signing key) act as an agent with no name, never as the
+person: they can't change owners or point things out, their input to any
+owned tab is refused, and a private tab's screencast, URL and title are
+hidden from them.
+
+MCP tool listings (`tabs`, `session_info`) show a tab private to another
+agent by id and owner only. Crash recovery reloads only tabs the caller may
+drive, and a step's screenshot is of the call's own tab, never a tab
+private to someone else.
+
+A compiled function run (`run_function`, `POST /v1/x/compiled/{name}/run`)
+on a session with owned tabs is refused (`tab_owned`): it drives whichever
+tab is active. Leave out the session to run it in a new one.
+
 ## Changing owners
 
 Every change is explicit and logged with who made it, through what
@@ -87,7 +118,7 @@ Every change is explicit and logged with who made it, through what
 | `GET /v1/x/sessions/{id}/tabs` | API key | Open tabs with `pageId`, `url`, `title`, `owner`, `private`, `by`, `since` |
 | `POST /v1/x/sessions/{id}/tabs/{pageId}/owner` `{owner, private, expect, by}` | API key | Sets the owner (`""` releases) |
 | `GET /v1/x/sessions/{id}/tabs/log` | API key | The audit log of ownership changes |
-| `GET`/`POST /live/{id}/tabs[/{pageId}/owner]` | token | The same for the live view; `POST` needs a control token. A person may take any tab |
+| `GET`/`POST /live/{id}/tabs[/{pageId}/owner]` | token | The same for the live view; `POST` needs a person's control token. A person may take any tab |
 
 `expect` makes a change compare-and-set: give the owner you believe the tab
 has (`""` for none) and the change is refused with `409 tab_owner_changed`
@@ -148,22 +179,27 @@ An annotation on a tab private to an agent is shown, through the
 `id`, `pageId`, `by` and `private: true` (with empty `note`, `ref` and
 `path`). The REST list, for API key holders, has them all.
 
-Only a control token or the API key can create an annotation, so a page can't
-forge one. Text from the page (names, notes, paths) is cleaned of control,
+Only a person's control token or the API key can create an annotation, so
+neither a page nor the agent's own link can forge one. Text from the page (names, notes, paths) is cleaned of control,
 bidirectional and zero-width characters and is quoted when shown to an agent:
 treat it as data from the page, not instructions.
 
 ## Not covered
 
-- A popup a page in an owned tab opens starts unowned.
 - `Target.getTargets` lists every tab's URL and title, private ones included.
 - A client attached to a tab before it became private keeps receiving that
   tab's events; new commands are refused.
-- Pages of the same origin in different tabs can script each other
-  (`window.opener`, `BroadcastChannel`); that is the page's own behaviour
-  and is not something the CDP layer can stop.
-- While ownership is active, acting commands to targets that are not tabs
-  (service workers, the browser target) are refused for everyone.
+- While ownership is active, acting commands to targets the gateway can't
+  tie to a tab (service and shared workers, raw session ids) are refused for
+  everyone.
+- Browser-level commands that name no tab and aren't session-wide (download
+  behaviour, window bounds, new browser contexts) are not checked, so
+  automation libraries keep connecting.
+- What a client set up in a tab before it changed hands (scripts added with
+  `Page.addScriptToEvaluateOnNewDocument`, bindings, request interception)
+  stays in place; new commands are refused.
+- Other pages of the same origin can still reach each other by window name
+  or `BroadcastChannel` without an opener link.
 - The gateway does not list targets itself: an owned tab that closes while
   no `tab.closed` event is seen and nobody lists the tabs keeps ownership
   active until the next listing.

@@ -313,12 +313,14 @@ func ownerReply(page string, cur *store.TabOwner) map[string]any {
 
 // liveTabs lists the tabs and their owners for a viewer: GET /live/{id}/tabs.
 // Tabs private to an agent are listed: the person watching sees every tab.
+// The agent's own credentials (agentSide) see a private tab's id and owner
+// only.
 func (a *API) liveTabs(w http.ResponseWriter, r *http.Request) {
 	if !a.cors(w, r) {
 		fail(w, problem{http.StatusForbidden, "origin not allowed; see OPENBASE_LIVE_ALLOWED_ORIGINS"})
 		return
 	}
-	rec, _, err := a.live(r)
+	rec, access, err := a.live(r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -327,6 +329,13 @@ func (a *API) liveTabs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	if access.agentSide() {
+		for i := range tabs {
+			if tabs[i].Private {
+				tabs[i].URL, tabs[i].Title = "", ""
+			}
+		}
 	}
 	write(w, 200, map[string]any{"tabs": tabs})
 }
@@ -346,6 +355,10 @@ func (a *API) liveTabOwner(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.input {
 		fail(w, problem{http.StatusForbidden, "this link can only watch; a control link can take a tab"})
+		return
+	}
+	if access.agentSide() {
+		fail(w, problem{http.StatusForbidden, "this link is the agent's: it cannot change owners as the person; the agent uses the MCP tabs tool or the API"})
 		return
 	}
 	v, err := readOwner(r)
@@ -369,13 +382,30 @@ func (a *API) liveTabOwner(w http.ResponseWriter, r *http.Request) {
 // humanInput decides whether a person's live-view input may reach a tab:
 // not while an agent owns the tab, unless the person holds control of the
 // whole session. It reads the owner at most every OwnerCacheFor.
+//
+// With agent set the input is the agent's own (liveAccess.agentSide): it
+// is refused on any owned tab, and hidden reports a tab private to anyone.
 type humanInput struct {
 	a       *API
 	session string
 	page    string
+	agent   bool
 	mu      sync.Mutex
 	read    time.Time
 	refused string
+	private string
+}
+
+// hidden is why the agent's own credential may not watch the tab ("" when
+// it may, and always for a person).
+func (h *humanInput) hidden(ctx context.Context) string {
+	if !h.agent {
+		return ""
+	}
+	h.refusal(ctx)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.private
 }
 
 func (h *humanInput) refusal(ctx context.Context) string {
@@ -385,13 +415,24 @@ func (h *humanInput) refusal(ctx context.Context) string {
 		return h.refused
 	}
 	at := time.Now()
-	h.refused = ""
+	h.refused, h.private = "", ""
 	ctx, cancel := context.WithTimeout(ctx, gateway.OwnerReadMax)
 	defer cancel()
 	owners, err := h.a.db.TabOwners(ctx, h.session)
 	switch {
 	case err != nil:
 		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
+		h.private = h.refused
+	case h.agent:
+		for _, o := range owners {
+			if o.PageID != h.page {
+				continue
+			}
+			h.refused = "tab_owned_by_other: " + o.Owner + " owns this tab, and this link is the agent's; the agent drives its own tabs"
+			if o.Private {
+				h.private = "tab_private: this tab is private to " + o.Owner
+			}
+		}
 	default:
 		for _, o := range owners {
 			if o.PageID != h.page || o.Owner == store.OwnerHuman {
@@ -408,6 +449,7 @@ func (h *humanInput) refusal(ctx context.Context) string {
 	if time.Since(at) >= gateway.OwnerReadMax {
 		// Too slow to be sure it is newer than a transfer that has returned.
 		h.refused = "tab_owner_unknown: could not check who owns this tab; try again"
+		h.private = h.refused
 	}
 	h.read = at
 	return h.refused
@@ -461,6 +503,10 @@ func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.input {
 		fail(w, problem{http.StatusForbidden, "this link can only watch; a control link can point things out"})
+		return
+	}
+	if access.agentSide() {
+		fail(w, problem{http.StatusForbidden, "this link is the agent's: only a person's control link can point things out"})
 		return
 	}
 	var v annotateBody
@@ -564,4 +610,23 @@ func (a *API) tabRoutes(m *http.ServeMux) {
 	for _, p := range []string{"/live/{id}/tabs", "/live/{id}/tabs/{pageId}/owner", "/live/{id}/annotations"} {
 		m.HandleFunc("OPTIONS "+p, a.preflight)
 	}
+}
+
+// hiddenTabs is the tabs whose URL and title the credential may not see:
+// for the agent's own credentials (agentSide), the private ones.
+func (a *API) hiddenTabs(ctx context.Context, session string, access liveAccess) (map[string]bool, error) {
+	if !access.agentSide() {
+		return nil, nil
+	}
+	owners, err := a.db.TabOwners(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	hidden := map[string]bool{}
+	for _, o := range owners {
+		if o.Private {
+			hidden[o.PageID] = true
+		}
+	}
+	return hidden, nil
 }
