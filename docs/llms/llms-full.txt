@@ -1095,6 +1095,34 @@ shorter directory.
   again within 30 seconds of being reloaded is left on `about:blank`
   instead of being reloaded again ([mcp.md](mcp.md#session-lifetime)).
 
+### After an upgrade
+
+Every client says which daemon protocol it speaks when it connects, and the
+daemon answers with its own. When you upgrade `openbase` while MCP clients
+still hold a daemon that an older `openbase` started:
+
+- A client of the newer `openbase` asks the older daemon to hand over. The
+  older daemon starts no new sessions, lets the sessions it has finish, and
+  exits when the last one ends, closing its browser before its socket goes.
+  The newer client waits for that, up to 15 seconds, then starts a daemon of
+  its own; two daemons never run a browser on the same profile at once.
+- If sessions still hold the older daemon after 15 seconds, the call fails
+  with a message that names the clients holding them (for example
+  `openbase mcp (pid 4120), started by claude (pid 4100)`). End those
+  sessions (`session_release`, or restart those apps) or run
+  `openbase browser stop`, and try again. Until then the older daemon keeps
+  handing over, and a client of the older `openbase` that asks for a new
+  session is told so.
+- A client of an older `openbase` that meets a newer daemon uses it, as
+  before; it never makes a newer daemon hand over.
+- A daemon started by an `openbase` from before this hand-over existed
+  (v0.3.3 and earlier) cannot hand over. The newer `openbase` does not use it,
+  and says what to restart: the apps that run `openbase mcp` with the older
+  `openbase`, with the `openbase` processes running now and the programs
+  that started them. On Linux and macOS `openbase browser stop` ends it at
+  once; on Windows, restart those apps. It also exits by itself a minute
+  after its last client leaves.
+
 ## Which mode serves a call
 
 `OPENBASE_MODE` chooses: `auto` (the default), `local` or `remote`.
@@ -1448,7 +1476,13 @@ audit trail or isolation from your network.
 - `openbase b <command>`: drive the same local browser from the shell, one
   command per step, for agents and scripts that run shell commands. See
   [browse commands](cli-browse.md).
-- `openbase browser status`: the browser found and the daemon's browsers and clients.
+- `openbase browser status`: the browser found; the daemon's version and
+  protocol, whether it is handing over to a newer `openbase`, its clients
+  (each with its name, pid, version and the profiles it holds a session on)
+  and its browsers.
+- `openbase browser stop`: ends the daemon now. Its sessions end, its
+  browsers close, and it exits; each MCP client's next page call starts a
+  new one, in a fresh browser context.
 - `openbase browser install`: downloads the current stable Chrome for Testing
   into `~/.openbase/browsers`, for machines without Chrome or Edge. Chrome for
   Testing does not bring the system libraries it needs, which a Linux server

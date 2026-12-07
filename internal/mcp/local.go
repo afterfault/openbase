@@ -541,7 +541,7 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	var rep local.Reply
 	for attempt := 0; ; attempt++ {
 		if l.client == nil || !l.client.Alive() {
-			c, err := local.Dial(ctx, local.ClientOptions{Dir: l.o.Dir, Spawn: l.o.Spawn})
+			c, err := local.Dial(ctx, local.ClientOptions{Dir: l.o.Dir, Spawn: l.o.Spawn, Progress: func(msg string) { l.o.Logger.Info(msg) }})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -862,7 +862,13 @@ func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct
 		st, serr := c.Status(sctx)
 		c.Close()
 		if serr == nil {
-			fmt.Fprintf(&sb, "  daemon: running, pid %d, %d clients, socket %s\n", st.Pid, st.Clients-1, st.Socket)
+			v := "openbase " + st.Version
+			if st.Protocol == 0 {
+				v = "from an openbase before daemons could hand over to a newer one (run openbase browser status)"
+			} else if st.Retiring {
+				v += ", handing over to a newer openbase"
+			}
+			fmt.Fprintf(&sb, "  daemon: running, pid %d, %s, %d clients, socket %s\n", st.Pid, v, st.Clients-1, st.Socket)
 			for _, in := range st.Browsers {
 				fmt.Fprintf(&sb, "  browser process: profile %s, pid %d, %d sessions, up %s\n", in.Profile, in.Pid, in.Leases, time.Since(in.Since).Round(time.Second))
 			}
