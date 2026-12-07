@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.afterfault/openbase",
+  "title": "OpenBase",
+  "description": "Browser infrastructure for AI agents: a Chromium per agent, live take-over, a record of every step.",
+  "websiteUrl": "https://afterfault.com/openbase/",
+  "repository": {
+    "url": "https://github.com/afterfault/openbase",
+    "source": "github"
+  },
+  "version": "0.3.5",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@afterfault/openbase",
+      "version": "0.3.5",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

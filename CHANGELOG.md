@@ -54,6 +54,10 @@ All notable changes to OpenBase. Each release's notes are also in
 - A person can point at an element in the live view and send it to the agents with a note: `POST /live/{id}/annotations`, the `annotation.created` event, the MCP `annotations` tool and `GET /v1/x/sessions/{id}/annotations`.
 - A compiled function run on a session with owned tabs is refused (`tab_owned`).
 
+### MCP Registry
+
+- OpenBase is listed in the official MCP Registry as `io.github.afterfault/openbase`, installed from npm as `@afterfault/openbase` and run with `openbase mcp` over stdio. The npm package carries the matching `mcpName`, `scripts/release-version.sh` keeps `server.json` on the release version, and the `MCP Registry` workflow publishes it (run it from the release tag once the npm wrapper is out).
+
 ## v0.3.4
 
 ### Client setup
