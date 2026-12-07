@@ -67,7 +67,7 @@ func TestConnect(t *testing.T) {
 	t.Run("key from the environment", func(t *testing.T) {
 		t.Setenv("OPENBASE_URL", f.base)
 		t.Setenv("OPENBASE_API_KEY", f.key)
-		clients := []string{"claude-code", "claude-desktop", "codex", "cursor", "gemini-cli", "zed", "antigravity", "windsurf", "vscode", "cline", "roo", "opencode"}
+		clients := []string{"claude-code", "claude-desktop", "codex", "cursor", "gemini-cli", "zed", "antigravity", "windsurf", "vscode", "cline", "roo", "opencode", "freehand"}
 		for _, client := range clients {
 			out := mustRun(t, "connect", client, "--command", bin)
 			if !strings.Contains(out, "keep it private") {

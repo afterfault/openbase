@@ -150,6 +150,14 @@ var guides = map[string]guide{
 		},
 		projectRules: "AGENTS.md",
 	},
+	// https://github.com/microsoft/FreeHand (src/freehand/session.py:
+	// skill_dirs, user_instructions): $FREEHAND_HOME/skills and
+	// $FREEHAND_HOME/AGENTS.md. Freehand has no project MCP file, so there is
+	// no project scope to give a skill or a rule to.
+	"freehand": {
+		skills: func(e Env) string { return e.join(freehandHome(e), "skills") },
+		rules:  func(e Env) string { return e.join(freehandHome(e), "AGENTS.md") },
+	},
 }
 
 // SkillPath is the SKILL.md the client loads the openbase skill from, or ""
