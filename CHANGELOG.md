@@ -6,6 +6,25 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.3
+
+### Compiled functions
+
+- `openbase compile RUN_ID`, `POST /v1/x/runs/{id}/compile` and the MCP tool `compile_run` turn a recorded run into a compiled function: typed inputs from the values typed or chosen, an output schema from the JSON answer, durable locators (role, name, label, text; never generated ids or CSS classes), and one call made from the page where a step's effect is one XHR, fetch or GraphQL call, with CSRF tokens read fresh each run. See `docs/compile.md`.
+- `openbase compiled run`, `POST /v1/x/compiled/{id}/run` and `run_function` run it with no model. A step that stops working (no element found, or an answer missing fields) pauses the run for a repair of that step only, from the caller (`repair_step`, `openbase compiled repair`) or from `OPENBASE_COMPILE_REPAIR_COMMAND`; the run re-checks the output and saves the repaired function as a new version. A repair from the repair command is kept as a candidate version until promoted (`openbase compiled promote`, `POST /v1/x/compiled/{id}/versions/{v}/promote`), unless the run's session held state-changing requests; it runs only for projects in `OPENBASE_COMPILE_REPAIR_PROJECTS`, at most `OPENBASE_COMPILE_REPAIR_CONCURRENCY` at once, in an empty directory of its own. A repaired selector must match one element with the recorded role, and a step that only reads fails the run if a fallback or repair makes it send a call that changes data. Runs whose server stopped are failed. Steps that change data are repaired only in sessions that hold state-changing requests, and are never done twice in a run. What a repair gets leaves out the run's input values; the repair command gets a minimal environment (`OPENBASE_COMPILE_REPAIR_ENV` adds variables).
+- `GET /v1/x/compiled/{id}/versions/{v}/playwright` returns a version as a Playwright program for Functions, with the protocol calls' UI fallbacks and the steps that change data marked.
+- MCP browser steps in a run started with `run_start compile=true` store a capture for compiling (the elements acted on and the page's calls as templates, never typed values or answer values; secrets typed into password fields make a call opaque wherever the page sends them), except under the `strict` privacy setting; other runs store of each call only its method, address without the query and field types.
+
+### Crash recovery
+
+- A tab whose page crashes each time it loads (for example one that runs out of memory) can be sent to another page. `navigate` to a URL, `back` and `forward`, and the other tools that open a page in the tab (`perf_trace`, `visual_baseline_save` and `visual_compare` with a `url`, `check_page` with `inTab`, `record_flow` starting with `navigate`) no longer reload the crashed page before they run, which crashed the tab again during the call and failed it. Their result says the page crashed and was not reloaded. `openbase b goto`, `back` and `forward` do the same.
+- A page that crashes again within 30 seconds of being reloaded after a crash is not reloaded on the next call: the tab is left on `about:blank`, and the result says so and to navigate to another page.
+- Chromium reports one renderer crash with two events, which on a busy machine can arrive far apart. The later one no longer marks the tab crashed again once the next call has handled the crash, which failed a working call with "crashed during this call" or left a page that loaded fine on `about:blank` as a crash loop.
+
+### Privacy
+
+- A step's stored output no longer keeps a field's value from the change report after an action: the new value and the old one in `(was ...)` are stored as `[N chars]`, as the step's input and page text already were. Before, the text typed with `type` or `fill` could be read back from the step.
+
 ## v0.3.2
 
 ### CLI npm wrapper

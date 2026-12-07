@@ -322,12 +322,9 @@ type session struct {
 	// login is the saved login profile (--profile) the session keeps its
 	// cookies and storage in, or ""; synced is what the session last read
 	// from or wrote to it.
-	login  string
-	synced browser.State
-	// plainNoted: the session said once that its login profile is saved
-	// unencrypted.
-	plainNoted bool
-	used       time.Time // guarded by h.mu
+	login string
+	sync  *logins.Sync // nil without a login
+	used  time.Time    // guarded by h.mu
 	// handback ends the handoff the session waits on; guarded by h.mu.
 	handback chan struct{}
 
@@ -391,7 +388,7 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 	var rep local.Reply
 	for attempt := 0; ; attempt++ {
 		if s.client == nil || !s.client.Alive() {
-			c, err := local.Dial(ctx, local.ClientOptions{Dir: s.h.dir, NoSpawn: true})
+			c, err := local.Dial(ctx, local.ClientOptions{Dir: s.h.dir, NoSpawn: true, Name: "openbase b session " + s.name + " (" + s.why + ")"})
 			if err != nil {
 				return notes, err
 			}
@@ -421,16 +418,13 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 	}
 	b.AnswerDialogs(&s.dialog)
 	if s.login != "" {
-		st, err := logins.Load(s.h.dir, s.login)
-		if err == nil {
-			err = restore(ctx, b, st)
-		}
+		s.sync = &logins.Sync{Dir: s.h.dir, Name: s.login}
+		note, err := s.sync.Restore(ctx, b)
 		if err != nil {
 			b.Close()
-			return notes, fmt.Errorf("login profile %s: %w", s.login, err)
+			return notes, err
 		}
-		s.synced = st
-		notes = append(notes, fmt.Sprintf("note: login profile %s: %d cookie(s) and the storage of %d site(s) restored", s.login, len(st.Cookies), len(st.Origins)))
+		notes = append(notes, "note: "+note)
 	}
 	s.b, s.lease = b, rep
 	if s.viewport != nil {

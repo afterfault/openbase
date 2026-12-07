@@ -649,3 +649,31 @@ func egressSettings(c *Config) error {
 	}
 	return nil
 }
+
+// PlainTextWarnings name the public addresses that clients reach without
+// TLS from another machine: an http PUBLIC_URL or a ws CONNECT_URL whose
+// host is not a loopback address. API keys, signing keys and live-view
+// tokens cross those in the clear. A loopback address (openbase up's
+// default) never leaves the machine and gets no warning.
+func (c Config) PlainTextWarnings() []string {
+	var out []string
+	for _, v := range []struct{ name, raw, plain, tls string }{
+		{"OPENBASE_PUBLIC_URL", c.PublicURL, "http", "https"},
+		{"OPENBASE_CONNECT_URL", c.ConnectURL, "ws", "wss"},
+	} {
+		u, err := url.Parse(v.raw)
+		if err != nil || u.Scheme != v.plain || loopbackHost(u.Hostname()) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s is %s, and clients on other machines reach it without TLS: API keys and session signing keys cross the network in the clear. Put the server behind TLS and set %s://", v.name, v.raw, v.tls))
+	}
+	return out
+}
+
+func loopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}

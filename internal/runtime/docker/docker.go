@@ -226,7 +226,10 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		// dockerd may have created the container although the call failed:
 		// under load its answer can arrive after ctx ended. Nothing else
 		// knows the container's ID, so remove it by its name and attempt.
-		go d.abandon(context.WithoutCancel(ctx), name, attempt, functionVolume, netName)
+		// The schedule is read here, not in the goroutine, which outlives
+		// this call: a test that shortens abandonRetries puts it back when it
+		// ends, while abandon may still be waiting.
+		go d.abandon(context.WithoutCancel(ctx), abandonRetries, name, attempt, functionVolume, netName)
 		return runtime.Instance{}, fmt.Errorf("docker create: %w", err)
 	}
 	instance := runtime.Instance{ID: result.ID, SessionID: labels[sessionLabel], Pool: labels[warmLabel], WarmID: labels[warmIDLabel]}
@@ -294,14 +297,15 @@ func noCoreDumps() []*container.Ulimit {
 var abandonRetries = []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * time.Second, 90 * time.Second}
 
 // abandon removes the container a failed create may have left under name,
+// looking at each time in schedule (abandonRetries) counted from the failure,
 // the function volume made for it and its session network (dropNetwork
 // keeps the shared network and networks that are not ours). Only a managed
 // container on its session network that carries this create's attempt label
 // is removed: the name is reused by the start's retry and by a claimed
 // pooled sandbox (Claim renames it), and neither is this create's.
-func (d *Driver) abandon(parent context.Context, name, attempt, functionVolume, netName string) {
+func (d *Driver) abandon(parent context.Context, schedule []time.Duration, name, attempt, functionVolume, netName string) {
 	began := time.Now()
-	for _, at := range abandonRetries {
+	for _, at := range schedule {
 		time.Sleep(time.Until(began.Add(at)))
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		id, mine, err := d.attempted(ctx, name, attempt)

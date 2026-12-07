@@ -19,7 +19,7 @@ func TestCheckAllNothingConnected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no tool has an OpenBase entry") {
 		t.Fatalf("got %v", err)
 	}
-	for _, id := range []string{"claude-code", "claude-desktop", "codex", "cursor", "windsurf", "vscode", "gemini-cli", "cline", "zed", "antigravity", "opencode"} {
+	for _, id := range []string{"claude-code", "claude-desktop", "codex", "cursor", "windsurf", "vscode", "gemini-cli", "cline", "zed", "antigravity", "opencode", "freehand"} {
 		if !strings.Contains(out, id+" ") || !strings.Contains(out, "not connected") {
 			t.Fatalf("no line for %s:\n%s", id, out)
 		}
