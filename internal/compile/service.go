@@ -391,7 +391,11 @@ func clipReason(s string) string {
 	return s
 }
 
-// Wait waits up to d for a run to end or pause and returns it.
+// Wait waits up to d for a run to end or pause and returns it. A run this
+// server runs is returned as ended only once its goroutine is done, which
+// has released its session: Run releases it before recording the outcome,
+// but a status made final from outside the run (the sweep of runs whose
+// server looked stopped) must not answer while the session is still held.
 func (s *Service) Wait(ctx context.Context, p store.Project, id string, d time.Duration) (store.CompiledRun, error) {
 	deadline := time.Now().Add(d)
 	s.mu.Lock()
@@ -399,8 +403,11 @@ func (s *Service) Wait(ctx context.Context, p store.Project, id string, d time.D
 	s.mu.Unlock()
 	for {
 		r, err := s.DB.CompiledRun(ctx, p.ID, id)
-		if err != nil || r.Status != store.CompiledRunning || time.Now().After(deadline) {
+		if err != nil || r.Status == store.CompiledPaused || time.Now().After(deadline) {
 			return r, err
+		}
+		if r.Status != store.CompiledRunning && done == nil {
+			return r, nil
 		}
 		select {
 		case <-ctx.Done():
