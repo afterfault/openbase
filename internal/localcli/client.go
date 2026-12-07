@@ -189,7 +189,7 @@ func (r *chainRunner) run(ctx context.Context, base local.RunRequest, caller Cal
 	defer cancel()
 	if r.client == nil || !r.client.Alive() {
 		r.close()
-		c, derr := dialDaemon(ctx, local.ClientOptions{Dir: r.dir, NoSpawn: inspect})
+		c, derr := dialDaemon(ctx, local.ClientOptions{Dir: r.dir, NoSpawn: inspect, Progress: func(msg string) { _, _ = fmt.Fprintln(stderr, "openbase: "+msg) }})
 		if derr != nil {
 			if cmd == "handback" {
 				return fail(1, "no handoff is waiting: the local browser daemon is not running")
@@ -222,7 +222,7 @@ func (r *chainRunner) run(ctx context.Context, base local.RunRequest, caller Cal
 			if st, serr := c.Status(ctx); serr == nil {
 				pid = st.Pid
 			}
-			return fail(1, "the local browser daemon running now (pid %d) is from an older openbase and cannot run browse commands: end it (it also exits by itself a minute after its last client leaves), then run the command again", pid)
+			return fail(1, "the local browser daemon running now (pid %d) is from an older openbase and cannot run browse commands: restart the apps that run openbase mcp with the older openbase, or run openbase browser stop to end it, then run the command again (it also exits by itself a minute after its last client leaves)", pid)
 		}
 		return fail(1, "%v", err)
 	}

@@ -391,7 +391,7 @@ func (s *session) ensure(ctx context.Context, r *local.RunRequest) ([]string, er
 	var rep local.Reply
 	for attempt := 0; ; attempt++ {
 		if s.client == nil || !s.client.Alive() {
-			c, err := local.Dial(ctx, local.ClientOptions{Dir: s.h.dir, NoSpawn: true})
+			c, err := local.Dial(ctx, local.ClientOptions{Dir: s.h.dir, NoSpawn: true, Name: "openbase b session " + s.name + " (" + s.why + ")"})
 			if err != nil {
 				return notes, err
 			}
