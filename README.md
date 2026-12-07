@@ -13,7 +13,7 @@ every run leaves proof.
 [![Self-hosted: Local, Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Local%20%7C%20Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.3.3](https://img.shields.io/badge/early%20preview-v0.3.3-2448c8)](#early-preview)
 
-[Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Self-hosting](#self-hosting)
+[**Live demo**](https://openbase.afterfault.com/demo) · [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Self-hosting](#self-hosting) · [Discussions](https://github.com/afterfault/openbase/discussions)
 
 </div>
 
@@ -22,6 +22,8 @@ every run leaves proof.
 <sub>An agent app built on OpenBase, recorded on a live stack and played at 1.25x: four agents, each in its own Chromium on a real site, embedded with <code>@afterfault/openbase-embed</code>. One needs a sign-in; a person takes control, signs in and hands the browser back, and the run's steps appear. The agents are scripted (no model); the app is <a href="scripts/demos/fleet">scripts/demos/fleet</a>. <a href="docs/media/demos/hero.mp4">MP4</a></sub>
 
 ## Quickstart
+
+Want to see it with nothing installed? Try the [live demo](https://openbase.afterfault.com/demo) to open real Chromium sessions in your browser and watch an agent work.
 
 ### 1. Try it in 15 seconds (no Docker, no server, no key)
 
@@ -388,6 +390,11 @@ the [changelog](CHANGELOG.md).
 | **Operating it** | [Observability](docs/observability.md) · [OpenTelemetry](docs/telemetry.md) · [Sandbox debugging](docs/sandbox-debugging.md) · [Benchmarks](docs/benchmarks.md) · [Agent task suite](docs/tasks.md) |
 | **Security** | [Security model](docs/security-model.md) · [Privacy](docs/privacy.md) · [Encryption at rest](docs/encryption-at-rest.md) |
 | **Project** | [Architecture](docs/ARCHITECTURE.md) · [Guardrails](docs/guardrails.md) · [Licensing](docs/licensing.md) · [v0.3.3 notes](docs/releases/v0.3.3.md) · [Changelog](CHANGELOG.md) |
+
+## Community and contact
+
+- **Questions, ideas and what you are building:** start a thread in [GitHub Discussions](https://github.com/afterfault/openbase/discussions) or open an [issue](https://github.com/afterfault/openbase/issues).
+- **Wiring OpenBase into an agent app or want hosted access:** email [yashas@afterfault.com](mailto:yashas@afterfault.com).
 
 ## Contributing
 
