@@ -499,7 +499,16 @@ func (b *Browser) Click(ctx context.Context, tabID string, t Target, o ClickOpti
 		return err
 	}
 	defer b.release(tab)
+	b.expectHandler(tab)
 	return b.retry(ctx, tab, t, func(t Target) error { return b.click(ctx, tab, t, o) })
+}
+
+// expectHandler marks the tab's next Settle as following an action that
+// usually runs a page handler.
+func (b *Browser) expectHandler(tab *Tab) {
+	b.mu.Lock()
+	tab.handler = true
+	b.mu.Unlock()
 }
 
 func (b *Browser) click(ctx context.Context, tab *Tab, t Target, o ClickOptions) error {
@@ -907,6 +916,7 @@ func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string,
 		return err
 	}
 	defer b.release(tab)
+	b.expectHandler(tab)
 	if t.Ref != "" || t.Selector != "" {
 		if err := b.retry(ctx, tab, t, func(t Target) error { _, err := b.focus(ctx, tab, t); return err }); err != nil {
 			return err
@@ -1006,6 +1016,7 @@ func (b *Browser) Select(ctx context.Context, tabID string, t Target, values []s
 		return nil, err
 	}
 	defer b.release(tab)
+	b.expectHandler(tab)
 	var picked []string
 	err = b.retry(ctx, tab, t, func(t Target) error {
 		var err error
@@ -1304,25 +1315,155 @@ func (b *Browser) waitLoad(ctx context.Context, tab *Tab, timeout time.Duration)
 	}
 }
 
-// Settle waits briefly after an action: if it started a navigation, until the
-// new page loads (at most timeout).
+// Settle waits for an action's effects: if it started a navigation, until
+// the new page loads (at most timeout); otherwise until the page's DOM stops
+// changing (settleQuiet without a mutation, at most settleCap). An action
+// that changes nothing returns in about settleQuiet (settleFirst after a
+// click, a key press or a select, whose handler may change the page from a
+// timer), where a fixed sleep cost every action its whole length. Fetches the action started are waited
+// for by the change report (quiet), which knows which ones are new.
 func (b *Browser) Settle(ctx context.Context, tabID string, navsBefore int, timeout time.Duration) string {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return ""
 	}
-	time.Sleep(150 * time.Millisecond)
+	navigated := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return tab.navs != navsBefore
+	}
 	b.mu.Lock()
-	navigated := tab.navs != navsBefore
+	tab.actedAt = time.Now()
+	handler := tab.handler
+	tab.handler = false
 	b.mu.Unlock()
-	if !navigated {
+	if !navigated() {
+		first := time.Duration(0)
+		if handler {
+			first = settleFirst
+		}
+		b.domQuiet(ctx, tab, first)
+	}
+	if !navigated() {
 		return ""
 	}
+	// Until the new document commits, the old one reads as loaded: wait
+	// for the navigation to stop, as long as its document request is in
+	// flight (a slow server) or for a moment (a navigation that turns into
+	// a download or a 204 may never stop loading).
+	b.committed(ctx, tab, timeout)
 	note, err := b.waitLoad(ctx, tab, timeout)
 	if err != nil {
 		return "note: the page crashed while loading; the next call reloads it"
 	}
 	return note
+}
+
+// committed waits, at most timeout, while the tab's main frame is loading a
+// navigation whose document request is pending, or for navGrace.
+func (b *Browser) committed(ctx context.Context, tab *Tab, timeout time.Duration) {
+	start := time.Now()
+	for {
+		b.mu.Lock()
+		loading := tab.loading
+		pending := false
+		if tab.doc != nil {
+			for _, r := range b.pending {
+				if r == tab.doc {
+					pending = true
+					break
+				}
+			}
+		}
+		b.mu.Unlock()
+		waited := time.Since(start)
+		if !loading || waited >= timeout || (!pending && waited >= navGrace) || ctx.Err() != nil {
+			return
+		}
+		t := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-tab.dead:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+}
+
+// navGrace is how long Settle waits for a navigation to commit while no
+// document request is in flight.
+const navGrace = 500 * time.Millisecond
+
+// How Settle decides that an action's effects are done.
+const (
+	// settleQuiet is how long the DOM must go without a change.
+	settleQuiet = 30 * time.Millisecond
+	// settleCap is the most Settle waits for the DOM to go quiet, about
+	// what a fixed sleep used to cost every action.
+	settleCap = 150 * time.Millisecond
+	// settleFirst is how long Settle waits for a first change after an
+	// action that usually runs a page handler: handlers often update the
+	// page from a short timer (a checkbox that filters a list after 100 ms).
+	// The checkbox's own state is not a DOM mutation, so without this wait
+	// the report would show the box and miss the list.
+	settleFirst = 120 * time.Millisecond
+)
+
+// settleJS resolves once the document has gone %d ms without a mutation
+// (and, before any mutation, %d ms have passed), or after %d ms. It runs in
+// an isolated world, out of the page scripts' sight.
+const settleJS = `new Promise((done) => {
+  const quiet = %d, first = %d, cap = %d, t0 = performance.now();
+  let last = t0, seen = false;
+  const o = new MutationObserver(() => { last = performance.now(); seen = true; });
+  o.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const tick = () => {
+    const now = performance.now();
+    if ((now - last >= quiet && (seen || now - t0 >= first)) || now - t0 >= cap) { o.disconnect(); done(Math.round(now - t0)); return; }
+    setTimeout(tick, 5);
+  };
+  setTimeout(tick, quiet);
+})`
+
+// domQuiet waits, at most settleCap, for the tab's DOM to stop changing. A
+// navigation, a dialog or a crash ends the wait early; so does a page that
+// throttles timers (a background tab), by the deadline here.
+func (b *Browser) domQuiet(ctx context.Context, tab *Tab, first time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, settleCap+50*time.Millisecond)
+	defer cancel()
+	world, err := b.settleWorld(ctx, tab)
+	if err != nil {
+		return
+	}
+	expr := fmt.Sprintf(settleJS, settleQuiet.Milliseconds(), first.Milliseconds(), settleCap.Milliseconds())
+	err = b.call(ctx, tab, "Runtime.evaluate", map[string]any{"expression": expr, "contextId": world, "awaitPromise": true, "returnByValue": true}, nil)
+	if err != nil && ctx.Err() == nil {
+		// The world went with its document (or was never there): forget it.
+		b.mu.Lock()
+		tab.settleCtx = 0
+		b.mu.Unlock()
+	}
+}
+
+// settleWorld is the isolated world domQuiet runs in, made once per
+// document of the tab's main frame.
+func (b *Browser) settleWorld(ctx context.Context, tab *Tab) (int, error) {
+	b.mu.Lock()
+	id, doc, docs := tab.settleCtx, tab.settleDoc, tab.docs
+	b.mu.Unlock()
+	if id != 0 && doc == docs {
+		return id, nil
+	}
+	var world struct {
+		ID int `json:"executionContextId"`
+	}
+	if err := b.call(ctx, tab, "Page.createIsolatedWorld", map[string]any{"frameId": tab.TargetID, "worldName": "openbase-settle"}, &world); err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	tab.settleCtx, tab.settleDoc = world.ID, docs
+	b.mu.Unlock()
+	return world.ID, nil
 }
 
 // Navs returns a tab's main-frame navigation counter, for Settle.

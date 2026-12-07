@@ -152,8 +152,13 @@ func localFixture(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// localRef finds an element's ref in a snapshot: the tree view's
+// `role "name" [ref=e42]` or the compact view's `[e42] role name`.
 var localRef = func(snap, role, name string) string {
 	m := regexp.MustCompile(regexp.QuoteMeta(role+" \""+name) + `[^\n]*\[ref=(e\d+)\]`).FindStringSubmatch(snap)
+	if m == nil {
+		m = regexp.MustCompile(`\[(e\d+)\] ` + regexp.QuoteMeta(role+" "+name)).FindStringSubmatch(snap)
+	}
 	if m == nil {
 		return ""
 	}

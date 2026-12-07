@@ -238,7 +238,7 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		instructions = localInstructions + fmt.Sprintf(" The OpenBase server at %s did not answer as this MCP server started, so this machine's browser serves the tools; the bridge goes back to the server at a session_create once it answers.", o.BaseURL)
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
-	srv.AddReceivingMiddleware(recovering(o.Logger))
+	srv.AddReceivingMiddleware(recovering(o.Logger), br.unlisted)
 	br.mu.Lock()
 	br.srv = srv
 	br.mu.Unlock()
@@ -472,6 +472,26 @@ func (br *bridge) connect(ctx context.Context) (*sdk.ClientSession, error) {
 		go func() { _ = old.Close() }()
 	}
 	return cs, nil
+}
+
+// unlisted sends a call to a tool the bridge does not list, such as one
+// its profile leaves out, to the server, which answers it by name (or says
+// the tool does not exist).
+func (br *bridge) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		cr, ok := req.(*sdk.CallToolRequest)
+		if method != "tools/call" || !ok || cr.Params == nil {
+			return next(ctx, method, req)
+		}
+		name := cr.Params.Name
+		br.mu.Lock()
+		listed := br.tools[name]
+		br.mu.Unlock()
+		if listed || name == statusName || name == tunnelOpenName {
+			return next(ctx, method, req)
+		}
+		return br.forward(name)(ctx, cr)
+	}
 }
 
 func (br *bridge) forward(name string) sdk.ToolHandler {

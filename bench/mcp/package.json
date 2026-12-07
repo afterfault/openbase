@@ -1,0 +1,19 @@
+{
+  "name": "openbase-mcp-bench",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "description": "Compares OpenBase's MCP server with Playwright MCP and Chrome DevTools MCP: tool list size, task tokens and action latency.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "compare": "node compare.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@playwright/mcp": "0.0.86",
+    "chrome-devtools-mcp": "1.15.0",
+    "gpt-tokenizer": "4.1.2"
+  }
+}

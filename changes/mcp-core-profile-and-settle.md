@@ -1,0 +1,6 @@
+### MCP
+
+- `openbase mcp` lists a new **core** profile by default: 13 tools (`navigate`, `snapshot`, `click`, `fill`, `type`, `press`, `select_option`, `query`, `screenshot`, `wait_for`, `tabs`, `handoff`, `session_release`) in about 2,300 tokens, down from 32 tools and 6,500 tokens. Rarely used parameters are left out of the listed schemas. Every other tool and parameter still answers by name, through the stdio bridge too; `--profile browse` or `--profile full` (or `OPENBASE_MCP_PROFILE`) lists more. The HTTP endpoint's default stays `full`.
+- Actions no longer sleep a fixed 150 ms and then wait 200 ms for a request that may never come. They wait until the DOM goes quiet (30 ms without a mutation, at most 150 ms; after a click, key press or select, until the first change or 120 ms, since handlers often update the page from a short timer), for a navigation to commit, and up to 60 ms for a fetch to start. Fills take about 85 ms instead of about 370 ms, and clicks about 100 ms instead of 175 ms.
+- In the core and browse profiles `snapshot` returns the compact view by default (`compact: false` gives the tree).
+- An action that lands on a small new page (a sign-in form, a confirmation) returns that page in the compact view instead of an outline, so it needs no `snapshot` call.

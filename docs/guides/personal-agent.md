@@ -24,7 +24,9 @@ login, later runs start signed in, and the login stays on your machine.
    `OPENBASE_MODE=local` it drives a Chrome on this machine and needs no
    server or key.
 
-3. Give the model the OpenBase tools and run the usual tool loop.
+3. Give the model the OpenBase tools and run the usual tool loop. The
+   example asks for the browse profile, which lists `session_create` so the
+   model can open a saved login; the default core profile lists 13 tools.
 
 ## Minimal agent
 

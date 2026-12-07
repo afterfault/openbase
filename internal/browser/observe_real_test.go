@@ -37,7 +37,7 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 	t.Cleanup(api.Close)
 	shop := strings.Replace(longPage(), "/api/count", api.URL+"/count", 1)
 	late := strings.Replace(shop, "cheap.onchange = async () => {", "cheap.onchange = () => setTimeout(async () => {", 1)
-	late = strings.Replace(late, "count.textContent = await r.text(); };", "count.textContent = await r.text(); }, 100);", 1)
+	late = strings.Replace(late, "count.textContent = await r.text(); };", "count.textContent = await r.text(); }, 40);", 1)
 	b, base := realBrowser(t, map[string]string{"/shop": shop, "/late": late})
 	open(t, b, base+"/shop")
 	found, _, err := b.Snapshot(t.Context(), "", SnapshotOptions{Find: "under \\$500", MaxChars: 12000})
@@ -53,7 +53,7 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	out, err := b.Changes(t.Context(), "", seq, 1500)
+	out, err := b.Changes(t.Context(), "", seq, 1500, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +68,11 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 	if err := b.Click(t.Context(), "", Target{Ref: ref}, ClickOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = b.Changes(t.Context(), "", seq, 1500); err != nil {
+	if out, err = b.Changes(t.Context(), "", seq, 1500, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, `text: "12 results"`) {
-		t.Fatalf("a fetch started 100 ms after the click is not in the report:\n%s", out)
+		t.Fatalf("a fetch started 40 ms after the click is not in the report:\n%s", out)
 	}
 	open(t, b, base+"/shop")
 	for range 3 {
@@ -85,5 +85,50 @@ func TestRealChangesWaitForTheFetch(t *testing.T) {
 		see(tree)
 		treeRefs(tree)
 		t.Logf("%d nodes: tree read in %v, compared in %v", len(tree.order), fetched, time.Since(start)-fetched)
+	}
+}
+
+// TestRealSettleWaitsForATimerHandler: a checkbox whose handler updates
+// the page from a 100 ms timer is reported with the update (ticking the box
+// is not a DOM mutation, so Settle waits for a first change after a click),
+// and a new small page comes back whole in the format asked for.
+func TestRealSettleWaitsForATimerHandler(t *testing.T) {
+	filter := `<main><h1>Results</h1><label><input type=checkbox id=stock onchange=apply()> In stock only</label><p id=count>400 results</p></main>
+<script>function apply() { setTimeout(() => { count.textContent = (stock.checked ? 37 : 400) + " results"; }, 100); }</script>`
+	small := `<header><h1>Shop</h1></header><main><button>Color</button></main>`
+	b, base := realBrowser(t, map[string]string{"/filter": filter, "/small": small})
+	open(t, b, base+"/filter")
+	ref := snapshotRefs(t, b, "checkbox", "In stock only")[0]
+	b.Baseline(t.Context(), "")
+	seq, navs := b.Seq(), b.Navs("")
+	if err := b.Click(t.Context(), "", Target{Ref: ref}, ClickOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	b.Settle(t.Context(), "", navs, 10*time.Second)
+	out, err := b.Changes(t.Context(), "", seq, 1500, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("settle and report in %v:\n%s", time.Since(start), out)
+	if !strings.Contains(out, `text: "37 results"`) {
+		t.Fatalf("the timer's update is not in the report:\n%s", out)
+	}
+	for _, c := range []struct {
+		compact bool
+		want    string
+	}{{false, "banner [ref=e"}, {true, "== banner =="}} {
+		seq, navs = b.Seq(), b.Navs("")
+		if _, err := b.Evaluate(t.Context(), "", fmt.Sprintf("location.href = %q", base+"/small")); err != nil {
+			t.Fatal(err)
+		}
+		b.Settle(t.Context(), "", navs, 10*time.Second)
+		out, err := b.Changes(t.Context(), "", seq, 1500, c.compact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "new page") || !strings.Contains(out, c.want) {
+			t.Fatalf("new page (compact %v) has no %q:\n%s", c.compact, c.want, out)
+		}
 	}
 }

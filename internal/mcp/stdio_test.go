@@ -306,3 +306,57 @@ func TestStatusCode(t *testing.T) {
 		}
 	}
 }
+
+// A tool the server leaves out of its list (one the profile does not list)
+// still answers through the bridge when called by name.
+func TestBridgeForwardsUnlistedTools(t *testing.T) {
+	remote := sdk.NewServer(&sdk.Implementation{Name: "remote", Version: "test"}, nil)
+	for _, name := range []string{"navigate", "session_create"} {
+		remote.AddTool(&sdk.Tool{Name: name, InputSchema: &jsonschema.Schema{Type: "object"}}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "served " + req.Params.Name}}}, nil
+		})
+	}
+	remote.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			if list, ok := res.(*sdk.ListToolsResult); ok && err == nil {
+				out := *list
+				out.Tools = nil
+				for _, tool := range list.Tools {
+					if tool.Name != "session_create" {
+						out.Tools = append(out.Tools, tool)
+					}
+				}
+				return &out, nil
+			}
+			return res, err
+		}
+	})
+	hs := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return remote }, nil))
+	defer hs.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ct, st := sdk.NewInMemoryTransports()
+	go func() { _ = Bridge(ctx, BridgeOptions{BaseURL: hs.URL, APIKey: "k", Local: st}) }()
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "client", Version: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = cs.Close() }()
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "session_create" {
+			t.Fatal("the bridge lists a tool the server left out")
+		}
+	}
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "session_create", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("unlisted call: %v %+v", err, res)
+	}
+	if text := res.Content[0].(*sdk.TextContent).Text; !strings.Contains(text, "served session_create") {
+		t.Fatalf("unlisted call answered %q", text)
+	}
+}

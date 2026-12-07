@@ -24,9 +24,10 @@ from it.
   55 MB, because agents share one Chrome and each gets a browser context of
   its own (10 agents with a page open each: about 930 MB PSS, Chrome
   included; measured on Linux with v0.3.2 and Chrome 158).
-- **A smaller tool list when you need it.** `openbase mcp --profile browse`
-  lists only the 22 tools for using websites, about a fifth fewer tokens on
-  every turn than the full 32.
+- **A short tool list by default.** `openbase mcp` lists 13 core tools
+  (navigate, snapshot, click, fill and the like) and still answers the
+  others by name. `--profile browse` lists the 22 tools for using websites,
+  and `--profile full` adds console, network and dev-server tunnels.
 - **Results written for a model.** `navigate` answers with the title, the
   HTTP status and an outline of the page; `snapshot` takes `interactive` to
   list only what can be clicked or typed into, and `find` to search the page.

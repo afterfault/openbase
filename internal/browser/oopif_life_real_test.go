@@ -163,7 +163,7 @@ func TestRealOOPIFChangesAfterFrameAction(t *testing.T) {
 	if err := b.Click(t.Context(), "", Target{Ref: place}, ClickOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	ch, err := b.Changes(t.Context(), "", seq, 2000)
+	ch, err := b.Changes(t.Context(), "", seq, 2000, false)
 	if err != nil {
 		t.Fatal(err)
 	}
