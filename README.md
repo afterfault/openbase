@@ -12,6 +12,7 @@ every run leaves proof.
 [![MCP server](https://img.shields.io/badge/MCP-server-2448c8)](docs/mcp.md)
 [![Self-hosted: Local, Docker or Kubernetes](https://img.shields.io/badge/self--hosted-Local%20%7C%20Docker%20%7C%20Kubernetes-2448c8)](docs/choosing-a-runtime.md)
 [![Early preview: v0.3.5](https://img.shields.io/badge/early%20preview-v0.3.5-2448c8)](#early-preview)
+[![afterfault/openbase MCP server](https://glama.ai/mcp/servers/afterfault/openbase/badges/score.svg)](https://glama.ai/mcp/servers/afterfault/openbase)
 
 [**Live demo**](https://openbase.afterfault.com/demo) · [Quickstart](#quickstart) · [What you get](#what-you-get) · [Why OpenBase](#why-openbase) · [Embed it](#put-the-browser-in-your-app) · [How it works](#how-it-works) · [Docs](#docs) · [Self-hosting](#self-hosting) · [Discussions](https://github.com/afterfault/openbase/discussions)
 
