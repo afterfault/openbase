@@ -207,6 +207,7 @@ func compileAPIAs(t *testing.T, f *stack, key, method, path string, body any, ou
 
 type compiledRun struct {
 	ID        string          `json:"id"`
+	SessionID string          `json:"sessionId"`
 	Status    string          `json:"status"`
 	Version   int             `json:"version"`
 	Promoted  int             `json:"promoted"`
@@ -230,6 +231,17 @@ func runCompiled(t *testing.T, f *stack, name string, params map[string]any, rep
 	code := compileAPI(t, f, "POST", "/v1/x/compiled/"+name+"/run", map[string]any{"params": params, "repair": repair, "waitMs": 120000}, &r)
 	if code != http.StatusOK {
 		t.Fatalf("run %s: %d %+v", name, code, r)
+	}
+	// A run that ended has given its session back: a caller may start
+	// the next run at once, within the project's concurrency limit.
+	if r.SessionID != "" && (r.Status == "succeeded" || r.Status == "failed") {
+		sess, err := f.db.Get(t.Context(), f.project, r.SessionID)
+		if err != nil {
+			t.Fatalf("run %s: session %s: %v", name, r.SessionID, err)
+		}
+		if sess.Live() {
+			t.Fatalf("run %s answered %s while its session %s was still %s", name, r.Status, r.SessionID, sess.Status)
+		}
 	}
 	return r, time.Since(start)
 }
