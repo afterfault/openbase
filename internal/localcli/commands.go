@@ -887,7 +887,7 @@ func cmdCookies(ctx context.Context, s *session, r *local.RunRequest, args []str
 		return result{}, err
 	}
 	if err := only(f, "--values"); err != nil || len(rest) > 0 {
-		return result{}, usage("cookies [--values] | cookies import <file> | cookies import --from chrome|edge [--domain example.com]")
+		return result{}, usage("cookies [--values] | cookies import <file> | cookies import --from chrome|edge|brave [--domain example.com]")
 	}
 	_, values := f["--values"]
 	cs, err := s.b.Cookies(ctx)

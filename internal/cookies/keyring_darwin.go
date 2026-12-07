@@ -21,6 +21,8 @@ func defaultProfile(home, browser string) (string, error) {
 		dir = "Chromium"
 	case "edge":
 		dir = "Microsoft Edge"
+	case "brave":
+		dir = filepath.Join("BraveSoftware", "Brave-Browser")
 	}
 	return filepath.Join(home, "Library", "Application Support", dir, "Default"), nil
 }
@@ -34,6 +36,8 @@ func keyring(ctx context.Context, src Source) (Decrypter, error) {
 		service = "Chromium Safe Storage"
 	case "edge":
 		service = "Microsoft Edge Safe Storage"
+	case "brave":
+		service = "Brave Safe Storage"
 	}
 	security, err := safeexec.Fixed("security")
 	if err != nil {

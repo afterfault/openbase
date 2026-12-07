@@ -242,11 +242,19 @@ func (s *Service) Run(ctx context.Context, p store.Project, idOrName string, o R
 			s.mu.Unlock()
 			close(done)
 		}()
-		defer release()
+		var once sync.Once
+		end := func() { once.Do(release) }
+		defer end()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 		defer cancel()
 		go s.heartbeat(rctx, p.ID, run.ID)
-		s.finish(rctx, p, c, run, sess.ID, o.Repair == "command" && !hold, r.Run(rctx, c.Manifest, o.Params))
+		out := r.Run(rctx, c.Manifest, o.Params)
+		// The session ends before the outcome is recorded: a caller sees
+		// the run end from that record and may start the next run at
+		// once, and the project's concurrency limit counts this session
+		// until it is released.
+		end()
+		s.finish(rctx, p, c, run, sess.ID, o.Repair == "command" && !hold, out)
 	}()
 	wait := time.Duration(o.WaitMs) * time.Millisecond
 	if wait <= 0 {
@@ -383,10 +391,7 @@ func clipReason(s string) string {
 	return s
 }
 
-// Wait waits up to d for a run to end or pause and returns it. A run
-// that ended here is returned once it has released its session, so a
-// caller that starts the next run at once finds the project's concurrency
-// free (the status is final a moment before the release).
+// Wait waits up to d for a run to end or pause and returns it.
 func (s *Service) Wait(ctx context.Context, p store.Project, id string, d time.Duration) (store.CompiledRun, error) {
 	deadline := time.Now().Add(d)
 	s.mu.Lock()
@@ -394,11 +399,8 @@ func (s *Service) Wait(ctx context.Context, p store.Project, id string, d time.D
 	s.mu.Unlock()
 	for {
 		r, err := s.DB.CompiledRun(ctx, p.ID, id)
-		if err != nil || r.Status == store.CompiledPaused || time.Now().After(deadline) {
+		if err != nil || r.Status != store.CompiledRunning || time.Now().After(deadline) {
 			return r, err
-		}
-		if r.Status != store.CompiledRunning && done == nil {
-			return r, nil
 		}
 		select {
 		case <-ctx.Done():

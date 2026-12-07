@@ -205,7 +205,7 @@ func EncryptCBC(password []byte, iterations int, plain []byte) ([]byte, error) {
 type GCM struct{ Key []byte }
 
 // ErrAppBound reports Chrome's app-bound (v20) cookie encryption.
-var ErrAppBound = errors.New("this Chrome encrypts cookies with app-bound encryption (v20), which other programs cannot read; " +
+var ErrAppBound = errors.New("this browser encrypts cookies with app-bound encryption (v20), which other programs cannot read; " +
 	"use openbase login without --import-from and sign in once in the live view instead")
 
 // Decrypt implements Decrypter.
@@ -231,9 +231,32 @@ func (g GCM) Decrypt(v []byte) ([]byte, error) {
 	return out, nil
 }
 
+// Browsers are the browsers whose profiles cookie import reads: the name
+// --from takes, and the name people know the browser by.
+var Browsers = map[string]string{"chrome": "Chrome", "edge": "Edge", "brave": "Brave", "chromium": "Chromium"}
+
+// browserOrder is the order Installed lists them in.
+var browserOrder = []string{"chrome", "edge", "brave", "chromium"}
+
+// Installed lists the browsers of Browsers whose Default profile on this
+// machine has a cookie database, in a fixed order.
+func Installed() []string {
+	var out []string
+	for _, b := range browserOrder {
+		p, err := DefaultProfile(b)
+		if err != nil {
+			continue
+		}
+		if _, err := cookieFile(p); err == nil {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // Source is a Chrome profile directory and how to decrypt it.
 type Source struct {
-	// Browser is "chrome", "edge" or "chromium".
+	// Browser is a key of Browsers.
 	Browser string
 	// Profile is the profile directory, such as .../Google/Chrome/Default.
 	Profile string
@@ -260,8 +283,8 @@ func cookieFile(profile string) (string, error) {
 
 // Read returns the profile's unexpired cookies for domain and its subdomains.
 func Read(ctx context.Context, src Source, domain string) ([]Cookie, error) {
-	if src.Browser != "chrome" && src.Browser != "chromium" && src.Browser != "edge" {
-		return nil, errors.New("--import-from supports chrome, edge and chromium")
+	if _, ok := Browsers[src.Browser]; !ok {
+		return nil, errors.New("--import-from supports chrome, edge, brave and chromium")
 	}
 	d, err := keyring(ctx, src)
 	if err != nil {

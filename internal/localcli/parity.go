@@ -276,9 +276,6 @@ func cmdHandoff(ctx context.Context, s *session, r *local.RunRequest, args []str
 	return out, nil
 }
 
-// browserNames are the browsers cookie import reads, by --from.
-var browserNames = map[string]string{"chrome": "Chrome", "edge": "Edge", "chromium": "Chromium"}
-
 // cmdCookiesImport copies cookies into the session: from a file the agent
 // names, or, with the person's consent each time, from their own browser.
 func cmdCookiesImport(ctx context.Context, s *session, r *local.RunRequest, args []string) (result, error) {
@@ -308,16 +305,16 @@ func cmdCookiesImport(ctx context.Context, s *session, r *local.RunRequest, args
 	from, fromSet := f["--from"]
 	if !fromSet {
 		if len(rest) != 1 || r.Script == "" {
-			return result{}, usage("cookies import <file> [--domain example.com] | cookies import --from chrome|edge [--domain example.com]")
+			return result{}, usage("cookies import <file> [--domain example.com] | cookies import --from chrome|edge|brave [--domain example.com]")
 		}
 		return importFile(ctx, s, rest[0], r.Script, domains)
 	}
 	if len(rest) > 0 {
 		return result{}, errors.New("give either a file or --from, not both")
 	}
-	name, ok := browserNames[from]
+	name, ok := cookies.Browsers[from]
 	if !ok {
-		return result{}, fmt.Errorf("--from %s: use chrome, edge or chromium", from)
+		return result{}, fmt.Errorf("--from %s: use chrome, edge, brave or chromium", from)
 	}
 	timeout, err := parseTimeout(f["--timeout"], 2*time.Minute, 10*time.Minute)
 	if err != nil {
