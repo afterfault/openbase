@@ -120,14 +120,28 @@ func TestMandates(t *testing.T) {
 		if err := os.WriteFile(file, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out := cliOut(t, "receipts", "verify", file, "--key", dir, "--mandate-key", userKey); !strings.Contains(out, "(your key)") || !strings.Contains(out, "39.00 USD") {
+		out := cliOut(t, "receipts", "verify", file, "--key", dir, "--mandate-key", userKey)
+		if !strings.Contains(out, "(your key)") || !strings.Contains(out, "39.00 USD") {
 			t.Fatalf("verify: %s", out)
 		}
-		var m struct{ Spent, Remaining string }
+		var m struct {
+			Spent, Remaining string
+			Uses             int
+		}
 		f.json(ctx, "GET", "/v1/x/mandates/"+usd, key, "").expect(t, 200, &m)
 		if m.Spent != "39.00" || m.Remaining != "11.00" {
 			t.Fatalf("mandate after one payment %+v", m)
 		}
+		n := 0
+		for _, o := range shop.state(t).Orders {
+			if o.Item == "json 39.00" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("the shop took %d orders for the approved checkout", n)
+		}
+		t.Logf("checkout of 39.00 USD: approved by %s, shop orders %d, mandate spent %s of 50.00 (uses %d)\n$ openbase receipts verify receipt.json --key directory.json --mandate-key <person's key>\n%s", rc.Confirmation.By, n, m.Spent, m.Uses, out)
 	})
 
 	t.Run("over what is left, the payment stays held for a person", func(t *testing.T) {
@@ -143,6 +157,7 @@ func TestMandates(t *testing.T) {
 		if m.Spent != "39.00" {
 			t.Fatalf("spent %s after a held payment", m.Spent)
 		}
+		t.Logf("checkout of 12.00 USD (11.00 left): held for a person as %s, transaction %s %s; rejected; mandate spent still %s", a.ID, a.Transaction.Amount, a.Transaction.Currency, m.Spent)
 	})
 
 	t.Run("an x402 payment is made by the payer within its mandate", func(t *testing.T) {
@@ -172,9 +187,11 @@ func TestMandates(t *testing.T) {
 		if err := os.WriteFile(file, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out := cliOut(t, "receipts", "verify", file, "--key", dir, "--mandate-key", userKey); !strings.Contains(out, "settlement  0xabab") {
+		out := cliOut(t, "receipts", "verify", file, "--key", dir, "--mandate-key", userKey)
+		if !strings.Contains(out, "settlement  0xabab") {
 			t.Fatalf("verify: %s", out)
 		}
+		t.Logf("x402 GET /paid: payer asked %d time(s), resource got %d payment(s), page got the resource\n$ openbase receipts verify x402.json --key directory.json --mandate-key <person's key>\n%s", n, len(shop.state(t).Payments), out)
 	})
 
 	t.Run("a revoked mandate approves nothing, and a person cannot pay x402", func(t *testing.T) {

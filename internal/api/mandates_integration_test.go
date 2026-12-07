@@ -569,7 +569,7 @@ func TestMandateApprovalAttacks(t *testing.T) {
 	t.Run("x402 payments are paid only through the operator's payer", func(t *testing.T) {
 		var calls atomic.Int64
 		fail := atomic.Bool{}
-		payer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
 			if fail.Load() {
 				w.WriteHeader(http.StatusInternalServerError)

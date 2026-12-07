@@ -123,8 +123,8 @@ approves when, at that moment:
    is in its origins, the currency is its currency and the amount is at most
    `perTransaction`; and
 3. one conditional database update charges it: not revoked, same currency, in
-   the window, `spent + amount <= maxAmount` and `uses < maxCount`, and
-   one charge row per session and action. Concurrent approvals of different
+   the window, `spent + amount <= maxAmount` and `uses < maxCount`, the
+   stored action still pending, and one charge row per session and action. Concurrent approvals of different
    payments cannot overspend, and a replayed report or a second replica cannot
    charge the same action twice.
 
@@ -132,7 +132,17 @@ Then the approval is recorded for the receipt (decided by `mandate:<id>`) and
 sent to the agent. If the agent refuses it (a person decided first, the action
 is gone), the charge is refunded. If the decision's fate is unknown (the agent
 did not answer), the charge stays, since the payment may have been made: a
-mandate can under-spend, never over-spend. A session's receipts need a Web Bot
+mandate can under-spend, never over-spend.
+
+If the control plane stops between the charge and the decision, the hold stays
+on the agent until a person decides or it times out. When the agent then
+reports that it ended the action without sending it (rejected, timed out, or
+its page gone), the charge is refunded. The charge is made only while the
+stored action is pending, under the same lock as that report, so no charge
+lands after the refund. Closing the actions of a session that ended without
+such a report refunds nothing, since the payment may have been sent.
+
+A session's receipts need a Web Bot
 Auth key; without one no mandate approves anything.
 
 A person can still reject any held payment, and the session settings cannot
@@ -201,11 +211,25 @@ mandate paid never exceeds its budget or count (`NoOverspend`), no payment is
 above the per-payment cap, the stored spend equals the charges made, and each
 action is charged at most once. `BugMandateRace.cfg` (check then charge in two
 steps) fails `NoOverspend` and `BugMandateReplay.cfg` (no one-charge-per-action
-key) fails `OneChargePerAction`, which shows the model catches both.
+key) fails `OneChargePerAction`, and `BugMandateLateCharge.cfg` (a charge that
+does not check the action is still pending) fails `NoChargeAfterEnd`: a
+request the agent reported it never sent keeps no charge once its refund ran.
+The model catches all three.
 `spec/tla/check.sh` runs them with the safe-action models.
 
-## Limits
+## Limits: what mandates do not do
 
+- Mandates are off unless a session names them, and approve only payments
+  held in `hold` mode. They never pay by themselves: the page's own request
+  (or, for x402, the operator's payer) makes the payment.
+- They hold no card or wallet. OpenBase stores the mandate file and the
+  public half of the person's key, never the private key.
+- They do not refund with the merchant. A refund here gives the mandate its
+  budget back for a payment that was never sent; money that left is the
+  merchant's and the person's business.
+- A person cannot approve an x402 payment, and the payer is only the one the
+  operator configured (`OPENBASE_X402_PAYER_URL`); nothing in a page or a
+  session chooses it.
 - A mandate never approves a payment it cannot read: a form post, an amount in
   page text, a currency it does not name, an origin it does not list.
 - The agent reads one structured amount per request. A request that charges
