@@ -1,0 +1,10 @@
+session created: <session>
+the person takes the /person tab in the live view: HTTP 404
+the MCP agent opens the /agent tab; it is (this build names no owner)
+  GET /tabs: HTTP 404
+agent CDP client Input.insertText on the person's tab: ok
+agent CDP client Input.insertText on its own tab: ok
+saved before-person-tab.png
+saved before-agent-tab.png
+the person points at (80,60) in the agent's tab with a note: HTTP 404
+session released

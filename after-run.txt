@@ -1,0 +1,21 @@
+session created: <session>
+the person takes the /person tab in the live view: HTTP 200
+the MCP agent opens the /agent tab; it is agent:proof-agent #b7367921
+  tab /agent owner=agent:proof-agent #b7367921
+  tab /person owner=human
+agent CDP client Input.insertText on the person's tab: refused: tab_owned_by_other: tab <person-tab> is owned by human; Input.insertText is refused (reading commands still work)
+agent CDP client Input.insertText on its own tab: ok
+saved after-person-tab.png
+saved after-agent-tab.png
+the person points at (80,60) in the agent's tab with a note: HTTP 201
+the agent's annotations tool returns:
+  annotation 1 by "Ana" on page <agent-tab> at 2026-12-07T06:17:53Z
+    note from the person: "Use this button, not the one below"
+    element: ref=e13 role="button" name="Pay now" tag="button"
+    css path: "button#go"
+    text (page content): "Pay now"
+    box: x=20 y=20 w=140 h=80 (viewport 1280x800); pointed at x=80 y=60
+    styles: backgroundColor="rgb(239, 239, 239)" color="rgb(0, 0, 0)" display="block" fontFamily="Arial" fontSize="13.3333px" fontWeight="400" lineHeight="normal" opacity="1" overflow="visible" overflowX="visible" overflowY="visible" pointerEvents="auto" position="absolute" textOverflow="clip" transform="none" visibility="visible" whiteSpace="normal" zIndex="auto" (stacking z-index "auto")
+    page: "<site>/agent" "agent"
+saved after-annotation-crop.png
+session released

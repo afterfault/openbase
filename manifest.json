@@ -1,0 +1,50 @@
+{
+  "sha": "fae1d13b4d79fe9fda29828f757a7fd5ccdb3717",
+  "ran": "2026-12-07T06:22:40Z",
+  "environment": "Linux, Docker, Postgres 17, the OpenBase browser image built from this branch; the openbase binary built from the PR head (after) and from main 2107cf1 (before), each run as `openbase serve`",
+  "commands": [
+    "go build -o openbase-after ./cmd/openbase   # PR head; main checked out elsewhere for openbase-before",
+    "./run-proof.sh ./openbase-after after ./out <repo root>",
+    "./run-proof.sh ./openbase-before before ./out <main checkout>"
+  ],
+  "claims": [
+    {
+      "claim": "With a person's tab and an agent's tab in one session, the agent's own raw CDP client is refused (tab_owned_by_other) when it types into the person's tab",
+      "result": "pass",
+      "evidence": [
+        "after-run.txt",
+        "after-person-tab.png"
+      ]
+    },
+    {
+      "claim": "The same client types into its own tab",
+      "result": "pass",
+      "evidence": [
+        "after-run.txt",
+        "after-agent-tab.png"
+      ]
+    },
+    {
+      "claim": "A person points at an element in the agent's tab with a note; the agent's annotations tool returns the note, the element and a crop",
+      "result": "pass",
+      "evidence": [
+        "after-run.txt",
+        "after-annotation-crop.png"
+      ]
+    },
+    {
+      "claim": "Before (main): the same client types into the person's tab, and there is no ownership or annotation endpoint",
+      "result": "pass",
+      "evidence": [
+        "before-run.txt",
+        "before-person-tab.png"
+      ]
+    }
+  ],
+  "notShown": [
+    "the embed UI (Take tab / Point buttons) in a real page",
+    "Windows and macOS hosts",
+    "local mode (no ownership there)",
+    "Target.getTargets still lists private tabs' URLs and titles (documented under Not covered)"
+  ]
+}
