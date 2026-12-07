@@ -113,7 +113,8 @@ var localTools = map[string]bool{
 
 // localOwn are session tools with a local meaning of their own.
 // handoff opens the page in a window on this machine's screen.
-var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true, "handoff": true}
+// live_view serves a watch-only view on this machine's loopback address.
+var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true, "handoff": true, "live_view": true}
 
 // RemoteOnly are the server-mode tools local mode cannot serve, each with
 // what it needs the server for. With a server configured they are listed
@@ -126,7 +127,6 @@ var RemoteOnly = map[string]string{
 	"run_function":         "compiled functions run in server sessions",
 	"repair_step":          "answers a compiled-function run on the server",
 	"session_extend":       "local sessions have no idle timeout to extend",
-	"live_view":            "live-view links are served by the server",
 	"recording":            "session recordings are made and stored by the server",
 	"audio_record":         "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
 	"audio_play":           "session audio (the virtual speaker and microphone) runs in the server's session sandbox",
@@ -227,6 +227,8 @@ type localSide struct {
 	// context in step with it while the context runs.
 	login string
 	sync  *logins.Sync
+	// live is the connection's live view, nil until live_view starts it.
+	live *localLive
 }
 
 type localTool struct {
@@ -294,6 +296,11 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			t.t.InputSchema = withLocalHandoff(t.t.InputSchema.(*jsonschema.Schema))
 			tt := *t.t
 			tt.Description = "Open the page in a browser window on this machine's screen so the person can log in, solve a CAPTCHA or approve something; the call returns when they press Done (or close the window, or the timeout passes) and the session keeps their cookies and storage. On a server session (session_create where:\"remote\") it creates a live-view link instead; then call wait_for_human."
+			t.t = &tt
+		}
+		if name == "live_view" {
+			tt := *t.t
+			tt.Description = "Get a link where a person on this machine watches the session's active tab live (watch only; it follows tab switches). Use it when the person wants to see what the agent does in the headless browser. For them to take over, use handoff. On a server session it returns the server's live-view links."
 			t.t = &tt
 		}
 		l.listed[name] = true
@@ -445,6 +452,10 @@ func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 func (l *localSide) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.live != nil {
+		l.live.close()
+		l.live = nil
+	}
 	l.saveLoginLocked()
 	if l.b != nil {
 		l.b.Close()
@@ -886,6 +897,15 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 			text = joinLines(text, l.saveLogin())
 		} else {
 			text += "\nThese cookies last until the session ends; pass login:\"<name>\" to handoff to keep them for later sessions and other agents."
+		}
+		return l.localResult(text)
+	case "live_view":
+		if onRemote {
+			return l.forward(ctx, req, name, args)
+		}
+		text, err := l.liveView(ctx)
+		if err != nil {
+			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
 		}
 		return l.localResult(text)
 	case "session_info", "sessions_list":

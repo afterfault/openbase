@@ -170,7 +170,7 @@ server serves every tool (`remote`, or `auto` on a server box),
 
 ## Tools
 
-With no server configured, local mode lists 25 tools. A server lists each
+With no server configured, local mode lists 26 tools. A server lists each
 tool below that its configuration turns on (the inbox tools need a mail
 domain, for example). The server-only tools answer a call by name with what they need and
 how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
@@ -207,7 +207,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
 | `session_use` | server only | local mode has one browser session per connection |
 | `session_extend` | server only | local sessions have no idle timeout to extend |
-| `live_view` | server only | live-view links are served by the server |
+| `live_view` | yes | a watch-only page on `127.0.0.1` that streams the session's active tab (see [live view](#live-view)); on a server session, the server's live-view links |
 | `recording` | server only | session recordings are made and stored by the server |
 | `audio_record` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `audio_play` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
@@ -268,6 +268,29 @@ page you left.
 - Closing the window, `openbase b handback` from another shell, or the timeout
   (`--timeout`, default 10 minutes, at most an hour) also end it; the session
   keeps what the window held then.
+
+## Live view
+
+A local browser is headless by default, so you cannot see what the agent
+does. `live_view` returns a link such as
+`http://127.0.0.1:41873/5f0c…/` that shows the session's active tab as it
+changes, with its title and address above it. Open it in any browser on
+this machine.
+
+- It only shows. For a person to take over the page, use
+  [handoff](#handoff).
+- It follows the agent: to another tab, and to a browser that started
+  again after a crash.
+- It streams only while a page is open on it (Chromium's screencast, JPEG,
+  at most 1280 pixels wide), and takes no lock on the tab, so the agent's
+  calls run as before.
+- It listens on the loopback address only, answers only to its own
+  address (`127.0.0.1:PORT` or `localhost:PORT`), and needs the random
+  token in its path. Anyone on this machine with the link can watch, so
+  treat it like the screen. Fields are not masked: it shows what the tab
+  shows.
+- It lasts until the MCP connection ends; calling `live_view` again returns
+  the same link.
 
 ## Saved logins
 
