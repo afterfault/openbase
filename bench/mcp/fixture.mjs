@@ -81,6 +81,39 @@ const login = page(
 <label>Password <input name="password" type="password" autocomplete="current-password"></label><button>Sign in</button></form>`,
 );
 
+// The checkout task's pages: a catalog that links to product pages, a
+// product page, a checkout form and a confirmation, all under the same
+// header and footer, so an agent reads several pages of one site.
+const catalog = page(
+  "Home Goods: catalog",
+  `<h1>Catalog</h1><p>Free delivery over $50. Members get 10% off.</p><ul>${products
+    .map(
+      (n, i) =>
+        `<li><h2>${n}</h2><p>${n} for every room. Ships in 2 days, 30-day returns.</p><p>$${price(i)}</p><a href="/product/${i}">View ${n}</a></li>`,
+    )
+    .join("")}</ul>`,
+);
+
+const product = (i) =>
+  page(
+    `Home Goods: ${products[i]}`,
+    `<h1>${products[i]}</h1><p>$${price(i)}</p><p>${products[i]} for every room. Ships in 2 days, 30-day returns.</p>
+<label>Colour <select><option>Oak</option><option>Walnut</option><option>White</option></select></label>
+<a href="/checkout?id=${i}">Buy now</a><h2>Reviews</h2><p>4.6 out of 5 from 212 reviews.</p>
+<blockquote>Sturdy and easy to put together. - Sam</blockquote><blockquote>Colour is a little darker than the photo. - Lee</blockquote>`,
+  );
+
+const checkout = page(
+  "Home Goods: checkout",
+  `<h1>Checkout</h1><form method="post" action="/order"><label>Full name <input name="name" required></label>
+<label>Email <input type="email" name="email" required></label><label>Address <input name="address"></label><label>City <input name="city"></label>
+<label>Country <select name="country"><option>United States</option><option>Canada</option><option>United Kingdom</option><option>Germany</option><option>India</option></select></label>
+<fieldset><legend>Shipping</legend><label><input type="radio" name="ship" value="std" checked> Standard (free)</label><label><input type="radio" name="ship" value="exp"> Express ($12)</label></fieldset>
+<label><input type="checkbox" name="terms" required> I accept the terms</label><button type="submit">Place order</button></form>`,
+);
+
+const esc = (s) => String(s || "").replace(/[<&"]/g, "");
+
 // start serves the fixture on a free port; it returns the origin and close.
 export async function start() {
   const srv = http.createServer((req, res) => {
@@ -91,6 +124,31 @@ export async function start() {
     };
     if (url.pathname === "/" || url.pathname === "/shop.html") return send("text/html", shop);
     if (url.pathname === "/login.html") return send("text/html", login);
+    if (url.pathname === "/catalog") return send("text/html", catalog);
+    const pm = url.pathname.match(/^\/product\/(\d+)$/);
+    if (pm && products[Number(pm[1])]) return send("text/html", product(Number(pm[1])));
+    if (url.pathname === "/checkout") return send("text/html", checkout);
+    if (url.pathname === "/order" && req.method === "POST") {
+      let body = "";
+      req.on("data", (c) => {
+        body += c;
+      });
+      req.on("end", () => {
+        res.writeHead(303, { location: `/done?${body}` });
+        res.end();
+      });
+      return;
+    }
+    if (url.pathname === "/done") {
+      const q = url.searchParams;
+      return send(
+        "text/html",
+        page(
+          "Home Goods: order confirmed",
+          `<h1>Order HG-48213 confirmed</h1><p>Thanks ${esc(q.get("name"))}. Shipping: ${esc(q.get("ship"))}. Country: ${esc(q.get("country"))}.</p>`,
+        ),
+      );
+    }
     if (url.pathname === "/api/search") {
       const q = (url.searchParams.get("q") || "").toLowerCase();
       const hits = products.map((n, i) => [n, i]).filter(([n]) => n.toLowerCase().includes(q));

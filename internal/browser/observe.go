@@ -250,8 +250,20 @@ func (now *pageState) changes(old *pageState, limit int) string {
 		return g
 	}
 	dialog := func(role string) bool { return role == "dialog" || role == "alertdialog" }
+	// A <select> whose value changed says which option is chosen: the
+	// options whose selected state changed with it would repeat it.
+	picked := false
+	for _, id := range now.order {
+		if o, ok := old.nodes[id]; ok && !added[id] && now.nodes[id].role == "combobox" && o.value != now.nodes[id].value {
+			picked = true
+			break
+		}
+	}
 	for _, id := range now.order {
 		n := now.nodes[id]
+		if o, ok := old.nodes[id]; picked && ok && n.role == "option" && o.name == n.name && o.value == n.value {
+			continue
+		}
 		if added[id] {
 			if dialog(n.role) {
 				head = append(head, "opened: "+n.line(id))
@@ -534,8 +546,13 @@ func pageOutline(t *axTree, limit int) string {
 // confirmation page then needs no snapshot call.
 const smallPageMax = 2000
 
+// smallPageSeen is how many times smallPageMax a new document's compact
+// view may take before landmarks seen on earlier pages are collapsed.
+const smallPageSeen = 4
+
 // smallPage renders a new document's view (compact, or the full snapshot
-// format) when it fits in limit bytes.
+// format) when it fits in limit bytes; in the compact view, once landmarks
+// the agent saw on an earlier page are cut to a line each (seen.go).
 func (b *Browser) smallPage(ctx context.Context, t *Tab, tree *axTree, limit int, compact bool) (string, bool) {
 	if tree.root == nil {
 		return "", false
@@ -543,7 +560,13 @@ func (b *Browser) smallPage(ctx context.Context, t *Tab, tree *axTree, limit int
 	b.mu.Lock()
 	base, _ := url.Parse(t.URL)
 	b.mu.Unlock()
-	r := &renderer{b: b, ctx: ctx, tab: t, max: limit, compact: compact, hrefs: true, base: base, marks: map[int64]int{}}
+	room := limit
+	if compact {
+		// A page that repeats a long header and footer around a short main
+		// part can still be shown whole once those are cut.
+		room = limit * smallPageSeen
+	}
+	r := &renderer{b: b, ctx: ctx, tab: t, max: room, compact: compact, hrefs: true, base: base, marks: map[int64]int{}}
 	for _, id := range tree.root.ChildIDs {
 		r.walk(tree, tree.nodes[id], 0, "")
 	}
@@ -551,8 +574,17 @@ func (b *Browser) smallPage(ctx context.Context, t *Tab, tree *axTree, limit int
 	if r.truncated || r.sb.Len() == 0 {
 		return "", false
 	}
+	text := r.sb.String()
+	if compact {
+		if len(text) > limit {
+			if text = b.peekSeen(t, text, r.heads); len(text) > limit {
+				return "", false
+			}
+		}
+		text = b.seenBefore(t, r.sb.String(), r.heads, true)
+	}
 	_, total := outline(tree, tree.root)
-	return "new page, " + elements(total) + ":\n" + strings.TrimRight(r.sb.String(), "\n"), true
+	return "new page, " + elements(total) + ":\n" + strings.TrimRight(text, "\n"), true
 }
 
 // keep makes tree the page the tab's next change report is measured

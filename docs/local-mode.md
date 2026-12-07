@@ -186,11 +186,10 @@ server did not answer and how to fix that. `session_create` with
 `where: "remote"` starts a session on the server; when the server does not
 answer it starts a local one and says why.
 
-Every result ends with one line naming what served it, `mode: local (this
-machine's browser)` or `mode: remote (OpenBase server at URL)`, and carries
-`_meta.openbase.mode` (`local` or `remote`). With no local browser, where every
-call goes to the server, only the first result and errors carry that line;
-`_meta.openbase.mode` is on all of them. Whenever the local browser serves page
+The first result names what served it in its last line, `mode: local (this
+machine's browser)` or `mode: remote (OpenBase server at URL)`, and so does
+every error and the first result after the mode changes; every result carries
+`_meta.openbase.mode` (`local` or `remote`). Whenever the local browser serves page
 tools, `openbase_status` reports both sides and why the mode was chosen. When a
 server serves every tool (`remote`, or `auto` on a server box),
 `openbase_status` is listed only while that server does not answer

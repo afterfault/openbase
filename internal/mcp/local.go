@@ -191,7 +191,7 @@ type LocalOptions struct {
 	Spawn func(dir string) error
 }
 
-const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. Every result ends with the mode that served it; openbase_status says why.`
+const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. The first result says which mode serves the tools (again after a switch, and on errors); openbase_status says why.`
 
 // localSide is openbase mcp serving the page tools on this machine's
 // browser, with a server, when configured, for the rest.
@@ -213,6 +213,10 @@ type localSide struct {
 	// onRemote is set after session_create where:"remote": the page tools
 	// go to the server's session until session_release.
 	onRemote bool
+	// stamped is set once a local result has said the mode in its text:
+	// later results carry it only in _meta, unless they are errors or the
+	// mode changed since (onRemote cleared it).
+	stamped bool
 	// safe is the session's safe-action settings as session_create
 	// asked (nil: none); hold is the daemon's hold of the session's
 	// browser context, "" before the browser starts; eff the settings in
@@ -552,7 +556,14 @@ func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name stri
 			out.Content = append(out.Content, &sdk.ImageContent{Data: img.data, MIMEType: img.mime})
 		}
 	}
-	out = stamp(out, ModeLocal, localModeLine)
+	l.mu.Lock()
+	line := ""
+	if out.IsError || !l.stamped {
+		line = localModeLine
+	}
+	l.stamped = true
+	l.mu.Unlock()
+	out = stamp(out, ModeLocal, line)
 	out.Meta[modeMetaKey].(map[string]any)["sessionId"] = localSessionID
 	return out
 }
@@ -799,6 +810,7 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 				if !res.IsError {
 					l.mu.Lock()
 					l.onRemote = true
+					l.stamped = false
 					l.mu.Unlock()
 					l.endLocal(ctx)
 				}
@@ -943,6 +955,9 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 
 func (l *localSide) localResult(text string) *sdk.CallToolResult {
 	res := stamp(toolText(false, text), ModeLocal, localModeLine)
+	l.mu.Lock()
+	l.stamped = true
+	l.mu.Unlock()
 	res.Meta[modeMetaKey].(map[string]any)["sessionId"] = localSessionID
 	return res
 }
@@ -1062,6 +1077,9 @@ func (l *localSide) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct
 		}
 		fmt.Fprintf(&sb, "  tools: %d forwarded to it\n", len(l.listedWhere(func(n string) bool { return !localTools[n] && !localOwn[n] })))
 	}
+	l.mu.Lock()
+	l.stamped = !onRemote
+	l.mu.Unlock()
 	return stamp(toolText(false, strings.TrimRight(sb.String(), "\n")), ModeLocal, localModeLine), nil, nil
 }
 
