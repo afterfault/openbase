@@ -70,7 +70,7 @@ func loadFirewall(getenv func(string) string, run func(bins, args []string, inpu
 	if nerr == nil {
 		return nil
 	}
-	return fmt.Errorf("%s; %v; %v", firewallKernelNeeds, err, nerr)
+	return fmt.Errorf("%s; %w; %w", firewallKernelNeeds, err, nerr)
 }
 
 // runFirewallTool runs the first of bins that is installed, with args and
@@ -92,7 +92,7 @@ func runFirewallTool(bins, args []string, input string) error {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %v: %s", prog.Path(), err, strings.TrimSpace(out.String()))
+		return fmt.Errorf("%s: %w: %s", prog.Path(), err, strings.TrimSpace(out.String()))
 	}
 	return nil
 }
