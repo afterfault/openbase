@@ -198,12 +198,17 @@ func (d *Driver) prepareNetwork(ctx context.Context, name, control string) error
 	if self != "" && ip.IsValid() {
 		return fmt.Errorf("OPENBASE_INTERNAL_URL must name the control plane by DNS name (it is %s) when the control plane runs in a container with per-session networks; or set OPENBASE_SESSION_NETWORKS=shared", host)
 	}
-	_, err = d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{
-		Driver: "bridge", EnableIPv6: new(false),
-		Labels: map[string]string{managed: "true", networkLabel: d.cfg.SessionNetwork},
+	// Right after a burst of sessions ends, their networks may still be
+	// going: wait for those before giving up on the address pools.
+	err = d.createWaitingForDrops(ctx, func() error {
+		_, err := d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+			Driver: "bridge", EnableIPv6: new(false),
+			Labels: map[string]string{managed: "true", networkLabel: d.cfg.SessionNetwork},
+		})
+		return err
 	})
 	if err != nil && !errdefs.IsConflict(err) {
-		if strings.Contains(err.Error(), "non-overlapping") || strings.Contains(err.Error(), "address pool") {
+		if poolsExhausted(err) {
 			return fmt.Errorf("create session network: %w (the Docker daemon has no address pool left; raise default-address-pools in daemon.json, or set OPENBASE_SESSION_NETWORKS=shared)", err)
 		}
 		return fmt.Errorf("create session network: %w", err)
