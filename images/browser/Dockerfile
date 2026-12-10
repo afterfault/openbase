@@ -32,7 +32,7 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}/ trixie-security main" >> /etc/apt/sources.list \
  && apt-get -o Acquire::Retries=3 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-      chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables \
+      chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables nftables \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
       pulseaudio pulseaudio-utils \
  && cd /tmp && apt-get -o Acquire::Retries=3 download fonts-crosextra-carlito fonts-crosextra-caladea \
