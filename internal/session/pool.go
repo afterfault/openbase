@@ -168,7 +168,11 @@ func (s *Service) startSandbox(ctx context.Context, r store.Session, l runtime.L
 	// The seed leaves the map once the sandbox has it, not when Create
 	// returns.
 	if seed, ok := s.fork.seeds.LoadAndDelete(r.ID); ok && err == nil {
-		err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
+		var carried *contract.Carried
+		carried, err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
+		if carried != nil {
+			s.forkq.carried.Store(r.ID, carried)
+		}
 		path = "fork:" + path
 	}
 	return i, path, err
