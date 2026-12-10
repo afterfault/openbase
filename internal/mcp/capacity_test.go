@@ -19,6 +19,7 @@ func TestCapacityRefusalSaysHowLongToWait(t *testing.T) {
 		&store.Busy{Err: store.ErrStartCapacity, RetryAfter: 3 * time.Second, Limit: 4, Starting: 4}: "capacity: 4 starting, retry in 3 s",
 		&store.Busy{Err: store.ErrCapacity, RetryAfter: 1500 * time.Millisecond, Limit: 2}:           "project concurrency limit reached (2 sessions), retry in 2 s",
 		&store.Busy{Err: store.ErrDeploymentCapacity, RetryAfter: 5 * time.Second}:                   "the server is at its session capacity, retry in 5 s",
+		&store.Busy{Err: store.ErrMemoryCapacity, RetryAfter: 5 * time.Second, Starting: 1}:          "capacity: the session host is low on memory, retry in 5 s",
 	} {
 		if msg := describe(err); !strings.Contains(msg, want) {
 			t.Errorf("describe(%v) = %q, want %q", err, msg, want)

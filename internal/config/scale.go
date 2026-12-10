@@ -106,10 +106,15 @@ func scaleSettings(c *Config) error {
 		if spec != "" {
 			return errors.New("set OPENBASE_WARM_POOLS or OPENBASE_WARM_POOL_SIZE, not both")
 		}
-		spec = "default:size=" + n
-		if n != "0" {
-			// The shorthand pool grows with demand, up to 4x its size.
-			spec += ",ratio=" + shorthandRatio
+		size, err := strconv.Atoi(n)
+		if err != nil || size < 0 {
+			return errors.New("OPENBASE_WARM_POOL_SIZE must be a whole number, 0 for no pool")
+		}
+		// 0 is no pool, so nothing is claimed from browsers an earlier
+		// size left behind; the shorthand pool grows with demand, up to 4x
+		// its size.
+		if size > 0 {
+			spec = fmt.Sprintf("default:size=%d,ratio=%s", size, shorthandRatio)
 		}
 	}
 	c.Warm.Pools, err = ParsePools(spec, c.Region)

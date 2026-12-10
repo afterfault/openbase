@@ -66,9 +66,11 @@ services:
       # memory, so a burst over what it can start answers 429 at once.
       OPENBASE_MAX_SESSIONS: ${OPENBASE_MAX_SESSIONS:-auto}
       OPENBASE_MAX_STARTING: ${OPENBASE_MAX_STARTING:-auto}
+      OPENBASE_SESSION_WORKING_SET: ${OPENBASE_SESSION_WORKING_SET:-512m}
+      OPENBASE_HOST_MEMORY_FLOOR: ${OPENBASE_HOST_MEMORY_FLOOR:-auto}
       OPENBASE_DISCONNECT_GRACE: ${OPENBASE_DISCONNECT_GRACE:-5s}
       # Two browsers started ahead of demand, so a plain create is a claim
-      # (well under a second) instead of a cold start; 0 turns the pool off.
+      # (well under a second) instead of a cold start; 0 is no pool.
       OPENBASE_WARM_POOL_SIZE: ${OPENBASE_WARM_POOL_SIZE:-2}
       OPENBASE_SESSION_LABELS: ${OPENBASE_SESSION_LABELS:-}
       OPENBASE_DEFAULT_CONCURRENCY: ${OPENBASE_DEFAULT_CONCURRENCY:-25}

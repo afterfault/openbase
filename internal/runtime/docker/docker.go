@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -52,7 +53,12 @@ type Driver struct {
 	// debug: OPENBASE_SANDBOX_DEBUG under runc; the profile logs denials.
 	debug bool
 	iso   isolation
+	// dropping counts this process's sandbox removals in flight whose
+	// sandbox had a network of its own.
+	dropping atomic.Int32
 }
+
+var _ runtime.NetworkReporter = (*Driver)(nil)
 
 // New validates the configured seccomp file before creating any sandbox.
 func New(cfg config.Config) (*Driver, error) {
@@ -490,6 +496,10 @@ func (d *Driver) Remove(ctx context.Context, id string) error {
 	if v, err := d.c.ContainerInspect(ctx, i.ID, client.ContainerInspectOptions{}); err == nil && v.Container.Config != nil {
 		i.functionVolume = v.Container.Config.Labels[volumeLabel]
 		i.network = v.Container.Config.Labels[sessionNetLabel]
+	}
+	if i.network != "" && i.network != d.cfg.SessionNetwork {
+		d.dropping.Add(1)
+		defer d.dropping.Add(-1)
 	}
 	if i.Paused {
 		// A frozen agent cannot act on the stop signal.
