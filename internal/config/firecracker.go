@@ -30,6 +30,12 @@ type Firecracker struct {
 	Uffd bool
 	// CheckpointTTL is how long a checkpoint is kept for forks.
 	CheckpointTTL time.Duration
+	// CheckpointDir holds checkpoints; empty means Dir/checkpoints.
+	CheckpointDir string
+	// FullCheckpoints writes all of guest memory while the source is paused
+	// (OPENBASE_FIRECRACKER_CHECKPOINTS=full) instead of only the pages it
+	// wrote since its last snapshot or restore (diff, the default).
+	FullCheckpoints bool
 }
 
 func firecrackerSettings(c *Config) error {
@@ -57,6 +63,14 @@ func firecrackerSettings(c *Config) error {
 	}
 	if f.CheckpointTTL, err = time.ParseDuration(setting("FIRECRACKER_CHECKPOINT_TTL", "1h")); err != nil || f.CheckpointTTL <= 0 {
 		return errors.New("invalid OPENBASE_FIRECRACKER_CHECKPOINT_TTL")
+	}
+	f.CheckpointDir = setting("FIRECRACKER_CHECKPOINT_DIR", "")
+	switch setting("FIRECRACKER_CHECKPOINTS", "diff") {
+	case "diff":
+	case "full":
+		f.FullCheckpoints = true
+	default:
+		return errors.New("OPENBASE_FIRECRACKER_CHECKPOINTS must be diff or full")
 	}
 	c.Firecracker = f
 	return nil

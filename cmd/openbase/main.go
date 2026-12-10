@@ -602,7 +602,7 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
 	f := cfg.Firecracker
 	d, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
-		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
+		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL, CheckpointDir: f.CheckpointDir, FullCheckpoints: f.FullCheckpoints})
 	if err != nil {
 		return nil, nil, err
 	}

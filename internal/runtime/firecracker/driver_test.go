@@ -247,19 +247,21 @@ func TestRestoreRequest(t *testing.T) {
 		Vsock struct {
 			Path string `json:"uds_path"`
 		} `json:"vsock_override"`
+		Track bool `json:"track_dirty_pages"`
 	}
 	if err := json.Unmarshal([]byte(r[2]), &body); err != nil {
 		t.Fatal(err)
 	}
 	if r[0] != http.MethodPut || r[1] != "/snapshot/load" || body.SnapshotPath != "/s/vm.snap" || body.MemBackend.Type != "Uffd" ||
 		body.MemBackend.Path != "/v/uffd.sock" || !body.ResumeVM || len(body.Net) != 1 || body.Net[0].IfaceID != "eth0" ||
-		body.Net[0].Dev != "obfct3" || body.Vsock.Path != "/v/v.sock" {
+		body.Net[0].Dev != "obfct3" || body.Vsock.Path != "/v/v.sock" || body.Track {
 		t.Fatalf("%v %+v", r, body)
 	}
-	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap"}); err != nil {
+	if err := m.Restore(ctx, Restore{State: "/s/vm.snap", Mem: "/s/mem.snap", TrackDirtyPages: true}); err != nil {
 		t.Fatal(err)
 	}
-	if r := <-got; !strings.Contains(r[2], `"mem_backend":{"backend_path":"/s/mem.snap","backend_type":"File"}`) || strings.Contains(r[2], "overrides") {
+	if r := <-got; !strings.Contains(r[2], `"mem_backend":{"backend_path":"/s/mem.snap","backend_type":"File"}`) || strings.Contains(r[2], "overrides") ||
+		!strings.Contains(r[2], `"track_dirty_pages":true`) {
 		t.Fatalf("file backend: %s", r[2])
 	}
 	if err := m.Pause(ctx); err != nil {

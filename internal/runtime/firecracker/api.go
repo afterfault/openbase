@@ -197,9 +197,31 @@ func (m *Machine) Resume(ctx context.Context) error {
 	return m.API.Patch(ctx, "/vm", map[string]string{"state": "Resumed"})
 }
 
-// Snapshot writes a full snapshot of a paused machine.
+// Snapshot writes a full snapshot of a paused machine, synced to disk.
 func (m *Machine) Snapshot(ctx context.Context, state, mem string) error {
-	return m.API.Put(ctx, "/snapshot/create", map[string]any{"snapshot_type": "Full", "snapshot_path": state, "mem_file_path": mem})
+	return m.CreateSnapshot(ctx, SnapshotRequest{State: state, Mem: mem, Sync: true})
+}
+
+// SnapshotRequest says what PUT /snapshot/create writes.
+type SnapshotRequest struct {
+	State, Mem string
+	// Diff writes only the guest pages written since the machine's last
+	// snapshot or restore, which needs dirty page tracking from the load on
+	// (Restore.TrackDirtyPages). Mem is then as long as guest memory, with a
+	// hole wherever a page was not written.
+	Diff bool
+	// Sync has Firecracker fsync both files before it answers.
+	Sync bool
+}
+
+// CreateSnapshot writes a snapshot of a paused machine.
+func (m *Machine) CreateSnapshot(ctx context.Context, s SnapshotRequest) error {
+	typ := "Full"
+	if s.Diff {
+		typ = "Diff"
+	}
+	return m.API.Put(ctx, "/snapshot/create", map[string]any{"snapshot_type": typ, "snapshot_path": s.State, "mem_file_path": s.Mem,
+		"sync_snapshot_files": s.Sync})
 }
 
 // Restore says how to load a snapshot into a fresh process.
@@ -210,6 +232,9 @@ type Restore struct {
 	UffdSocket    string
 	Tap, Vsock    string
 	ClockRealtime bool
+	// TrackDirtyPages turns on KVM's dirty page log, which diff snapshots
+	// need.
+	TrackDirtyPages bool
 }
 
 // Restore loads a snapshot and resumes the guest.
@@ -219,7 +244,7 @@ func (m *Machine) Restore(ctx context.Context, r Restore) error {
 		backend = map[string]any{"backend_type": "Uffd", "backend_path": r.UffdSocket}
 	}
 	body := map[string]any{"snapshot_path": r.State, "mem_backend": backend, "resume_vm": true,
-		"clock_realtime": r.ClockRealtime}
+		"clock_realtime": r.ClockRealtime, "track_dirty_pages": r.TrackDirtyPages}
 	if r.Tap != "" {
 		body["network_overrides"] = []map[string]string{{"iface_id": "eth0", "host_dev_name": r.Tap}}
 	}
