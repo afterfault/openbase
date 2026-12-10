@@ -282,7 +282,9 @@ func TestLiveForkQueueStreamCarry(t *testing.T) {
 			t.Fatalf("waitSec 0: %d started, %d failed (%s)", len(out.Sessions), out.Failed, out.Error)
 		}
 	})
-	cdp(t, conn, "Browser.getVersion", map[string]any{}, "", nil)
+	// The source is still up. A new connection: the first one was not read
+	// while the forks above ran, so the gateway's keepalive may have closed it.
+	cdp(t, dial(t, src.ConnectURL), "Browser.getVersion", map[string]any{}, "", nil)
 	f.json(t.Context(), "POST", "/v1/sessions/"+src.ID+"/fork", f.key, `{"carry":["heap"]}`).expect(t, 400, nil)
 	f.json(t.Context(), "POST", "/v1/sessions/"+src.ID+"/fork", f.key, `{"waitSec":301}`).expect(t, 400, nil)
 }
