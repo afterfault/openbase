@@ -38,6 +38,7 @@ func TestDriverOnKVM(t *testing.T) {
 	for _, uffd := range []bool{false, true} {
 		t.Run(map[bool]string{false: "file", true: "uffd"}[uffd], func(t *testing.T) { driverOnKVM(t, snap, uffd) })
 	}
+	t.Run("prewarm", func(t *testing.T) { prewarmOnKVM(t, snap) })
 	t.Run("sweep", func(t *testing.T) { sweepOnKVM(t, snap) })
 	if taps := hostTaps(); len(taps) != 0 {
 		t.Fatalf("taps left on the host: %v", taps)
@@ -66,16 +67,17 @@ func linkExists(name string) bool {
 // that Sweep removes all three.
 func sweepOnKVM(t *testing.T, snap string) {
 	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
-		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
+		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Memory: "file", CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer d.Close()
 	stale := filepath.Join(cfg.Dir, "vms", "fc-stale")
 	if err := os.MkdirAll(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := ip("tuntap", "add", "dev", tapName(4000), "mode", "tap"); err != nil {
+	if err := createTap(tapName(4000)); err != nil {
 		t.Fatal(err)
 	}
 	prog, err := safeexec.Abs(cfg.Binary)
@@ -112,13 +114,65 @@ func sweepOnKVM(t *testing.T, snap string) {
 	}
 }
 
-func driverOnKVM(t *testing.T, snap string, uffd bool) {
+func prewarmOnKVM(t *testing.T, snap string) {
 	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
-		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Uffd: uffd, CheckpointTTL: time.Hour}
+		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"),
+		Memory: "auto", Prewarm: 2, CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer d.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := d.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PrewarmReady(ctx, 2); err != nil {
+		t.Fatalf("prewarm ready: %v", err)
+	}
+	stopControl := stubControl(t, d.base.ControlURL)
+	defer stopControl()
+	launch := runtime.Launch{SessionID: "it-pre-" + randHex(4), Token: randHex(16), ControlURL: d.base.ControlURL,
+		Config: contract.SessionConfig{Viewport: d.base.Config.Viewport, Headless: d.base.Config.Headless}}
+	t0 := time.Now()
+	inst, err := d.Start(ctx, launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy(ctx, t, inst.AgentURL, launch.Token)
+	t.Logf("prewarmed start to healthy: %v", time.Since(t0))
+	if healthyOnce(ctx, inst.AgentURL, d.base.PoolToken) == nil {
+		t.Error("the pool token still works after the claim")
+	}
+	v, _ := d.get(inst.ID)
+	if b, err := os.ReadFile("/sys/class/net/" + v.tap + "/brport/isolated"); err != nil || strings.TrimSpace(string(b)) != "1" {
+		t.Fatalf("tap %s is not an isolated bridge port: %q %v", v.tap, b, err)
+	}
+	if err := d.Remove(ctx, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if taps := hostTaps(); len(taps) != 0 {
+		t.Fatalf("Close left prewarmed taps behind: %v", taps)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "pre")); !os.IsNotExist(err) {
+		t.Fatalf("Close left prewarm directory behind: %v", err)
+	}
+}
+
+func driverOnKVM(t *testing.T, snap string, uffd bool) {
+	mem := "file"
+	if uffd {
+		mem = "uffd"
+	}
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Memory: mem, Uffd: uffd, CheckpointTTL: time.Hour}
+	d, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if err := d.Ping(ctx); err != nil {

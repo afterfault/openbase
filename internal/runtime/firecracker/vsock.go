@@ -19,18 +19,20 @@ const GuestPort = 52
 
 // GuestRequest is one command to the guest init, one JSON line per request.
 type GuestRequest struct {
-	// Op is "status", "identity", "claim", "rand" or "log".
+	// Op is "status", "identity", "claim", "rand", "log" or "eth0down".
 	Op string `json:"op"`
 	// Identity: the clone's new MAC, address and prefix, gateway, the host's
 	// wall clock and the session it serves.
-	MAC       string `json:"mac,omitempty"`
-	IP        string `json:"ip,omitempty"`
-	Prefix    int    `json:"prefix,omitempty"`
-	Gateway   string `json:"gw,omitempty"`
-	UnixNanos int64  `json:"unixNanos,omitempty"`
-	Session   string `json:"session,omitempty"`
+	MAC        string `json:"mac,omitempty"`
+	IP         string `json:"ip,omitempty"`
+	Prefix     int    `json:"prefix,omitempty"`
+	Gateway    string `json:"gw,omitempty"`
+	GatewayMAC string `json:"gwMac,omitempty"`
+	UnixNanos  int64  `json:"unixNanos,omitempty"`
+	Session    string `json:"session,omitempty"`
 	// Claim: the guest init posts Claim (a contract.ClaimRequest) to its
-	// warm agent with the pool token Token, inside the guest.
+	// warm agent with the pool token Token, inside the guest. When set on an
+	// "identity" request, both run in one vsock round trip.
 	Token string          `json:"token,omitempty"`
 	Claim json.RawMessage `json:"claim,omitempty"`
 }
@@ -40,6 +42,10 @@ type GuestReply struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	Ready bool   `json:"ready"`
+	// Claimed is true when an "identity" request also claimed the warm agent
+	// in the same round trip. Older guest inits leave it false so the host
+	// falls back to a separate "claim" call.
+	Claimed bool `json:"claimed,omitempty"`
 	// BeforeNanos is the guest's wall clock when the identity arrived, before
 	// it was corrected; AfterNanos after.
 	BeforeNanos int64 `json:"beforeNanos,omitempty"`
@@ -100,13 +106,21 @@ func GuestCall(ctx context.Context, uds string, req GuestRequest) (GuestReply, e
 }
 
 func guestCallOnce(ctx context.Context, uds string, req GuestRequest) (GuestReply, error) {
-	one, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	c, br, err := DialVsock(one, uds, GuestPort)
+	// Bound only the vsock CONNECT handshake so a stalled pre-reset connect
+	// retries quickly, while an accepted request gets ctx's full deadline and
+	// is not re-sent under heavy burst contention.
+	dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	c, br, err := DialVsock(dialCtx, uds, GuestPort)
+	cancel()
 	if err != nil {
 		return GuestReply{}, err
 	}
 	defer c.Close() //nolint:errcheck // one request per connection
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Time{})
+	}
 	b, _ := json.Marshal(req)
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return GuestReply{}, err

@@ -29,11 +29,18 @@ type Config struct {
 	Bridge string
 	// Subnet is an IPv4 prefix; microVMs take addresses from its third host on.
 	Subnet netip.Prefix
+	// Memory selects how guest memory is restored: "" or "auto" uses uffd with
+	// working-set prefetch when Snapshot/ws.json exists and file otherwise;
+	// "file" always maps the snapshot copy-on-write; "uffd" always uses uffd.
+	Memory string
 	// Uffd serves guest memory from a userfaultfd page server, which copies
-	// each page into the microVM's own memory as it is first touched. Off,
-	// the snapshot file is mapped copy-on-write: pages a microVM only reads
-	// stay shared with every other microVM restored from it.
+	// each page into the microVM's own memory as it is first touched
+	// (equivalent to Memory: "uffd").
 	Uffd bool
+	// Prewarm is the number of pre-spawned Firecracker processes and
+	// pre-created taps kept ready for restores (0 disables). Call Close to
+	// release pre-warmed resources on shutdown.
+	Prewarm int
 	// CheckpointTTL is how long Maintain keeps a checkpoint for forks.
 	CheckpointTTL time.Duration
 }

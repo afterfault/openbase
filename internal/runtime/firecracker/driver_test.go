@@ -76,11 +76,19 @@ func TestStartRefusesWhatTheSnapshotCannotBecome(t *testing.T) {
 }
 
 // stateDir is a state directory short enough for the driver's sockets: the
-// test's temporary directory, or one under /tmp when TMPDIR is too long.
+// test's temporary directory, a short directory under TMPDIR, or one under /tmp
+// when TMPDIR itself is too long.
 func stateDir(t *testing.T) string {
 	t.Helper()
 	if dir := filepath.Join(t.TempDir(), "state"); checkSocketDir(dir) == nil {
 		return dir
+	}
+	if dir, err := os.MkdirTemp("", "obfc"); err == nil {
+		if checkSocketDir(dir) == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			return dir
+		}
+		_ = os.RemoveAll(dir)
 	}
 	dir, err := os.MkdirTemp("/tmp", "obfc")
 	if err != nil {
@@ -136,6 +144,40 @@ func TestNew(t *testing.T) {
 	long.Dir = filepath.Join(dir, strings.Repeat("d", 100))
 	if _, err := New(long); err == nil || !strings.Contains(err.Error(), long.Dir) || !strings.Contains(err.Error(), "108 bytes") {
 		t.Fatalf("long state directory: %v", err)
+	}
+	// Memory mode "auto" (default) uses file when no ws.json exists, and
+	// activates uffd + compiled prefetch automatically once ws.json is present.
+	if d.pages != nil || d.plan != nil {
+		t.Fatalf("auto without ws.json opened uffd: pages=%v plan=%v", d.pages, d.plan)
+	}
+	if err := os.WriteFile(filepath.Join(snap, "mem.snap"), make([]byte, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snap, "ws.json"), []byte("[0,4096]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dAuto, err := New(cfg)
+	if err != nil {
+		t.Fatalf("auto with ws.json: %v", err)
+	}
+	defer dAuto.Close()
+	if dAuto.pages == nil || dAuto.plan == nil || dAuto.plan.Pages() != 2 {
+		t.Fatalf("auto with ws.json: pages=%v plan=%v", dAuto.pages, dAuto.plan)
+	}
+	fileOnly := cfg
+	fileOnly.Memory = "file"
+	dFile, err := New(fileOnly)
+	if err != nil {
+		t.Fatalf("explicit file with ws.json: %v", err)
+	}
+	defer dFile.Close()
+	if dFile.pages != nil || dFile.plan != nil {
+		t.Fatalf("explicit file opened uffd: pages=%v plan=%v", dFile.pages, dFile.plan)
+	}
+	badMem := cfg
+	badMem.Memory = "huge"
+	if _, err := New(badMem); err == nil {
+		t.Error("invalid memory mode accepted")
 	}
 }
 
@@ -210,7 +252,7 @@ func TestAgentPostRetriesWhileUnavailable(t *testing.T) {
 // fakeAPI records the requests a Machine sends to its API socket.
 func fakeAPI(t *testing.T) (*Machine, chan [3]string) {
 	t.Helper()
-	sock := filepath.Join(shortDir(t), "api.sock")
+	sock := filepath.Join(stateDir(t), "api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

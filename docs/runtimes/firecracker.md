@@ -19,31 +19,42 @@ for; read [the numbers](#measurements) with that in mind.
 
 - **One base snapshot per launch configuration.** `bench/firecracker` builds a root
   filesystem from the browser image (`images/browser/Dockerfile`), boots it with a
-  small init (`fcinit`) that starts the agent warm, waits until the agent's
-  Chromium answers, and takes a full snapshot: `vm.snap` (device state, 20 KiB) and
-  `mem.snap` (guest memory, 1 GiB for the default 2 vCPU, 1 GiB VM). `base.json` next
-  to them records the warm agent's pool token, the control-plane URL it calls
-  back to and its launch settings.
-- **Start = restore + claim.** The driver gives the session a network slot (tap
-  device, MAC and IPv4 address from `OPENBASE_FIRECRACKER_SUBNET`), starts a
-  Firecracker process, loads the snapshot with the tap and vsock overridden,
-  and sends the guest an identity call over vsock. The guest takes its new MAC
-  and address, sets its clock from the host, and the kernel reseeds its RNG from
-  the VM generation ID that changes on every restore. The driver then claims the
-  warm agent with the session's token over the same vsock channel, exactly like a
-  Docker warm pool claim; from then on the agent refuses the snapshot's pool token.
-  Only then does the tap join the bridge, as an isolated port, so two clones never
-  answer for the same address and no clone on the network still accepts the shared
-  pool token.
-- **Guest memory** comes from the snapshot file in one of two ways:
-  - `OPENBASE_FIRECRACKER_MEMORY=file` (default): Firecracker maps `mem.snap` privately.
-    Pages a clone only reads stay in the host page cache, shared by every clone;
-    a clone pays only for the pages it writes.
+  small init (`fcinit`) that starts the agent warm, waits until Chromium answers
+  and settles, brings `eth0` down (so restore does not pay `synchronize_rcu()` to
+  reconfigure it), and takes a full snapshot: `vm.snap` (device state, 20 KiB) and
+  `mem.snap` (guest memory, 1 GiB for the default 1 vCPU, 1 GiB VM). The warm agent
+  keeps one pre-dialed idle WebSocket to Chromium's browser endpoint across the
+  snapshot so the first `/cdp` client skips the local WebSocket handshake.
+  `base.json` next to the snapshot records the warm agent's pool token, the
+  control-plane URL it calls back to and its launch settings.
+- **Start = restore + claim.** A small prewarm pool (`OPENBASE_FIRECRACKER_PREWARM`,
+  default 2) keeps Firecracker processes and tap devices ready with their API
+  sockets open. `Start` takes a prewarmed process (or spawns one if the pool is
+  empty), loads the snapshot with the tap and vsock overridden, and sends a single
+  combined identity-and-claim call over vsock. Inside the guest, `fcinit` sets the
+  wall clock from the host, claims the warm agent over a pre-opened loopback
+  connection (before bringing `eth0` up, so Chromium's network watcher does not
+  wake during claim), and configures the new MAC, IPv4 address, route and static
+  gateway ARP entry; the kernel reseeds its RNG from the VM generation ID that
+  changes on every restore. From then on the agent refuses the snapshot's pool
+  token (older snapshots that do not handle the combined call fall back to a
+  second vsock claim call). Only then does the driver attach the tap to the bridge
+  via netlink as an isolated port and install static neighbor/FDB entries, so two
+  clones never answer for the same address, no clone on the network still accepts
+  the shared pool token, and the first TCP handshake does not wait on ARP.
+- **Guest memory** comes from the snapshot file in one of three modes (`OPENBASE_FIRECRACKER_MEMORY`):
+  - `auto` (default): uses `uffd` with fault-order working-set prefetch when the
+    snapshot directory contains a `ws.json`, and `file` otherwise.
+  - `file`: Firecracker maps `mem.snap` privately. Pages a clone only reads stay
+    in the host page cache, shared by every clone; a clone pays only for the pages
+    it writes.
   - `uffd`: memory is anonymous and filled on fault by a userfaultfd page
     server in the control plane. If the snapshot directory has a `ws.json`
-    (the pages a restore touched, recorded with `fcspike burst -record`), those
-    pages are copied in before the guest runs. Each clone owns every page it
-    touched, so this trades memory sharing for fewer faults.
+    (the pages a restore touched, recorded with `fcspike burst -record`), the
+    driver compiles the prefetch plan once at startup (deduplicating and
+    pre-classifying zero pages) and streams it in fault order as soon as the
+    UFFD session connects, concurrently with the guest. Each clone owns every
+    page it touched, trading memory sharing for lower latency and fewer faults.
 - **Pause, checkpoint, fork.** Pause and resume map to Firecracker's VM state.
   A checkpoint is live: the driver pauses the VM's vCPUs, Firecracker writes a
   full snapshot under `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for
@@ -122,7 +133,8 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_DIR` | `/var/lib/openbase/firecracker` | per-VM sockets and logs, checkpoints |
 | `OPENBASE_FIRECRACKER_BRIDGE` | `obfc0` | bridge the taps join |
 | `OPENBASE_FIRECRACKER_SUBNET` | `10.210.0.0/16` | IPv4, /29 or wider; first host is the bridge |
-| `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file` or `uffd` |
+| `OPENBASE_FIRECRACKER_MEMORY` | `auto` | `auto` (`uffd` + prefetch when `ws.json` exists, else `file`), `file`, or `uffd` |
+| `OPENBASE_FIRECRACKER_PREWARM` | `2` | pre-spawned Firecracker processes and taps ready for restore (`0`-`64`; `0` disables) |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
 
 The driver test against a real snapshot (start, claim, pause, resume,
@@ -248,87 +260,135 @@ Run this runtime only for trusted users on a host that serves nothing else.
 
 All numbers come from one shared cloud VM with 8 vCPUs and 62 GiB, the same
 kind of host as [benchmarks.md](../benchmarks.md). The host is itself a KVM
-guest, so the microVMs ran under nested virtualisation. Other workloads kept its
-load average between 40 and 300 and its CPU pressure between 60% and 95% for the
-whole run. The runs were capped at 4 CPUs and 12 GiB with
-`systemd-run --scope`, but the scope only got 0.3-1.8 cores, because other cgroups
-competed for the same CPUs (it was hardly ever throttled by its own quota).
-Each run notes its host load. Firecracker 1.18.0, a 6.1 guest kernel, 2 vCPUs
-and 1 GiB per microVM, and Chromium from `openbase/browser` in headless mode. Restore to
-CDP ready runs from the moment the harness starts the Firecracker process to the
-first `Browser.getVersion` reply through the claimed agent. Reproduce with
-[bench/firecracker](../../bench/firecracker/README.md).
+guest, so the microVMs ran under nested virtualisation. Firecracker 1.18.0,
+a 6.1 guest kernel, 1 GiB RAM per microVM, and Chromium from `openbase/browser`
+in headless mode. Restore to CDP ready runs from the moment the harness starts
+a restore to the first `Browser.getVersion` reply through the claimed agent.
+Reproduce with [bench/firecracker](../../bench/firecracker/README.md).
+
+Because other workloads on the shared host move its load average between 5 and
+300, every table records the host 1-minute load average and how many cores the
+`systemd-run --scope` cgroup actually received during the run (`CPUQuota=300%`,
+`MemoryMax=12G` for the before/after runs; `CPUQuota=400%` for the earlier
+high-load spike runs).
 
 ### One session
 
-| Memory | Page cache | Restore to CDP ready | Snapshot loaded | Firecracker CPU |
-| --- | --- | --- | --- | --- |
-| file | warm | 1.04-2.96 s (5 runs, p50 2.09 s) | 28-94 ms | 0.74-1.04 s |
-| uffd | warm | 2.51-3.77 s (2 runs) | 27-49 ms | 1.16-1.45 s |
-| uffd + prefetch | warm | **0.93**-1.64 s (3 runs) | 23-163 ms | 0.35-0.49 s |
-| file | cold | 3.55 s | 56 ms | 1.32 s |
-| uffd + prefetch | cold | 3.48 s | 69 ms | 0.82 s |
+Each row is 5 runs with a warm host page cache on the same host. **Before** is
+the original 2-vCPU snapshot and restore path (spawn on demand, `ip`
+subprocesses, separate `identity` and `claim`, no warm CDP socket). **After** is
+the 1-vCPU settled snapshot with `eth0` down at snapshot time, pre-spawned
+Firecracker processes and taps, netlink + static ARP/FDB, combined
+identity+claim before `eth0` up, pre-dialed CDP browser WebSocket, and
+pre-compiled fault-order prefetch.
 
-The fastest run, phase by phase: snapshot loaded and vCPUs running at 163 ms,
-identity call answered at 489 ms (77 ms of it inside the guest), claim done at
-739 ms, first CDP reply at 928 ms. Loading the snapshot is fast; what takes the
-time is the guest getting its memory back and the browser running again, and on
-this host that is CPU time. Prefetching the 91 MiB working set (23,387 pages,
-recorded once) cut a restore's CPU by about two thirds against faulting the same
-pages one at a time.
+| Run | Memory | vCPUs | Load (1m) | Cores got | Restore to CDP ready (range / p50) | Snapshot loaded (p50) | Identity + claim (p50) | Firecracker CPU (p50) | RSS at ready (p50) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Earlier spike (heavy load) | file | 2 | 40-300 | 0.3-1.8 | 1.04-2.96 s (p50 2.09 s) | 28-94 ms | — | 740-1040 ms | — |
+| Earlier spike (heavy load) | uffd + prefetch | 2 | 40-300 | 0.3-1.8 | 0.93-1.64 s (3 runs) | 23-163 ms | 739 ms (best) | 350-490 ms | — |
+| Before | file | 2 | 11.3-12.3 | 0.99 | 313-450 ms (p50 377 ms) | 23.5 ms | 305.9 ms | 340 ms | 162.8 MiB |
+| Before | uffd + prefetch | 2 | 12.3-12.5 | 0.91 | 232-352 ms (p50 301 ms) | 35.6 ms | 267.9 ms | 180 ms | 62.0 MiB |
+| Before | file | 2 | 5.4-8.8 | 1.18 | 233-1199 ms (p50 262 ms) | 18.0 ms | 210.2 ms | 320 ms | 85.9 MiB |
+| Before | uffd + prefetch | 2 | 5.4-8.8 | 1.15 | 169-1164 ms (p50 198 ms) | 20.7 ms | 167.1 ms | 170 ms | 61.7 MiB |
+| **After** | **uffd + prefetch (`auto`)** | **1** | **7.7-7.9** | **0.95** | **172-230 ms (p50 199 ms)** | **22.6 ms** | **119.2 ms** | **140 ms** | **42.8 MiB** |
+| **After** | **file** | **1** | **7.7-7.9** | **0.84** | **190-286 ms (p50 272 ms)** | **12.1 ms** | **183.9 ms** | **210 ms** | **74.7 MiB** |
+| After (moderate load) | uffd + prefetch (`auto`) | 1 | 19.9-22.9 | 0.77 | 226-274 ms (p50 240 ms) | 32.2 ms | 162.8 ms | 150 ms | 29.6 MiB |
+| Before vs After (heavy load, 3 runs) | file -> uffd + prefetch | 2 -> 1 | 71.6-86.9 | 0.52 -> 0.67 | 1439 ms -> **415 ms** (p50) | 43.0 -> 46.1 ms | 1245 -> 286 ms | 720 -> 210 ms | 151.7 -> 37.1 MiB |
+
+In the low-load before runs (load 5.4-8.8), 1 of 5 restores in both `file`
+(1199 ms) and `uffd + prefetch` (1164 ms) hit a ~1 s ARP/TCP-SYN stall after
+attaching the tap, and the 2-vCPU guests consumed 1.15-1.18 cores and 170-320 ms
+of CPU. After the changes, 10 of 10 single-session restores (5 `uffd + prefetch`
+and 5 `file`) finished under 286 ms with zero stalls, 140 ms Firecracker CPU
+in `uffd + prefetch` (only 31-77 demand faults out of 10,031 prefetched pages),
+and 210 ms CPU in `file`.
+
+Phase breakdown for the median `uffd + prefetch` restore after the changes
+(load 7.7, 0.92 cores): pre-spawned process ready at **0.1 ms**, snapshot loaded
+and vCPUs running at **22.6 ms** (p50 across the 5 runs; 32.0 ms on run 4),
+combined identity+claim answered over vsock at **116.0 ms** (39.6 ms inside the
+guest), tap attached and static neighbor installed via netlink at **119.2 ms**,
+first `Browser.getVersion` CDP reply at **198.6 ms**.
+
+### Optimisations tried
+
+Each change was measured on this host; only the ones that helped were kept:
+
+- **Pre-spawned Firecracker processes (`OPENBASE_FIRECRACKER_PREWARM`) — kept:** cut process spawn and API-socket wait from 1.2-18 ms (single) and 13-219 ms (50-clone burst) to 0.0-0.2 ms.
+- **Pre-created taps, direct netlink attach and static ARP/FDB — kept:** replaced `ip` subprocesses (~40-60 ms in the driver, 10-22 ms in the harness) with <4 ms netlink calls and eliminated ~1 s ARP/SYN stalls (first TCP SYN-ACK dropped from 10-27 ms to 0.8-4.5 ms).
+- **Combined identity + claim in one vsock round trip, claimed before `eth0` up over a warm loopback socket — kept:** removed a vsock round trip and kept Chromium's network watcher asleep during claim, cutting ~1,500-2,000 page faults and shrinking the recorded working set from 15,698 to 4,690-10,031 pages.
+- **`eth0` down and CPU settled before snapshot — kept:** avoided `virtnet_close`/`synchronize_rcu()` on restore (guest `eth0` reconfiguration dropped from 53-135 ms to 0.2 ms) and stopped clones replaying Chromium startup work.
+- **Warm browser CDP WebSocket held across the snapshot — kept:** skipped the local `/cdp` upstream handshake, cutting `/cdp` upgrade to 280 page faults and keeping first-command latency flat under 50-clone contention (where fresh local handshakes hit the 5 s timeout).
+- **1 vCPU instead of 2 vCPUs — kept (`fcspike boot` default):** eliminated cross-vCPU lock-holder preemption under contention, cutting Firecracker CPU per clone from 230 to 140 ms (single), 680-970 to 290-570 ms (10 clones) and 2,140 to 990-1,090 ms (50 clones).
+- **Fault-order working-set prefetch on by default (`auto`) — kept:** pre-compiling `ws.json` once and streaming pages in fault order concurrently on UFFD connect beat sorted-concurrent (415 vs 618 ms at load 75) and prefetch-before-resume (760 ms), hitting 98-99.4% prefetch coverage.
+- **No blind backoff after vsock reset — kept the timeout fix, dropped guest-push:** `DialVsock` succeeded on attempt 1 in 15 of 15 restores (Firecracker queues `CONNECT` before `/snapshot/load` returns), and racing a guest-pushed connection was within noise (352 vs 339 ms p50 at load 44); kept the fix that bounds only `DialVsock` (not the accepted RPC) to 3 s so bursts do not abort and retry in-flight calls.
+- **Snapshot memory on `tmpfs` or huge pages — dropped:** 4 KiB `tmpfs` matched warm ext4 page cache while pinning 1 GiB of RAM, and `tmpfs` `huge=always` only got 2 MiB of huge pages on this fragmented shared host (`HugePages_Total: 0`).
+- **Clock-jump timer storm — no change needed:** probing a 0 s vs +75 h `CLOCK_REALTIME` jump on a settled snapshot differed by only 13 page faults (3,371 vs 3,384; `ClockSettime` took 0.1-2.0 ms) because Linux, Go and Chromium timers run on `CLOCK_MONOTONIC`.
 
 ### Bursts
 
 All clones restored at once, with no warm pool. Times are measured from the start
-of the burst.
+of the burst. The before/after rows ran on the same host capped at 3 CPUs and
+12 GiB (`CPUQuota=300%`, `MemoryMax=12G`); the earlier heavy-load spike runs
+(load 40-306, `CPUQuota=400%`) are kept below for reference.
 
-| Clones | Memory | Load at start | Ready | CDP ready p50 / p95 | Firecracker CPU per clone, p50 | Cores the scope got |
-| --- | --- | --- | --- | --- | --- | --- |
-| 10 | file | 73 | 10/10 | 16.3 / 21.2 s | 1.36 s | 0.91 |
-| 10 | file | 138 | 10/10 | 66.2 / 76.7 s | 2.79 s | 0.48 |
-| 10 | uffd | 115 | 10/10 | 268 / 318 s | 9.61 s | 0.38 |
-| 10 | uffd + prefetch | 163 | 10/10 | 208 / 229 s | 5.79 s | 0.30 |
-| 10 | uffd + prefetch | 306 | 10/10 | 133 / 144 s | 4.43 s | 0.35 |
-| 50 | file | 40 | 50/50 | 124 / 152 s | 4.31 s | 1.76 |
-| 50 | uffd + prefetch | 113 | 50/50 | 509 / 547 s | 9.16 s | 0.92 |
-| 100 | file | 155 | 100/100 | 462 / 503 s | 6.22 s | 1.44 |
+| Clones | Run | Memory | vCPUs | Load (start->end) | Ready | CDP ready p50 / p95 / max | Firecracker CPU per clone, p50 | Cores got | PSS per clone (clones/GiB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | Before | file | 2 | 8.8->10.4 | 10/10 | 2.85 / 4.34 / 4.34 s | 0.97 s | 2.93 | 40.4 MiB (25.3) |
+| 10 | Before | uffd + prefetch | 2 | 10.4->11.7 | 10/10 | 2.61 / 2.95 / 2.95 s | 0.68 s | 2.92 | 88.8 MiB (11.5) |
+| 10 | **After** | **uffd + prefetch** | **1** | **9.8->10.9** | **10/10** | **1.25 / 1.79 / 1.79 s** | **0.29 s** | **2.89** | **66.2 MiB (15.5)** |
+| 10 | **After** | **file** | **1** | **10.9->15.2** | **10/10** | **1.97 / 2.84 / 2.84 s** | **0.57 s** | **2.93** | **37.5 MiB (27.3)** |
+| 50 | Before | file | 2 | 13.5->25.4 | 50/50 | 30.91 / 83.69 / 93.77 s | 2.14 s | 2.97 | 61.5 MiB (16.7) |
+| 50 | **After** | **uffd + prefetch** | **1** | **15.2->91.5** | **50/50** | **18.10 / 22.93 / 25.56 s** | **0.99 s** | **2.95** | **58.0 MiB (17.7)** |
+| 50 | **After** | **file** | **1** | **91.5->57.3** | **50/50** | **16.60 / 38.63 / 43.42 s** | **1.09 s** | **2.93** | **38.8 MiB (26.4)** |
+| 50 | After (smaller 6.6k `ws.json`) | uffd + prefetch | 1 | 19.1->97.5 | 50/50 | 10.94 / 15.07 / 16.97 s | 0.57 s | 2.74 | 39.7 MiB (25.8) |
+| 10 | Earlier spike (heavy load) | file | 2 | 73 | 10/10 | 16.3 / 21.2 / — s | 1.36 s | 0.91 | 56-78 MiB (13-18) |
+| 50 | Earlier spike (heavy load) | file | 2 | 40 | 50/50 | 124 / 152 / — s | 4.31 s | 1.76 | 70.6 MiB (14.5) |
+| 100 | Earlier spike (heavy load) | file | 2 | 155 | 100/100 | 462 / 503 / — s | 6.22 s | 1.44 | 85.5 MiB (12.0) |
 
-uffd clones at 100 would need about 13 GiB of private memory (133.5 MiB each at 50), more
-than the 12 GiB the runs were capped at, so the 100-clone burst used the file
-backend only.
+In the 10-clone burst, `uffd + prefetch` cut CDP-ready p50 by more than half
+(2.61 s -> **1.25 s**) and Firecracker CPU per clone by 57% (0.68 s -> **0.29 s**).
+In the 50-clone burst, even though external host load spiked to 91.5 mid-run,
+all 50 clones answered CDP in 25.56 s max (**18.10 s** p50, **22.93 s** p95)
+with `uffd + prefetch` and 43.42 s max (**16.60 s** p50) with `file`, against
+93.77 s max (30.91 s p50, 83.69 s p95) before at load 13.5-25.4. In the 50-clone
+`uffd` run at load 91.5, 50 of 50 clones answered their initial `Browser.getVersion`
+over the pre-dialed browser WebSocket, while the harness's subsequent second `/cdp`
+connection for page evaluation timed out on 37 of 50 clones against the 5 s local
+handshake cap (`wsrelay.LocalHandshake`) under that contention; all 50 had unique
+kernel `getrandom` and `boot_id` values.
 
-A burst on this host is limited by CPU. Each clone needs a few CPU-seconds before it
-answers CDP, and the clones queue for the fraction of a core the host leaves them.
-CPU per clone grows with contention, from 0.35-1.4 s alone to 3-10 s in a crowd:
-67-83% of it is guest time, which under nested virtualisation includes the outer
-hypervisor handling the guest's memory faults, and two-vCPU guests likely also
-spin on locks held by a descheduled vCPU. The rest is host-kernel time.
+A burst on this host is still limited by CPU. Each clone needs CPU time before it
+answers CDP, and the clones queue for the cores the scope gets. Switching to
+1 vCPU and shrinking the restore working set cut CPU per clone by 2-3x across
+every burst size.
 
 ### Memory per clone
 
-PSS of each Firecracker process from `smaps_rollup` when every clone answered CDP.
-PSS splits the snapshot's page-cache pages between the clones that map them.
+PSS of each Firecracker process from `smaps_rollup` when every clone answered CDP
+(including the harness's own PSS amortised across the burst in the before/after
+table above; Firecracker-only PSS averages 45.0 MiB at 10 clones and 53.1 MiB at
+50 clones for `uffd + prefetch`, and 36.5 MiB / 38.5 MiB for `file`). PSS splits
+the snapshot's page-cache pages between the clones that map them.
 
-| Case | PSS per clone | Private (anonymous) | Clones per GiB |
+| Case | PSS per clone (Firecracker only) | Private (anonymous) | Clones per GiB |
 | --- | --- | --- | --- |
-| file, 10 clones, idle at ready | 56-78 MiB | 34-54 MiB | 13-18 |
-| file, 50 clones, idle at ready | 70.6 MiB | 64.9 MiB | 14.5 |
-| file, 100 clones, idle at ready | 85.5 MiB | 82.6 MiB | 12.0 |
-| file, 10 clones, after each opened the test app in a new browser context | 132.6 MiB | 101.9 MiB | 7.7 |
-| uffd (with or without prefetch), 10 clones, idle at ready | 115-127 MiB | all of it | 6.3-6.9 |
-| uffd + prefetch, 50 clones, idle at ready | 133.5 MiB | all of it | 7.3 |
-| forks of a logged-in session running the test app, 10 forks | 191 MiB | 83 MiB | 5.4 |
+| file, 1 vCPU, 10 clones, idle at ready | 36.5 MiB | 18.7 MiB | 27.3 |
+| file, 1 vCPU, 50 clones, idle at ready | 38.5 MiB | 33.7 MiB | 26.4 |
+| uffd + prefetch, 1 vCPU, 10 clones, idle at ready | 45.0 MiB | 44.7 MiB | 15.5 (incl. harness) / 22.8 (VMs) |
+| uffd + prefetch, 1 vCPU, 50 clones, idle at ready | 53.1 MiB | 53.0 MiB | 17.7 (incl. harness) / 19.3 (VMs) |
+| file, 2 vCPU, 100 clones, idle at ready (earlier spike) | 85.5 MiB | 82.6 MiB | 12.0 |
+| file, 2 vCPU, 10 clones, after opening test app (earlier spike) | 132.6 MiB | 101.9 MiB | 7.7 |
+| forks of a logged-in session running test app, 10 forks (earlier spike) | 191 MiB | 83 MiB | 5.4 |
 
 For comparison, a Docker session uses 224.7 MiB per container on a small page
 (4.56 per GiB, [Sessions per GiB](../benchmarks.md#sessions-per-gib)), 240 MiB
 idle for the default headful image and 101 MiB for the experimental
 headless-shell image ([Memory and CPU per session](../benchmarks.md#memory-and-cpu-per-session)).
-With the file backend, idle clones fit 3-4 times as many per GiB as Docker
-sessions, because clean pages of the snapshot stay shared. Once each clone loads
-a page, that drops to about 1.7 times, and uffd clones, which copy every page they
-touch, fit about 1.4 times as many. The snapshot runs Chromium headless, so compare it with the headless-shell
-image too: against that, idle file-backend clones fit about 1.3-1.8 times as many
-per GiB.
+With the 1-vCPU snapshot and `file` backend, idle clones fit about 6 times as
+many per GiB as default Docker sessions (2.6 times as many as headless-shell),
+because clean pages of the snapshot stay shared. `uffd + prefetch` copies each
+clone's working set privately, fitting about 19-23 VMs per GiB at ready.
 
 ### Live checkpoint and fork
 
@@ -407,14 +467,11 @@ address and a short gap, the host's end of the connection was still there.
 
 The following is an estimate, not a measurement. On an idle bare-metal host the guest's
 memory faults stay in one hypervisor and the clones get whole cores. If a
-restore needed the 0.35 s of CPU measured here for a single prefetched clone, a
-burst of 100 would need about 35 CPU-seconds, about 0.6 s of wall time on 64 free
-cores. Each session would still take hundreds of milliseconds to answer CDP, not
-the 50 ms of a Docker warm-pool claim: the snapshot itself loads in tens of
-milliseconds, but the guest's memory and the browser have to come back before
-CDP answers. Getting there needs the working set in memory before the restore
-(a prefetch shared across clones, or huge pages), and the claim done inside the
-snapshot so that only the token changes.
+restore needed the 0.14 s of CPU measured here for a single prefetched 1-vCPU clone, a
+burst of 100 would need about 14 CPU-seconds, around 0.25 s of wall time on 64 free
+cores. Getting down toward the 50 ms of a Docker warm-pool claim needs bare-metal
+virtualisation and shared huge-page prefetching (e.g. `hugetlbfs` with 2 MiB pages)
+so guest memory faults stay negligible.
 
 ## What a clone shares with its source
 

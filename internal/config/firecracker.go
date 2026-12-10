@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -25,9 +26,15 @@ type Firecracker struct {
 	// Subnet's first host.
 	Bridge string
 	Subnet netip.Prefix
-	// Uffd serves guest memory through a userfaultfd page server instead of
-	// mapping the snapshot copy-on-write.
+	// Memory selects how guest memory is restored: "auto" (default: uffd with
+	// working-set prefetch when Snapshot/ws.json exists, otherwise file),
+	// "file" or "uffd".
+	Memory string
+	// Uffd is true when Memory is explicitly "uffd".
 	Uffd bool
+	// Prewarm is the number of pre-spawned Firecracker processes and
+	// pre-created taps kept ready for restores (0 disables).
+	Prewarm int
 	// CheckpointTTL is how long a checkpoint is kept for forks.
 	CheckpointTTL time.Duration
 }
@@ -48,12 +55,16 @@ func firecrackerSettings(c *Config) error {
 	if f.Subnet, err = netip.ParsePrefix(setting("FIRECRACKER_SUBNET", "10.210.0.0/16")); err != nil || !f.Subnet.Addr().Is4() || f.Subnet.Bits() > 29 {
 		return errors.New("OPENBASE_FIRECRACKER_SUBNET must be an IPv4 prefix of /29 or wider")
 	}
-	switch setting("FIRECRACKER_MEMORY", "file") {
-	case "file":
+	f.Memory = setting("FIRECRACKER_MEMORY", "auto")
+	switch f.Memory {
+	case "auto", "file":
 	case "uffd":
 		f.Uffd = true
 	default:
-		return errors.New("OPENBASE_FIRECRACKER_MEMORY must be file or uffd")
+		return errors.New("OPENBASE_FIRECRACKER_MEMORY must be auto, file or uffd")
+	}
+	if f.Prewarm, err = strconv.Atoi(setting("FIRECRACKER_PREWARM", "2")); err != nil || f.Prewarm < 0 || f.Prewarm > 64 {
+		return errors.New("OPENBASE_FIRECRACKER_PREWARM must be between 0 and 64")
 	}
 	if f.CheckpointTTL, err = time.ParseDuration(setting("FIRECRACKER_CHECKPOINT_TTL", "1h")); err != nil || f.CheckpointTTL <= 0 {
 		return errors.New("invalid OPENBASE_FIRECRACKER_CHECKPOINT_TTL")

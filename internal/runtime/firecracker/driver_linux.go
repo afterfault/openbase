@@ -6,7 +6,6 @@
 package firecracker
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
-	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/safefile"
 )
 
@@ -39,16 +37,33 @@ const agentPort = 9223
 // It is experimental: there is no jailer, no per-session firewall and no
 // state across control-plane restarts (docs/runtimes/firecracker.md).
 type Driver struct {
-	cfg      Config
-	base     Base
-	policy   string
-	pages    *PageServer
-	prefetch []uint64
-	events   chan runtime.Event
+	cfg    Config
+	base   Base
+	policy string
+	pages  *PageServer
+	plan   *PrefetchPlan
+	events chan runtime.Event
 
-	mu    sync.Mutex
-	vms   map[string]*vm
-	slots map[int]bool
+	mu        sync.Mutex
+	vms       map[string]*vm
+	slots     map[int]bool
+	bridgeMAC string
+
+	warm        chan *warmVM
+	refill      chan struct{}
+	prewarmOnce sync.Once
+	closeOnce   sync.Once
+	stopCtx     context.Context
+	stopCancel  context.CancelFunc
+	prewarmWG   sync.WaitGroup
+}
+
+type warmVM struct {
+	id, dir string
+	slot    int
+	tap     string
+	m       *Machine
+	console *os.File
 }
 
 type vm struct {
@@ -96,26 +111,251 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: base snapshot settings: %w", err)
 	}
-	d := &Driver{cfg: cfg, events: make(chan runtime.Event, 1024), vms: map[string]*vm{}, slots: map[int]bool{}}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	d := &Driver{
+		cfg: cfg, events: make(chan runtime.Event, 1024), vms: map[string]*vm{}, slots: map[int]bool{},
+		stopCtx: stopCtx, stopCancel: stopCancel,
+	}
 	if err := json.Unmarshal(b, &d.base); err != nil {
+		stopCancel()
 		return nil, fmt.Errorf("firecracker: base.json: %w", err)
 	}
 	if d.base.PoolToken == "" {
+		stopCancel()
 		return nil, errors.New("firecracker: base.json has no pool token")
 	}
 	sum := sha256.Sum256(append(b, cfg.Subnet.String()...))
 	d.policy = hex.EncodeToString(sum[:])
-	if cfg.Uffd {
+
+	var offsets []uint64
+	if ws, err := os.ReadFile(filepath.Join(cfg.Snapshot, "ws.json")); err == nil {
+		_ = json.Unmarshal(ws, &offsets)
+	}
+	useUffd := cfg.Uffd
+	switch cfg.Memory {
+	case "", "auto":
+		if len(offsets) > 0 {
+			useUffd = true
+		}
+	case "file":
+		useUffd = false
+	case "uffd":
+		useUffd = true
+	default:
+		stopCancel()
+		return nil, fmt.Errorf("firecracker: memory mode %q must be auto, file or uffd", cfg.Memory)
+	}
+	if useUffd {
 		if d.pages, err = NewPageServer(filepath.Join(cfg.Snapshot, "mem.snap")); err != nil {
+			stopCancel()
 			return nil, err
 		}
-		// A working set recorded on an earlier restore (fcspike burst
-		// -record) is copied in ahead of the faults.
-		if ws, err := os.ReadFile(filepath.Join(cfg.Snapshot, "ws.json")); err == nil {
-			_ = json.Unmarshal(ws, &d.prefetch)
+		// Pre-compile the recorded restore working set once in fault order so
+		// early-touched pages are prefetched first with no per-restore sorting
+		// or zero-page scanning.
+		if len(offsets) > 0 {
+			d.plan = d.pages.CompilePrefetch(offsets, 4096, 1)
 		}
 	}
-	return d, os.MkdirAll(filepath.Join(cfg.Dir, "vms"), 0o700)
+	if cfg.Prewarm > 0 {
+		d.warm = make(chan *warmVM, cfg.Prewarm)
+		d.refill = make(chan struct{}, 1)
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.Dir, "vms"), 0o700); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// Close stops any pre-warmed Firecracker processes, deletes their taps and
+// unmaps the page server's snapshot file.
+func (d *Driver) Close() {
+	d.closeOnce.Do(func() {
+		if d.stopCancel != nil {
+			d.stopCancel()
+		}
+		d.prewarmWG.Wait()
+		if d.warm != nil {
+			for {
+				select {
+				case w := <-d.warm:
+					d.dropWarm(w)
+				default:
+					goto drained
+				}
+			}
+		drained:
+			_ = os.RemoveAll(filepath.Join(d.cfg.Dir, "pre"))
+		}
+		if d.pages != nil {
+			_ = d.pages.Close()
+		}
+	})
+}
+
+func (d *Driver) startPrewarm() {
+	if d.warm == nil {
+		return
+	}
+	d.prewarmOnce.Do(func() {
+		d.prewarmWG.Add(1)
+		go d.prewarmLoop()
+	})
+}
+
+// PrewarmReady waits until at least n pre-warmed microVMs are ready or ctx ends.
+func (d *Driver) PrewarmReady(ctx context.Context, n int) error {
+	if d.warm == nil || n <= 0 {
+		return nil
+	}
+	d.startPrewarm()
+	want := min(n, cap(d.warm))
+	for len(d.warm) < want {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-d.stopCtx.Done():
+			return d.stopCtx.Err()
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+func (d *Driver) prewarmLoop() {
+	defer d.prewarmWG.Done()
+	for {
+		for len(d.warm) < cap(d.warm) {
+			if d.stopCtx.Err() != nil {
+				return
+			}
+			w, err := d.makeWarm(d.stopCtx)
+			if err != nil {
+				select {
+				case <-d.stopCtx.Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+				break
+			}
+			select {
+			case d.warm <- w:
+			case <-d.stopCtx.Done():
+				d.dropWarm(w)
+				return
+			}
+		}
+		select {
+		case <-d.stopCtx.Done():
+			return
+		case <-d.refill:
+		}
+	}
+}
+
+func (d *Driver) allocSlot() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	slot := 0
+	for d.slots[slot] {
+		slot++
+	}
+	d.slots[slot] = true
+	return slot
+}
+
+func (d *Driver) freeSlot(slot int) {
+	d.mu.Lock()
+	delete(d.slots, slot)
+	d.mu.Unlock()
+}
+
+func (d *Driver) makeWarm(ctx context.Context) (_ *warmVM, err error) {
+	w := &warmVM{id: "fc-" + randHex(8), slot: d.allocSlot()}
+	defer func() {
+		if err != nil {
+			d.dropWarm(w)
+		}
+	}()
+	w.tap = tapName(w.slot)
+	w.dir = filepath.Join(d.cfg.Dir, "pre", w.id)
+	if err = os.MkdirAll(w.dir, 0o700); err != nil {
+		return nil, err
+	}
+	if w.console, err = safefile.CreateFile(filepath.Join(w.dir, "console.log"), 0o600); err != nil {
+		return nil, err
+	}
+	_ = deleteLink(w.tap)
+	if err = createTap(w.tap); err != nil {
+		return nil, err
+	}
+	spawnCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if w.m, err = Spawn(spawnCtx, Process{Binary: d.cfg.Binary, Dir: w.dir, ID: w.id, Console: w.console}); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (d *Driver) dropWarm(w *warmVM) {
+	if w == nil {
+		return
+	}
+	if w.m != nil {
+		w.m.Kill()
+	}
+	if w.tap != "" {
+		_ = deleteLink(w.tap)
+	}
+	if w.console != nil {
+		_ = w.console.Close()
+	}
+	if w.dir != "" {
+		_ = os.RemoveAll(w.dir)
+	}
+	d.freeSlot(w.slot)
+}
+
+func (d *Driver) takeWarm() *warmVM {
+	if d.warm == nil {
+		return nil
+	}
+	d.startPrewarm()
+	for {
+		select {
+		case w := <-d.warm:
+			select {
+			case d.refill <- struct{}{}:
+			default:
+			}
+			select {
+			case <-w.m.Exited():
+				d.dropWarm(w)
+				continue
+			default:
+				return w
+			}
+		default:
+			return nil
+		}
+	}
+}
+
+func (d *Driver) getBridgeMAC() string {
+	d.mu.Lock()
+	mac := d.bridgeMAC
+	d.mu.Unlock()
+	if mac != "" {
+		return mac
+	}
+	if m, err := BridgeMAC(d.cfg.Bridge); err == nil && m != "" {
+		d.mu.Lock()
+		d.bridgeMAC = m
+		d.mu.Unlock()
+		return m
+	}
+	return ""
 }
 
 // Sweep removes what a control plane that crashed left on this host: its
@@ -125,6 +365,7 @@ func New(cfg Config) (*Driver, error) {
 // it. The control plane calls it once, before it starts any microVM.
 func (d *Driver) Sweep() {
 	vms := filepath.Join(d.cfg.Dir, "vms") + "/"
+	pre := filepath.Join(d.cfg.Dir, "pre") + "/"
 	procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	for _, p := range procs {
 		b, err := os.ReadFile(p) // #nosec G304 -- a numeric /proc entry from the glob above
@@ -133,7 +374,7 @@ func (d *Driver) Sweep() {
 		}
 		args := strings.Split(string(b), "\x00")
 		for i, a := range args {
-			if a == "--api-sock" && i+1 < len(args) && strings.HasPrefix(args[i+1], vms) {
+			if a == "--api-sock" && i+1 < len(args) && (strings.HasPrefix(args[i+1], vms) || strings.HasPrefix(args[i+1], pre)) {
 				var pid int
 				if _, err := fmt.Sscanf(p, "/proc/%d/cmdline", &pid); err == nil {
 					_ = unix.Kill(pid, unix.SIGKILL)
@@ -144,11 +385,12 @@ func (d *Driver) Sweep() {
 	if links, err := net.Interfaces(); err == nil {
 		for _, l := range links {
 			if isTap(l.Name) {
-				_ = ip("link", "del", l.Name)
+				_ = deleteLink(l.Name)
 			}
 		}
 	}
 	_ = os.RemoveAll(vms)
+	_ = os.RemoveAll(pre)
 }
 
 // Ping checks KVM, the binary, the snapshot and the bridge.
@@ -164,6 +406,8 @@ func (d *Driver) Ping(context.Context) error {
 	if _, err := net.InterfaceByName(d.cfg.Bridge); err != nil {
 		return fmt.Errorf("firecracker: bridge %s: %w", d.cfg.Bridge, err)
 	}
+	_ = d.getBridgeMAC()
+	d.startPrewarm()
 	return nil
 }
 
@@ -204,13 +448,12 @@ func (d *Driver) startable(l runtime.Launch) error {
 // agent the network can reach.
 func (d *Driver) restore(ctx context.Context, snap, session string, claim *contract.ClaimRequest) (_ *vm, err error) {
 	base := claim != nil
-	v := &vm{id: "fc-" + randHex(8), session: session}
-	d.mu.Lock()
-	for d.slots[v.slot] {
-		v.slot++
+	var v *vm
+	if w := d.takeWarm(); w != nil {
+		v = &vm{id: w.id, session: session, dir: w.dir, slot: w.slot, tap: w.tap, m: w.m, console: w.console}
+	} else {
+		v = &vm{id: "fc-" + randHex(8), session: session, slot: d.allocSlot()}
 	}
-	d.slots[v.slot] = true
-	d.mu.Unlock()
 	defer func() {
 		if err != nil {
 			d.drop(v)
@@ -219,18 +462,20 @@ func (d *Driver) restore(ctx context.Context, snap, session string, claim *contr
 	if v.addr, v.gateway, v.mac, err = identity(d.cfg.Subnet, v.slot); err != nil {
 		return nil, err
 	}
-	v.tap = tapName(v.slot)
-	v.dir = filepath.Join(d.cfg.Dir, "vms", v.id)
-	if err = os.MkdirAll(v.dir, 0o700); err != nil {
-		return nil, err
-	}
-	if v.console, err = safefile.CreateFile(filepath.Join(v.dir, "console.log"), 0o600); err != nil {
-		return nil, err
-	}
-	_ = ip("link", "del", v.tap)
-	// The tap stays down, carrying nothing, until it joins the bridge.
-	if err = ip("tuntap", "add", "dev", v.tap, "mode", "tap"); err != nil {
-		return nil, err
+	if v.m == nil {
+		v.tap = tapName(v.slot)
+		v.dir = filepath.Join(d.cfg.Dir, "vms", v.id)
+		if err = os.MkdirAll(v.dir, 0o700); err != nil {
+			return nil, err
+		}
+		if v.console, err = safefile.CreateFile(filepath.Join(v.dir, "console.log"), 0o600); err != nil {
+			return nil, err
+		}
+		_ = deleteLink(v.tap)
+		// The tap stays down, carrying nothing, until it joins the bridge.
+		if err = createTap(v.tap); err != nil {
+			return nil, err
+		}
 	}
 	r := Restore{State: filepath.Join(snap, "vm.snap"), Mem: filepath.Join(snap, "mem.snap"), Tap: v.tap, Vsock: filepath.Join(v.dir, "v.sock")}
 	if base && d.pages != nil {
@@ -238,49 +483,58 @@ func (d *Driver) restore(ctx context.Context, snap, session string, claim *contr
 		if v.us, err = d.pages.Listen(r.UffdSocket, false); err != nil {
 			return nil, err
 		}
-		if len(d.prefetch) > 0 {
-			us := v.us
+		if d.plan != nil {
+			us, plan := v.us, d.plan
 			go func() {
 				select {
 				case <-us.Ready():
-					us.Prefetch(d.prefetch, 4096)
+					us.PrefetchPlan(plan, false)
 				case <-time.After(time.Minute):
 				}
 			}()
 		}
 	}
-	if v.m, err = Spawn(ctx, Process{Binary: d.cfg.Binary, Dir: v.dir, ID: v.id, Console: v.console}); err != nil {
-		return nil, err
+	if v.m == nil {
+		if v.m, err = Spawn(ctx, Process{Binary: d.cfg.Binary, Dir: v.dir, ID: v.id, Console: v.console}); err != nil {
+			return nil, err
+		}
 	}
 	if err = v.m.Restore(ctx, r); err != nil {
 		return nil, err
 	}
-	rep, err := GuestCall(ctx, r.Vsock, GuestRequest{Op: "identity", MAC: v.mac, IP: v.addr.String(), Prefix: d.cfg.Subnet.Bits(),
-		Gateway: v.gateway.String(), UnixNanos: time.Now().UnixNano(), Session: session})
+	req := GuestRequest{
+		Op: "identity", MAC: v.mac, IP: v.addr.String(), Prefix: d.cfg.Subnet.Bits(),
+		Gateway: v.gateway.String(), GatewayMAC: d.getBridgeMAC(), UnixNanos: time.Now().UnixNano(), Session: session,
+	}
+	var claimBody []byte
+	if claim != nil {
+		if claimBody, err = json.Marshal(claim); err != nil {
+			return nil, err
+		}
+		req.Token = d.base.PoolToken
+		req.Claim = claimBody
+	}
+	rep, err := GuestCall(ctx, r.Vsock, req)
 	if err == nil && !rep.OK {
 		err = errors.New(rep.Error)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: guest identity: %w", err)
 	}
-	if claim != nil {
-		body, merr := json.Marshal(claim)
-		if merr != nil {
-			return nil, merr
-		}
-		if _, err = GuestCall(ctx, r.Vsock, GuestRequest{Op: "claim", Token: d.base.PoolToken, Claim: body}); err != nil {
+	// Older snapshots whose guest init does not execute Claim inside "identity"
+	// leave rep.Claimed false; fall back to a second vsock round trip.
+	if claim != nil && !rep.Claimed {
+		if _, err = GuestCall(ctx, r.Vsock, GuestRequest{Op: "claim", Token: d.base.PoolToken, Claim: claimBody}); err != nil {
 			return nil, fmt.Errorf("firecracker: claim: %w", err)
 		}
 	}
-	if err = ip("link", "set", v.tap, "master", d.cfg.Bridge); err != nil {
+	// Attach the tap as an isolated bridge port and prime host ARP + bridge FDB
+	// via netlink so the first TCP SYN reaches the clone without ARP retries.
+	if err = AttachTap(v.tap, d.cfg.Bridge, true); err != nil {
 		return nil, err
 	}
-	// Isolated bridge ports forward only to the bridge's own (host) port.
-	if err = ip("link", "set", v.tap, "type", "bridge_slave", "isolated", "on"); err != nil {
-		return nil, err
-	}
-	if err = ip("link", "set", v.tap, "up"); err != nil {
-		return nil, err
+	if hw, perr := net.ParseMAC(v.mac); perr == nil {
+		_ = PrimeNeighbor(d.cfg.Bridge, v.tap, v.addr, hw)
 	}
 	d.mu.Lock()
 	d.vms[v.id] = v
@@ -343,15 +597,18 @@ func (d *Driver) drop(v *vm) {
 	d.mu.Unlock()
 }
 
-// release deletes the microVM's tap (and with it its bridge port) and stops
-// its page server, once.
+// release deletes the microVM's tap (and with it its bridge port), clears its
+// host neighbor entry and stops its page server, once.
 func (d *Driver) release(v *vm) {
 	v.release.Do(func() {
 		if v.us != nil {
 			_ = v.us.Close()
 		}
+		if v.addr.IsValid() {
+			ClearNeighbor(d.cfg.Bridge, v.addr)
+		}
 		if v.tap != "" {
-			_ = ip("link", "del", v.tap)
+			_ = deleteLink(v.tap)
 		}
 	})
 }
@@ -557,18 +814,6 @@ func (d *Driver) Host(context.Context) (runtime.Host, error) {
 		return runtime.Host{}, err
 	}
 	return runtime.Host{CPUs: goruntime.NumCPU(), Memory: int64(si.Totalram) * int64(si.Unit)}, nil //nolint:gosec // host memory fits
-}
-
-func ip(args ...string) error {
-	p, err := safeexec.Fixed("ip")
-	if err != nil {
-		return err
-	}
-	out, err := p.Command(context.Background(), args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("ip %s: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
-	}
-	return nil
 }
 
 func randHex(n int) string {
