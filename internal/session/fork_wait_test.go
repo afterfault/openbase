@@ -17,6 +17,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
@@ -453,5 +454,30 @@ func TestPlantSeedBoundsAHostileReport(t *testing.T) {
 		if k.Item != "indexeddb" || k.Tab != 0 || len(k.What) > contract.MaxCarryWhat || strings.ContainsRune(k.What, 0x1b) {
 			t.Fatalf("skip %+v", k)
 		}
+	}
+}
+
+// A source whose page state is over the caps when it reaches the control
+// plane still forks: that state is left out and reported as a limit skip,
+// with its cookies, tabs and DOM storage kept. Only a malformed seed fails.
+func TestSnapshotLeavesOutPageStateOverTheCaps(t *testing.T) {
+	var answer string
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer agent.Close()
+	s := &Service{signer: auth.NewSigner("test-secret")}
+	src := store.Session{ID: "src", AgentURL: agent.URL}
+	big := `["` + strings.Repeat("<", contract.MaxCarryIndexedDBBytes) + `"]`
+	answer = `{"cookies":[{"name":"a"}],"tabs":[{"url":"https://a.test/","local":[["k","v"]],"indexedDB":` + big + `,"forms":["x"]}],"carry":["indexeddb","forms"]}`
+	seed, err := s.snapshot(context.Background(), src, contract.CarryItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seed.Tabs) != 1 || seed.Tabs[0].IndexedDB != nil || seed.Tabs[0].Forms == nil || len(seed.Tabs[0].Local) != 1 || len(seed.Cookies) == 0 ||
+		len(seed.Skipped) != 1 || seed.Skipped[0] != (contract.CarrySkip{Item: "indexeddb", Tab: 0, Reason: "limit", Count: 1}) {
+		t.Fatalf("seed: %d tabs, skipped %+v", len(seed.Tabs), seed.Skipped)
+	}
+	answer = `{"tabs":[{"url":"https://a.test/","indexedDB":{"not":"a list"}}]}`
+	if _, err := s.snapshot(context.Background(), src, contract.CarryItems); err == nil {
+		t.Fatal("a malformed seed was accepted")
 	}
 }
