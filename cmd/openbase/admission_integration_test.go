@@ -179,7 +179,9 @@ func TestAdmissionBurstOverWarmPool(t *testing.T) {
 				if d >= time.Second {
 					t.Errorf("a refused create took the server %s to answer (%s at the client), want under 1s", d, took[i])
 				}
-				if m := starting.FindSubmatch(r.data); m == nil && !bytes.Contains(r.data, []byte("sessions in use, retry in")) {
+				// The memory guard may refuse first on a small host: it counts
+				// the burst's sessions still starting at the working set.
+				if m := starting.FindSubmatch(r.data); m == nil && !bytes.Contains(r.data, []byte("sessions in use, retry in")) && !bytes.Contains(r.data, []byte("low on memory, retry in")) {
 					t.Errorf("refusal %s does not say what is full and when to retry", r.data)
 				}
 				if r.header.Get("Retry-After") != "2" {
