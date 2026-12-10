@@ -158,34 +158,42 @@ func TestLiveForkQueueStreamCarry(t *testing.T) {
 		return out
 	}
 
-	t.Run("a fork carries IndexedDB, typed text and scroll", func(t *testing.T) {
-		waitWarm(t, f, 1)
-		out, took := fork(t, `{"count":1}`)
-		defer releaseAll(t, ids(out))
-		if len(out.Sessions) != 1 || out.Failed != 0 {
-			t.Fatalf("fork: %+v", out)
-		}
-		c := out.Sessions[0].Carried
-		if c == nil || c.IndexedDB == nil || c.IndexedDB.Databases != 1 || c.IndexedDB.Records != 205 || c.Forms == nil || c.Forms.Fields != 3 || c.Scroll == nil || c.Scroll.Tabs != 1 {
-			t.Fatalf("carried %+v", c)
-		}
-		t.Logf("fork(1) with page state answered in %s", took.Round(time.Millisecond))
-		fc := dial(t, out.Sessions[0].ConnectURL)
-		fs := attachPrefix(t, fc, page)
-		waitPageReady(t, fc, fs)
-		for expr, want := range map[string]string{
-			"document.documentElement.dataset.firstRead":                     "found:a@b.test",
-			"document.documentElement.dataset.types":                         "true,true,true,true,true,true",
-			`document.querySelector("#q").value`:                             "half-typed query",
-			`document.querySelector("textarea").value`:                       "draft\nline two",
-			`String(document.querySelector("input[type=checkbox]").checked)`: "true",
-			"String(Math.round(window.scrollY))":                             "2100",
-		} {
-			if got := evalString(t, fc, fs, expr); got != want {
-				t.Errorf("fork: %s = %q, want %q", expr, got, want)
+	// By default a fork carries IndexedDB and scroll; form fields only
+	// when asked for.
+	for _, c := range []struct{ name, body, q, note, box string }{
+		{"default carry", `{"count":1}`, "", "", "false"},
+		{"with forms", `{"count":1,"carry":["indexeddb","forms","scroll"]}`, "half-typed query", "draft\nline two", "true"},
+	} {
+		t.Run("a fork carries IndexedDB and scroll: "+c.name, func(t *testing.T) {
+			waitWarm(t, f, 1)
+			out, took := fork(t, c.body)
+			defer releaseAll(t, ids(out))
+			if len(out.Sessions) != 1 || out.Failed != 0 {
+				t.Fatalf("fork: %+v", out)
 			}
-		}
-	})
+			cr := out.Sessions[0].Carried
+			if cr == nil || cr.IndexedDB == nil || cr.IndexedDB.Databases != 1 || cr.IndexedDB.Records != 205 || cr.Scroll == nil || cr.Scroll.Tabs != 1 ||
+				(c.q == "") != (cr.Forms == nil) || (cr.Forms != nil && cr.Forms.Fields != 3) {
+				t.Fatalf("carried %+v", cr)
+			}
+			t.Logf("fork(1) %s answered in %s", c.name, took.Round(time.Millisecond))
+			fc := dial(t, out.Sessions[0].ConnectURL)
+			fs := attachPrefix(t, fc, page)
+			waitPageReady(t, fc, fs)
+			for expr, want := range map[string]string{
+				"document.documentElement.dataset.firstRead":                     "found:a@b.test",
+				"document.documentElement.dataset.types":                         "true,true,true,true,true,true",
+				`document.querySelector("#q").value`:                             c.q,
+				`document.querySelector("textarea").value`:                       c.note,
+				`String(document.querySelector("input[type=checkbox]").checked)`: c.box,
+				"String(Math.round(window.scrollY))":                             "2100",
+			} {
+				if got := evalString(t, fc, fs, expr); got != want {
+					t.Errorf("fork: %s = %q, want %q", expr, got, want)
+				}
+			}
+		})
+	}
 
 	t.Run("fork time with and without page state", func(t *testing.T) {
 		for _, n := range []int{1, 10} {
@@ -197,7 +205,7 @@ func TestLiveForkQueueStreamCarry(t *testing.T) {
 				if len(out.Sessions) != n || out.Failed != 0 {
 					t.Fatalf("fork(%d) carry %s: %+v", n, carry, out)
 				}
-				t.Logf("fork(%d) carry=%s from a warm pool: answered in %s; source longest main-thread gap %s ms", n, carry, took.Round(time.Millisecond), gap)
+				t.Logf("fork(%d) carry=%s (null: the default) from a warm pool: answered in %s; source longest main-thread gap %s ms", n, carry, took.Round(time.Millisecond), gap)
 				releaseAll(t, ids(out))
 			}
 		}
@@ -256,12 +264,13 @@ func TestLiveForkQueueStreamCarry(t *testing.T) {
 	})
 
 	t.Run("a fork above the start cap waits for slots", func(t *testing.T) {
-		out, took := fork(t, `{"count":20,"carry":[],"waitSec":120}`)
+		// The default waitSec (30 s).
+		out, took := fork(t, `{"count":20,"carry":[]}`)
 		releaseAll(t, ids(out))
+		t.Logf("fork(20) under OPENBASE_MAX_STARTING=3 (pool %d): one call, %s, %d started, %d failed", pool, took.Round(time.Millisecond), len(out.Sessions), out.Failed)
 		if len(out.Sessions) != 20 || out.Failed != 0 || out.Error != "" {
 			t.Fatalf("fork(20) under OPENBASE_MAX_STARTING=3: %d started, %d failed (%s)", len(out.Sessions), out.Failed, out.Error)
 		}
-		t.Logf("fork(20) under OPENBASE_MAX_STARTING=3 (pool %d): one call, %s", pool, took.Round(time.Millisecond))
 		// Without a wait, the answer is as before: the forks the cap refuses fail.
 		out, _ = fork(t, `{"count":12,"carry":[],"waitSec":0}`)
 		releaseAll(t, ids(out))

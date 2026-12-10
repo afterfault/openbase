@@ -20,7 +20,7 @@ import (
 
 // Live fork request bounds: how long forks may wait for a start slot.
 const (
-	defaultForkWaitSec = 60
+	defaultForkWaitSec = 30
 	maxForkWaitSec     = 300
 	// forkLineTimeout bounds writing one line of a streamed answer to a
 	// client that stopped reading; the forks go on without it.
@@ -34,7 +34,7 @@ type liveForkRequest struct {
 	// slot (0 to maxForkWaitSec; default defaultForkWaitSec).
 	WaitSec *int `json:"waitSec"`
 	// Carry is the page state to carry (contract.CarryItems); absent
-	// carries all of it, an empty list none.
+	// carries contract.DefaultCarry, an empty list none.
 	Carry *[]string `json:"carry"`
 	// Stream answers application/x-ndjson, one line per fork as it starts.
 	Stream bool `json:"stream"`
@@ -65,7 +65,7 @@ type forkSession struct {
 
 // options validates the request's wait and carry settings.
 func (v liveForkRequest) options() (session.ForkOptions, error) {
-	o := session.ForkOptions{Wait: defaultForkWaitSec * time.Second, Carry: contract.CarryItems}
+	o := session.ForkOptions{Wait: defaultForkWaitSec * time.Second, Carry: contract.DefaultCarry}
 	if v.WaitSec != nil {
 		if *v.WaitSec < 0 || *v.WaitSec > maxForkWaitSec {
 			return o, bad(fmt.Sprintf("waitSec must be 0 to %d", maxForkWaitSec))

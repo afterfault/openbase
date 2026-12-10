@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,20 +63,41 @@ type Fork struct {
 
 // liveForks is the Service's live-fork state; its zero value works.
 type liveForks struct {
-	// mu guards freed, closed when a start on this replica ends.
-	mu    sync.Mutex
-	freed chan struct{}
+	// mu guards waiters, the wake-up channels of the fork calls waiting
+	// for a start slot (oldest first), and calls, how many of them each
+	// project has ("" counts them all).
+	mu      sync.Mutex
+	waiters []chan struct{}
+	calls   map[string]int
 	// demand is when a create that is not a fork was last refused for
 	// start capacity (UnixNano; 0: none waiting).
 	demand atomic.Int64
 	// carried holds what each fork's agent reported, by session ID, from
 	// its start until ForkLive reads it.
 	carried sync.Map
+	// admits tells a fork call, by fork session ID, how Create's admission
+	// of that fork went (a chan error), so the call tries its next fork
+	// only then.
+	admits sync.Map
 }
 
-// startPoll is how often a fork waiting for a start slot tries again when no
-// start on this replica ended (one on another replica may have).
-const startPoll = time.Second
+// startPoll is about how often a fork call waiting for a start slot tries
+// again when no start on this replica ended (one on another replica may
+// have); each wait is jittered by a quarter either way. A variable for
+// tests.
+var startPoll = time.Second
+
+const (
+	// maxWaitingCalls and maxWaitingCallsPerProject bound the fork calls
+	// of this replica, and of one project, that wait for a start slot at
+	// once. A call over either does not wait: its forks that find no slot
+	// fail as with waitSec 0.
+	maxWaitingCalls           = 64
+	maxWaitingCallsPerProject = 4
+	// seedFresh is how old a call's snapshot may be when a fork is
+	// admitted; a fork that waited longer gets a fresh one.
+	seedFresh = 10 * time.Second
+)
 
 // ForkLive starts n forks of a running session with the settings in p.
 func (s *Service) ForkLive(ctx context.Context, project, id string, n int, p store.CreateParams, o ForkOptions) ([]Fork, error) {
@@ -95,26 +118,53 @@ func (s *Service) ForkLive(ctx context.Context, project, id string, n int, p sto
 	if n < 1 || n > MaxForks {
 		return nil, ErrForkCount
 	}
-	src, err := s.db.Get(ctx, project, id)
+	read := func(ctx context.Context) (contract.Seed, error) {
+		src, err := s.db.Get(ctx, project, id)
+		if err != nil {
+			return contract.Seed{}, err
+		}
+		if src.Status != store.Running || src.AgentURL == "" {
+			return contract.Seed{}, contract.ErrNotRunning
+		}
+		if src.PausedAt != nil {
+			return contract.Seed{}, ErrForkAsleep
+		}
+		return s.snapshot(ctx, src, o.Carry)
+	}
+	seed, err := read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if src.Status != store.Running || src.AgentURL == "" {
-		return nil, contract.ErrNotRunning
-	}
-	if src.PausedAt != nil {
-		return nil, ErrForkAsleep
-	}
-	seed, err := s.snapshot(ctx, src, o.Carry)
-	if err != nil {
-		return nil, err
-	}
-	return s.startForks(ctx, project, id, n, p, seed, o)
+	return s.startForks(ctx, project, id, n, p, &forkSeed{seed: seed, at: time.Now(), fresh: seedFresh, read: read}, o)
 }
 
-// startForks creates n sessions that each take seed, at once, each waiting
-// for a start slot until o.Wait has passed when the start cap refuses it.
-func (s *Service) startForks(ctx context.Context, project, id string, n int, p store.CreateParams, seed contract.Seed, o ForkOptions) ([]Fork, error) {
+// forkSeed is a fork call's snapshot, shared by its forks: one value, read
+// again (read) for the forks admitted once it is older than fresh.
+type forkSeed struct {
+	seed  contract.Seed
+	at    time.Time
+	fresh time.Duration
+	read  func(context.Context) (contract.Seed, error)
+}
+
+// current is the seed for the fork about to be admitted.
+func (f *forkSeed) current(ctx context.Context) (contract.Seed, error) {
+	if f.read != nil && time.Since(f.at) > f.fresh {
+		seed, err := f.read(ctx)
+		if err != nil {
+			return seed, err
+		}
+		f.seed, f.at = seed, time.Now()
+	}
+	return f.seed, nil
+}
+
+// startForks creates n sessions that each take the call's seed. Their
+// admissions run one at a time, each after the one before was admitted
+// or refused for good; their starts run at once. A fork the start cap
+// refuses waits (forkWait) until o.Wait has passed, then the forks after
+// it are each tried once.
+func (s *Service) startForks(ctx context.Context, project, id string, n int, p store.CreateParams, seed *forkSeed, o ForkOptions) ([]Fork, error) {
 	create := s.Create
 	if s.fork.create != nil {
 		create = s.fork.create
@@ -123,29 +173,68 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 	out := make([]Fork, n)
 	errs := make([]error, n)
 	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() {
+	w := forkWait{s: s, project: project}
+	defer w.leave()
+	var stop error // the forks not tried yet fail with it
+	for i := 0; i < n; i++ {
+		if stop != nil {
+			errs[i] = stop
+			continue
+		}
+		for {
+			cur, err := seed.current(ctx)
+			if err != nil {
+				errs[i], stop = err, err
+				break
+			}
 			q := p
 			q.ID, q.IdempotencyKey = uuid.NewString(), ""
-			s.fork.seeds.Store(q.ID, seed)
-			// Only for a fork refused before its sandbox started; the start
-			// takes the seed itself.
-			defer s.fork.seeds.Delete(q.ID)
-			defer s.forkq.carried.Delete(q.ID)
-			out[i].Session, errs[i] = s.startFork(ctx, create, q, deadline)
-			if errs[i] != nil {
-				return
+			q.StartReserve = s.startReserve()
+			admitted := make(chan error, 1)
+			s.forkq.admits.Store(q.ID, admitted)
+			s.fork.seeds.Store(q.ID, cur)
+			done := make(chan struct{})
+			wg.Go(func() {
+				defer close(done)
+				// Only for a fork refused before its sandbox started; the
+				// start takes the seed itself.
+				defer s.fork.seeds.Delete(q.ID)
+				defer s.forkq.carried.Delete(q.ID)
+				defer s.forkq.admits.Delete(q.ID)
+				// Once admitted, the start runs to its end even when the
+				// caller goes away, so a fork never runs without its seed.
+				r, err := create(context.WithoutCancel(ctx), q)
+				out[i].Session, errs[i] = r, err
+				if err != nil {
+					return
+				}
+				if c, ok := s.forkq.carried.Load(q.ID); ok {
+					out[i].Carried = c.(*contract.Carried)
+				}
+				if o.Started != nil {
+					o.Started(out[i])
+				}
+			})
+			select {
+			case err = <-admitted:
+			case <-done:
+				err = errs[i]
 			}
-			if c, ok := s.forkq.carried.Load(q.ID); ok {
-				out[i].Carried = c.(*contract.Carried)
+			if !errors.Is(err, store.ErrStartCapacity) {
+				break // admitted, or refused for good
 			}
-			if o.Started != nil {
-				o.Started(out[i])
+			<-done
+			again, gone := w.wait(ctx, deadline)
+			if gone {
+				stop = errs[i]
 			}
-		})
+			if !again {
+				break
+			}
+		}
 	}
 	wg.Wait()
-	started := out[:0]
+	started := make([]Fork, 0, n)
 	var first error
 	for i := range out {
 		if errs[i] == nil {
@@ -161,55 +250,102 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 	return started, first
 }
 
-// startFork creates one fork. A refusal because too many sessions are
-// starting is tried again when a start ends (or every startPoll) until
-// deadline or until the caller goes away; once admitted, the start runs to
-// its end even when the caller disconnects, so a fork never runs without its
-// seed. While a create that is not a fork was refused for start capacity a
-// moment ago, the fork leaves one start slot to it (liveForks.demand).
-func (s *Service) startFork(ctx context.Context, create func(context.Context, store.CreateParams) (store.Session, error), q store.CreateParams, deadline time.Time) (store.Session, error) {
-	for {
-		freed := s.startFreed()
-		q.StartReserve = s.startReserve()
-		r, err := create(context.WithoutCancel(ctx), q)
-		if !errors.Is(err, store.ErrStartCapacity) {
-			return r, err
+// forkWait is a fork call's place among the calls waiting for a start
+// slot, taken at its first wait and kept until the call ends.
+type forkWait struct {
+	s       *Service
+	project string
+	held    bool
+	denied  bool
+	wake    chan struct{}
+}
+
+// wait waits for a start slot to be freed on this replica (startEnded) or
+// for a jittered startPoll, at most until deadline. It reports whether to
+// try again, and gone when the caller went away. A call over the waiting
+// caps (maxWaitingCalls, maxWaitingCallsPerProject) does not wait.
+func (w *forkWait) wait(ctx context.Context, deadline time.Time) (again, gone bool) {
+	left := time.Until(deadline)
+	if left <= 0 || w.denied {
+		return false, false
+	}
+	q := &w.s.forkq
+	q.mu.Lock()
+	if !w.held {
+		if q.calls == nil {
+			q.calls = map[string]int{}
 		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			return r, err
+		if q.calls[""] >= maxWaitingCalls || q.calls[w.project] >= maxWaitingCallsPerProject {
+			q.mu.Unlock()
+			w.denied = true
+			return false, false
 		}
-		t := time.NewTimer(min(left, startPoll))
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return r, err
-		case <-freed:
-			t.Stop()
-		case <-t.C:
-		}
+		q.calls[""]++
+		q.calls[w.project]++
+		w.held, w.wake = true, make(chan struct{}, 1)
+	}
+	q.waiters = append(q.waiters, w.wake)
+	q.mu.Unlock()
+	t := time.NewTimer(min(left, startPoll*3/4+rand.N(startPoll/2)))
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		w.dequeue(true)
+		return false, true
+	case <-w.wake:
+		return true, false
+	case <-t.C:
+		w.dequeue(false)
+		return true, false
 	}
 }
 
-// startFreed returns a channel closed when a start on this replica next
-// ends (startEnded).
-func (s *Service) startFreed() <-chan struct{} {
-	s.forkq.mu.Lock()
-	defer s.forkq.mu.Unlock()
-	if s.forkq.freed == nil {
-		s.forkq.freed = make(chan struct{})
+// dequeue takes the call out of the waiters. A wake-up it got meanwhile
+// goes on to the next call when pass, as the call will not use it.
+func (w *forkWait) dequeue(pass bool) {
+	q := &w.s.forkq
+	q.mu.Lock()
+	q.waiters = slices.DeleteFunc(q.waiters, func(c chan struct{}) bool { return c == w.wake })
+	q.mu.Unlock()
+	select {
+	case <-w.wake:
+		if pass {
+			w.s.startEnded()
+		}
+	default:
 	}
-	return s.forkq.freed
 }
 
-// startEnded wakes the forks waiting for a start slot: a session on this
-// replica is no longer starting.
+// leave gives up the call's place among the waiting calls.
+func (w *forkWait) leave() {
+	if !w.held {
+		return
+	}
+	w.dequeue(true)
+	q := &w.s.forkq
+	q.mu.Lock()
+	for _, k := range []string{"", w.project} {
+		if q.calls[k]--; q.calls[k] <= 0 {
+			delete(q.calls, k)
+		}
+	}
+	q.mu.Unlock()
+	w.held = false
+}
+
+// startEnded wakes the fork call that has waited longest for a start slot:
+// a session on this replica is no longer starting.
 func (s *Service) startEnded() {
 	s.forkq.mu.Lock()
 	defer s.forkq.mu.Unlock()
-	if s.forkq.freed != nil {
-		close(s.forkq.freed)
-		s.forkq.freed = nil
+	if len(s.forkq.waiters) == 0 {
+		return
+	}
+	w := s.forkq.waiters[0]
+	s.forkq.waiters = s.forkq.waiters[1:]
+	select {
+	case w <- struct{}{}:
+	default:
 	}
 }
 
@@ -229,13 +365,26 @@ func (s *Service) startReserve() int {
 	return 1
 }
 
-// noteStart records how a create that is not a live fork was admitted: a
-// refusal for start capacity makes waiting forks leave it a slot until it
-// is admitted (or startDemand passes).
+// noteStart records how Create's admission went. A live fork's call learns
+// it (liveForks.admits); for any other create, a refusal for start
+// capacity makes waiting forks leave it a slot until it is admitted (or
+// startDemand passes).
 func (s *Service) noteStart(p store.CreateParams, err error) {
-	if _, fork := s.fork.seeds.Load(p.ID); fork && p.ID != "" {
+	if p.ID == "" {
+		s.noteDemand(err)
 		return
 	}
+	if c, ok := s.forkq.admits.LoadAndDelete(p.ID); ok {
+		c.(chan error) <- err
+		return
+	}
+	if _, fork := s.fork.seeds.Load(p.ID); fork {
+		return
+	}
+	s.noteDemand(err)
+}
+
+func (s *Service) noteDemand(err error) {
 	switch {
 	case errors.Is(err, store.ErrStartCapacity):
 		s.forkq.demand.Store(time.Now().UnixNano())
@@ -289,6 +438,9 @@ func (s *Service) snapshot(ctx context.Context, src store.Session, carry []strin
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&seed); err != nil {
 		return seed, errors.New("fork snapshot: invalid answer from the agent")
 	}
+	// Page state over the caps is left out and reported; only a malformed
+	// seed fails the fork.
+	seed.FitPageState()
 	if err := seed.Validate(); err != nil {
 		return seed, fmt.Errorf("fork snapshot: %w", err)
 	}
@@ -296,12 +448,13 @@ func (s *Service) snapshot(ctx context.Context, src store.Session, carry []strin
 }
 
 // plantSeed writes a fork's state into its new sandbox and returns what its
-// agent reports it carried (nil from an agent that reports nothing). It
+// agent reports it carried (nil from an agent that reports nothing), bounded
+// (contract.Carried.Clean): the sandbox is not trusted. It
 // waits for the agent to listen (a cold start's agent may not yet) until ctx
 // ends. The request has no overall timeout of its own: the agent bounds its
 // work, which waits a moment for pages to load when it sets form fields.
 func (s *Service) plantSeed(ctx context.Context, i runtime.Instance, l runtime.Launch, seed contract.Seed) (*contract.Carried, error) {
-	body, err := json.Marshal(seed)
+	body, err := contract.MarshalSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +471,7 @@ func (s *Service) plantSeed(ctx context.Context, i runtime.Instance, l runtime.L
 			if resp.StatusCode == http.StatusOK {
 				var c contract.Carried
 				if json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&c) == nil {
+					c.Clean(seed)
 					carried = &c
 				}
 			}
