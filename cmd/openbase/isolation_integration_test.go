@@ -303,6 +303,20 @@ func hostileNeighbour(t *testing.T, f *stack, project string) {
 		}
 	})
 
+	t.Run("dns", func(t *testing.T) {
+		// Only Docker's resolver, which forwards as root, sends DNS queries:
+		// nothing in the session can query a server itself, public or not,
+		// over UDP or TCP.
+		query := `\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01`
+		script := "for h in 8.8.8.8 1.1.1.1 " + sa.gateway + " " + sb.ip + "; do " +
+			`if timeout 3 bash -c "exec 3<>/dev/tcp/$h/53" 2>/dev/null; then echo "tcp $h"; fi; ` +
+			`r=$(timeout 3 bash -c "exec 3<>/dev/udp/$h/53 && printf '` + query + `' >&3 && head -c 2 <&3 | od -An -tx1" 2>/dev/null | tr -d ' \n'); ` +
+			`if [ "$r" = 1234 ]; then echo "udp $h"; fi; done`
+		if out := inside(t, sa, script); out != "" {
+			t.Errorf("A sent DNS queries itself:\n%s", out)
+		}
+	})
+
 	t.Run("control plane", func(t *testing.T) {
 		own, other := internalStatus(t, sa, a.ID), internalStatus(t, sa, b.ID)
 		if !strings.Contains(own, " 200") && !strings.Contains(own, " 204") {
