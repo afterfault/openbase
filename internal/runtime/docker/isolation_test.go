@@ -209,6 +209,11 @@ options ndots:0
 	if got := parseResolvConf("nameserver 127.0.0.11\n"); len(got) != 0 {
 		t.Fatalf("loopback-only resolv.conf returned %v", got)
 	}
+	// Only the nameservers the C library would query get a rule.
+	many := "nameserver 127.0.0.11\nnameserver 9.9.9.9\nnameserver 9.9.9.9\nnameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 1.0.0.1\n"
+	if got, want := parseResolvConf(many), []netip.Addr{netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}; !slices.Equal(got, want) {
+		t.Fatalf("parseResolvConf = %v, want the first %d: %v", got, maxResolvers, want)
+	}
 }
 
 func TestIsDefaultBridge(t *testing.T) {

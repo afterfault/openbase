@@ -675,8 +675,12 @@ func isDefaultBridge(n network.Inspect) bool {
 	return n.Options["com.docker.network.bridge.default_bridge"] == "true"
 }
 
-// parseResolvConf extracts unique non-loopback IPv4 nameserver addresses
-// from a resolv.conf file.
+// maxResolvers is how many nameservers of a resolv.conf the C library reads
+// (MAXNS); later ones are never queried, so they get no rule.
+const maxResolvers = 3
+
+// parseResolvConf extracts the first maxResolvers unique non-loopback IPv4
+// nameserver addresses from a resolv.conf file.
 func parseResolvConf(text string) []netip.Addr {
 	var out []netip.Addr
 	for _, line := range strings.Split(text, "\n") {
@@ -693,6 +697,9 @@ func parseResolvConf(text string) []netip.Addr {
 		}
 		if !slices.Contains(out, a) {
 			out = append(out, a)
+		}
+		if len(out) == maxResolvers {
+			break
 		}
 	}
 	return out

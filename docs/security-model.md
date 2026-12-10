@@ -60,14 +60,17 @@ iptables compatibility layer and owner match (`CONFIG_NFT_COMPAT`,
 it loads as iptables rules. A kernel built without them, as many microVM
 guest kernels are, gets the same rules as one native nftables ruleset
 instead; that needs `CONFIG_NF_TABLES_IPV4`, `CONFIG_NF_TABLES_IPV6`,
-`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are made from one list of rules, so they allow and refuse the same
-things. In both, port 53 (UDP and TCP) is accepted for root (as Docker's
-embedded resolver forwards), for destinations inside `OPENBASE_EGRESS_ALLOW`,
-and (on Docker's default bridge network, which has no embedded resolver) for
-the non-loopback resolvers in the sandbox's `/etc/resolv.conf`; every other
-query to port 53 is refused. DNS over HTTPS, over TLS (port 853) or on another
-port is ordinary public traffic and is not refused. When neither form loads,
-the session fails to start with an error that names these kernel options and
+`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are
+made from one list of rules, so they allow and refuse the same things. In
+both, port 53 (UDP and TCP) is accepted for root (as Docker's embedded
+resolver forwards) and for destinations inside `OPENBASE_EGRESS_ALLOW`; every
+other query to port 53 is refused. On Docker's default bridge network, which
+has no embedded resolver, the sandbox's own processes query the resolvers in
+its `/etc/resolv.conf` directly, so those (the first three IPv4 ones, as the
+C library reads them) are reachable on port 53 and on no other port, a
+private one included. DNS over HTTPS, over TLS (port 853) or on another port
+is ordinary public traffic and is not refused. When neither form loads, the
+session fails to start with an error that names these kernel options and
 what each tool reported; the firewall is never loaded in part or left out.
 
 ### Leaked links
