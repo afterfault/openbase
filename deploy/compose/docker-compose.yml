@@ -66,7 +66,7 @@ services:
       # memory, so a burst over what it can start answers 429 at once.
       OPENBASE_MAX_SESSIONS: ${OPENBASE_MAX_SESSIONS:-auto}
       OPENBASE_MAX_STARTING: ${OPENBASE_MAX_STARTING:-auto}
-      OPENBASE_SESSION_WORKING_SET: ${OPENBASE_SESSION_WORKING_SET:-512m}
+      OPENBASE_SESSION_WORKING_SET: ${OPENBASE_SESSION_WORKING_SET:-768m}
       OPENBASE_HOST_MEMORY_FLOOR: ${OPENBASE_HOST_MEMORY_FLOOR:-auto}
       OPENBASE_DISCONNECT_GRACE: ${OPENBASE_DISCONNECT_GRACE:-5s}
       # Two browsers started ahead of demand, so a plain create is a claim
