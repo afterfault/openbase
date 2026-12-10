@@ -136,8 +136,8 @@ another machine, a host without `/proc/meminfo`), the log says so in one line an
 `OPENBASE_SESSION_MEMORY`, with no guard.
 
 The memory guard applies where auto sizes by the working set. Admission counts the starts the host's available memory
-does not show yet: sessions admitted and not yet running, sessions that started in the last 30 s, and warm browsers
-starting. A create is admitted only while the available memory, less `OPENBASE_SESSION_WORKING_SET` for each of those
+does not show yet: sessions admitted and not yet running, and warm browsers starting (a running session is already
+in the host's reading). A create is admitted only while the available memory, less `OPENBASE_SESSION_WORKING_SET` for each of those
 and for the create itself, stays at or above `OPENBASE_HOST_MEMORY_FLOOR`; this is decided under the admission lock,
 so a burst cannot pass on one reading. Otherwise the create gets `429` with `Retry-After` and `capacity: the session
 host is low on memory`. Warm-pool refills start only as many browsers as the same rule leaves room for. A cold start,

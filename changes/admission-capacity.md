@@ -7,7 +7,7 @@
   host admits 9 sessions instead of 3. A memory guard comes with it: a create
   is admitted only while the host's available memory, less the working set of
   the create and of each start the host does not show yet (sessions admitted
-  and not running, sessions started in the last 30 s, warm browsers starting),
+  and not running, warm browsers starting),
   stays at or above `OPENBASE_HOST_MEMORY_FLOOR` (default: the larger of 10% of
   its memory and 512 MiB); otherwise it is answered `429` with `Retry-After`.
   Warm-pool refills obey the same rule, and a cold start does not begin while
