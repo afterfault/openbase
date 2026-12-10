@@ -41,9 +41,11 @@ var ErrForkAsleep = errors.New("the session is asleep (idleTimeoutSec); connect 
 
 // ForkOptions are a live fork's request settings.
 type ForkOptions struct {
-	// Wait is how long a fork refused only because too many sessions are
-	// starting (OPENBASE_MAX_STARTING) waits for a start slot. A fork
-	// refused for any other reason fails at once.
+	// Wait is how long a fork refused only because of sessions that are
+	// starting waits (forkMayWait): for a start slot
+	// (OPENBASE_MAX_STARTING), or for the memory guard, which counts each
+	// start still pending. A fork refused for any other reason fails at
+	// once.
 	Wait time.Duration
 	// Carry is the page state the seed carries (contract.CarryItems);
 	// empty carries cookies, tabs and DOM storage only.
@@ -165,9 +167,9 @@ func (f *forkSeed) current(ctx context.Context) (contract.Seed, error) {
 
 // startForks creates n sessions that each take the call's seed. Their
 // admissions run one at a time, each after the one before was admitted
-// or refused for good; their starts run at once. A fork the start cap
-// refuses waits (forkWait) until o.Wait has passed, then the forks after
-// it are each tried once.
+// or refused for good; their starts run at once. A fork the start cap or
+// the memory guard refuses waits (forkWait) until o.Wait has passed, then
+// the forks after it are each tried once.
 func (s *Service) startForks(ctx context.Context, project, id string, n int, p store.CreateParams, seed *forkSeed, o ForkOptions) ([]Fork, error) {
 	create := s.Create
 	if s.fork.create != nil {
@@ -226,7 +228,7 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 			case <-done:
 				err = errs[i]
 			}
-			if !errors.Is(err, store.ErrStartCapacity) {
+			if !forkMayWait(err) {
 				break // admitted, or refused for good
 			}
 			<-done
@@ -254,6 +256,15 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 	}
 	s.emit(project, "session.forked", map[string]any{"sessionId": id, "forks": len(started)})
 	return started, first
+}
+
+// forkMayWait reports whether a fork's create was refused for something
+// that passes as starts end: the start cap, or the memory guard, which
+// counts every start still pending at a working set (a call's own forks
+// among them) and lets the next one in once they run. On a host that
+// really is low on memory the fork fails when the call's wait is over.
+func forkMayWait(err error) bool {
+	return errors.Is(err, store.ErrStartCapacity) || errors.Is(err, store.ErrMemoryCapacity)
 }
 
 // forkWait is a fork call's place among the calls waiting for a start

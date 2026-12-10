@@ -5,9 +5,10 @@
   `waitSec` field. **New default: `waitSec` is 30**, so a call that sent only
   `count` may now take up to 30 s plus a start instead of failing at once;
   `0` keeps the old answer, and the most is 300. A fork of 20 under a cap of 3
-  now answers with 20 forks in one call. Refusals for live sessions
-  (`OPENBASE_MAX_SESSIONS`, project concurrency, low host memory) still fail
-  at once. At most 4 calls of a project and 64 on a server wait at once, and
+  now answers with 20 forks in one call. A fork the memory guard refuses
+  waits the same way, since the guard counts the call's own pending forks.
+  Refusals for live sessions (`OPENBASE_MAX_SESSIONS`, project concurrency)
+  still fail at once. At most 4 calls of a project and 64 on a server wait at once, and
   a fork admitted more than 10 s after the call read the source gets a fresh
   copy of its state.
 - `"stream": true` (or `Accept: application/x-ndjson`) answers one line per

@@ -4,6 +4,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,9 @@ type startCap struct {
 	calls, refusals        atomic.Int32
 	reserved               atomic.Int32
 	cancelledCreates       atomic.Int32
+	// refusal is what a create over the limit is refused with
+	// (store.ErrStartCapacity when nil).
+	refusal error
 }
 
 func (c *startCap) create(ctx context.Context, p store.CreateParams) (store.Session, error) {
@@ -56,7 +60,7 @@ func (c *startCap) create(ctx context.Context, p store.CreateParams) (store.Sess
 		c.inflight--
 		c.mu.Unlock()
 		c.refusals.Add(1)
-		err := &store.Busy{Err: store.ErrStartCapacity, RetryAfter: 5 * time.Second, Limit: c.limit}
+		err := &store.Busy{Err: cmp.Or(c.refusal, store.ErrStartCapacity), RetryAfter: 5 * time.Second, Limit: c.limit}
 		c.s.noteStart(p, err)
 		return store.Session{}, err
 	}
@@ -113,7 +117,29 @@ func TestForksWaitForStartSlots(t *testing.T) {
 	}
 }
 
-// A refusal for anything but start capacity (the deployment's or the
+// The memory guard counts each start still pending, a call's own forks
+// among them, so a fork it refuses waits as for a start slot and gets in
+// once the forks before it run. Without a wait it fails with that refusal.
+func TestForksWaitForTheMemoryGuard(t *testing.T) {
+	c := newStartCap(2, 40*time.Millisecond)
+	c.refusal = store.ErrMemoryCapacity
+	forks, err := c.s.startForks(context.Background(), "p1", "src", 8, store.CreateParams{ProjectID: "p1"}, testSeed(), ForkOptions{Wait: 30 * time.Second})
+	if err != nil || len(forks) != 8 {
+		t.Fatalf("started %d of 8 with room for 2 pending starts at a time: %v", len(forks), err)
+	}
+	if c.refusals.Load() == 0 {
+		t.Fatal("no fork was refused: the guard was never reached")
+	}
+	if c.most > 2 {
+		t.Fatalf("%d pending at once with room for 2", c.most)
+	}
+	forks, err = c.s.startForks(context.Background(), "p1", "src", 8, store.CreateParams{ProjectID: "p1"}, testSeed(), ForkOptions{})
+	if !errors.Is(err, store.ErrMemoryCapacity) || len(forks) == 0 || len(forks) == 8 {
+		t.Fatalf("without a wait: %d of 8 started, error %v; want some started and the memory refusal", len(forks), err)
+	}
+}
+
+// A refusal for anything but starts in flight (the deployment's or the
 // project's live sessions) fails the fork at once, as before.
 func TestForkFailsAtOnceOnLiveLimits(t *testing.T) {
 	for _, refusal := range []error{

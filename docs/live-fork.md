@@ -27,7 +27,7 @@ curl -X POST "$OPENBASE_URL/v1/sessions/$SESSION_ID/fork" \
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `count` | `1` | Forks to start, 1 to 50. |
-| `waitSec` | `30` | How long forks refused only because too many sessions are starting may wait for a start slot, 0 to 300 seconds. `0` does not wait. |
+| `waitSec` | `30` | How long forks refused only because too many sessions are starting may wait, for a start slot or for the memory guard, 0 to 300 seconds. `0` does not wait. |
 | `carry` | `["indexeddb", "scroll"]` | Page state to carry on top of cookies, tabs and DOM storage: any of `"indexeddb"`, `"forms"`, `"scroll"`. Form fields are carried only when asked for ([Form fields](#form-fields)). An empty list carries none of it. |
 | `stream` | `false` | Answer one line per fork as soon as it is ready ([Streamed answer](#streamed-answer)). `Accept: application/x-ndjson` asks for the same. |
 
@@ -58,9 +58,16 @@ fails with the usual capacity error, and the forks after it are each tried
 once. A fork of 20 under a start cap of 3 therefore answers with 20 forks in
 one call, in about the time 20 starts take three at a time.
 
+A fork the memory guard refuses (`capacity: the session host is low on
+memory`, see [Admission](configuration.md#admission)) waits the same way. The
+guard counts every start that is still pending at a whole working set, the
+call's own forks among them, so on a small host it holds back part of a large
+fork until the forks before it are running. If the host really is low on
+memory, the fork fails when `waitSec` has passed.
+
 A fork refused for any other reason fails at once, as before: the deployment's
-live sessions (`OPENBASE_MAX_SESSIONS`), a session host low on memory, the
-project's concurrency, or a start that failed.
+live sessions (`OPENBASE_MAX_SESSIONS`), the project's concurrency, or a start
+that failed.
 
 At most 4 calls of a project and 64 calls on one server wait for start slots
 at once. A call beyond either does not wait: its forks that find no slot fail

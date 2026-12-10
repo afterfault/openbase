@@ -30,8 +30,8 @@ const (
 // liveForkRequest is POST /v1/sessions/{id}/fork's body.
 type liveForkRequest struct {
 	Count *int `json:"count"`
-	// WaitSec is how long forks refused only by the start cap wait for a
-	// slot (0 to maxForkWaitSec; default defaultForkWaitSec).
+	// WaitSec is how long forks refused only by the start cap or the
+	// memory guard wait (0 to maxForkWaitSec; default defaultForkWaitSec).
 	WaitSec *int `json:"waitSec"`
 	// Carry is the page state to carry (contract.CarryItems); absent
 	// carries contract.DefaultCarry, an empty list none.
