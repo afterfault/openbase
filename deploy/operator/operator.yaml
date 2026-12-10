@@ -136,7 +136,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: operator
-          image: ghcr.io/afterfault/openbase:v0.3.5
+          image: ghcr.io/afterfault/openbase:v0.3.6
           imagePullPolicy: IfNotPresent
           command: [openbase-operator]
           env:
