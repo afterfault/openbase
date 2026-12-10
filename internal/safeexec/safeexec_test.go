@@ -18,7 +18,7 @@ import (
 func TestFixedListIsExact(t *testing.T) {
 	want := []string{
 		"certutil", "git", "launchctl", "open", "rundll32", "schtasks", "secret-tool", "security", "systemctl", "xdg-open",
-		"ldd", "iptables-nft-restore", "iptables-restore", "ip6tables-nft-restore", "ip6tables-restore",
+		"ldd", "iptables-nft-restore", "iptables-restore", "ip6tables-nft-restore", "ip6tables-restore", "nft",
 		"ip", // the experimental Firecracker runtime's tap devices
 	}
 	if len(fixed) != len(want) {

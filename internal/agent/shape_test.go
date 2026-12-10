@@ -375,6 +375,70 @@ func TestH2RewriterCopiesBrowser(t *testing.T) {
 	}
 }
 
+// Chromium writes a request's priority header when it hands the request to
+// its HTTP/2 stream and the HEADERS weight when the frame goes out; a
+// priority change in between (an image Blink raises once it is in the
+// viewport) sends one urgency in the header and another's weight. The
+// rewriter sends each request's pair as the browser sent it, never one
+// derived from the other.
+func TestH2RewriterCopiesSplitPriority(t *testing.T) {
+	split := map[string]struct {
+		header string
+		weight uint8 // on the wire: weight minus one
+	}{
+		"/raised.gif":  {"u=2, i", 219}, // weight 220 is u=1's
+		"/lowered.gif": {"u=1, i", 182}, // weight 183 is u=2's
+		"/same.gif":    {"u=2, i", 182},
+	}
+	paths := []string{"/raised.gif", "/lowered.gif", "/same.gif"}
+	fields := func(path string) []hpack.HeaderField {
+		f := chromeFields(path)
+		f[len(f)-1].Value = split[path].header
+		return f
+	}
+	br := newH2Writer()
+	_ = br.fr.WriteSettings(http2.Setting{ID: 1, Val: 65536})
+	for i, p := range paths {
+		br.headers(t, uint32(2*i+1), fields(p), http2.PriorityParam{Exclusive: true, Weight: split[p].weight}) //nolint:gosec // small test numbers
+	}
+	tap := newH2Tap()
+	tap.feed(br.buf.Bytes())
+	var shapes sync.Map
+	gw := newH2Writer()
+	_ = gw.fr.WriteSettings(http2.Setting{ID: 2, Val: 0})
+	for i, p := range paths {
+		r := &http.Request{Method: "GET", Host: "fp.example.test", RequestURI: p, Header: http.Header{}}
+		for _, f := range fields(p) {
+			if f.Name[0] != ':' {
+				r.Header.Add(f.Name, f.Value)
+			}
+		}
+		req := tap.take(r)
+		if req == nil {
+			t.Fatalf("no capture for %s", p)
+		}
+		shapes.Store(strconv.Itoa(i), req)
+		gw.headers(t, uint32(2*i+1), append(fields(p), hpack.HeaderField{Name: "x-openbase-shape", Value: strconv.Itoa(i)}), http2.PriorityParam{}) //nolint:gosec // small test numbers
+	}
+	var out bytes.Buffer
+	if _, err := newH2Rewriter(&out, tap, &shapes).Write(gw.buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	_, _, reqs, _ := requests(t, out.Bytes())
+	if len(reqs) != len(paths) {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	for i, r := range reqs {
+		p := paths[i]
+		if got := r.prio; got == nil || got.Weight != split[p].weight {
+			t.Errorf("%s: priority %+v, want the browser's weight %d", p, got, int(split[p].weight)+1)
+		}
+		if !slices.Equal(r.fields, fieldsOf(fields(p))) {
+			t.Errorf("%s: fields %v, want the browser's", p, r.fields)
+		}
+	}
+}
+
 // When the browser and Go disagree on a value (the proxy changed a
 // header), Go's value is sent, in the browser's position.
 func TestH2RewriterKeepsGoValues(t *testing.T) {
