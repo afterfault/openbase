@@ -65,9 +65,10 @@ type Service struct {
 	// activity adds events to sessions' activity streams (SetActivity).
 	activity func(session, typ string, data any)
 	// memoryFloor is the session host's available memory under which new
-	// starts are refused and warm-pool refills pause; 0 when auto capacity
-	// does not overcommit memory (resolveCapacity).
-	memoryFloor int64
+	// starts are refused and warm-pool refills pause, with workingSet
+	// counted for each start the host does not show yet; 0 when auto
+	// capacity does not overcommit memory (resolveCapacity).
+	memoryFloor, workingSet int64
 
 	// Replica state (replicas.go): this process's name and nonce, sessions
 	// whose clients connect here while another replica owns them, and the
@@ -387,15 +388,18 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
 	p.MaxSessions, p.MaxStarting, p.RetryAfter = s.cfg.MaxSessions, s.cfg.MaxStarting, s.cfg.CapacityRetryAfter
-	p.HostMemoryLow = s.hostMemoryLow()
+	p.Memory = s.memoryGuard()
 	admitted := s.admitting()
 	r, fresh, err := s.db.Admit(ctx, p)
-	if errors.Is(err, store.ErrStartCapacity) && s.pools.canServe(ctx, p) {
-		// A claim from a warm pool starts no browser: the start cap does
-		// not hold it back. If no pool serves it after all, it waits for a
-		// start slot before it starts cold (startOrClaim).
-		p.WarmFirst = true
-		r, fresh, err = s.db.Admit(ctx, p)
+	if errors.Is(err, store.ErrStartCapacity) {
+		if pool, ok := s.pools.canServe(ctx, p); ok {
+			// A claim from a warm pool starts no browser: the start cap
+			// does not hold it back while the pool has a browser to spare.
+			// If the claim misses after all, it waits for a start slot
+			// before it starts cold, up to startWait (startOrClaim).
+			p.WarmFirst, p.WarmPool, p.WarmSpec = true, pool, s.pools.spec[pool]
+			r, fresh, err = s.db.Admit(ctx, p)
+		}
 	}
 	if err != nil {
 		admitted()
@@ -449,6 +453,14 @@ func (s *Service) createResult(ctx context.Context, r store.Session) (store.Sess
 	if r.RunningAt == nil {
 		if r.FailureReason == contract.FailureUnsupported {
 			return r, Refusal{Err: refusal(r.FailureDetail)}
+		}
+		if r.FailureReason == contract.FailureCapacity {
+			// Refused after admission (startSlot): the same answer as a
+			// refusal at admission.
+			if r.FailureDetail == lowMemoryDetail {
+				return r, &store.Busy{Err: store.ErrMemoryCapacity, RetryAfter: s.cfg.CapacityRetryAfter}
+			}
+			return r, &store.Busy{Err: store.ErrStartCapacity, RetryAfter: s.cfg.CapacityRetryAfter, Limit: s.cfg.MaxStarting, Starting: s.cfg.MaxStarting}
 		}
 		detail := r.FailureDetail
 		if detail == "" {

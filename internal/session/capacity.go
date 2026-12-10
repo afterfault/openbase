@@ -11,10 +11,12 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/runtime"
+	"github.com/afterfault/openbase/internal/store"
 )
 
 // cpuOvercommit is how many sessions share each CPU of their per-session
@@ -23,6 +25,10 @@ const cpuOvercommit = 4
 
 // minMemoryFloor is the least available memory the auto floor keeps.
 const minMemoryFloor = 512 << 20
+
+// defaultWorkingSet is OPENBASE_SESSION_WORKING_SET's default: about what a
+// session on a heavy page uses.
+const defaultWorkingSet = 768 << 20
 
 // Bounds name the rule that set a host's session capacity.
 const (
@@ -33,11 +39,9 @@ const (
 
 // HostLimits is what one session takes of a session host, for HostCapacity.
 type HostLimits struct {
-	// Memory is what a session is counted at: its per-session limit, or,
-	// with Expected, the working set a session is expected to use, which
-	// the memory rule rounds to the nearest whole session.
+	// Memory is what a session is counted at: its per-session limit, or
+	// the working set a session is expected to use.
 	Memory   int64
-	Expected bool
 	NanoCPUs int64
 	// Networks is how many sandboxes can get a network of their own;
 	// negative is no such bound.
@@ -65,11 +69,7 @@ func HostCapacity(h runtime.Host, l HostLimits) Capacity {
 	if nanoCPUs <= 0 {
 		nanoCPUs = 1e9
 	}
-	usable := h.Memory / 10 * 9
-	if l.Expected {
-		usable += memory / 2
-	}
-	c := Capacity{Sessions: int(usable / memory), Bound: BoundMemory}
+	c := Capacity{Sessions: int(h.Memory / 10 * 9 / memory), Bound: BoundMemory}
 	if n := int(int64(cpus) * cpuOvercommit * 1e9 / nanoCPUs); n < c.Sessions {
 		c.Sessions, c.Bound = n, BoundCPU
 	}
@@ -119,11 +119,12 @@ func hostMemory() (total, available int64, err error) {
 }
 
 // resolveCapacity sets the admission caps left to auto from the session
-// host. MaxSessions=auto counts each session at its expected working set
-// when this process can watch the session host's available memory (it runs
-// on that host), and then guards it with memoryFloor; otherwise at its
-// memory limit. A runtime with no single host (Kubernetes) gets no cap
-// unless one is configured.
+// host. With the Docker runtime, MaxSessions=auto counts each session at
+// its expected working set when this process can watch the session host's
+// available memory (it runs on that host), and then guards it with
+// memoryFloor; otherwise, and with any other runtime, at its memory limit.
+// A runtime with no single host (Kubernetes) gets no cap unless one is
+// configured.
 func (s *Service) resolveCapacity(ctx context.Context) {
 	if s.cfg.MaxSessions != config.CapacityAuto && s.cfg.MaxStarting != config.CapacityAuto {
 		return
@@ -136,13 +137,14 @@ func (s *Service) resolveCapacity(ctx context.Context) {
 		cancel()
 		if err == nil && h.Memory > 0 {
 			l := HostLimits{Memory: s.cfg.Memory, NanoCPUs: s.cfg.NanoCPUs, Networks: -1}
-			if s.cfg.MaxSessions == config.CapacityAuto {
+			if s.cfg.MaxSessions == config.CapacityAuto && s.cfg.Runtime == config.RuntimeDocker {
 				if why := s.watchMemory(h); why == "" {
 					// Never more than the limit, which no session exceeds.
-					l.Memory, l.Expected = cmp.Or(s.cfg.SessionWorkingSet, 512<<20), true
+					l.Memory = cmp.Or(s.cfg.SessionWorkingSet, defaultWorkingSet)
 					if s.cfg.Memory > 0 {
 						l.Memory = min(l.Memory, s.cfg.Memory)
 					}
+					s.workingSet = l.Memory
 					attrs = append(attrs, "per_session_mib", l.Memory>>20, "memory_floor_mib", s.memoryFloor>>20)
 				} else {
 					s.logger.Info("the session host's available memory cannot be read here ("+why+"); OPENBASE_MAX_SESSIONS=auto counts each session at OPENBASE_SESSION_MEMORY, with no memory guard", "per_session_mib", l.Memory>>20)
@@ -170,9 +172,12 @@ func (s *Service) resolveCapacity(ctx context.Context) {
 }
 
 // watchMemory turns on the memory guard when this process reads the
-// session host's memory: its own machine's total is the one the runtime
-// reports. It returns why not, or "".
+// session host's memory: the Docker daemon is on a local socket, and this
+// machine's total is the one the daemon reports. It returns why not, or "".
 func (s *Service) watchMemory(h runtime.Host) string {
+	if !strings.HasPrefix(h.Daemon, "unix://") {
+		return "the Docker daemon is not on a local socket"
+	}
 	total, _, err := hostMemory()
 	switch {
 	case err != nil:
@@ -188,8 +193,10 @@ func (s *Service) watchMemory(h runtime.Host) string {
 }
 
 // networkBound is how many sessions can get a network of their own once
-// the warm pools have theirs: each pooled browser holds one, up to its
-// pool's max. Negative: no such bound.
+// the warm pools have theirs: each pool keeps one per browser of its size.
+// A pool grows past its size only into networks still free (reconcile), and
+// a claim hands its browser's network to the session. Negative: no such
+// bound.
 func (s *Service) networkBound(ctx context.Context, attrs []any) (int, []any) {
 	nr, ok := s.rt.(runtime.NetworkReporter)
 	if !ok {
@@ -208,7 +215,7 @@ func (s *Service) networkBound(ctx context.Context, attrs []any) (int, []any) {
 	warm := 0
 	if s.pools.enabled() {
 		for _, p := range s.cfg.Warm.Pools {
-			warm += p.Max
+			warm += p.Size
 		}
 	}
 	attrs = append(attrs, "session_networks", n.Free, "warm_networks", warm)
@@ -218,9 +225,23 @@ func (s *Service) networkBound(ctx context.Context, attrs []any) (int, []any) {
 	return max(n.Free-warm, 0), attrs
 }
 
+// memoryGuard is the session host's memory for admission (store.MemoryGuard);
+// no guard without a floor, or when the read fails (the host was readable at
+// start).
+func (s *Service) memoryGuard() store.MemoryGuard {
+	if s.memoryFloor <= 0 {
+		return store.MemoryGuard{}
+	}
+	_, available, err := hostMemory()
+	if err != nil {
+		return store.MemoryGuard{}
+	}
+	return store.MemoryGuard{Available: available, Floor: s.memoryFloor, WorkingSet: s.workingSet}
+}
+
 // hostMemoryLow reports whether the session host's available memory is
-// under the floor: new starts are refused and refills pause until it
-// recovers. A failed read (the host was readable at start) does not refuse.
+// under the floor: no cold start begins until it recovers (startSlot). A
+// failed read (the host was readable at start) does not refuse.
 func (s *Service) hostMemoryLow() bool {
 	if s.memoryFloor <= 0 {
 		return false

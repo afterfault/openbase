@@ -68,13 +68,6 @@ func (s *Store) ClaimWarm(ctx context.Context, pool, spec, sessionID string) (Wa
 	return w, err
 }
 
-// HasReadyWarm reports whether pool has a ready sandbox started under spec.
-func (s *Store) HasReadyWarm(ctx context.Context, pool, spec string) (bool, error) {
-	var ok bool
-	err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM warm_sandboxes WHERE pool=$1 AND spec=$2 AND state='ready')", pool, spec).Scan(&ok)
-	return ok, err
-}
-
 // Warms lists every pool row.
 func (s *Store) Warms(ctx context.Context) ([]Warm, error) {
 	rows, err := s.db.Query(ctx, "SELECT id,pool,spec,runtime_id,agent_url,state,coalesce(session_id,''),created_at,ready_at,claimed_at FROM warm_sandboxes ORDER BY created_at")

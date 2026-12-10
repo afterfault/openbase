@@ -602,4 +602,8 @@ const (
 	// FailureUnsupported is a create the runtime refused because it cannot
 	// enforce one of the session's settings; the detail says which.
 	FailureUnsupported FailureReason = "unsupported_setting"
+	// FailureCapacity is a create admitted for a warm pool, or a start
+	// retried, that waited in vain for a start slot or for the session
+	// host's memory; the create is refused with 429 and Retry-After.
+	FailureCapacity FailureReason = "capacity"
 )
