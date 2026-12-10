@@ -9,6 +9,11 @@
   storage, gets its own address and token, and the source keeps running.
 - `DELETE /v1/x/checkpoints/{id}` frees a Firecracker checkpoint's files at
   once.
+- A session in safe-action mode cannot be live-checkpointed or live-forked
+  while it holds requests awaiting a decision: the call answers `409` naming
+  them, and they stay pending instead of being rejected.
+- Forking a Firecracker checkpoint on a server replica other than the one that
+  took it answers `409` (the checkpoint is held by another server replica).
 - The control plane refuses to start with an `OPENBASE_FIRECRACKER_DIR` too long
   for the microVM sockets made under it (Unix socket paths are limited to 108
   bytes), naming the directory, instead of failing each start with

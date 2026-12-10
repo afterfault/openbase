@@ -167,6 +167,18 @@ runtime, with one difference: a checkpoint does not end its session.
 - Forks count against the project's concurrent sessions like any session.
   The same sessions are refused as on Modal: recorded, function, context-saving
   and proxied sessions.
+- A session in [safe-action mode](../safe-actions.md) cannot be checkpointed or
+  forked while it holds requests awaiting a decision: the call answers `409`
+  naming them, and they stay pending. Decide them, then fork. While the
+  snapshot is written, new holds are refused.
+- A checkpoint's files stay on the host of the server replica that took it,
+  and only that replica can fork it. With several replicas, a fork request
+  that reaches another one answers `409` (the checkpoint is held by another
+  server replica), and deleting the checkpoint there removes its record while
+  its files go at the end of `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`. A live fork
+  (`POST /v1/sessions/{id}/fork`) takes its checkpoint and forks it in one
+  request, on the replica that runs the session; like any checkpoint, it is
+  refused with `409` when it reaches another replica.
 - A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
   while the source is paused, so the source pauses for as long as that write
   takes: about 3-6.5 s on the test host ([Live checkpoint and

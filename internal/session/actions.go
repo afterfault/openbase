@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
+	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/store"
 )
 
@@ -123,6 +124,46 @@ func (s *Service) sealHolds(ctx context.Context, r store.Session, sealed bool, b
 		return fmt.Errorf("agent seal returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// ErrHoldsPending refuses a live checkpoint (and so a live fork) while the
+// source holds safe-action requests awaiting a decision: its seal would
+// reject them, and the source keeps running. It is ErrCheckpointBusy.
+var ErrHoldsPending = errors.New("the session holds safe-action requests awaiting a decision; decide them, then checkpoint or fork")
+
+// sealIfIdle seals the agent's book for a live checkpoint, only when no
+// action is pending (contract.SealRequest.IfIdle): the agent checks and
+// seals in one step, so a hold that arrives first refuses the seal and one
+// that arrives later is refused by it. An agent without the capability
+// would reject what is pending, so it is not asked.
+func (s *Service) sealIfIdle(ctx context.Context, r store.Session) error {
+	probe, err := s.agentRequest(ctx, r, http.MethodGet, contract.AgentPathActions+"?status=pending", nil)
+	if err != nil {
+		return err
+	}
+	_ = probe.Body.Close()
+	if !contract.HasCapability(probe.Header, contract.AgentCapabilitySealIfIdle) {
+		return fmt.Errorf("%w: this server's session image cannot keep held requests through a live checkpoint; update the session image to the control plane's version", runtime.ErrUnsupported)
+	}
+	body, err := json.Marshal(contract.SealRequest{Sealed: true, By: "checkpoint", IfIdle: true})
+	if err != nil {
+		return err
+	}
+	resp, err := s.agentRequest(ctx, r, http.MethodPost, contract.AgentPathSeal, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusPreconditionFailed:
+		var v struct{ Message string }
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		_ = json.Unmarshal(raw, &v)
+		return fmt.Errorf("%w: %w (%s)", ErrCheckpointBusy, ErrHoldsPending, v.Message)
+	}
+	return fmt.Errorf("agent seal returned HTTP %d", resp.StatusCode)
 }
 
 // sealOnEnd seals a safe-action session's agent before the session is

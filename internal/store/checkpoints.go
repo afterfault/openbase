@@ -17,7 +17,8 @@ type Checkpoint struct {
 	SessionID string    `json:"sessionId"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
-	// SnapshotID is Modal's memory snapshot; Policy digests the runtime
+	// SnapshotID is the runtime's memory snapshot (on Firecracker, with the
+	// replica that holds its files after a ':'); Policy digests the runtime
 	// settings it was taken under (runtime.Checkpointer.Policy).
 	SnapshotID string `json:"-"`
 	Policy     string `json:"-"`

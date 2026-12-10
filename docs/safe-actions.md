@@ -370,6 +370,17 @@ two copies of a request, no copied timer can release one, and nothing the fork d
 filed under its parent. Lifting a seal (`{"sealed": false}`) works only on a
 checkpoint's seal: a session end's seal stays, and the call answers `409`.
 
+A live checkpoint (the [Firecracker runtime](runtimes/firecracker.md#checkpoint-and-fork),
+and with it a live fork there) leaves its source running, so its seal rejects nothing:
+the control plane seals with `{"sealed": true, "by": "checkpoint", "ifIdle": true}`, and
+the agent checks for pending actions and seals in one step under its book's lock. While
+any action is pending, it seals nothing and answers `412` naming them; the checkpoint
+or fork fails with `409` and the pending actions stay pending. Decide them, then
+fork. A hold that arrives after the seal is refused until the seal is lifted, after
+the snapshot is written. An agent that does not list the `seal-if-idle` capability
+would reject what is pending, so the control plane refuses a live checkpoint on it
+before sealing.
+
 ## What is formally checked
 
 `spec/tla/SafeAction.tla` is a TLA+ model of the hold protocol, checked with TLC in CI
@@ -448,6 +459,7 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
 | Method override (header or `_method`) | Classified as the stricter method, with a warning | `TestMethodOverride` (unit) |
 | Hold still pending when the session ends | Rejected by the agent's seal first; closed once by the control plane if the agent is gone | `ending_the_session_rejects_its_holds_first`, `a_hold_left_at_session_end_is_closed_once`, `TestSafeActionsClosedAtSessionEnd`, `TestSafeSealRejectsAndRefuses` (unit) |
 | Timer or approval released in a checkpoint's fork | Sealed before the snapshot | `TestCheckpointSealsSafeActionsFirst`, `TestSafeCheckpointSealWaitsForApprovedRequests`, `TestSafeCheckpointSealWaitsForRelease` (unit) |
+| A live checkpoint rejecting what its running source still holds | The seal checks and seals in one step, and refuses while anything is pending | `TestBookSealIfIdle`, `TestSafeLiveCheckpointSealKeepsHeldRequests`, `TestLiveForkKeepsTheSourcesHeldRequests` (unit) |
 | Records lost with the checkpointed source, or filed under the parent by its fork | The seal waits for every record; a sealed fork reports nothing as its parent | `TestSafeCheckpointSealWaitsForReports`, `TestSafeSealedForkReportsNothingAsItsParent`, `TestSafeUnsealReportsHeldBackAndKeepsSessionEnd` (unit) |
 | Client releases the agent's paused request over CDP | Refused | `bypasses/cdp_release` |
 | Client rewrites its own intercepted request | Refused by the CDP filter | `TestCDPFilterSafeActions` (unit) |

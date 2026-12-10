@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,12 @@ type fakeLiveCheckpointer struct {
 	fakeCheckpointer
 	mu      sync.Mutex
 	deleted []string
+	snaps   atomic.Int32
+}
+
+func (f *fakeLiveCheckpointer) Checkpoint(ctx context.Context, id string) (string, error) {
+	f.snaps.Add(1)
+	return f.fakeCheckpointer.Checkpoint(ctx, id)
 }
 
 func (f *fakeLiveCheckpointer) LiveCheckpoints() bool      { return true }
@@ -66,8 +73,8 @@ func TestLiveCheckpointKeepsTheSource(t *testing.T) {
 	if err := s.DeleteCheckpoint(context.Background(), "p1", c.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(cp.deleted) != 1 || cp.deleted[0] != c.SnapshotID {
-		t.Fatalf("deleted snapshots %v, want [%s]", cp.deleted, c.SnapshotID)
+	if len(cp.deleted) != 1 || cp.deleted[0] != "sn-1" {
+		t.Fatalf("deleted snapshots %v, want [sn-1]", cp.deleted)
 	}
 	if err := s.DeleteCheckpoint(context.Background(), "p1", c.ID); !errors.Is(err, contract.ErrNotFound) {
 		t.Fatalf("second delete: %v", err)
