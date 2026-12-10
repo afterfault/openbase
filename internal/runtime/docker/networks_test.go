@@ -5,10 +5,18 @@ package docker
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/client"
+
+	"github.com/afterfault/openbase/internal/config"
 )
 
 func prefixes(s ...string) []netip.Prefix {
@@ -65,5 +73,105 @@ func TestPoolsExhausted(t *testing.T) {
 		if got := poolsExhausted(err); got != want {
 			t.Errorf("poolsExhausted(%v) = %v", err, got)
 		}
+	}
+}
+
+// A network create that finds the address pools full waits for this
+// process's own network removals in flight and tries again as they finish;
+// with none in flight, or for any other error, it fails at once.
+func TestCreateWaitingForDrops(t *testing.T) {
+	full := errors.New("Error response from daemon: all predefined address pools have been fully subnetted")
+	failing := func(n int, err error) (func() error, *int) {
+		calls := 0
+		return func() error {
+			calls++
+			if calls <= n {
+				return err
+			}
+			return nil
+		}, &calls
+	}
+
+	d := &Driver{}
+	d.dropping.Add(1)
+	create, calls := failing(2, full)
+	if err := d.createWaitingForDrops(t.Context(), create); err != nil || *calls != 3 {
+		t.Fatalf("with a removal in flight: %v after %d calls; want success on the third", err, *calls)
+	}
+
+	// The removal ends while the pools stay full: the create gives up.
+	go func() { time.Sleep(300 * time.Millisecond); d.dropping.Add(-1) }()
+	create, calls = failing(1000, full)
+	began := time.Now()
+	if err := d.createWaitingForDrops(t.Context(), create); !errors.Is(err, full) || *calls < 2 || time.Since(began) > 5*time.Second {
+		t.Fatalf("pools still full once the removal ended: %v after %d calls in %s", err, *calls, time.Since(began))
+	}
+
+	create, calls = failing(1, full)
+	if err := d.createWaitingForDrops(t.Context(), create); !errors.Is(err, full) || *calls != 1 {
+		t.Fatalf("no removal in flight: %v after %d calls; want one call", err, *calls)
+	}
+	d.dropping.Add(1)
+	other := errors.New("Error response from daemon: permission denied")
+	create, calls = failing(1, other)
+	if err := d.createWaitingForDrops(t.Context(), create); !errors.Is(err, other) || *calls != 1 {
+		t.Fatalf("another error: %v after %d calls; want one call", err, *calls)
+	}
+}
+
+// fakeDaemon answers the Docker API calls a session network's create makes:
+// the first full creates fail on the address pools, then they succeed.
+func fakeDaemon(t *testing.T, full int) (*Driver, *atomic.Int32) {
+	t.Helper()
+	var creates atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", client.MaxAPIVersion)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			_, _ = w.Write([]byte("OK"))
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			_, _ = w.Write([]byte(`{"NCPU":8,"MemTotal":8342253568}`))
+		case strings.HasSuffix(r.URL.Path, "/networks/create"):
+			if creates.Add(1) <= int32(full) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"all predefined address pools have been fully subnetted"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"n1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.New(client.WithHost("tcp://" + strings.TrimPrefix(srv.URL, "http://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	d := &Driver{c: c, cfg: config.Config{SessionNetwork: "openbase-sessions"}}
+	d.iso.located = true // the control plane runs on the host
+	return d, &creates
+}
+
+// A sandbox's network create that finds the address pools full while this
+// process removes a session network waits for the removal and succeeds.
+func TestPrepareNetworkWaitsForDrops(t *testing.T) {
+	d, creates := fakeDaemon(t, 2)
+	d.dropping.Add(1)
+	if err := d.prepareNetwork(t.Context(), "openbase-sessions-s1", "http://control:8080"); err != nil || creates.Load() != 3 {
+		t.Fatalf("prepareNetwork with a removal in flight: %v after %d creates; want success on the third", err, creates.Load())
+	}
+}
+
+// Host names the daemon address the client uses, so admission can tell a
+// local socket from a daemon reached over the network.
+func TestHostReportsTheDaemon(t *testing.T) {
+	d, _ := fakeDaemon(t, 0)
+	h, err := d.Host(t.Context())
+	if err != nil || h.CPUs != 8 || !strings.HasPrefix(h.Daemon, "tcp://") {
+		t.Fatalf("Host = %+v, %v; want 8 CPUs and the tcp:// daemon", h, err)
 	}
 }

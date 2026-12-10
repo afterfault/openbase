@@ -133,6 +133,9 @@ type Runtime interface {
 type Host struct {
 	CPUs   int
 	Memory int64
+	// Daemon is the address the runtime reaches the host's daemon at, such
+	// as unix:///var/run/docker.sock; "" when it does not say.
+	Daemon string
 }
 
 // HostReporter is a Runtime that runs its sessions on one host it can
