@@ -223,15 +223,16 @@ kept for that session's final save, which releases it.
 
 `POST /v1/sessions/{id}/fork {count, waitSec, carry, stream}` (Docker runtime,
 1 to 50) starts sessions that begin with a running session's cookies and open
-tabs, with each tab's top-frame localStorage, sessionStorage, IndexedDB, typed
-form fields and scroll position, while the source keeps running. JavaScript
+tabs, with each tab's top-frame localStorage, sessionStorage, IndexedDB and
+scroll position (typed form fields on request), while the source keeps running. JavaScript
 memory, open connections, Cache Storage, service workers and iframe storage
 are not copied. The source's agent reads its state over CDP, the page state
 with fixed scripts in an isolated world; each fork is created like any
 session (from the warm pool when one matches) and its agent writes that state
 into its browser before the fork is reported running: storage and IndexedDB
-before the tab loads its URL, fields and scroll after. A fork refused only by
-`OPENBASE_MAX_STARTING` waits for a slot (up to `waitSec`). Forks take the
+before the tab loads its URL, fields and scroll after. A fork that needs a cold
+start and is refused only by `OPENBASE_MAX_STARTING` waits for a slot (up to
+`waitSec`). Forks take the
 source's viewport, lifetime, region, proxies and egress settings, resource
 blocking, CA certificates and extension. Fingerprint settings (userAgent,
 locale, timezone) and `logSession` are not stored per session, so forks use
