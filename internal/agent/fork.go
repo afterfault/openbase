@@ -11,7 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -40,9 +42,17 @@ func (s *api) snapshot(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 503, "Chromium unavailable")
 		return
 	}
+	// Page state is read only when the control plane names it: one that
+	// does not know of it gets what it always got.
+	var carry []string
+	for c := range strings.SplitSeq(r.URL.Query().Get("carry"), ",") {
+		if slices.Contains(contract.CarryItems, c) && !slices.Contains(carry, c) {
+			carry = append(carry, c)
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	seed, err := takeSnapshot(ctx, v.Endpoint)
+	seed, err := takeSnapshot(ctx, v.Endpoint, carry)
 	if err != nil {
 		s.state.log.Warn("fork snapshot failed", "error", err.Error())
 		wsrelay.HTTPError(w, 502, "Browser state could not be read")
@@ -53,8 +63,9 @@ func (s *api) snapshot(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(seed)
 }
 
-func takeSnapshot(ctx context.Context, endpoint string) (contract.Seed, error) {
-	var seed contract.Seed
+func takeSnapshot(ctx context.Context, endpoint string, carry []string) (contract.Seed, error) {
+	seed := contract.Seed{Carry: carry}
+	idbLeft, formsLeft := contract.MaxCarryIndexedDBBytes, contract.MaxCarryFormBytes
 	conn, err := wsrelay.Dial(ctx, endpoint, "", nil)
 	if err != nil {
 		return seed, err
@@ -88,10 +99,76 @@ func takeSnapshot(ctx context.Context, endpoint string) (contract.Seed, error) {
 				tab.Session = c.items(ctx, attach.SessionID, origin, false)
 			}
 			_ = c.call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": attach.SessionID}, nil)
+			if len(carry) > 0 {
+				seed.Skipped = append(seed.Skipped, capture(ctx, endpoint, t.TargetID, len(seed.Tabs), &tab, origin, carry, &idbLeft, &formsLeft)...)
+			}
 		}
 		seed.Tabs = append(seed.Tabs, tab)
 	}
+	fitSeed(&seed)
+	if len(seed.Skipped) > contract.MaxCarrySkips {
+		seed.Skipped = seed.Skipped[:contract.MaxCarrySkips]
+	}
 	return seed, nil
+}
+
+// capture adds a tab's page state to tab, within the budgets left, and
+// returns what it left out.
+func capture(ctx context.Context, endpoint, target string, index int, tab *contract.SeedTab, origin string, carry []string, idbLeft, formsLeft *int) []contract.CarrySkip {
+	ctx, cancel := context.WithTimeout(ctx, pageCaptureTimeout)
+	defer cancel()
+	page, err := capturePage(ctx, endpoint, target, index, tab.URL, origin, carry, *idbLeft, *formsLeft)
+	if err != nil {
+		reason := "failed"
+		if ctx.Err() != nil {
+			reason = "timeout"
+		}
+		var out []contract.CarrySkip
+		for _, item := range carry {
+			out = append(out, carrySkip(item, index, "", reason, 1))
+		}
+		return out
+	}
+	skipped := page.Skipped
+	if len(page.IndexedDB) > *idbLeft {
+		skipped = append(skipped, carrySkip(contract.CarryIndexedDB, index, "", "limit", 1))
+		page.IndexedDB = nil
+	}
+	if len(page.Forms) > *formsLeft {
+		skipped = append(skipped, carrySkip(contract.CarryForms, index, "", "limit", 1))
+		page.Forms = nil
+	}
+	*idbLeft -= len(page.IndexedDB)
+	*formsLeft -= len(page.Forms)
+	tab.IndexedDB, tab.Forms, tab.Scroll = page.IndexedDB, page.Forms, page.Scroll
+	return skipped
+}
+
+// fitSeed keeps a seed with page state under seedLimit, as one without it
+// always was: the largest page state goes first, reported as a limit.
+func fitSeed(seed *contract.Seed) {
+	for {
+		b, err := json.Marshal(seed)
+		if err != nil || len(b) <= seedLimit-64<<10 {
+			return
+		}
+		big, size := -1, 0
+		for i, t := range seed.Tabs {
+			if n := len(t.IndexedDB) + len(t.Forms); n > size {
+				big, size = i, n
+			}
+		}
+		if big < 0 {
+			return
+		}
+		if len(seed.Tabs[big].IndexedDB) > 0 {
+			seed.Skipped = append(seed.Skipped, carrySkip(contract.CarryIndexedDB, big, "", "limit", 1))
+		}
+		if len(seed.Tabs[big].Forms) > 0 {
+			seed.Skipped = append(seed.Skipped, carrySkip(contract.CarryForms, big, "", "limit", 1))
+		}
+		seed.Tabs[big].IndexedDB, seed.Tabs[big].Forms = nil, nil
+	}
 }
 
 func (c *cdpConn) items(ctx context.Context, session, origin string, local bool) [][2]string {
@@ -144,27 +221,35 @@ func (s *api) seed(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := applySeed(ctx, v.Endpoint, seed); err != nil {
+	carried, err := applySeed(ctx, v.Endpoint, seed)
+	if err != nil {
 		s.state.log.Warn("fork seed failed", "error", err.Error())
 		wsrelay.HTTPError(w, 502, "Browser state could not be written")
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(carried)
 }
 
-func applySeed(ctx context.Context, endpoint string, seed contract.Seed) error {
+// applySeed writes a seed into the browser and reports what it carried.
+// Cookies, tabs, DOM storage and IndexedDB are in place before any tab
+// loads its URL; form fields and scroll positions are set, best effort,
+// once the tabs loaded.
+func applySeed(ctx context.Context, endpoint string, seed contract.Seed) (contract.Carried, error) {
 	var jar []cdpCookie
 	if len(seed.Cookies) > 0 {
 		if err := json.Unmarshal(seed.Cookies, &jar); err != nil {
-			return errors.New("invalid cookies")
+			return contract.Carried{}, errors.New("invalid cookies")
 		}
 	}
+	report := newCarriedReport(seed, len(jar))
 	if err := setCookieJar(ctx, endpoint, jar, true); err != nil {
-		return err
+		return contract.Carried{}, err
 	}
 	conn, err := wsrelay.Dial(ctx, endpoint, "", nil)
 	if err != nil {
-		return err
+		return contract.Carried{}, err
 	}
 	defer conn.CloseNow() //nolint:errcheck // private connection
 	conn.SetReadLimit(wsrelay.ReadLimit)
@@ -173,7 +258,7 @@ func applySeed(ctx context.Context, endpoint string, seed contract.Seed) error {
 		TargetInfos []struct{ TargetID, Type string } `json:"targetInfos"`
 	}
 	if err := c.call(ctx, "", "Target.getTargets", map[string]any{}, &targets); err != nil {
-		return err
+		return contract.Carried{}, err
 	}
 	var first string
 	for _, t := range targets.TargetInfos {
@@ -182,32 +267,47 @@ func applySeed(ctx context.Context, endpoint string, seed contract.Seed) error {
 			break
 		}
 	}
+	var later []formsTab
 	for i, tab := range seed.Tabs {
 		target := first
 		if i > 0 || target == "" {
 			var created struct{ TargetID string }
 			if err := c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &created); err != nil {
-				return err
+				return contract.Carried{}, err
 			}
 			target = created.TargetID
 		}
 		var attach struct{ SessionID string }
 		if err := c.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target, "flatten": true}, &attach); err != nil {
-			return err
+			return contract.Carried{}, err
 		}
-		if err := c.seedTab(ctx, attach.SessionID, tab); err != nil {
-			return err
+		if err := c.seedTab(ctx, attach.SessionID, i, tab, report); err != nil {
+			return contract.Carried{}, err
 		}
 		_ = c.call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": attach.SessionID}, nil)
+		var fields []json.RawMessage
+		if len(tab.Forms) > 0 && json.Unmarshal(tab.Forms, &fields) != nil {
+			report.skip(carrySkip(contract.CarryForms, i, "", "failed", 1))
+			fields = nil
+		}
+		if _, web := webOrigin(tab.URL); web && (len(fields) > 0 || tab.Scroll != nil) {
+			later = append(later, formsTab{index: i, target: target, url: tab.URL, fields: fields, scroll: tab.Scroll})
+		}
 	}
-	return nil
+	// Every tab is loading now; each one's fields are set as it is ready.
+	var wg sync.WaitGroup
+	for _, t := range later {
+		wg.Go(func() { restoreForms(ctx, endpoint, t, report) })
+	}
+	wg.Wait()
+	return report.result(), nil
 }
 
-// seedTab writes a tab's storage under its origin, then starts loading its URL
-// (without waiting for the page).
-func (c *cdpConn) seedTab(ctx context.Context, session string, tab contract.SeedTab) error {
+// seedTab writes a tab's storage and IndexedDB under its origin, then starts
+// loading its URL (without waiting for the page).
+func (c *cdpConn) seedTab(ctx context.Context, session string, index int, tab contract.SeedTab, report *carriedReport) error {
 	origin, web := webOrigin(tab.URL)
-	if web && len(tab.Local)+len(tab.Session) > 0 {
+	if web && len(tab.Local)+len(tab.Session)+len(tab.IndexedDB) > 0 {
 		pattern := origin + seedPath
 		if err := c.call(ctx, session, "Fetch.enable", map[string]any{"patterns": []map[string]any{{"urlPattern": pattern, "requestStage": "Request"}}}, nil); err != nil {
 			return err
@@ -231,6 +331,16 @@ func (c *cdpConn) seedTab(ctx context.Context, session string, tab contract.Seed
 			}
 		}
 		_ = c.call(ctx, session, "DOMStorage.disable", map[string]any{}, nil)
+		if len(tab.IndexedDB) > 0 {
+			// Best effort: a database that cannot be written is reported,
+			// and the fork goes on without it.
+			if err := c.restoreIndexedDB(ctx, session, origin, index, tab.IndexedDB, report); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				report.skip(carrySkip(contract.CarryIndexedDB, index, "", "failed", 1))
+			}
+		}
 	}
 	if web || tab.URL == "about:blank" {
 		return c.call(ctx, session, "Page.navigate", map[string]any{"url": tab.URL}, nil)
