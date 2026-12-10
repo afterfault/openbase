@@ -643,7 +643,9 @@ func TestQueuedStartWaitsForMemory(t *testing.T) {
 	setAvailable := switchMeminfo(t, 6<<20)
 	holder := make(chan error, 1)
 	rt.claim = func() error {
-		<-holder // the holder is running: its slot is free
+		if err := <-holder; err != nil { // the holder is running: its slot is free
+			return err
+		}
 		setAvailable(256 << 10)
 		return errors.New("the pooled sandbox is gone")
 	}

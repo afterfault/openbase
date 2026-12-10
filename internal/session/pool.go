@@ -299,7 +299,7 @@ func (s *Service) startSlot(ctx context.Context, r store.Session) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for a start slot: %w", ctx.Err())
-		case <-time.After(startPoll + mrand.N(startPoll/2)):
+		case <-time.After(startPoll + mrand.N(startPoll/2)): // #nosec G404 -- jitter, not security.
 		}
 	}
 }
