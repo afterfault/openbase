@@ -46,9 +46,11 @@ for; read [the numbers](#measurements) with that in mind.
     touched, so this trades memory sharing for fewer faults.
 - **Pause, checkpoint, fork.** Pause and resume map to Firecracker's VM state.
   A checkpoint is live: the driver pauses the VM's vCPUs, Firecracker writes a
-  full snapshot under `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for
+  snapshot under `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` (kept for
   `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`, default 1 h), and the VM resumes with
-  the same session, address and client connections. Restoring the checkpoint
+  the same session, address and client connections. By default the snapshot
+  is a diff, and the driver completes it after the VM resumes
+  ([Source pause](#source-pause)). Restoring the checkpoint
   gives a new microVM with its own slot and identity, holding the source's
   agent; the session layer rebinds it to the new session's token, after which
   it refuses the source's.
@@ -124,6 +126,8 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_SUBNET` | `10.210.0.0/16` | IPv4, /29 or wider; first host is the bridge |
 | `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file` or `uffd` |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
+| `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` | `OPENBASE_FIRECRACKER_DIR/checkpoints` | where checkpoints are written; each takes as much room as guest memory. A tmpfs directory also works |
+| `OPENBASE_FIRECRACKER_CHECKPOINTS` | `diff` | `diff`: write only the pages the guest changed while the source is paused. `full`: write all guest memory then, with no dirty page tracking |
 
 The driver test against a real snapshot (start, claim, pause, resume,
 checkpoint, two forks, remove, for both memory backends):
@@ -179,11 +183,10 @@ runtime, with one difference: a checkpoint does not end its session.
   (`POST /v1/sessions/{id}/fork`) takes its checkpoint and forks it in one
   request, on the replica that runs the session; like any checkpoint, it is
   refused with `409` when it reaches another replica.
-- A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
-  while the source is paused, so the source pauses for as long as that write
-  takes: about 3-6.5 s on the test host ([Live checkpoint and
-  fork](#live-checkpoint-and-fork)). Forks map that file privately, so they
-  share the pages they only read.
+- The source is paused only while Firecracker writes the pages the guest
+  changed since its last snapshot or restore ([Source pause](#source-pause)).
+  The finished checkpoint holds all of guest memory (1 GiB for the default
+  VM). Forks map that file privately, so they share the pages they only read.
 
 The driver test for live fork signs in to the guest's test app in a session,
 forks it five times and checks that every fork has the cookie and
@@ -198,6 +201,58 @@ sudo OPENBASE_FIRECRACKER_TEST_SNAPSHOT=/var/lib/fcspike/snaps/base \
   OPENBASE_FIRECRACKER_TEST_FORKS=1,10,50 \
   go test -tags integration -run 'TestLiveFork' -v -timeout 30m ./internal/runtime/firecracker/
 ```
+
+### Source pause
+
+A checkpoint must be the guest exactly as it was when its vCPUs stopped. A
+full snapshot gets that by writing all of guest memory while they are
+stopped. With `OPENBASE_FIRECRACKER_CHECKPOINTS=diff` (the default), the stop
+covers only what changed:
+
+- Every microVM is loaded with KVM's dirty page log on
+  (`track_dirty_pages`). The driver keeps open the memory file the guest's
+  memory equals apart from the logged pages: first the snapshot it was
+  restored from, then its own last checkpoint. That file is never written
+  again, and holding it open keeps it readable after its checkpoint is
+  deleted.
+- At a checkpoint, Firecracker writes a diff snapshot: the device state, and
+  a memory file as long as guest memory holding only the pages the guest (or
+  a device emulating for it) wrote since the last snapshot, with a hole for
+  every other page. Then the vCPUs resume.
+- While the guest runs, the driver fills each hole from the same range of
+  the kept file. Those pages were unchanged when the vCPUs stopped, and the
+  kept file never changes, so the finished file is the guest's memory at that
+  moment. Only then does the checkpoint ID go back to the caller, so no fork
+  can start from a half-finished file.
+- If a snapshot fails, Firecracker 1.18 may already have marked pages clean
+  that it never wrote. So the driver forgets the kept file, and the VM's next
+  checkpoint is a full one, which starts a new chain.
+- Holes must mean "not written", page by page. At start the driver writes two
+  pages, one of them zeros, into a sparse file in the checkpoint directory,
+  and checks that exactly those pages read back as data. A tmpfs with huge
+  pages (one written page becomes 2 MiB of data) or a filesystem that stores
+  zero blocks as holes fails this check, and the control plane refuses to
+  start, naming the directory. Choose another directory, or set
+  `OPENBASE_FIRECRACKER_CHECKPOINTS=full`.
+- Checkpoint files are not synced to disk, in either mode: they serve forks
+  on this host while it runs, and Firecracker's fsync of 1 GiB was most of the
+  old pause. Each checkpoint records the host's boot ID, and a fork of a
+  checkpoint written before the host restarted is refused.
+- Before it pauses the source, a checkpoint checks that its directory has room
+  for all of guest memory, and fails with the free and needed sizes if not.
+  Concurrent checkpoints each check on their own.
+
+Costs: the dirty page log makes the guest's first write to each page after a
+snapshot fault into KVM, and KVM maps guest memory in 4 KiB pages while it is
+on. A VM
+also keeps one memory file open per chain: on tmpfs, a checkpoint deleted
+while its source still runs holds its RAM until the source's next checkpoint
+or its end. `TestDiffCheckpointMatchesGuestMemoryOnKVM` runs three
+checkpoints in a row on a working browser, for both memory backends. It
+completes each diff and compares it byte for byte with the guest's memory,
+read from the Firecracker process while the vCPUs are still stopped. A second
+snapshot can't be the reference, because creating a snapshot writes guest
+memory itself: the vsock device queues a transport reset event.
 
 ### Disk for clones
 
