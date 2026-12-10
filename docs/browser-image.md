@@ -1,6 +1,6 @@
 # Browser image and CDP gateway
 
-The image ships Debian 13 Chromium `156.0.8078.114-1~deb13u1` (trixie-security, snapshot `20261128T060000Z`), Xvfb, tini,
+The image ships Debian 13 Chromium `156.0.8078.114-1~deb13u1` (trixie-security, snapshot `20261128T060000Z`), Xvfb, tini, iptables and nft (which load the [session firewall](security-model.md#who-can-reach-a-running-browser)),
 Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
 security updates and its open-source build supports unpacked extensions.
 The build pins both base-image digests, the Debian archive timestamp and the

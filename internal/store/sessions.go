@@ -57,10 +57,12 @@ const StartQueued = "queued"
 const startingSQL = "status='PENDING' AND start_path NOT IN ('warm','fork:warm') AND start_path NOT LIKE '" + StartQueued + "%'"
 
 // unseenSQL counts the starts whose memory the session host's available
-// memory may not show yet: sessions admitted and not running, sessions
-// that started in the last 30 s (their pages are still loading), and warm
-// browsers starting.
-const unseenSQL = `(SELECT count(*) FROM sessions WHERE status='PENDING' OR (status='RUNNING' AND running_at>now()-interval '30 seconds'))
+// memory does not show yet: sessions admitted and not running, and warm
+// browsers starting. A running session is not one: the host's reading
+// already has its browser, and counting it again at a whole working set
+// refused creates on a host with most of its memory free. What a running
+// session grows by later is what the floor is for.
+const unseenSQL = `(SELECT count(*) FROM sessions WHERE status='PENDING')
 	+(SELECT count(*) FROM warm_sandboxes WHERE state='starting')`
 
 // slotless reports whether a session with start path path holds no start

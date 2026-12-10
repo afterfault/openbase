@@ -707,7 +707,8 @@ func TestWarmClaimHoldsNoStartSlot(t *testing.T) {
 
 // Just above the floor, a burst is admitted only as far as the memory
 // fits: each create counts the working set of every session admitted and
-// not yet running, or running for under 30 s. Refills obey the same rule.
+// not yet running. A running session is in the host's reading already and
+// is not counted again. Refills obey the same rule.
 func TestMemoryGuardBurst(t *testing.T) {
 	db, _ := storetest.Postgres(t)
 	project, _ := db.CreateProject(t.Context(), "memory-burst", 20)
@@ -745,8 +746,9 @@ func TestMemoryGuardBurst(t *testing.T) {
 		t.Fatalf("burst of 8 with room for 3: admitted %d, refused %d, other %d", admitted.Load(), refused.Load(), other.Load())
 	}
 
-	// The 3 sessions started under 30 s ago; room for 4 leaves 1 refill.
-	setAvailable(1024*mibKB + 4*768*mibKB + 100*mibKB)
+	// The 3 sessions run now, so the host's reading has them: room for 1
+	// is room for 1 refill, however lately they started.
+	setAvailable(1024*mibKB + 1*768*mibKB + 100*mibKB)
 	var starts sync.WaitGroup
 	if err := svc.pools.reconcile(t.Context(), t.Context(), &starts); err != nil {
 		t.Fatal(err)

@@ -350,28 +350,59 @@ type firewall struct {
 	allow []netip.Prefix
 }
 
-// rules renders iptables-restore and ip6tables-restore input. Sandboxes use
-// IPv4 only, so IPv6 admits nothing but loopback.
-func (f firewall) rules() (v4, v6 string) {
-	var b strings.Builder
-	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+// verdict is what a firewall rule does with the packets it matches.
+type verdict int
+
+const (
+	accept verdict = iota
+	// reset refuses a TCP connection with a reset.
+	reset
+	// prohibit refuses with ICMP "administratively prohibited".
+	prohibit
+)
+
+// rule is one rule of the firewall. Both forms of the firewall, the
+// iptables-restore input (rules) and the nftables ruleset (nftables), are
+// rendered from the same list, so they cannot hold different policies.
+type rule struct {
+	output bool // the OUTPUT chain; INPUT otherwise
+	lo     bool // the loopback interface only
+	// tracked matches packets of established or related connections only.
+	tracked  bool
+	src, dst netip.Prefix
+	proto    string // "tcp", "udp" or "" (any)
+	dport    uint16
+	// root matches packets of sockets owned by uid 0 only: the iptables owner
+	// match, or nftables' meta skuid.
+	root    bool
+	verdict verdict
+}
+
+// table is one address family's filter table. Its INPUT and FORWARD chains
+// drop what no rule accepts; OUTPUT does too unless outputAccept is set.
+type table struct {
+	outputAccept bool
+	rules        []rule
+}
+
+// tables is the policy, for IPv4 and IPv6. Sandboxes use IPv4 only, so IPv6
+// admits nothing but loopback.
+func (f firewall) tables() (v4, v6 table) {
+	add := func(r rule) { v4.rules = append(v4.rules, r) }
 	refuse := func(p netip.Prefix) {
-		w("-A OUTPUT -d %s -p tcp -j REJECT --reject-with tcp-reset", p)
-		w("-A OUTPUT -d %s -j REJECT --reject-with icmp-admin-prohibited", p)
+		add(rule{output: true, dst: p, proto: "tcp", verdict: reset})
+		add(rule{output: true, dst: p, verdict: prohibit})
 	}
-	w("*filter")
-	w(":INPUT DROP [0:0]")
-	w(":FORWARD DROP [0:0]")
-	w(":OUTPUT ACCEPT [0:0]")
-	w("-A INPUT -i lo -j ACCEPT")
-	w("-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+	v4.outputAccept = true
+	add(rule{lo: true})
+	add(rule{tracked: true})
 	for _, p := range f.agentFrom {
 		if p.Addr().Is4() {
-			w("-A INPUT -s %s -p tcp --dport %d -j ACCEPT", p, contract.AgentPort)
+			add(rule{src: p, proto: "tcp", dport: contract.AgentPort})
 		}
 	}
-	w("-A OUTPUT -o lo -j ACCEPT")
-	w("-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+	add(rule{output: true, lo: true})
+	add(rule{output: true, tracked: true})
 	for _, a := range f.refuseFirst {
 		if a.Is4() {
 			refuse(netip.PrefixFrom(a, 32))
@@ -379,18 +410,18 @@ func (f firewall) rules() (v4, v6 string) {
 	}
 	for _, p := range f.controlTo {
 		if p.Addr().Is4() {
-			w("-A OUTPUT -d %s -p tcp --dport %d -j ACCEPT", p, f.controlPort)
+			add(rule{output: true, dst: p, proto: "tcp", dport: f.controlPort})
 		}
 	}
 	// Docker's embedded DNS server forwards the sandbox's queries from inside
 	// this namespace as root; nothing in the sandbox runs as root.
-	w("-A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT")
-	w("-A OUTPUT -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT")
+	add(rule{output: true, proto: "udp", dport: 53, root: true})
+	add(rule{output: true, proto: "tcp", dport: 53, root: true})
 	// What the operator opened (OPENBASE_EGRESS_ALLOW, the proxy pool) wins
 	// over the host's addresses: a service on the host is opened on purpose.
 	for _, p := range f.allow {
 		if p.Addr().Is4() {
-			w("-A OUTPUT -d %s -j ACCEPT", p)
+			add(rule{output: true, dst: p})
 		}
 	}
 	for _, a := range f.host {
@@ -403,10 +434,140 @@ func (f firewall) rules() (v4, v6 string) {
 			refuse(p)
 		}
 	}
-	w("COMMIT")
-	v4 = b.String()
-	v6 = "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A OUTPUT -o lo -j ACCEPT\nCOMMIT\n"
+	v6.rules = []rule{{lo: true}, {output: true, lo: true}}
 	return v4, v6
+}
+
+// rules renders iptables-restore and ip6tables-restore input.
+func (f firewall) rules() (v4, v6 string) {
+	t4, t6 := f.tables()
+	return t4.iptables(false), t6.iptables(true)
+}
+
+// nftables renders the same policy as one nftables ruleset, for nft -f. It
+// needs no xtables extension: the owner match becomes meta skuid, which
+// kernels without the iptables owner match
+// (CONFIG_NETFILTER_XT_MATCH_OWNER) still have. nft loads the whole file in
+// one transaction, both families or nothing.
+func (f firewall) nftables() string {
+	t4, t6 := f.tables()
+	return t4.nft("ip") + t6.nft("ip6")
+}
+
+func (t table) iptables(ipv6 bool) string {
+	var b strings.Builder
+	policy := "DROP"
+	if t.outputAccept {
+		policy = "ACCEPT"
+	}
+	fmt.Fprintf(&b, "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT %s [0:0]\n", policy)
+	for _, r := range t.rules {
+		chain, dir := "INPUT", "-i"
+		if r.output {
+			chain, dir = "OUTPUT", "-o"
+		}
+		b.WriteString("-A " + chain)
+		if r.lo {
+			b.WriteString(" " + dir + " lo")
+		}
+		if r.tracked {
+			b.WriteString(" -m conntrack --ctstate ESTABLISHED,RELATED")
+		}
+		if r.src.IsValid() {
+			b.WriteString(" -s " + r.src.String())
+		}
+		if r.dst.IsValid() {
+			b.WriteString(" -d " + r.dst.String())
+		}
+		if r.proto != "" {
+			b.WriteString(" -p " + r.proto)
+		}
+		if r.dport != 0 {
+			fmt.Fprintf(&b, " --dport %d", r.dport)
+		}
+		if r.root {
+			b.WriteString(" -m owner --uid-owner 0")
+		}
+		switch r.verdict {
+		case accept:
+			b.WriteString(" -j ACCEPT\n")
+		case reset:
+			b.WriteString(" -j REJECT --reject-with tcp-reset\n")
+		case prohibit:
+			if ipv6 {
+				b.WriteString(" -j REJECT --reject-with icmp6-adm-prohibited\n")
+			} else {
+				b.WriteString(" -j REJECT --reject-with icmp-admin-prohibited\n")
+			}
+		}
+	}
+	b.WriteString("COMMIT\n")
+	return b.String()
+}
+
+// nft renders a table for family ip or ip6. The table is created, deleted
+// and created again, so loading it replaces an earlier copy as
+// iptables-restore replaces the filter table.
+func (t table) nft(family string) string {
+	var b strings.Builder
+	addr, icmp := "ip", "icmp"
+	if family == "ip6" {
+		addr, icmp = "ip6", "icmpv6"
+	}
+	policy := "drop"
+	if t.outputAccept {
+		policy = "accept"
+	}
+	fmt.Fprintf(&b, "table %s openbase {}\ndelete table %s openbase\ntable %s openbase {\n", family, family, family)
+	for _, c := range []struct {
+		name, policy string
+		output       bool
+	}{{"input", "drop", false}, {"forward", "drop", false}, {"output", policy, true}} {
+		fmt.Fprintf(&b, "\tchain %s {\n\t\ttype filter hook %s priority filter; policy %s;\n", c.name, c.name, c.policy)
+		for _, r := range t.rules {
+			if c.name == "forward" || r.output != c.output {
+				continue
+			}
+			var m []string
+			if r.lo {
+				if r.output {
+					m = append(m, `oifname "lo"`)
+				} else {
+					m = append(m, `iifname "lo"`)
+				}
+			}
+			if r.tracked {
+				m = append(m, "ct state established,related")
+			}
+			if r.src.IsValid() {
+				m = append(m, addr+" saddr "+r.src.String())
+			}
+			if r.dst.IsValid() {
+				m = append(m, addr+" daddr "+r.dst.String())
+			}
+			switch {
+			case r.proto != "" && r.dport != 0:
+				m = append(m, fmt.Sprintf("%s dport %d", r.proto, r.dport))
+			case r.proto != "":
+				m = append(m, "meta l4proto "+r.proto)
+			}
+			if r.root {
+				m = append(m, "meta skuid 0")
+			}
+			switch r.verdict {
+			case accept:
+				m = append(m, "accept")
+			case reset:
+				m = append(m, "reject with tcp reset")
+			case prohibit:
+				m = append(m, "reject with "+icmp+" admin-prohibited")
+			}
+			b.WriteString("\t\t" + strings.Join(m, " ") + "\n")
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("}\n")
+	return b.String()
 }
 
 // firewallFor works out a sandbox's firewall from its network. onInstallation
@@ -694,7 +855,7 @@ func (d *Driver) applyFirewall(ctx context.Context, id string, f firewall) error
 	v4, v6 := f.rules()
 	ex, err := d.c.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0:0", Privileged: true, AttachStdout: true, AttachStderr: true,
-		Env: []string{contract.EnvFirewallV4 + "=" + v4, contract.EnvFirewallV6 + "=" + v6},
+		Env: []string{contract.EnvFirewallV4 + "=" + v4, contract.EnvFirewallV6 + "=" + v6, contract.EnvFirewallNft + "=" + f.nftables()},
 		Cmd: []string{"/usr/local/bin/openbase-agent", "firewall"},
 	})
 	if err != nil {

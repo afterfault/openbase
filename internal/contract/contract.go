@@ -251,11 +251,14 @@ const (
 // The Docker runtime loads a firewall into each sandbox's network namespace
 // with "openbase-agent firewall", run as root through docker exec: the
 // iptables-restore and ip6tables-restore input in EnvFirewallV4 and
-// EnvFirewallV6. Once both are loaded it writes FirewallMarker, and an agent
+// EnvFirewallV6, or, when the IPv4 input does not load (a kernel without the
+// iptables owner match), the same policy as one nftables ruleset in
+// EnvFirewallNft. Once it is loaded it writes FirewallMarker, and an agent
 // whose SessionConfig.Firewall is set starts nothing until that file exists.
 const (
 	EnvFirewallV4  = "OPENBASE_FIREWALL_V4"
 	EnvFirewallV6  = "OPENBASE_FIREWALL_V6"
+	EnvFirewallNft = "OPENBASE_FIREWALL_NFT"
 	FirewallMarker = "/tmp/.openbase-firewall"
 )
 

@@ -53,6 +53,20 @@ Settings: `OPENBASE_SESSION_NETWORKS` (`per-session` by default) and
 [configuration](configuration.md). A session does not start if its firewall
 cannot load.
 
+The firewall is netfilter in the kernel the sandboxes run on, and both of its
+forms load through nf_tables (`CONFIG_NF_TABLES`). On a kernel with the
+iptables compatibility layer and owner match (`CONFIG_NFT_COMPAT`,
+`CONFIG_NETFILTER_XT_MATCH_OWNER`), which common distribution kernels have,
+it loads as iptables rules. A kernel built without them, as many microVM
+guest kernels are, gets the same rules as one native nftables ruleset
+instead; that needs `CONFIG_NF_TABLES_IPV4`, `CONFIG_NF_TABLES_IPV6`,
+`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are
+made from one list of rules, so they allow and refuse the same things; in
+both, only root, as Docker's resolver forwards, may send DNS to the host's
+or a private address. When neither form loads, the session fails to
+start with an error that names these kernel options and what each tool
+reported; the firewall is never loaded in part or left out.
+
 ### Leaked links
 
 | Link | What it can do | How long | How to end it |
