@@ -64,6 +64,10 @@ type Service struct {
 	sweepJobs func(context.Context) error
 	// activity adds events to sessions' activity streams (SetActivity).
 	activity func(session, typ string, data any)
+	// memoryFloor is the session host's available memory under which new
+	// starts are refused and warm-pool refills pause; 0 when auto capacity
+	// does not overcommit memory (resolveCapacity).
+	memoryFloor int64
 
 	// Replica state (replicas.go): this process's name and nonce, sessions
 	// whose clients connect here while another replica owns them, and the
@@ -168,6 +172,11 @@ func (s *Service) Start(ctx context.Context, g contract.Gateway) error {
 	s.resolveCapacity(ctx)
 	if err := s.register(ctx); err != nil {
 		return err
+	}
+	// Before the first create: no create takes a browser a pool no longer
+	// keeps.
+	if err := s.pools.retireStale(ctx); err != nil {
+		s.logger.Warn("warm browsers from an earlier pool configuration left for the pool manager", "error", err.Error())
 	}
 	instances, err := s.rt.List(ctx)
 	if err != nil {
@@ -378,8 +387,16 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 	p.Owner = s.replica
 	p.ContextLease = s.contextLease()
 	p.MaxSessions, p.MaxStarting, p.RetryAfter = s.cfg.MaxSessions, s.cfg.MaxStarting, s.cfg.CapacityRetryAfter
+	p.HostMemoryLow = s.hostMemoryLow()
 	admitted := s.admitting()
 	r, fresh, err := s.db.Admit(ctx, p)
+	if errors.Is(err, store.ErrStartCapacity) && s.pools.canServe(ctx, p) {
+		// A claim from a warm pool starts no browser: the start cap does
+		// not hold it back. If no pool serves it after all, it waits for a
+		// start slot before it starts cold (startOrClaim).
+		p.WarmFirst = true
+		r, fresh, err = s.db.Admit(ctx, p)
+	}
 	if err != nil {
 		admitted()
 		return r, err

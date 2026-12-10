@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,9 @@ type pools struct {
 	// any, a pool refills only up to its size, and grows past it after they
 	// end, so a create the pool could not serve is not slowed by growth.
 	cold atomic.Int32
+	// paused: the last reconcile found the session host under its memory
+	// floor and started no refill.
+	paused bool
 }
 
 type poolState struct {
@@ -92,6 +96,27 @@ func (s *Service) warmSpec(c config.WarmPool) string {
 }
 
 func (p *pools) enabled() bool { return len(p.cfg) > 0 && p.pooler != nil }
+
+// canServe reports whether a create the start cap refused may be admitted
+// for a warm pool to serve: a pool has a ready browser, and the create is
+// not a fork (forks are admitted as any create is).
+func (p *pools) canServe(ctx context.Context, cp store.CreateParams) bool {
+	if !p.enabled() {
+		return false
+	}
+	if _, ok := p.s.fork.starts.Load(cp.ID); ok {
+		return false
+	}
+	if _, ok := p.s.fork.seeds.Load(cp.ID); ok {
+		return false
+	}
+	for _, c := range p.cfg {
+		if ok, err := p.s.db.HasReadyWarm(ctx, c.Name, p.spec[c.Name]); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
 
 // coldStart marks a cold start in flight; the returned func ends it and,
 // with the last one, resumes refills.
@@ -181,6 +206,9 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	}
 	pool, why := s.pools.match(l)
 	if pool == nil {
+		if err := s.startSlot(ctx, r); err != nil {
+			return runtime.Instance{}, store.StartQueued, err
+		}
 		defer s.pools.coldStart()()
 		i, err := s.rt.Start(ctx, l)
 		if why == "" {
@@ -200,11 +228,36 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	} else {
 		s.logger.Warn("warm claim failed; starting cold", "session_id", r.ID, "pool", pool.Name, "error", err.Error())
 	}
+	if err := s.startSlot(ctx, r); err != nil {
+		return runtime.Instance{}, store.StartQueued, err
+	}
 	// Same isolation as the pool: its runtime class.
 	l.RuntimeClass = pool.RuntimeClass
 	defer s.pools.coldStart()()
 	i, err = s.rt.Start(ctx, l)
 	return i, "cold:" + why, err
+}
+
+// startSlot waits until a session admitted for a warm pool that must start
+// cold after all has a start slot (OPENBASE_MAX_STARTING), or ctx ends.
+func (s *Service) startSlot(ctx context.Context, r store.Session) error {
+	if r.StartPath != store.StartQueued {
+		return nil
+	}
+	for {
+		ok, err := s.db.TakeStartSlot(ctx, r.ID, s.cfg.MaxStarting)
+		if ok {
+			return nil
+		}
+		if err != nil && ctx.Err() == nil {
+			s.logger.Warn("start slot check will retry", "session_id", r.ID, "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for a start slot: %w", ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.Session, l runtime.Launch) (runtime.Instance, error) {
@@ -372,21 +425,22 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
 	}
 	live := -1
-	for _, c := range p.cfg {
-		desired := c.Size
-		if c.Ratio > 0 {
-			if live < 0 {
-				if live, err = s.db.CountLive(ctx); err != nil {
-					return err
-				}
-			}
-			claims, err := s.db.WarmClaims(ctx, c.Name, claimWindow)
-			if err != nil {
-				return err
-			}
-			desired = max(desired, int(math.Ceil(c.Ratio*float64(live))), claims)
+	low := s.hostMemoryLow()
+	p.mu.Lock()
+	if low != p.paused {
+		if low {
+			s.logger.Warn("warm pool refills paused: the session host's available memory is under OPENBASE_HOST_MEMORY_FLOOR", "floor_mib", s.memoryFloor>>20)
+		} else {
+			s.logger.Info("warm pool refills resumed: the session host's available memory is back over its floor")
 		}
-		desired = min(max(desired, c.Min), c.Max)
+		p.paused = low
+	}
+	p.mu.Unlock()
+	for _, c := range p.cfg {
+		desired, err := p.desired(ctx, c, &live)
+		if err != nil {
+			return err
+		}
 		got := counts[c.Name]
 		p.mu.Lock()
 		st := p.state[c.Name]
@@ -398,7 +452,7 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 			// steady churn cannot keep the pool empty.
 			n = min(n, c.Size-have)
 		}
-		if now.Before(st.backoff) {
+		if now.Before(st.backoff) || low {
 			n = 0
 		}
 		if n > 0 {
@@ -412,6 +466,109 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 			p.shrink(ctx, rows, c.Name, excess)
 		}
 	}
+	return nil
+}
+
+// desired is how many ready browsers pool c keeps: its size; with a ratio,
+// at least ratio × the live sessions and the claims and misses of the last
+// claimWindow; always within its min and max. live caches the live count
+// (negative: not read yet).
+func (p *pools) desired(ctx context.Context, c config.WarmPool, live *int) (int, error) {
+	desired := c.Size
+	if c.Ratio > 0 {
+		if *live < 0 {
+			n, err := p.s.db.CountLive(ctx)
+			if err != nil {
+				return 0, err
+			}
+			*live = n
+		}
+		claims, err := p.s.db.WarmClaims(ctx, c.Name, claimWindow)
+		if err != nil {
+			return 0, err
+		}
+		desired = max(desired, int(math.Ceil(c.Ratio*float64(*live))), claims)
+	}
+	return min(max(desired, c.Min), c.Max), nil
+}
+
+// retireStale takes out of the pools, before this replica admits its first
+// create, the ready browsers no create should take: those of a pool no
+// longer configured (or of any pool, with none configured), those started
+// under other settings, and those above what their pool keeps ready now.
+// Their rows go at once, so no create can claim one; their sandboxes, and
+// pooled sandboxes of a pool no longer configured whose start never
+// finished, are removed in the background. The leader's reconcile retires
+// them too, but one by one once it runs, and not at all with no pool
+// configured.
+func (p *pools) retireStale(ctx context.Context) error {
+	if p.pooler == nil {
+		return nil
+	}
+	s := p.s
+	rows, err := s.db.Warms(ctx)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	retire := func(w store.Warm) {
+		if ok, _ := s.db.RetireWarm(ctx, w.ID); ok && w.RuntimeID != "" {
+			gone = append(gone, w.RuntimeID)
+		}
+	}
+	keep := map[string]bool{} // pooled sandboxes another start or claim owns
+	ready := map[string][]store.Warm{}
+	now := time.Now()
+	for _, w := range rows {
+		switch {
+		case w.State == "starting" && p.pool(w.Pool) == nil && now.Sub(w.CreatedAt) > s.cfg.StartTimeoutLimit()+15*time.Second:
+			_, _ = s.db.DeleteWarm(ctx, w.ID) // a start that never finished
+		case w.State != "ready":
+			keep[w.ID] = true
+		case p.pool(w.Pool) == nil || w.Spec != p.spec[w.Pool]:
+			retire(w)
+		default:
+			ready[w.Pool] = append(ready[w.Pool], w)
+		}
+	}
+	live := -1
+	for _, c := range p.cfg {
+		desired, err := p.desired(ctx, c, &live)
+		if err != nil {
+			return err
+		}
+		if rs := ready[c.Name]; len(rs) > desired {
+			s.logger.Info("warm browsers above the pool's size retired at start", "pool", c.Name, "retired", len(rs)-desired, "kept", desired)
+			for _, w := range rs[desired:] { // the newest, as shrink does
+				retire(w)
+			}
+		}
+	}
+	list, err := s.rt.List(ctx)
+	if err != nil {
+		return err
+	}
+	var orphans []string
+	for _, i := range list {
+		if i.Pool != "" && p.pool(i.Pool) == nil && !keep[i.WarmID] && !slices.Contains(gone, i.ID) {
+			orphans = append(orphans, i.ID)
+		}
+	}
+	if len(gone)+len(orphans) == 0 {
+		return nil
+	}
+	s.logger.Info("removing warm browsers the pools no longer keep", "retired", len(gone), "without_row", len(orphans))
+	s.wg.Go(func() {
+		for _, id := range gone {
+			_ = s.rt.Remove(s.ctx, id)
+		}
+		for _, id := range orphans {
+			// Look again: a claim in flight on another replica renames it.
+			if cur, err := s.rt.Inspect(s.ctx, id); err == nil && cur.Pool != "" {
+				_ = s.rt.Remove(s.ctx, id)
+			}
+		}
+	})
 	return nil
 }
 
