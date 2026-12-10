@@ -1,13 +1,13 @@
 # Browser image and CDP gateway
 
-The image ships Debian 13 Chromium `156.0.8078.114-1~deb13u1` (trixie-security, snapshot `20261128T060000Z`), Xvfb, tini, iptables and nft (which load the [session firewall](security-model.md#who-can-reach-a-running-browser)),
+The image ships Debian 13 Chromium `156.0.8078.129-1~deb13u1` (trixie-security, snapshot `20261209T000000Z`), Xvfb, tini, iptables and nft (which load the [session firewall](security-model.md#who-can-reach-a-running-browser)),
 Liberation fonts, Noto CJK and Noto Color Emoji. Debian publishes Chromium
 security updates and its open-source build supports unpacked extensions.
 The build pins both base-image digests, the Debian archive timestamp and the
 Chromium package version. The Go compiler runs in the builder stage. The image
 is published for linux/amd64 and linux/arm64 ([Architectures](#architectures)). On amd64,
 Docker Engine 29.1.3 reported 403 MB of image content and 1.35 GB of disk usage.
-[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.114-1~deb13u1/)
+[Debian snapshot](https://snapshot.debian.org/package/chromium/156.0.8078.129-1~deb13u1/)
 · [Chromium extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)
 
 ## Architectures
