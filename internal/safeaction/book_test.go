@@ -81,6 +81,56 @@ func TestBookOneDecision(t *testing.T) {
 	}
 }
 
+// SealIfIdle checks and seals in one step: with a request pending it seals
+// nothing and leaves the request decidable; idle, it seals, and holds that
+// race it are either pending before (and refuse it) or refused after.
+func TestBookSealIfIdle(t *testing.T) {
+	b, _ := book(t, contract.SafeActions{Mode: "hold", TimeoutMS: 60000})
+	r := &fakeRelease{}
+	a := b.Hold(post(), Hold, "S1", r)
+	if held := b.SealIfIdle(SealCheckpoint, "checkpointed"); len(held) != 1 || held[0].ID != a.ID {
+		t.Fatalf("seal with a pending request: %+v", held)
+	}
+	if got, _ := b.Get(a.ID); got.Status != contract.ActionPending || r.failed.Load() != 0 {
+		t.Fatalf("pending request after the refused seal: %+v", got)
+	}
+	if next := b.Hold(post(), Hold, "S1", &fakeRelease{}); next.Status != contract.ActionPending {
+		t.Fatalf("the refused seal sealed the book: %+v", next)
+	}
+	b.Reset()
+	if held := b.SealIfIdle(SealCheckpoint, "checkpointed"); held != nil {
+		t.Fatalf("idle seal refused: %+v", held)
+	}
+	if late := b.Hold(post(), Hold, "S1", &fakeRelease{}); late.Status != contract.ActionRejected {
+		t.Fatalf("a hold after the seal: %+v", late)
+	}
+	if !b.Unseal() {
+		t.Fatal("unseal of a checkpoint seal")
+	}
+	if after := b.Hold(post(), Hold, "S1", &fakeRelease{}); after.Status != contract.ActionPending {
+		t.Fatalf("a hold after the unseal: %+v", after)
+	}
+
+	// Race holds against the seal: whatever the order, no request that was
+	// pending is rejected by it.
+	for range 200 {
+		b, _ := book(t, contract.SafeActions{Mode: "hold", TimeoutMS: 60000})
+		done := make(chan contract.Action)
+		go func() { done <- b.Hold(post(), Hold, "S1", &fakeRelease{}) }()
+		held := b.SealIfIdle(SealCheckpoint, "checkpointed")
+		h := <-done
+		switch {
+		case len(held) == 1 && h.Status == contract.ActionPending:
+		case held == nil && h.Status == contract.ActionRejected:
+		default:
+			t.Fatalf("seal reported %d pending, the hold is %s", len(held), h.Status)
+		}
+		if got, _ := b.Get(h.ID); h.Status == contract.ActionPending && got.Status != contract.ActionPending {
+			t.Fatalf("a hold pending before the seal became %s", got.Status)
+		}
+	}
+}
+
 func TestBookTimeoutBlockAndLimits(t *testing.T) {
 	b, _ := book(t, contract.SafeActions{Mode: "hold", TimeoutMS: 1000})
 	r := &fakeRelease{}

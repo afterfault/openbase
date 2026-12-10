@@ -1071,7 +1071,7 @@ func (h *safeHold) serveSeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req contract.SealRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Sealed && req.By != "checkpoint" && req.By != "session_end" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Sealed && req.By != "checkpoint" && req.By != "session_end" || req.IfIdle && (!req.Sealed || req.By != "checkpoint") {
 		wsrelay.HTTPError(w, 400, "Invalid seal")
 		return
 	}
@@ -1087,7 +1087,18 @@ func (h *safeHold) serveSeal(w http.ResponseWriter, r *http.Request) {
 	if req.By == "checkpoint" {
 		reason = "the session was checkpointed before a decision"
 	}
-	h.book.Seal(req.By, reason)
+	if req.IfIdle {
+		if held := h.book.SealIfIdle(req.By, reason); len(held) > 0 {
+			ids := make([]string, 0, len(held))
+			for _, a := range held {
+				ids = append(ids, a.ID)
+			}
+			wsrelay.HTTPError(w, http.StatusPreconditionFailed, fmt.Sprintf("%d held action(s) await a decision: %s", len(ids), strings.Join(ids, ", ")))
+			return
+		}
+	} else {
+		h.book.Seal(req.By, reason)
+	}
 	if req.By == "checkpoint" {
 		ctx, cancel := context.WithTimeout(r.Context(), safeSealWait)
 		defer cancel()

@@ -60,6 +60,9 @@ type vm struct {
 	us               *UffdSession
 	console          *os.File
 	paused, removed  bool
+	// op orders pause, resume and checkpoint, which all change the vCPUs'
+	// state.
+	op sync.Mutex
 	// release frees the host resources the microVM held (its tap and page
 	// server) exactly once, whether it was removed or crashed. Its slot is
 	// freed only after, so a tap of the same name is never another VM's.
@@ -67,11 +70,12 @@ type vm struct {
 }
 
 var (
-	_ runtime.Runtime      = (*Driver)(nil)
-	_ runtime.Pauser       = (*Driver)(nil)
-	_ runtime.Checkpointer = (*Driver)(nil)
-	_ runtime.HostReporter = (*Driver)(nil)
-	_ runtime.Maintainer   = (*Driver)(nil)
+	_ runtime.Runtime          = (*Driver)(nil)
+	_ runtime.Pauser           = (*Driver)(nil)
+	_ runtime.Checkpointer     = (*Driver)(nil)
+	_ runtime.LiveCheckpointer = (*Driver)(nil)
+	_ runtime.HostReporter     = (*Driver)(nil)
+	_ runtime.Maintainer       = (*Driver)(nil)
 )
 
 // New reads the base snapshot's settings; Ping checks the host.
@@ -83,6 +87,9 @@ func New(cfg Config) (*Driver, error) {
 		return nil, errors.New("firecracker: dir, snapshot, binary and bridge are required")
 	}
 	if err := checkBridge(cfg.Bridge); err != nil {
+		return nil, err
+	}
+	if err := checkSocketDir(cfg.Dir); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(filepath.Join(cfg.Snapshot, "base.json"))
@@ -423,6 +430,8 @@ func (d *Driver) setPaused(ctx context.Context, id string, paused bool) error {
 	if err != nil {
 		return err
 	}
+	v.op.Lock()
+	defer v.op.Unlock()
 	d.mu.Lock()
 	same := v.paused == paused
 	d.mu.Unlock()
@@ -442,7 +451,10 @@ func (d *Driver) setPaused(ctx context.Context, id string, paused bool) error {
 	return err
 }
 
-// Checkpoint writes a full snapshot of a microVM and ends it.
+// Checkpoint writes a full snapshot of a microVM, which keeps running: its
+// vCPUs stop only while Firecracker writes the snapshot, then go on where
+// they were, with the same session, address and connections. A microVM that
+// was paused stays paused.
 func (d *Driver) Checkpoint(ctx context.Context, id string) (string, error) {
 	v, err := d.get(id)
 	if err != nil {
@@ -453,21 +465,60 @@ func (d *Driver) Checkpoint(ctx context.Context, id string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	if err := d.setPaused(ctx, id, true); err != nil {
-		return "", err
+	v.op.Lock()
+	defer v.op.Unlock()
+	d.mu.Lock()
+	paused := v.paused
+	d.mu.Unlock()
+	if !paused {
+		if err := v.m.Pause(ctx); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
 	}
-	if err := v.m.Snapshot(ctx, filepath.Join(dir, "vm.snap"), filepath.Join(dir, "mem.snap")); err != nil {
+	err = v.m.Snapshot(ctx, filepath.Join(dir, "vm.snap"), filepath.Join(dir, "mem.snap"))
+	if !paused {
+		// The source resumes whether or not the snapshot was written, even
+		// when the caller has gone.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		rerr := v.m.Resume(rctx)
+		cancel()
+		if err == nil && rerr != nil {
+			err = fmt.Errorf("firecracker: resume after the snapshot: %w", rerr)
+		}
+	}
+	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
-	d.drop(v)
 	return snap, nil
+}
+
+// LiveCheckpoints is true: Checkpoint leaves the microVM running.
+func (d *Driver) LiveCheckpoints() bool { return true }
+
+// SnapshotTTL is how long Maintain keeps a checkpoint.
+func (d *Driver) SnapshotTTL() time.Duration { return d.cfg.CheckpointTTL }
+
+// DeleteSnapshot removes a checkpoint. microVMs restored from it keep their
+// memory: each maps the file, which outlives its name until they end.
+func (d *Driver) DeleteSnapshot(_ context.Context, snapshot string) error {
+	if !validSnapshot(snapshot) {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(d.cfg.Dir, "checkpoints", snapshot))
+}
+
+// validSnapshot reports whether snapshot is a checkpoint name Checkpoint
+// could have made, so it is safe in a path.
+func validSnapshot(snapshot string) bool {
+	return len(snapshot) == 24 && strings.Trim(snapshot, "0123456789abcdef") == ""
 }
 
 // Restore starts a copy of a checkpoint with its own identity, labelled as
 // session's; the session then rebinds its agent.
 func (d *Driver) Restore(ctx context.Context, snapshot, session string) (runtime.Instance, error) {
-	if len(snapshot) != 24 || strings.Trim(snapshot, "0123456789abcdef") != "" {
+	if !validSnapshot(snapshot) {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
 	dir := filepath.Join(d.cfg.Dir, "checkpoints", snapshot)

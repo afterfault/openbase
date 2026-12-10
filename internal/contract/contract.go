@@ -200,8 +200,12 @@ const AgentCapabilityExit = "exit"
 // the session's own rules decide alone.
 const AgentCapabilitySafeMinimum = "safe-minimum"
 
+// AgentCapabilitySealIfIdle is the capability of SealRequest.IfIdle. An
+// older agent ignores the field and rejects every pending action.
+const AgentCapabilitySealIfIdle = "seal-if-idle"
+
 // AgentCapabilities is what this version of the agent supports.
-var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera, AgentCapabilitySafeMinimum, AgentCapabilityPasskeys}
+var AgentCapabilities = []string{AgentCapabilityExit, AgentCapabilityAudio, AgentCapabilityCamera, AgentCapabilitySafeMinimum, AgentCapabilityPasskeys, AgentCapabilitySealIfIdle}
 
 // AgentCapabilityPasskeys is the capability of running SessionConfig.Passkeys.
 const AgentCapabilityPasskeys = "passkeys"

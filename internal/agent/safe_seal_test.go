@@ -70,6 +70,42 @@ func TestSafeSealRejectsAndRefuses(t *testing.T) {
 	}
 }
 
+// A live checkpoint's source keeps running, so its seal (ifIdle) must not
+// reject what is held: it answers 412 naming the pending action, seals
+// nothing, and the request can still be decided; once nothing is pending it
+// seals, and the unseal after the snapshot lets the source hold again.
+func TestSafeLiveCheckpointSealKeepsHeldRequests(t *testing.T) {
+	r := newSafeRig(t, contract.SafeActions{Mode: "hold", TimeoutMS: 60000}, nil, nil)
+	r.pause("S1", "r1", "POST", "https://shop.test/a", "a=1")
+	a := r.held(t, 1)[0]
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/x/seal", strings.NewReader(`{"sealed":true,"by":"checkpoint","ifIdle":true}`))
+	r.h.serve(w, req, req.URL.EscapedPath())
+	if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), a.ID) {
+		t.Fatalf("seal with a held request: HTTP %d %s", w.Code, w.Body)
+	}
+	if l := r.h.list(contract.ActionPending); len(l) != 1 || l[0].ID != a.ID {
+		t.Fatalf("after the refused seal %+v", r.h.list(""))
+	}
+	if _, err := r.h.decide(a.ID, contract.ActionDecision{Decision: "reject", By: "api"}); err != nil {
+		t.Fatalf("decide after the refused seal: %v", err)
+	}
+	r.answer(t, "S1", "r1")
+	if c := r.seal(`{"sealed":true,"by":"checkpoint","ifIdle":true}`); c != http.StatusOK {
+		t.Fatalf("idle seal: HTTP %d", c)
+	}
+	if c := r.seal(`{"sealed":false}`); c != http.StatusOK {
+		t.Fatalf("unseal: HTTP %d", c)
+	}
+	r.pause("S1", "r2", "POST", "https://shop.test/b", "a=2")
+	r.held(t, 1)
+	for _, bad := range []string{`{"sealed":true,"by":"session_end","ifIdle":true}`, `{"sealed":false,"ifIdle":true}`} {
+		if c := r.seal(bad); c != http.StatusBadRequest {
+			t.Errorf("%s: HTTP %d", bad, c)
+		}
+	}
+}
+
 // The model also showed a fork inheriting an approval's ticket and sending
 // the approved request a second time at the browser stage: a checkpoint
 // seal returns only once every approved request has reached the browser.

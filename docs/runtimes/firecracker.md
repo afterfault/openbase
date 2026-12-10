@@ -45,11 +45,19 @@ for; read [the numbers](#measurements) with that in mind.
     pages are copied in before the guest runs. Each clone owns every page it
     touched, so this trades memory sharing for fewer faults.
 - **Pause, checkpoint, fork.** Pause and resume map to Firecracker's VM state.
-  A checkpoint is a full snapshot of the running VM written under
-  `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`,
-  default 1 h), after which the source VM ends. Restoring it gives a new microVM
-  with its own slot and identity, holding the old session's agent; the session
-  layer rebinds it to the new session's token.
+  A checkpoint is live: the driver pauses the VM's vCPUs, Firecracker writes a
+  full snapshot under `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for
+  `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`, default 1 h), and the VM resumes with
+  the same session, address and client connections. Restoring the checkpoint
+  gives a new microVM with its own slot and identity, holding the source's
+  agent; the session layer rebinds it to the new session's token, after which
+  it refuses the source's.
+- **Disk.** The root filesystem is attached read-only and shared by every
+  microVM; everything the browser writes (profile, cookies, storage, caches,
+  downloads) is on tmpfs inside the guest, so it is part of guest memory. A
+  clone's writable state therefore always matches its memory snapshot and is
+  copy-on-write through the private mapping of the memory file; there is no
+  per-clone disk to copy. See [Disk for clones](#disk-for-clones).
 - **Lifecycle.** Firecracker processes are children of the control plane and
   end with it; a dead microVM is reported through `Watch` and ends its session.
   Taps are named `obfct<slot>`. A microVM that exits by itself gives up its tap and
@@ -75,6 +83,13 @@ Host requirements:
   each other through the host (for example `iptables -I FORWARD -i obfc0 -o obfc0 -j DROP`).
   The control plane must listen on the address in `base.json` for agent callbacks.
 - The control plane runs as root (it creates tap devices and `/dev/kvm` VMs).
+- A short `OPENBASE_FIRECRACKER_DIR`. Each microVM's API, vsock and page-server
+  sockets live in `OPENBASE_FIRECRACKER_DIR/vms/<id>/`, and a Unix socket path
+  is limited to 108 bytes, including its ending NUL. The longest one is 34 bytes
+  longer than the directory, so the directory may be at most 73 bytes; the
+  control plane refuses to start with a longer one and names it. Keep it near
+  the root of a filesystem (the default, `/var/lib/openbase/firecracker`, is
+  fine), and give the driver tests a short `TMPDIR` too.
 
 Build a base snapshot and point OpenBase at it:
 
@@ -131,9 +146,79 @@ The driver refuses (`ErrUnsupported`) a session the snapshot cannot become:
 
 The control plane also refuses to start with the runtime when
 `OPENBASE_EGRESS_ALLOW` or warm pools are set: the taps have no egress
-filtering yet, and every start is already a restore. Checkpoint and fork are
-implemented in the driver but not yet offered through the session API, which
-enables them only on Modal today. A control-plane restart ends every microVM.
+filtering yet, and every start is already a restore. A control-plane restart
+ends every microVM, and checkpoints are kept on the host that took them.
+
+## Checkpoint and fork
+
+The [checkpoint and fork API](modal.md#experimental-checkpoint-and-fork) works on this
+runtime, with one difference: a checkpoint does not end its session.
+
+- `POST /v1/sessions/{id}/fork` with `{"count": N}` (1 to 50) takes a live
+  checkpoint of the running session and starts N forks of it. The source is
+  paused only while its snapshot is written, then goes on with its clients
+  connected. Each fork is a copy of the whole machine: its tabs, page state,
+  JavaScript heap, cookies, `localStorage`, `sessionStorage`, IndexedDB and
+  connections inside the VM. The checkpoint is deleted once the forks started.
+- `POST /v1/x/sessions/{id}/checkpoint` answers `sourceEnded: false`; the
+  checkpoint can be forked (`POST /v1/x/checkpoints/{id}/fork`) until
+  `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` (its `expiresAt`), and
+  `DELETE /v1/x/checkpoints/{id}` frees its files at once.
+- Forks count against the project's concurrent sessions like any session.
+  The same sessions are refused as on Modal: recorded, function, context-saving
+  and proxied sessions.
+- A session in [safe-action mode](../safe-actions.md) cannot be checkpointed or
+  forked while it holds requests awaiting a decision: the call answers `409`
+  naming them, and they stay pending. Decide them, then fork. While the
+  snapshot is written, new holds are refused.
+- A checkpoint's files stay on the host of the server replica that took it,
+  and only that replica can fork it. With several replicas, a fork request
+  that reaches another one answers `409` (the checkpoint is held by another
+  server replica), and deleting the checkpoint there removes its record while
+  its files go at the end of `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`. A live fork
+  (`POST /v1/sessions/{id}/fork`) takes its checkpoint and forks it in one
+  request, on the replica that runs the session; like any checkpoint, it is
+  refused with `409` when it reaches another replica.
+- A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
+  while the source is paused, so the source pauses for as long as that write
+  takes: about 3-6.5 s on the test host ([Live checkpoint and
+  fork](#live-checkpoint-and-fork)). Forks map that file privately, so they
+  share the pages they only read.
+
+The driver test for live fork signs in to the guest's test app in a session,
+forks it five times and checks that every fork has the cookie and
+`localStorage`, that a change in one fork reaches neither the others nor the
+source, that forks cannot reach each other, and that the source still
+answers CDP. `TestLiveForkBench` measures the pause and the forks for the
+counts in `OPENBASE_FIRECRACKER_TEST_FORKS`:
+
+```sh
+sudo OPENBASE_FIRECRACKER_TEST_SNAPSHOT=/var/lib/fcspike/snaps/base \
+  OPENBASE_FIRECRACKER_TEST_BINARY=/var/lib/fcspike/bin/firecracker OPENBASE_FIRECRACKER_TEST_BRIDGE=fcbr0 \
+  OPENBASE_FIRECRACKER_TEST_FORKS=1,10,50 \
+  go test -tags integration -run 'TestLiveFork' -v -timeout 30m ./internal/runtime/firecracker/
+```
+
+### Disk for clones
+
+A writable block device would have to be copied per clone at exactly the
+moment of the snapshot, and on ext4 there are no reflinks. The options were:
+
+- a sparse copy of the image per clone: simple, but it reads and writes the
+  whole used part of the image for every clone, on the fork's critical path;
+- an overlay filesystem: not possible for a block device the guest mounts
+  itself (Firecracker has no shared filesystem device);
+- a device-mapper snapshot (or thin snapshot) per clone over a read-only
+  origin: constant-time to create, copy-on-write per clone, but it needs loop
+  devices and device-mapper tables per VM and a way to freeze the source's
+  disk at the snapshot.
+
+None is needed today: the root filesystem is read-only and every write the
+guest makes lands in tmpfs, which the memory snapshot already holds and the
+private mapping already makes copy-on-write. A writable workspace disk (see
+[Co-located workspace](#co-located-workspace-design)) would use a
+device-mapper snapshot per clone, the only option that is copy-on-write and
+constant-time on ext4.
 
 ## Security and isolation
 
@@ -245,7 +330,50 @@ touch, fit about 1.4 times as many. The snapshot runs Chromium headless, so comp
 image too: against that, idle file-backend clones fit about 1.3-1.8 times as many
 per GiB.
 
-### Live fork
+### Live checkpoint and fork
+
+Through the driver, as the session API runs it: a live checkpoint of a
+session signed in to the guest's test app, then N forks restored at once and
+each rebound to its own token. *Checkpoint* is the `Checkpoint` call. *Source
+CDP gap* is the longest wait for a `Browser.getVersion` reply that the source
+answered every 20 ms during that call: the pause a client sees. *Ready* runs
+from the start of the forks to each fork's first CDP reply through its agent
+on its new token. PSS is each fork's Firecracker process after 30 s idle. The
+runs were capped at 4 CPUs and 20 GiB with `systemd-run --scope`, on the same
+8-vCPU nested-virtualisation host, whose load average from other work was
+30-80. Each row notes its load.
+
+| Forks | Load | Checkpoint | Source CDP gap | Ready p50 / p95 | PSS per fork, p50 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 37 | 2.94 s | 2.97 s | 0.99 / 0.99 s | 306 MiB |
+| 10 | 31 | 3.05 s | 3.04 s | 4.16 / 4.51 s | 53.7 MiB |
+| 50 | 82 | 2.94 s | 2.92 s | 34.7 / 45.0 s | 34.4 MiB |
+
+- **The source pauses for as long as the full snapshot takes to write.** The
+  gap a client saw matched the checkpoint call to within 35 ms, and the
+  source then went on with the same session and page. The write covers all
+  guest memory (1 GiB here), so the pause grows with the guest's memory size
+  and shrinks with the disk's write speed and the free page cache. Separately,
+  `TestLiveForkOnKVM` at load about 100 took 6.50 s (gap 6.53 s), and
+  `TestDriverOnKVM` took 3.6 s for a file-backed source and 8.8 s for a
+  uffd-backed one, whose pages the page server first has to fault in.
+- **At 50 forks, latency is bound by CPU on this capped, shared host**, as in
+  [Bursts](#bursts): the forks queue for the 4 CPUs the scope allows, minus
+  what the other work takes. One fork alone answered CDP in 0.99 s, and in
+  `TestDriverOnKVM` single forks answered in 0.82-0.90 s (file-backed
+  source) and 0.39-0.42 s (uffd-backed).
+- **Memory per fork falls as forks are added,** because PSS splits the
+  checkpoint's page-cache pages between the forks that map them. The single
+  fork is charged all the pages it read from the checkpoint file. At 50 forks,
+  each one's own share is 34.4 MiB.
+- `TestLiveForkOnKVM` passed: all 5 forks had the source's cookie,
+  `localStorage` and signed-in user, and refused the source's token. A
+  change in one fork reached neither the others nor the source. A fork
+  reached the host but neither another fork nor the source. The source
+  answered CDP after the forks, and a fork still worked after the checkpoint
+  was deleted.
+
+### Live fork (spike)
 
 A logged-in session (single-page app with a 50,000-entry object in its heap, a
 cookie, `localStorage` and two open WebSockets, one to a server in the VM and one to
@@ -326,13 +454,12 @@ external WebSocket too.
 - **One snapshot per launch class** (viewport, headless, extensions, proxy, CA
   set), built on demand and cached, so the `ErrUnsupported` cases become a slower
   first start instead of a refusal.
-- **Faster live fork.** A full snapshot writes all guest memory (1 GiB) while the
-  source is paused (4.2-8 s here). Diff snapshots with dirty-page tracking write
-  only what changed since the base.
+- **Shorter live-checkpoint pause.** A full snapshot writes all guest memory (1 GiB)
+  while the source is paused (2.9-8.8 s here). Diff snapshots with dirty-page
+  tracking write only what changed since the base.
 - **Memory reclaim.** The guest never gives memory back: add the balloon device
   with free page reporting, or the guest grows to its full size over time.
 - **Egress filtering on the taps**, then `OPENBASE_EGRESS_ALLOW`.
-- **Session-layer wiring** for checkpoint and fork, as on Modal.
 
 ## Co-located workspace (design)
 

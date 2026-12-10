@@ -65,7 +65,7 @@ func linkExists(name string) bool {
 // process with no parent to kill it, its tap and its directory) and checks
 // that Sweep removes all three.
 func sweepOnKVM(t *testing.T, snap string) {
-	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {
@@ -113,7 +113,7 @@ func sweepOnKVM(t *testing.T, snap string) {
 }
 
 func driverOnKVM(t *testing.T, snap string, uffd bool) {
-	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Uffd: uffd, CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {
@@ -213,9 +213,11 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 		t.Fatal(err)
 	}
 	t.Logf("checkpoint: %v", time.Since(t1))
-	if _, err := d.Inspect(ctx, inst.ID); !errors.Is(err, contract.ErrNotFound) {
-		t.Fatalf("checkpointed microVM still listed: %v", err)
+	// A checkpoint is live: the source goes on, as itself.
+	if got, err := d.Inspect(ctx, inst.ID); err != nil || !got.Running || got.Paused {
+		t.Fatalf("checkpointed microVM: %+v %v", got, err)
 	}
+	healthy(ctx, t, inst.AgentURL, launch.Token)
 	seen := map[string]bool{}
 	for range 2 {
 		t2 := time.Now()
@@ -235,7 +237,7 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 		t.Logf("fork %s ready in %v", f.AgentURL, time.Since(t2))
 	}
 	list, _ := d.List(ctx)
-	if len(list) != 2 {
+	if len(list) != 3 {
 		t.Fatalf("list: %+v", list)
 	}
 	for _, i := range list {

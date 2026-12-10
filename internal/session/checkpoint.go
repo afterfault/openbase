@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,13 +24,15 @@ import (
 )
 
 // Experimental checkpoint/fork. A checkpoint is a memory snapshot of a
-// running session's sandbox (Modal only, OPENBASE_MODAL_SNAPSHOTS). Taking
-// one ends the session: Modal terminates a sandbox it snapshots. Forks are
-// new sessions whose sandboxes are restored from the snapshot, with the
+// running session's sandbox (Modal with OPENBASE_MODAL_SNAPSHOTS, or a
+// runtime.LiveCheckpointer such as Firecracker). On Modal taking one ends the
+// session: Modal terminates a sandbox it snapshots. A live checkpoint pauses
+// the sandbox while its snapshot is written and the session goes on. Forks
+// are new sessions whose sandboxes are restored from the snapshot, with the
 // browser's memory, tabs, cookies and storage as they were.
 var (
 	// ErrCheckpointsOff means the server does not offer checkpoints.
-	ErrCheckpointsOff = errors.New("checkpoints are not enabled on this server (Modal runtime with OPENBASE_MODAL_SNAPSHOTS=true)")
+	ErrCheckpointsOff = errors.New("checkpoints are not enabled on this server (Modal runtime with OPENBASE_MODAL_SNAPSHOTS=true, or the Firecracker runtime)")
 	// ErrCheckpointExpired means the memory snapshot is past Modal's retention.
 	ErrCheckpointExpired = errors.New("the checkpoint's memory snapshot has expired")
 	// ErrCheckpointStale means the server's Modal settings changed since the
@@ -37,6 +40,9 @@ var (
 	ErrCheckpointStale = errors.New("the server's Modal settings (image, network allowlists or sandbox lifetimes) changed after this checkpoint was taken, and a fork would run with the old ones; take a new checkpoint")
 	// ErrForkCount is a fork count outside 1 to MaxForks.
 	ErrForkCount = fmt.Errorf("count must be 1 to %d", MaxForks)
+	// ErrCheckpointElsewhere means a live checkpoint's files are on the host
+	// of another server replica, the only one that can fork it.
+	ErrCheckpointElsewhere = errors.New("this checkpoint is held by another server replica: the Firecracker runtime keeps a checkpoint on the host that took it, and only that replica can fork it")
 	// ErrCheckpointBusy means the session is being checkpointed, released or
 	// is run by another replica.
 	ErrCheckpointBusy = errors.New("the session cannot be checkpointed right now")
@@ -92,8 +98,18 @@ func (s *Service) checkpoints() checkpointStore {
 }
 
 func (s *Service) checkpointer() (runtime.Checkpointer, bool) {
+	if lc, ok := s.liveCheckpointer(); ok {
+		return lc, true
+	}
 	cp, ok := s.rt.(runtime.Checkpointer)
 	return cp, ok && s.cfg.Runtime == config.RuntimeModal && s.cfg.Modal.Snapshots
+}
+
+// liveCheckpointer is the runtime when its checkpoints leave the source
+// running (Firecracker).
+func (s *Service) liveCheckpointer() (runtime.LiveCheckpointer, bool) {
+	lc, ok := s.rt.(runtime.LiveCheckpointer)
+	return lc, ok && lc.LiveCheckpoints()
 }
 
 // CheckpointsEnabled reports whether the experimental endpoints work here.
@@ -102,9 +118,17 @@ func (s *Service) CheckpointsEnabled() bool {
 	return ok
 }
 
+// CheckpointsEndSource reports whether taking a checkpoint ends its session
+// (Modal), as opposed to pausing it while the snapshot is written.
+func (s *Service) CheckpointsEndSource() bool {
+	_, live := s.liveCheckpointer()
+	return !live
+}
+
 func refuse(why string) error { return fmt.Errorf("%w: %s", runtime.ErrUnsupported, why) }
 
-// Checkpoint snapshots a running session this replica runs and ends it.
+// Checkpoint snapshots a running session this replica runs. It ends the
+// session unless the runtime checkpoints live (CheckpointsEndSource).
 func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Checkpoint, error) {
 	cp, ok := s.checkpointer()
 	if !ok {
@@ -151,7 +175,11 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	// The snapshot copies the agent, held requests and their timers
 	// included, and a fork would release them again: seal first, so the
 	// snapshot holds no pending action and no approval still on its way.
+	// A live checkpoint's source keeps running, so its seal never rejects
+	// what is pending: the checkpoint is refused instead (sealIfIdle), and
+	// the seal only refuses new holds while the snapshot is written.
 	safe := r.Observe.SafeActions != nil
+	lc, live := s.liveCheckpointer()
 	unseal := func() {
 		if !safe {
 			return
@@ -164,7 +192,12 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 	}
 	if safe {
 		c, stop := context.WithTimeout(bg, 10*time.Second)
-		err := s.sealHolds(c, r, true, "checkpoint")
+		var err error
+		if live {
+			err = s.sealIfIdle(c, r)
+		} else {
+			err = s.sealHolds(c, r, true, "checkpoint")
+		}
 		stop()
 		if err != nil {
 			unseal()
@@ -172,6 +205,9 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 			l.checkpointing = false
 			signal(l)
 			s.mu.Unlock()
+			if errors.Is(err, ErrHoldsPending) || errors.Is(err, runtime.ErrUnsupported) {
+				return store.Checkpoint{}, err
+			}
 			return store.Checkpoint{}, fmt.Errorf("%w: its safe-action holds could not be closed first", ErrCheckpointBusy)
 		}
 	}
@@ -184,14 +220,37 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 		s.mu.Unlock()
 		return store.Checkpoint{}, fmt.Errorf("checkpoint: %w", err)
 	}
+	ttl := CheckpointTTL
+	if live {
+		ttl = lc.SnapshotTTL()
+	}
+	recorded := snap
+	if live {
+		recorded = liveSnapshotID(snap, s.replica)
+	}
 	c := store.Checkpoint{ID: "ckpt_" + uuid.NewString(), ProjectID: project, SessionID: id,
-		SnapshotID: snap, ExpiresAt: time.Now().Add(CheckpointTTL), Policy: cp.Policy()}
+		SnapshotID: recorded, ExpiresAt: time.Now().Add(ttl), Policy: cp.Policy()}
 	saved, err := db.AddCheckpoint(bg, c)
-	// The sandbox is gone either way: the session ends as completed.
 	s.mu.Lock()
-	l.release, l.endDetail = true, detailCheckpointed
+	if live {
+		// The source was only paused for the snapshot and goes on.
+		l.checkpointing = false
+	} else {
+		// The sandbox is gone either way: the session ends as completed.
+		l.release, l.endDetail = true, detailCheckpointed
+	}
 	signal(l)
 	s.mu.Unlock()
+	if live {
+		// The snapshot holds the sealed agent; the source's holds open again.
+		unseal()
+		if err != nil {
+			// Nothing can fork a snapshot with no record.
+			if derr := lc.DeleteSnapshot(bg, snap); derr != nil {
+				s.logger.Warn("unrecorded checkpoint snapshot not deleted", "session_id", id, "error", derr.Error())
+			}
+		}
+	}
 	if err != nil {
 		return store.Checkpoint{}, err
 	}
@@ -201,12 +260,41 @@ func (s *Service) Checkpoint(ctx context.Context, project, id string) (store.Che
 
 // DeleteCheckpoint removes a checkpoint so nothing can fork it. Modal has no
 // call to delete a memory snapshot: it stays in the Modal workspace until
-// Modal's own retention ends it (docs/runtimes/modal.md).
+// Modal's own retention ends it (docs/runtimes/modal.md). A live
+// checkpointer's snapshot is deleted with it.
 func (s *Service) DeleteCheckpoint(ctx context.Context, project, id string) error {
 	if _, ok := s.checkpointer(); !ok {
 		return ErrCheckpointsOff
 	}
-	return s.checkpoints().DeleteCheckpoint(ctx, project, id)
+	db := s.checkpoints()
+	lc, live := s.liveCheckpointer()
+	if !live {
+		return db.DeleteCheckpoint(ctx, project, id)
+	}
+	c, err := db.GetCheckpoint(ctx, project, id)
+	if err != nil {
+		return err
+	}
+	if err := db.DeleteCheckpoint(ctx, project, id); err != nil {
+		return err
+	}
+	snap, owner := splitLiveSnapshot(c.SnapshotID)
+	if owner != s.replica {
+		// Its files are on the replica that took it, whose maintenance
+		// deletes them at the end of their TTL.
+		return nil
+	}
+	return lc.DeleteSnapshot(ctx, snap)
+}
+
+// liveSnapshotID is a live checkpoint's SnapshotID as recorded: the
+// runtime's snapshot and the replica whose host holds its files, which only
+// that replica can restore. A replica ID has no ':' (config).
+func liveSnapshotID(snap, replica string) string { return snap + ":" + replica }
+
+func splitLiveSnapshot(id string) (snap, replica string) {
+	snap, replica, _ = strings.Cut(id, ":")
+	return snap, replica
 }
 
 // Fork starts n sessions from a checkpoint with the settings in p. It
@@ -230,6 +318,13 @@ func (s *Service) Fork(ctx context.Context, project, checkpoint string, n int, p
 	if c.Policy != cp.Policy() {
 		return nil, ErrCheckpointStale
 	}
+	snapshot := c.SnapshotID
+	if _, live := s.liveCheckpointer(); live {
+		var owner string
+		if snapshot, owner = splitLiveSnapshot(c.SnapshotID); owner != s.replica {
+			return nil, ErrCheckpointElsewhere
+		}
+	}
 	if len(p.Egress) > 0 || p.ContextID != "" || p.RecordSession || p.FunctionBridge {
 		return nil, refuse("a fork keeps its checkpoint's browser; proxy, navigation, context and recording settings cannot be applied to it")
 	}
@@ -244,7 +339,7 @@ func (s *Service) Fork(ctx context.Context, project, checkpoint string, n int, p
 		wg.Go(func() {
 			q := p
 			q.ID, q.IdempotencyKey = uuid.NewString(), ""
-			s.fork.starts.Store(q.ID, forkSource{snapshot: c.SnapshotID, source: c.SessionID})
+			s.fork.starts.Store(q.ID, forkSource{snapshot: snapshot, source: c.SessionID})
 			defer s.fork.starts.Delete(q.ID)
 			out[i], errs[i] = create(ctx, q)
 			// Only a fork that started is listed under its checkpoint.

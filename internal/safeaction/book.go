@@ -375,6 +375,28 @@ func (b *Book) Seal(by, reason string) {
 	b.RejectAll(by, reason)
 }
 
+// SealIfIdle seals the book as Seal does, but only when no action is
+// pending; otherwise it changes nothing and returns the pending records. A
+// live checkpoint, whose source keeps running, uses it so the snapshot never
+// rejects a request the source still waits on. The check and the seal are
+// one step under the book's lock: a hold either is pending before it, and
+// the seal is refused, or comes after it, and is refused by the seal.
+func (b *Book) SealIfIdle(by, reason string) []contract.Action {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending > 0 {
+		var held []contract.Action
+		for _, id := range b.order {
+			if r := b.actions[id].rec; r.Status == contract.ActionPending {
+				held = append(held, r)
+			}
+		}
+		return held
+	}
+	b.sealed, b.sealBy, b.sealReason = true, clip(by, 64), clip(reason, 500)
+	return nil
+}
+
 // Unseal lifts a checkpoint's seal (the checkpoint failed) and reports the
 // records it held back. It reports false, and changes nothing, when the
 // book is sealed by anything else: a session end's seal stays.

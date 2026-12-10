@@ -42,9 +42,15 @@ const AgentPathSeal = "/v1/x/seal"
 // a request with Sealed false, or a fork's rebind. By is checkpoint or
 // session_end; a checkpoint seal also waits for approved requests to reach
 // the browser, since a fork would inherit their tickets.
+//
+// IfIdle (with Sealed, AgentCapabilitySealIfIdle) seals only when no action
+// is pending: otherwise the agent answers 412 with the pending action IDs in
+// the message and changes nothing. A live checkpoint uses it, since its
+// source keeps running and must keep what it holds.
 type SealRequest struct {
 	Sealed bool   `json:"sealed"`
 	By     string `json:"by,omitempty"`
+	IfIdle bool   `json:"ifIdle,omitempty"`
 }
 
 // SafeActions holds state-changing requests until they are approved

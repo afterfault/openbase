@@ -164,7 +164,8 @@ type DenialLogger interface {
 // start copies of it (the experimental checkpoint and fork API).
 type Checkpointer interface {
 	// Checkpoint snapshots the sandbox's memory and returns the snapshot ID.
-	// The sandbox ends as part of it.
+	// The sandbox ends as part of it, unless the runtime is a
+	// LiveCheckpointer whose LiveCheckpoints is true.
 	Checkpoint(ctx context.Context, id string) (string, error)
 	// Restore starts a sandbox from a memory snapshot, labelled as session's.
 	Restore(ctx context.Context, snapshot, session string) (Instance, error)
@@ -172,4 +173,19 @@ type Checkpointer interface {
 	// (image, network allowlists, lifetimes); a fork is refused once it
 	// differs from the checkpoint's.
 	Policy() string
+}
+
+// LiveCheckpointer is a Checkpointer that keeps its snapshots itself and
+// whose Checkpoint leaves the sandbox running: it is paused only while its
+// snapshot is written, then resumed with its session and clients.
+type LiveCheckpointer interface {
+	Checkpointer
+	// LiveCheckpoints reports whether Checkpoint keeps the sandbox running
+	// and checkpoints are offered.
+	LiveCheckpoints() bool
+	// SnapshotTTL is how long a snapshot can be restored.
+	SnapshotTTL() time.Duration
+	// DeleteSnapshot frees a snapshot; sandboxes already restored from it
+	// keep running. An unknown snapshot is already gone.
+	DeleteSnapshot(ctx context.Context, snapshot string) error
 }
