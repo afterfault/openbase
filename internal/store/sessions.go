@@ -109,6 +109,9 @@ type CreateParams struct {
 	// capacity refusal tells the client to wait.
 	MaxSessions, MaxStarting int
 	RetryAfter               time.Duration
+	// StartReserve leaves that many of MaxStarting's slots to other creates:
+	// a live fork waiting for a slot yields to creates that were refused.
+	StartReserve int
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -291,12 +294,12 @@ func projectBusy(p CreateParams, limit, live int) error {
 }
 
 // deploymentBusy refuses a create when the deployment's live or starting
-// sessions fill its caps.
+// sessions fill its caps, less the start slots it leaves to others.
 func deploymentBusy(p CreateParams, starting, live int) error {
 	if p.MaxSessions > 0 && live >= p.MaxSessions {
 		return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
 	}
-	if p.MaxStarting > 0 && starting >= p.MaxStarting {
+	if p.MaxStarting > 0 && starting >= p.MaxStarting-max(p.StartReserve, 0) {
 		return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
 	}
 	return nil
