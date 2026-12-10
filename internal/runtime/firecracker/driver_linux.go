@@ -385,6 +385,12 @@ func (d *Driver) dropWarm(w *warmVM) {
 }
 
 func (d *Driver) takeWarm() *warmVM {
+	w := d.takeWarmNoRefill()
+	d.signalRefill()
+	return w
+}
+
+func (d *Driver) takeWarmNoRefill() *warmVM {
 	if d.warm == nil {
 		return nil
 	}
@@ -392,7 +398,6 @@ func (d *Driver) takeWarm() *warmVM {
 	for {
 		select {
 		case w := <-d.warm:
-			d.signalRefill()
 			select {
 			case <-w.m.Exited():
 				d.dropWarmEntry(w)
@@ -401,7 +406,6 @@ func (d *Driver) takeWarm() *warmVM {
 				return w
 			}
 		default:
-			d.signalRefill()
 			return nil
 		}
 	}
@@ -514,7 +518,13 @@ func (d *Driver) startable(l runtime.Launch) error {
 func (d *Driver) restore(ctx context.Context, snap, session string, claim *contract.ClaimRequest) (_ *vm, err error) {
 	base := claim != nil
 	var v *vm
-	if w := d.takeWarm(); w != nil {
+	if d.warm != nil {
+		// Defer pool refill until restore finishes so creating the next tap and
+		// spawning Firecracker do not contend with this restore for rtnl_lock
+		// or CPU.
+		defer d.signalRefill()
+	}
+	if w := d.takeWarmNoRefill(); w != nil {
 		v = &vm{id: w.id, session: session, dir: w.dir, slot: w.slot, tap: w.tap, m: w.m, console: w.console}
 	} else {
 		v = &vm{id: "fc-" + randHex(8), session: session, slot: d.allocSlot()}

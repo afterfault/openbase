@@ -14,13 +14,18 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
+	iflaBrportState    = 1
 	iflaBrportIsolated = 33
+	brStateForwarding  = 3
+	ifOperUp           = 6
+	nlaTypeMask        = 0x3fff
 	nlaFNested         = 0x8000
 	nlSeqInit          = 1
 )
@@ -69,16 +74,27 @@ func ifIndex(name string) (int32, error) {
 	return ifr.index, nil
 }
 
-// BridgeMAC returns the bridge's Ethernet MAC address.
+// BridgeMAC returns the bridge's Ethernet MAC address when it is explicitly
+// pinned (addr_assign_type == 3, NET_ADDR_SET) and valid unicast. Unpinned
+// Linux bridges change MAC on every tap attach/delete, which would stale a
+// static guest ARP entry.
 func BridgeMAC(bridge string) (string, error) {
 	if err := checkBridge(bridge); err != nil {
 		return "", err
+	}
+	if assign, err := os.ReadFile("/sys/class/net/" + bridge + "/addr_assign_type"); err == nil && strings.TrimSpace(string(assign)) != "3" { // #nosec G304 -- validated bridge interface name
+		return "", nil
 	}
 	b, err := os.ReadFile("/sys/class/net/" + bridge + "/address") // #nosec G304 -- validated bridge interface name
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	s := strings.TrimSpace(string(b))
+	hw, err := net.ParseMAC(s)
+	if err != nil || len(hw) != 6 || hw[0]&1 != 0 || (hw[0]|hw[1]|hw[2]|hw[3]|hw[4]|hw[5]) == 0 {
+		return "", nil
+	}
+	return s, nil
 }
 
 // deleteLink deletes the network interface named name via netlink, ignoring ENODEV.
@@ -100,7 +116,9 @@ func deleteLink(name string) error {
 }
 
 // AttachTap enslaves tap to bridge, optionally marks it as an isolated bridge
-// port, and brings it up via netlink (no subprocesses).
+// port, brings it up via netlink (no subprocesses), and waits until both the
+// bridge port and bridge reach forwarding/LOWER_UP state so the first packet
+// after AttachTap is not dropped while linkwatch finishes asynchronously.
 func AttachTap(tap, bridge string, isolated bool) error {
 	tapIdx, err := ifIndex(tap)
 	if err != nil {
@@ -116,8 +134,16 @@ func AttachTap(tap, bridge string, isolated bool) error {
 	}
 	defer unix.Close(fd) //nolint:errcheck // netlink socket
 
+	// Subscribe to RTMGRP_LINK before changing link state so we never miss the
+	// linkwatch notification transitioning tap/bridge to LOWER_UP + FORWARDING.
+	evfd, err := openNetlinkGroup(unix.RTMGRP_LINK)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(evfd) //nolint:errcheck // netlink event socket
+
 	if isolated {
-		// Attach while down, then mark isolated and bring up in one message so
+		// Attach while down, mark isolated while still down, then bring up so
 		// the tap is never forwarding on the bridge without port isolation.
 		var b nlBuf
 		b.putIfInfo(tapIdx, 0, 0)
@@ -126,7 +152,7 @@ func AttachTap(tap, bridge string, isolated bool) error {
 			return fmt.Errorf("attach %s to %s: %w", tap, bridge, err)
 		}
 		var iso nlBuf
-		iso.putIfInfo(tapIdx, unix.IFF_UP, unix.IFF_UP)
+		iso.putIfInfo(tapIdx, 0, 0)
 		linkInfo := iso.startNested(unix.IFLA_LINKINFO)
 		iso.putAttrString(unix.IFLA_INFO_SLAVE_KIND, "bridge")
 		slaveData := iso.startNested(unix.IFLA_INFO_SLAVE_DATA)
@@ -136,14 +162,20 @@ func AttachTap(tap, bridge string, isolated bool) error {
 		if err := nlCallFD(fd, unix.RTM_NEWLINK, unix.NLM_F_REQUEST|unix.NLM_F_ACK, iso.bytes()); err != nil {
 			return fmt.Errorf("isolate %s: %w", tap, err)
 		}
-		return nil
+		var up nlBuf
+		up.putIfInfo(tapIdx, unix.IFF_UP, unix.IFF_UP)
+		if err := nlCallFD(fd, unix.RTM_NEWLINK, unix.NLM_F_REQUEST|unix.NLM_F_ACK, up.bytes()); err != nil {
+			return fmt.Errorf("bring up %s: %w", tap, err)
+		}
+	} else {
+		var b nlBuf
+		b.putIfInfo(tapIdx, unix.IFF_UP, unix.IFF_UP)
+		b.putAttrU32(unix.IFLA_MASTER, uint32(brIdx)) //nolint:gosec // kernel ifindex is positive
+		if err := nlCallFD(fd, unix.RTM_NEWLINK, unix.NLM_F_REQUEST|unix.NLM_F_ACK, b.bytes()); err != nil {
+			return fmt.Errorf("attach %s to %s: %w", tap, bridge, err)
+		}
 	}
-	var b nlBuf
-	b.putIfInfo(tapIdx, unix.IFF_UP, unix.IFF_UP)
-	b.putAttrU32(unix.IFLA_MASTER, uint32(brIdx)) //nolint:gosec // kernel ifindex is positive
-	if err := nlCallFD(fd, unix.RTM_NEWLINK, unix.NLM_F_REQUEST|unix.NLM_F_ACK, b.bytes()); err != nil {
-		return fmt.Errorf("attach %s to %s: %w", tap, bridge, err)
-	}
+	waitLinkForwarding(fd, evfd, tapIdx, brIdx, 500*time.Millisecond)
 	return nil
 }
 
@@ -223,15 +255,223 @@ func ClearNeighbor(bridge string, ip netip.Addr) {
 }
 
 func openNetlink() (int, error) {
+	return openNetlinkGroup(0)
+}
+
+func openNetlinkGroup(groups uint32) (int, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return -1, err
 	}
-	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: groups}); err != nil {
 		_ = unix.Close(fd)
 		return -1, err
 	}
 	return fd, nil
+}
+
+type linkState struct {
+	flags       uint32
+	oper        uint8
+	brPortState uint8
+	hasBrPort   bool
+}
+
+func parseLinkMsg(msg []byte) (idx int32, st linkState, ok bool) {
+	if len(msg) < unix.NLMSG_HDRLEN+16 {
+		return 0, st, false
+	}
+	idx = int32(binary.LittleEndian.Uint32(msg[unix.NLMSG_HDRLEN+4 : unix.NLMSG_HDRLEN+8])) //nolint:gosec // kernel ifindex
+	st.flags = binary.LittleEndian.Uint32(msg[unix.NLMSG_HDRLEN+8 : unix.NLMSG_HDRLEN+12])
+	off := unix.NLMSG_HDRLEN + 16
+	for off+4 <= len(msg) {
+		alen := int(binary.LittleEndian.Uint16(msg[off : off+2]))
+		atype := binary.LittleEndian.Uint16(msg[off+2:off+4]) & nlaTypeMask
+		if alen < 4 || off+alen > len(msg) {
+			break
+		}
+		val := msg[off+4 : off+alen]
+		switch atype {
+		case unix.IFLA_OPERSTATE:
+			if len(val) >= 1 {
+				st.oper = val[0]
+			}
+		case unix.IFLA_LINKINFO:
+			parseLinkInfoSlave(val, &st)
+		}
+		off += (alen + 3) &^ 3
+	}
+	return idx, st, true
+}
+
+func parseLinkInfoSlave(attrs []byte, st *linkState) {
+	off := 0
+	for off+4 <= len(attrs) {
+		alen := int(binary.LittleEndian.Uint16(attrs[off : off+2]))
+		atype := binary.LittleEndian.Uint16(attrs[off+2:off+4]) & nlaTypeMask
+		if alen < 4 || off+alen > len(attrs) {
+			break
+		}
+		if atype == unix.IFLA_INFO_SLAVE_DATA {
+			sd := attrs[off+4 : off+alen]
+			so := 0
+			for so+4 <= len(sd) {
+				slen := int(binary.LittleEndian.Uint16(sd[so : so+2]))
+				stype := binary.LittleEndian.Uint16(sd[so+2:so+4]) & nlaTypeMask
+				if slen < 4 || so+slen > len(sd) {
+					break
+				}
+				if stype == iflaBrportState && slen >= 5 {
+					st.brPortState = sd[so+4]
+					st.hasBrPort = true
+				}
+				so += (slen + 3) &^ 3
+			}
+		}
+		off += (alen + 3) &^ 3
+	}
+}
+
+func getLinkState(fd int, idx int32) (linkState, error) {
+	var b nlBuf
+	b.putIfInfo(idx, 0, 0)
+	seq := nlSeq.Add(1) + nlSeqInit
+	total := unix.NLMSG_HDRLEN + len(b.bytes())
+	msg := make([]byte, total)
+	binary.LittleEndian.PutUint32(msg[0:4], uint32(total)) //nolint:gosec // small netlink message
+	binary.LittleEndian.PutUint16(msg[4:6], unix.RTM_GETLINK)
+	binary.LittleEndian.PutUint16(msg[6:8], unix.NLM_F_REQUEST)
+	binary.LittleEndian.PutUint32(msg[8:12], seq)
+	copy(msg[unix.NLMSG_HDRLEN:], b.bytes())
+	if err := unix.Sendto(fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return linkState{}, err
+	}
+	var resp [8192]byte
+	for {
+		n, _, err := unix.Recvfrom(fd, resp[:], 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return linkState{}, err
+		}
+		if n < unix.NLMSG_HDRLEN {
+			return linkState{}, errors.New("short netlink reply")
+		}
+		if binary.LittleEndian.Uint32(resp[8:12]) != seq {
+			continue
+		}
+		if binary.LittleEndian.Uint16(resp[4:6]) == unix.NLMSG_ERROR {
+			if n < unix.NLMSG_HDRLEN+4 {
+				return linkState{}, errors.New("short netlink error")
+			}
+			code := int32(binary.LittleEndian.Uint32(resp[unix.NLMSG_HDRLEN : unix.NLMSG_HDRLEN+4])) //nolint:gosec // signed errno from kernel
+			if code < 0 {
+				return linkState{}, unix.Errno(uint32(-int64(code))) //nolint:gosec // kernel netlink negative errno fits in uint32
+			}
+			return linkState{}, unix.Errno(uint32(code))
+		}
+		_, st, ok := parseLinkMsg(resp[:n])
+		if !ok {
+			return linkState{}, errors.New("short link reply")
+		}
+		return st, nil
+	}
+}
+
+// waitLinkForwarding waits until tap is LOWER_UP, IF_OPER_UP and in
+// BR_STATE_FORWARDING on bridge, and bridge itself is LOWER_UP and IF_OPER_UP.
+// Linux brings a previously-DOWN tap to IF_OPER_UP asynchronously on the
+// linkwatch workqueue, so returning earlier lets the host's first TCP SYN get
+// dropped in br_dev_xmit and stall for the 1 s initial TCP SYN RTO.
+func waitLinkForwarding(qfd, evfd int, tapIdx, brIdx int32, timeout time.Duration) {
+	tapSt, err := getLinkState(qfd, tapIdx)
+	if err != nil {
+		return
+	}
+	brSt, err := getLinkState(qfd, brIdx)
+	if err != nil {
+		return
+	}
+	ready := func() bool {
+		tapOK := (tapSt.flags&unix.IFF_LOWER_UP != 0) && tapSt.oper == ifOperUp &&
+			(!tapSt.hasBrPort || tapSt.brPortState == brStateForwarding)
+		brOK := (brSt.flags&unix.IFF_LOWER_UP != 0) && brSt.oper == ifOperUp
+		return tapOK && brOK
+	}
+	if ready() {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	var buf [8192]byte
+	for !ready() {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		waitMs := int(min(rem, 25*time.Millisecond).Milliseconds())
+		if waitMs <= 0 {
+			waitMs = 1
+		}
+		pfd := []unix.PollFd{{Fd: int32(evfd), Events: unix.POLLIN}} //nolint:gosec // valid socket fd
+		n, err := unix.Poll(pfd, waitMs)
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			return
+		}
+		if n <= 0 {
+			if st, qerr := getLinkState(qfd, tapIdx); qerr == nil {
+				tapSt = st
+			}
+			if st, qerr := getLinkState(qfd, brIdx); qerr == nil {
+				brSt = st
+			}
+			continue
+		}
+		rlen, _, err := unix.Recvfrom(evfd, buf[:], 0)
+		if err != nil {
+			if errors.Is(err, unix.ENOBUFS) {
+				if st, qerr := getLinkState(qfd, tapIdx); qerr == nil {
+					tapSt = st
+				}
+				if st, qerr := getLinkState(qfd, brIdx); qerr == nil {
+					brSt = st
+				}
+			}
+			continue
+		}
+		off := 0
+		var refreshTap, refreshBr bool
+		for off+unix.NLMSG_HDRLEN <= rlen {
+			mlen := int(binary.LittleEndian.Uint32(buf[off : off+4]))
+			mtype := binary.LittleEndian.Uint16(buf[off+4 : off+6])
+			if mlen < unix.NLMSG_HDRLEN || off+mlen > rlen {
+				break
+			}
+			if mtype == unix.RTM_NEWLINK && mlen >= unix.NLMSG_HDRLEN+8 {
+				idx := int32(binary.LittleEndian.Uint32(buf[off+unix.NLMSG_HDRLEN+4 : off+unix.NLMSG_HDRLEN+8])) //nolint:gosec // kernel ifindex
+				switch idx {
+				case tapIdx:
+					refreshTap = true
+				case brIdx:
+					refreshBr = true
+				}
+			}
+			off += (mlen + 3) &^ 3
+		}
+		// Re-query canonical state via RTM_GETLINK rather than applying the
+		// broadcast payload directly: AF_BRIDGE RTM_NEWLINK events omit
+		// IFLA_OPERSTATE, which would otherwise clobber oper back to 0.
+		if refreshTap {
+			if st, qerr := getLinkState(qfd, tapIdx); qerr == nil {
+				tapSt = st
+			}
+		}
+		if refreshBr {
+			if st, qerr := getLinkState(qfd, brIdx); qerr == nil {
+				brSt = st
+			}
+		}
+	}
 }
 
 func nlCall(msgType, flags uint16, payload []byte) error {

@@ -279,13 +279,23 @@ high-load spike runs).
 
 ### One session
 
-Each row is 5 runs with a warm host page cache on the same host. **Before** is
-the original 2-vCPU snapshot and restore path (spawn on demand, `ip`
-subprocesses, separate `identity` and `claim`, no warm CDP socket). **After** is
-the 1-vCPU settled snapshot with `eth0` down at snapshot time, pre-spawned
-Firecracker processes and taps, netlink + static ARP/FDB, combined
-identity+claim before `eth0` up, pre-dialed CDP browser WebSocket, and
-pre-compiled fault-order prefetch.
+Product path (`Driver.Start` with `Prewarm=2` -> first `Browser.getVersion` CDP
+reply, 5 warm-cache runs after 1 warm-up via `TestStartCDPLatencyOnKVM`,
+`CPUQuota=300%`):
+
+| Path | Memory | vCPUs | Load (1m) | `Start` (p50 / max) | First CDP reply (range / p50) | Demand faults (p50) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Driver (`TestStartCDPLatencyOnKVM`)** | **`auto` (`uffd` + prefetch)** | **1** | **11.8-12.5** | **148 / 292 ms** | **224-363 ms (p50 260 ms)** | **184 / 10,031** |
+| **Driver (`TestStartCDPLatencyOnKVM`)** | **`file`** | **1** | **11.8** | **215 / 246 ms** | **275-455 ms (p50 357 ms)** | — |
+
+Harness before/after comparison (`fcspike burst`, 5 runs each with a warm host
+page cache on the same host). **Before** is the original 2-vCPU snapshot and
+restore path (spawn on demand, `ip` subprocesses, separate `identity` and
+`claim`, no warm CDP socket). **After** is the 1-vCPU settled snapshot with
+`eth0` down at snapshot time, pre-spawned Firecracker processes and taps,
+netlink + forwarding-readiness wait + static ARP/FDB, combined identity+claim
+before `eth0` up, pre-dialed CDP browser WebSocket, and pre-compiled
+fault-order prefetch.
 
 | Run | Memory | vCPUs | Load (1m) | Cores got | Restore to CDP ready (range / p50) | Snapshot loaded (p50) | Identity + claim (p50) | Firecracker CPU (p50) | RSS at ready (p50) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -320,7 +330,7 @@ first `Browser.getVersion` CDP reply at **198.6 ms**.
 Each change was measured on this host; only the ones that helped were kept:
 
 - **Pre-spawned Firecracker processes (`OPENBASE_FIRECRACKER_PREWARM`) — kept:** cut process spawn and API-socket wait from 1.2-18 ms (single) and 13-219 ms (50-clone burst) to 0.0-0.2 ms.
-- **Pre-created taps, direct netlink attach and static ARP/FDB — kept:** replaced `ip` subprocesses (~40-60 ms in the driver, 10-22 ms in the harness) with <4 ms netlink calls and eliminated ~1 s ARP/SYN stalls (first TCP SYN-ACK dropped from 10-27 ms to 0.8-4.5 ms).
+- **Pre-created taps, direct netlink attach, forwarding wait and static ARP/FDB — kept:** replaced `ip` subprocesses (~40-60 ms in the driver, 10-22 ms in the harness) with <4 ms netlink calls, waited via `RTMGRP_LINK` for `IFF_LOWER_UP` + `BR_STATE_FORWARDING` so the first TCP SYN is never dropped by `br_dev_xmit` while `linkwatch` finishes asynchronously (cutting `Driver.Start` -> first CDP reply p50 from 1.297 s to 260 ms), and installed static neighbor/FDB entries (first TCP SYN-ACK dropped from 10-27 ms to 0.6-4.5 ms).
 - **Combined identity + claim in one vsock round trip, claimed before `eth0` up over a warm loopback socket — kept:** removed a vsock round trip and kept Chromium's network watcher asleep during claim, cutting ~1,500-2,000 page faults and shrinking the recorded working set from 15,698 to 4,690-10,031 pages.
 - **`eth0` down and CPU settled before snapshot — kept:** avoided `virtnet_close`/`synchronize_rcu()` on restore (guest `eth0` reconfiguration dropped from 53-135 ms to 0.2 ms) and stopped clones replaying Chromium startup work.
 - **Warm browser CDP WebSocket held across the snapshot — kept:** skipped the local `/cdp` upstream handshake, cutting `/cdp` upgrade to 280 page faults and keeping first-command latency flat under 50-clone contention (where fresh local handshakes hit the 5 s timeout).
