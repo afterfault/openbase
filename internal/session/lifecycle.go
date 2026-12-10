@@ -135,6 +135,10 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		close(l.done)
 		s.mu.Unlock()
+		if !ready {
+			// A start that ended without running frees its start slot.
+			s.startEnded()
+		}
 		l.markEnded()
 	}()
 	try := s.firstStart(r)
@@ -286,6 +290,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			close(l.ready)
 			ready = true
 			track.Ready()
+			s.startEnded()
 		}
 		if r.Status == store.Running {
 			if sleep == nil {

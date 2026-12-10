@@ -221,19 +221,25 @@ the old holder can no longer checkpoint or save over it. A lock with no lease
 session is live, and a lock whose session ended in the last five minutes is
 kept for that session's final save, which releases it.
 
-`POST /v1/sessions/{id}/fork {count}` (Docker runtime, 1 to 50) starts
-sessions that begin with a running session's cookies and open tabs, with each
-tab's top-frame localStorage and sessionStorage, while the source keeps
-running. IndexedDB, Cache Storage, service workers and iframe storage are not
-copied, so a site that keeps its login there is logged out in a fork. The source's agent reads its state
-over CDP; each fork is created like any session (from the warm pool when one
-matches) and its agent writes that state into its browser before the fork is
-reported running. Forks take the source's viewport, lifetime, region, proxies
-and egress settings, resource blocking, CA certificates and extension.
-Fingerprint settings (userAgent, locale, timezone) and `logSession` are not
-stored per session, so forks use the defaults. Forks never record and never
-persist a context. A source asleep under `idleTimeoutSec`
-answers 409. Answer: `201 {sourceId, sessions, failed, error}`.
+`POST /v1/sessions/{id}/fork {count, waitSec, carry, stream}` (Docker runtime,
+1 to 50) starts sessions that begin with a running session's cookies and open
+tabs, with each tab's top-frame localStorage, sessionStorage, IndexedDB and
+scroll position (typed form fields on request), while the source keeps running. JavaScript
+memory, open connections, Cache Storage, service workers and iframe storage
+are not copied. The source's agent reads its state over CDP, the page state
+with fixed scripts in an isolated world; each fork is created like any
+session (from the warm pool when one matches) and its agent writes that state
+into its browser before the fork is reported running: storage and IndexedDB
+before the tab loads its URL, fields and scroll after. A fork that needs a cold
+start and is refused only by `OPENBASE_MAX_STARTING` waits for a slot (up to
+`waitSec`). Forks take the
+source's viewport, lifetime, region, proxies and egress settings, resource
+blocking, CA certificates and extension. Fingerprint settings (userAgent,
+locale, timezone) and `logSession` are not stored per session, so forks use
+the defaults. Forks never record and never persist a context. A source asleep
+under `idleTimeoutSec` answers 409. Answer: `201 {sourceId, sessions, failed,
+error}`, or one line per fork as it starts with `stream`. Details:
+[live-fork.md](live-fork.md).
 
 ## Idle sleep and the usage ledger
 

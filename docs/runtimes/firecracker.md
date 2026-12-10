@@ -160,6 +160,8 @@ runtime, with one difference: a checkpoint does not end its session.
   connected. Each fork is a copy of the whole machine: its tabs, page state,
   JavaScript heap, cookies, `localStorage`, `sessionStorage`, IndexedDB and
   connections inside the VM. The checkpoint is deleted once the forks started.
+  `stream` works as on Docker ([Live fork](../live-fork.md)), with every line at
+  once; `waitSec` and `carry` have no effect and forks have no `carried` report.
 - `POST /v1/x/sessions/{id}/checkpoint` answers `sourceEnded: false`; the
   checkpoint can be forked (`POST /v1/x/checkpoints/{id}/fork`) until
   `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` (its `expiresAt`), and

@@ -105,6 +105,7 @@ type Service struct {
 	pauseSeq map[string]int64
 	events   Events
 	fork     forkState
+	forkq    liveForks
 }
 
 // Events receives session lifecycle events for webhooks. Emit must return quickly.
@@ -401,6 +402,7 @@ func (s *Service) Create(ctx context.Context, p store.CreateParams) (_ store.Ses
 			r, fresh, err = s.db.Admit(ctx, p)
 		}
 	}
+	s.noteStart(p, err)
 	if err != nil {
 		admitted()
 		return r, err

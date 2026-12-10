@@ -41,8 +41,8 @@ var ErrDeploymentCapacity = errors.New("deployment session capacity reached")
 var ErrStartCapacity = fmt.Errorf("%w: too many sessions starting", ErrDeploymentCapacity)
 
 // ErrMemoryCapacity is ErrDeploymentCapacity for a create refused because
-// the session host's available memory is under its floor
-// (CreateParams.HostMemoryLow).
+// the session host has no room for it above its memory floor
+// (CreateParams.Memory).
 var ErrMemoryCapacity = fmt.Errorf("%w: session host memory low", ErrDeploymentCapacity)
 
 // StartQueued begins the start path of a session admitted past the start
@@ -164,6 +164,9 @@ type CreateParams struct {
 	// capacity refusal tells the client to wait.
 	MaxSessions, MaxStarting int
 	RetryAfter               time.Duration
+	// StartReserve leaves that many of MaxStarting's slots to other creates:
+	// a live fork waiting for a slot yields to creates that were refused.
+	StartReserve int
 	// Memory refuses the create with ErrMemoryCapacity when the session
 	// host has no room for it (MemoryGuard).
 	Memory MemoryGuard
@@ -355,12 +358,12 @@ func projectBusy(p CreateParams, limit, live int) error {
 }
 
 // deploymentBusy refuses a create when the deployment's live or starting
-// sessions fill its caps.
+// sessions fill its caps (less the start slots it leaves to others).
 func deploymentBusy(p CreateParams, starting, live int) error {
 	if p.MaxSessions > 0 && live >= p.MaxSessions {
 		return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
 	}
-	if p.MaxStarting > 0 && starting >= p.MaxStarting && !p.WarmFirst {
+	if p.MaxStarting > 0 && starting >= p.MaxStarting-max(p.StartReserve, 0) && !p.WarmFirst {
 		return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
 	}
 	return nil

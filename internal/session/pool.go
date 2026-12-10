@@ -102,17 +102,15 @@ func (p *pools) enabled() bool { return len(p.cfg) > 0 && p.pooler != nil }
 
 // canServe names the warm pool that would serve a create the start cap
 // refused, by the rule a claim uses (match), or reports false: no pool
-// matches its settings, or it is a fork (forks are admitted as any create
-// is). Whether that pool has a ready browser to spare is decided at
-// admission (store.CreateParams.WarmFirst).
+// matches its settings, or it is a fork of a checkpoint (those are admitted
+// as any create is). A live fork may be served: its seed goes into a warm
+// browser as into a cold one. Whether that pool has a ready browser to
+// spare is decided at admission (store.CreateParams.WarmFirst).
 func (p *pools) canServe(ctx context.Context, cp store.CreateParams) (string, bool) {
 	if !p.enabled() {
 		return "", false
 	}
 	if _, ok := p.s.fork.starts.Load(cp.ID); ok {
-		return "", false
-	}
-	if _, ok := p.s.fork.seeds.Load(cp.ID); ok {
 		return "", false
 	}
 	r := store.Session{ID: cmp.Or(cp.ID, "admission"), ProjectID: cp.ProjectID, KeepAlive: cp.KeepAlive, ExtensionID: cp.ExtensionID, Viewport: cp.Viewport,
@@ -204,7 +202,11 @@ func (s *Service) startSandbox(ctx context.Context, r store.Session, l runtime.L
 	// The seed leaves the map once the sandbox has it, not when Create
 	// returns.
 	if seed, ok := s.fork.seeds.LoadAndDelete(r.ID); ok && err == nil {
-		err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
+		var carried *contract.Carried
+		carried, err = s.plantSeed(ctx, i, l, seed.(contract.Seed))
+		if carried != nil {
+			s.forkq.carried.Store(r.ID, carried)
+		}
 		path = "fork:" + path
 	}
 	return i, path, err
@@ -250,7 +252,8 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 }
 
 // startWait is how long a cold start waits for a start slot and for the
-// session host's memory before its create is refused (capacityEnd).
+// session host's memory before its create is refused (capacityEnd). A live
+// fork waits as long as its call does, when that is longer (ForkOptions.Wait).
 const startWait = 5 * time.Second
 
 // startPoll is the least pause between one session's start-slot checks;
@@ -259,8 +262,8 @@ var startPoll = 250 * time.Millisecond
 
 // Failure details of a create refused for capacity after its admission.
 const (
-	noSlotDetail    = "no start slot came free within 5 s (OPENBASE_MAX_STARTING)"
-	lowMemoryDetail = "the session host stayed under its memory floor for 5 s (OPENBASE_HOST_MEMORY_FLOOR)"
+	noSlotDetail    = "no start slot came free in time (OPENBASE_MAX_STARTING)"
+	lowMemoryDetail = "the session host stayed under its memory floor (OPENBASE_HOST_MEMORY_FLOOR)"
 )
 
 // capacityEnd is a cold start that waited startWait in vain for a start
@@ -277,10 +280,17 @@ func (e capacityEnd) Error() string {
 // startSlot is the gate of every cold start, first or retried: it waits
 // until the session host is over its memory floor and the session holds a
 // start slot (OPENBASE_MAX_STARTING); a session served from a warm pool, or
-// queued for one, holds none until it takes one here. After startWait it
-// gives up with capacityEnd.
+// queued for one, holds none until it takes one here. After startWait (a
+// live fork: when its call stops waiting, if that is later) it gives up
+// with capacityEnd.
 func (s *Service) startSlot(ctx context.Context, r store.Session) error {
 	deadline := time.Now().Add(startWait)
+	if until, ok := s.forkq.until.Load(r.ID); ok && until.(time.Time).After(deadline) {
+		// The fork's call wakes first when a slot comes free, so a fork
+		// that was admitted and missed its warm browser gets one later
+		// than startWait; its caller asked to wait that long.
+		deadline = until.(time.Time)
+	}
 	for {
 		low := s.hostMemoryLow()
 		if !low {
