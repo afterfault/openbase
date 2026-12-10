@@ -364,9 +364,10 @@ const captureScript = `async function (o) {` + pageScriptPrelude + `
         if (v.length > L.fieldBytes || jsonBytes(JSON.stringify(v)) > L.fieldBytes) { skip("forms", el.name || call(elId, el) || type, "too_large"); continue; }
         f = { v };
       }
+      if (fields.length >= L.fields) { limit++; continue; }
       f.p = path(el); f.tag = tag; f.type = type; f.name = String(el.name || "");
       const size = jsonBytes(JSON.stringify(f)) + 1;
-      if (fields.length >= L.fields || bytes + size + 2 > L.formBytes) { limit++; continue; }
+      if (bytes + size + 2 > L.formBytes) { limit++; continue; }
       bytes += size;
       fields.push(f);
     }
