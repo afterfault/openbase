@@ -52,7 +52,7 @@ var fixed = map[string]bool{
 	// Local mode names the shared libraries a downloaded browser lacks.
 	"ldd": true,
 	// The session firewall loads its rules with these.
-	"iptables-nft-restore": true, "iptables-restore": true, "ip6tables-nft-restore": true, "ip6tables-restore": true,
+	"iptables-nft-restore": true, "iptables-restore": true, "ip6tables-nft-restore": true, "ip6tables-restore": true, "nft": true,
 	// The experimental Firecracker runtime makes its tap devices with this.
 	"ip": true,
 }
