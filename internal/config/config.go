@@ -58,8 +58,16 @@ type Config struct {
 	// 429 at once with Retry-After CapacityRetryAfter instead of waiting for
 	// a browser that cannot start. CapacityAuto (unset, or "auto") derives
 	// the cap from the session host when the service starts.
-	MaxSessions, MaxStarting                          int
-	CapacityRetryAfter                                time.Duration
+	MaxSessions, MaxStarting int
+	CapacityRetryAfter       time.Duration
+	// SessionWorkingSet is the memory a session is expected to use
+	// (OPENBASE_SESSION_WORKING_SET); MaxSessions=auto sizes the host by it
+	// rather than by the per-session limit Memory. HostMemoryFloor
+	// (OPENBASE_HOST_MEMORY_FLOOR; CapacityAuto: the larger of 10% of the
+	// host's memory and 512 MiB) is the session host's available memory
+	// under which that sizing refuses new starts and pauses warm-pool
+	// refills.
+	SessionWorkingSet, HostMemoryFloor                int64
 	ContextMaxBytes, UploadMaxBytes, DownloadMaxBytes int64
 	// DownloadMaxFiles and DownloadMaxSessionBytes cap one session's stored downloads.
 	DownloadMaxFiles        int
@@ -374,6 +382,15 @@ func Load() (Config, error) {
 	}
 	if c.Memory, err = byteSize("SESSION_MEMORY", "2g"); err != nil {
 		return c, err
+	}
+	if c.SessionWorkingSet, err = byteSize("SESSION_WORKING_SET", "768m"); err != nil {
+		return c, err
+	}
+	c.HostMemoryFloor = CapacityAuto
+	if setting("HOST_MEMORY_FLOOR", "auto") != "auto" {
+		if c.HostMemoryFloor, err = byteSize("HOST_MEMORY_FLOOR", ""); err != nil {
+			return c, errors.New("OPENBASE_HOST_MEMORY_FLOOR must be auto or a positive byte size")
+		}
 	}
 	if c.Shm, err = byteSize("SESSION_SHM", "1g"); err != nil {
 		return c, err

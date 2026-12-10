@@ -16,14 +16,14 @@
 | `OPENBASE_REGION` | `us-west-2` | Default reported region. Also accepts `us-east-1`, `eu-central-1` and `ap-southeast-1`. |
 | `OPENBASE_BROWSER_IMAGE` | `openbase/browser:dev` (compose: `ghcr.io/afterfault/openbase-browser:latest`) | Local Docker image containing Chromium and the agent, e.g. `openbase/browser:release`. Build or pull it before admitting sessions. |
 | `OPENBASE_SESSION_NETWORK` | `openbase-sessions` | Dedicated Docker bridge, e.g. `browsers-west`. The driver creates it if missing. Each single-node installation owns one bridge. Each session runs on a bridge of its own named after it (`<name>-<session>`), which the driver creates at start and removes at teardown. |
-| `OPENBASE_SESSION_NETWORKS` | `per-session` | `per-session`: every session gets its own bridge, so no session can open a connection to another. `shared`: all sessions share `OPENBASE_SESSION_NETWORK`, for daemons that cannot spare a network per session. With a control plane in a container, `per-session` needs `OPENBASE_INTERNAL_URL` to name the control plane by its network alias, not an IP address. Each session's network takes one of the Docker daemon's address pools, and a stock daemon has about 30, so a host that runs more sessions at once needs more: set `default-address-pools` in `/etc/docker/daemon.json` to a range your network doesn't use, for example `{"base": "10.200.0.0/16", "size": 24}` (256 networks). |
+| `OPENBASE_SESSION_NETWORKS` | `per-session` | `per-session`: every session gets its own bridge, so no session can open a connection to another. `shared`: all sessions share `OPENBASE_SESSION_NETWORK`, for daemons that cannot spare a network per session. With a control plane in a container, `per-session` needs `OPENBASE_INTERNAL_URL` to name the control plane by its network alias, not an IP address. Each session's network takes one of the Docker daemon's address pools, and a stock daemon has about 30, so a host that runs more sessions at once needs more: set `default-address-pools` in `/etc/docker/daemon.json` to a range your network doesn't use, for example `{"base": "10.200.0.0/16", "size": 24}` (256 networks). `OPENBASE_MAX_SESSIONS=auto` counts these networks ([Admission](#admission)). |
 | `OPENBASE_SESSION_FIREWALL` | `on` | `on`: a firewall inside each sandbox admits only the control plane to the agent port and lets the sandbox reach only the control plane's internal port, DNS, `OPENBASE_EGRESS_ALLOW` and the public internet (never the Docker gateway, the host's own addresses, private or metadata ranges or IPv6). It loads as iptables rules, or as the same rules in nftables on a kernel without the iptables owner match (`CONFIG_NETFILTER_XT_MATCH_OWNER`); the kernel options each needs are in [security-model.md](security-model.md#who-can-reach-a-running-browser). The session fails to start if the firewall cannot load. `off`: no in-sandbox firewall (the browser's egress proxy still refuses private destinations). |
 | `OPENBASE_OOPIF` | Unset (off) | `1` reads and acts on cross-site (out-of-process) iframes: snapshots inline their content and their elements get frame refs such as `f2e42`. See [out-of-process-iframes.md](out-of-process-iframes.md). Also read by `openbase mcp` in local mode. |
 | `OPENBASE_RUNTIME` | `docker` | Session runtime driver: `docker`, `kubernetes` or `modal`. The `OPENBASE_K8S_*` settings for `kubernetes` are in [kubernetes.md](kubernetes.md), the `OPENBASE_MODAL_*` settings for `modal` in [runtimes/modal.md](runtimes/modal.md). |
 | `OPENBASE_DOCKER_RUNTIME` | `runc` | Installed OCI runtime, e.g. `runsc`. |
 | `OPENBASE_SECCOMP_PROFILE` | `images/browser/seccomp-chromium.json` in a checkout, `/etc/openbase/seccomp-chromium.json` in the server image | Path to the Docker seccomp JSON for every session, e.g. `/etc/openbase/chromium.json`. |
 | `OPENBASE_SANDBOX_DEBUG` | `false` | `true` reports every system call a session's seccomp profile refuses, in its session logs (`OpenBase.sandboxDenied`) and the control plane's log. Docker with `runc` only; other runtimes warn and ignore it. Debugging only. See [sandbox-debugging.md](sandbox-debugging.md). |
-| `OPENBASE_SESSION_MEMORY` | `2g` | Hard memory limit per sandbox. Swap is bounded to the same combined limit. Example `768m`. |
+| `OPENBASE_SESSION_MEMORY` | `2g` | Hard memory limit per sandbox. Swap is bounded to the same combined limit. Example `768m`. It is a ceiling for one session, not what a session uses: `OPENBASE_MAX_SESSIONS=auto` sizes the host by `OPENBASE_SESSION_WORKING_SET` instead, where it can watch the host's memory. |
 | `OPENBASE_SESSION_CPUS` | `2` | CPU quota, including fractional cores, e.g. `1.5`. |
 | `OPENBASE_SESSION_PIDS` | `1024` | Maximum tasks per container, e.g. `512`. |
 | `OPENBASE_SESSION_SHM` | `1g` | Size of Chromium's private `/dev/shm`, e.g. `256m`. |
@@ -33,8 +33,8 @@
 | `OPENBASE_SESSION_LABELS` | Unset | Extra Docker labels on every session, warm-pool and function-job container, as comma-separated `key=value` pairs, e.g. `team=search,openbase.test-run=1234-1-integration`. Keys are 1-128 of lowercase letters, digits, `.`, `-` and `_`; values have no commas and at most 256 characters. The driver's own `openbase.*` labels win over an entry with the same key. Find or remove the containers with `docker ps --filter label=KEY=VALUE`. Docker runtime only. |
 | `OPENBASE_REPLICA_ID` | Host name | Name of this control-plane replica among those sharing the database; at most 128 characters, no spaces or `:`. Must be unique per live process; a restarted process with the same name takes its sessions back at once. Helm and the operator set the Pod name. |
 | `OPENBASE_REPLICA_LEASE` | `10s` | How long a replica may miss heartbeats (sent every lease/5) before another replica adopts its sessions and, if it led, the leader role: a crash is handed off after at most the lease plus lease/5. `1s` to `10m`, e.g. `30s`. See [ARCHITECTURE.md](ARCHITECTURE.md#replicas). |
-| `OPENBASE_WARM_POOLS` | Unset (off) | Pools of browsers started ahead of demand: `name:key=value,...;name2:...`, e.g. `fast:size=2,max=6,headless=true;wide:viewport=1920x1080`. Names are 1-32 of `a-z0-9-`, unique. Keys: `size` ready browsers when idle (default `1`); `min` and `max` scaler bounds (default `min` = `size`, `max` = `size`, or `max(4×size, 4)` with a `ratio`; at most 500, `min` ≤ `max`, `size` ≤ `max`); `headless` (`false`); `viewport` `WxH` (`1280x800`, the session default, 100-7680 × 100-4320); `runtimeClass` Kubernetes RuntimeClass of the pool's Pods (installation default); `maxAge` retires an unclaimed browser (`30m`, at least `1m`); `ratio` keeps at least ratio × live sessions and the last minute's claims ready (`0`-`10`, default off); `region` keeps the pool only where `OPENBASE_REGION` equals it. A session takes a browser from the first pool whose viewport, headless mode and egress settings match its own and that it asks nothing a warm browser lacks (extensions, blocked resource types, a context, CA certificates, a custom user agent, locale or timezone); else it starts cold. The leader runs the pools. |
-| `OPENBASE_WARM_POOL_SIZE` | Unset; `2` in the compose file and in a stack from `openbase up` | Shorthand for `OPENBASE_WARM_POOLS=default:size=N,ratio=0.25`, e.g. `2`: N browsers ready when idle, growing with demand up to `max(4×N, 4)`. For a fixed pool, set `OPENBASE_WARM_POOLS=default:size=N` instead. Setting both is an error; `0` turns the pool off. Works with the Docker and Kubernetes runtimes. A claim tells the leader, which starts the replacement in the background, so a create never waits for a refill. A create the pool cannot serve starts cold at once and counts as demand, so a burst larger than the pool grows it. While this replica has cold starts running, refills run alongside them up to the pool's size, and growth past it waits until they end. `openbase up` writes `2` into the stack's `.env`; set the variable in the shell to change it. |
+| `OPENBASE_WARM_POOLS` | Unset (off) | Pools of browsers started ahead of demand: `name:key=value,...;name2:...`, e.g. `fast:size=2,max=6,headless=true;wide:viewport=1920x1080`. Names are 1-32 of `a-z0-9-`, unique. Keys: `size` ready browsers when idle (default `1`); `min` and `max` scaler bounds (default `min` = `size`, `max` = `size`, or `max(4×size, 4)` with a `ratio`; at most 500, `min` ≤ `max`, `size` ≤ `max`); `headless` (`false`); `viewport` `WxH` (`1280x800`, the session default, 100-7680 × 100-4320); `runtimeClass` Kubernetes RuntimeClass of the pool's Pods (installation default); `maxAge` retires an unclaimed browser (`30m`, at least `1m`); `ratio` keeps at least ratio × live sessions and the last minute's claims ready (`0`-`10`, default off); `region` keeps the pool only where `OPENBASE_REGION` equals it. How many browsers a pool keeps, and its ceiling, are in [Warm pool size](#warm-pool-size). When the control plane starts, it removes the ready browsers of a pool no longer listed or started under other settings, and those above what their pool keeps now, before it admits a create. A session takes a browser from the first pool whose viewport, headless mode and egress settings match its own and that it asks nothing a warm browser lacks (extensions, blocked resource types, a context, CA certificates, a custom user agent, locale or timezone); else it starts cold. The leader runs the pools. |
+| `OPENBASE_WARM_POOL_SIZE` | Unset; `2` in the compose file and in a stack from `openbase up` | Shorthand for `OPENBASE_WARM_POOLS=default:size=N,ratio=0.25`, e.g. `2`: N browsers ready when idle, growing with demand up to `max(4×N, 4)`. For a fixed pool, set `OPENBASE_WARM_POOLS=default:size=N` instead. Setting both is an error. `0` is no pool: no create takes a warm browser, and browsers left from an earlier size are removed when the control plane starts, before it admits a create. Works with the Docker and Kubernetes runtimes. A claim tells the leader, which starts the replacement in the background, so a create never waits for a refill. A create the pool cannot serve starts cold at once and counts as demand, so a burst larger than the pool grows it. While this replica has cold starts running, refills run alongside them up to the pool's size, and growth past it waits until they end. `openbase up` writes `2` into the stack's `.env`; set the variable in the shell to change it. |
 | `OPENBASE_WARM_POOL_PARALLEL` | `2` | Concurrent browser starts per pool while filling it, `1` to `64`, e.g. `4`. |
 | `OPENBASE_DISCONNECT_GRACE` | `5s` | Time for a last disconnected client to reconnect before a non-keepAlive session ends, e.g. `10s`. Restart adds 60 seconds. Absolute expiration still applies. |
 | `OPENBASE_BLOB_DIR` | `./data/blobs`, `/var/lib/openbase/blobs` in the image | Private filesystem directory for extension archives, contexts, recordings, logs and downloads, each encrypted under its project's key ([encryption-at-rest.md](encryption-at-rest.md)), e.g. `/srv/openbase/blobs`. |
@@ -89,8 +89,10 @@
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_SEARCH_URL` | Unset (compose and `openbase up`: `http://searxng:8080`) | Base URL of the SearXNG instance behind `POST /v1/search`, e.g. `http://searxng:8080`. Compose runs one by default; an empty value turns search off. Hosted providers and engine health are in [search.md](search.md). |
 | `OPENBASE_SEARCH_PLAN` | `auto` | When `POST /v1/search` splits a long question into short keyword queries and merges their results: `auto` (long multi-part questions on the built-in engines), `off` (every query as sent) or `always` (every query that splits, on any backend). See [search.md](search.md#multi-part-questions). |
-| `OPENBASE_MAX_SESSIONS` | `auto`; `50` in the Helm chart and the operator | Maximum live (pending or running) sessions across the whole deployment, counted over every replica. A create over it is answered `429` with `Retry-After` at once, and a message such as `capacity: all 16 sessions in use, retry in 5 s`, instead of waiting for a browser the hosts cannot start. `auto` derives it from the Docker host when the control plane starts: the sessions that fit in 90% of its memory at `OPENBASE_SESSION_MEMORY` each and in four times its CPUs divided by `OPENBASE_SESSION_CPUS`, whichever is fewer (16 on an 8-CPU, 64 GB host with the defaults). The Kubernetes runtime has no single host, so `auto` there means no cap: set it to what the session nodes hold. `0` is no cap. See [slo.md](slo.md#admission-and-capacity). |
-| `OPENBASE_MAX_STARTING` | `auto`; `10` in the Helm chart and the operator | Maximum sessions starting (pending) at once across the deployment. A create over it is answered `429` at once with `capacity: N starting, retry in X s`, so a burst larger than the host can start is told to retry instead of waiting out the start timeout. `auto` is half the Docker host's CPUs, at least 2 and at most `OPENBASE_MAX_SESSIONS`; with the Kubernetes runtime it means no cap. `0` is no cap. |
+| `OPENBASE_MAX_SESSIONS` | `auto`; `50` in the Helm chart and the operator | Maximum live (pending or running) sessions across the whole deployment, counted over every replica. A create over it is answered `429` with `Retry-After` at once, and a message such as `capacity: all 16 sessions in use, retry in 5 s`, instead of waiting for a browser the hosts cannot start. `auto` derives it from the Docker host when the control plane starts, by the rules in [Admission](#admission) (9 on an 8-CPU, 8 GiB host with the defaults). The Kubernetes runtime has no single host, so `auto` there means no cap: set it to what the session nodes hold. `0` is no cap. A number is used as set, with no memory guard. See [slo.md](slo.md#admission-and-capacity). |
+| `OPENBASE_MAX_STARTING` | `auto`; `10` in the Helm chart and the operator | Maximum sessions starting (pending) at once across the deployment. A create over it is answered `429` at once with `capacity: N starting, retry in X s`, so a burst larger than the host can start is told to retry instead of waiting out the start timeout. A session a warm pool serves starts no browser, so it neither waits for nor holds a start slot. A create the cap refuses is admitted for a pool only when a pool whose settings match it (the rule a claim uses) has more ready browsers than creates already admitted for it this way; every other create over the cap gets the `429` at once. If its browser then goes to another create, it waits up to 5 s for a start slot, then is refused with the same `429` and `Retry-After` (a retry with the same idempotency key is a new create). Every cold start holds a start slot, including the cold retry of a session whose warm browser failed to start. Pool refills are not sessions; `OPENBASE_WARM_POOL_PARALLEL` limits them. `auto` is half the Docker host's CPUs, at least 2 and at most `OPENBASE_MAX_SESSIONS`; with the Kubernetes runtime it means no cap. `0` is no cap. |
+| `OPENBASE_SESSION_WORKING_SET` | `768m` | Memory a session is expected to use, which `OPENBASE_MAX_SESSIONS=auto` sizes the host by and the memory guard counts each start at, never more than `OPENBASE_SESSION_MEMORY`. A session on a small page uses about 225 MiB and one on a heavy page about 650 MiB ([benchmarks.md](benchmarks.md#memory-and-scale)); raise it if your sessions use more. Same forms as `OPENBASE_SESSION_MEMORY`, e.g. `1g`. |
+| `OPENBASE_HOST_MEMORY_FLOOR` | `auto` | The memory guard of `OPENBASE_MAX_SESSIONS=auto`: a create is admitted only while the session host's available memory (`MemAvailable`), less `OPENBASE_SESSION_WORKING_SET` for it and for each start the host does not show yet, stays at or above it; otherwise it is answered `429` with `Retry-After` and `capacity: the session host is low on memory, retry in N s`. Refills of the warm pools obey the same rule ([Admission](#admission)). Running sessions are not touched. `auto` is the larger of 10% of the host's memory and 512 MiB (about 800 MiB on an 8 GiB host); a byte size sets it, e.g. `1g`. Off with a number for `OPENBASE_MAX_SESSIONS`, and where the control plane cannot read the session host's memory ([Admission](#admission)). |
 | `OPENBASE_CAPACITY_RETRY_AFTER` | `5s` | `Retry-After` on a `429` for project or deployment capacity, rounded up to whole seconds; `1s` to `10m`. |
 | `OPENBASE_INBOX_SMTP_ADDR` | Unset (compose: `0.0.0.0:2525`) | Enables the test inbox: a catch-all SMTP sink on this `host:port` that accepts mail for inboxes created through `POST /v1/x/inboxes`, so agents can finish signup and email-verification flows, e.g. `127.0.0.1:2525`. Plain SMTP without TLS or AUTH, and it never relays: mail to any other address is refused. Expose it only to the apps under test. |
 | `OPENBASE_INBOX_DOMAIN` | `inbox.openbase.test` | Domain of every inbox address; the app under test must deliver this domain's mail to the SMTP listener (configure its SMTP host directly, no DNS is needed), e.g. `mail.test.example.org`. |
@@ -100,6 +102,77 @@
 | `OPENBASE_PORT` | `8080` | Compose host port on loopback, e.g. `18080`. |
 | `OPENBASE_SMTP_PORT` | `2525` | Compose host port on loopback for the test inbox's SMTP listener, e.g. `12525`. |
 | `OPENBASE_TEST_BROWSER_IMAGE` | Configured browser image | Integration-only image selection, e.g. `openbase/browser:control-a-test`. |
+
+## Admission
+
+`OPENBASE_MAX_SESSIONS=auto` on the Docker runtime is the fewest of three rules, worked out when the control plane starts;
+the log line `session admission` gives the result, the values it used and the rule that bound it (`bound=memory`,
+`cpu` or `networks`):
+
+- **Memory:** 90% of the Docker host's memory at `OPENBASE_SESSION_WORKING_SET` per session (at most
+  `OPENBASE_SESSION_MEMORY`), rounded down.
+- **CPU:** four times the host's CPUs divided by `OPENBASE_SESSION_CPUS`.
+- **Networks** (per-session networks only): the networks the Docker daemon's address pools can still allocate,
+  counting the ones this installation's sessions hold, less one per browser of each warm pool's `size`. A claim hands
+  its warm browser's network to the session, and a pool grows past its `size` only into networks still free (see
+  [Warm pool size](#warm-pool-size)). The daemon reports its pools only when `daemon.json` sets them; otherwise
+  Docker's defaults are assumed (31 networks) and the log line says so.
+
+On an 8-CPU, 8 GiB host with the defaults (working set 768 MiB, 2 CPUs per session, the compose stack's pool of 2):
+
+| Rule | Arithmetic | Sessions |
+| --- | --- | --- |
+| Memory | 0.9 × 7.77 GiB (what the kernel reports of 8 GiB) / 768 MiB = 9.32 | 9 |
+| CPU | 4 × 8 CPUs / 2 | 16 |
+| Networks, stock daemon | 31 networks, less 4 the stack holds (`docker0`, the compose stack's backend and search networks, the session network), less 2 for the pool (`size` 2) | 25 |
+| **auto** | fewest | **9, bound by memory** |
+
+The same host counted at the 2 GiB limit holds 3. A working set is what a session is expected to use, not a ceiling,
+so this overcommits memory, and auto sizes by it only with the Docker runtime and only where the control plane can
+read the session host's available memory: the Docker daemon is on a local socket and its host's memory is the
+control plane's own (the compose stack, `openbase up`). Any other runtime that reports a host keeps sizing by
+`OPENBASE_SESSION_MEMORY`. Where the control plane cannot read it (a Docker daemon reached over TCP or SSH, one on
+another machine, a host without `/proc/meminfo`), the log says so in one line and auto counts each session at
+`OPENBASE_SESSION_MEMORY`, with no guard.
+
+The memory guard applies where auto sizes by the working set. Admission counts the starts the host's available memory
+does not show yet: sessions admitted and not yet running, and warm browsers starting (a running session is already
+in the host's reading). A create is admitted only while the available memory, less `OPENBASE_SESSION_WORKING_SET` for each of those
+and for the create itself, stays at or above `OPENBASE_HOST_MEMORY_FLOOR`; this is decided under the admission lock,
+so a burst cannot pass on one reading. Otherwise the create gets `429` with `Retry-After` and `capacity: the session
+host is low on memory`. Warm-pool refills start only as many browsers as the same rule leaves room for. A cold start,
+first or retried, does not begin while the available memory is under the floor: it waits up to 5 s for the host to
+recover, then the create gets the same `429`. The guard stops new starts when the host is low; it cannot stop sessions
+that are already running from growing. A host whose sessions each use more than the working set should raise
+`OPENBASE_SESSION_WORKING_SET` or set `OPENBASE_MAX_SESSIONS`.
+
+When upgrading from a release without these rules, drain the replicas before the new version starts: a replica of the
+older version that adopts a session admitted for a warm pool starts it without a start slot.
+
+To lift the network bound, give the daemon more address pools in `/etc/docker/daemon.json` and restart Docker:
+
+```json
+{"default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]}
+```
+
+That is 256 networks; pick a range your network does not use. `OPENBASE_SESSION_NETWORKS=shared` removes the bound,
+at the cost of isolation between sessions. A session's network is removed a moment after the session ends, so a
+create right after a burst of releases may find the pools full: it waits up to 15 s for those removals before it fails.
+
+### Warm pool size
+
+Every 2 seconds, and after each claim, the leader keeps each pool at `desired` ready browsers:
+`desired = max(size, ⌈ratio × live sessions⌉, claims and misses in the last minute)`, kept within `min` and `max`
+(without a `ratio`, `desired` is `size`). Browsers above `desired` are removed at the next check; a refill starts at most
+`OPENBASE_WARM_POOL_PARALLEL` browsers per pool at a time, and only as many as the memory guard leaves room for. The
+ceiling is `max`: with `OPENBASE_WARM_POOL_SIZE=N` it is `max(4×N, 4)`, so a pool of 2 can hold 8 browsers after a
+burst, about 1.8 GiB at 225 MiB per idle browser. It shrinks back once the burst's claims are a minute old, to
+`size` or `⌈ratio × live sessions⌉`, whichever is larger. Ready browsers left by an earlier, larger setting are retired
+when the control plane starts, before it serves a create. Each warm browser also holds a network: auto reserves one
+per browser of a pool's `size` (see the networks rule above), and a pool grows past its `size` only while the Docker
+daemon has a session network free. A refill that finds none is skipped and tried again at a later check; the log says
+so once per pause. With no pool configured, browsers an earlier configuration left starting or half claimed are
+removed once they are found, and the pool manager then stops.
 
 ## Command-line clients
 

@@ -68,10 +68,25 @@ each adoption; the chaos job measures it directly.
 A create the deployment cannot start fails fast instead of waiting for the
 start timeout. Two caps decide it: `OPENBASE_MAX_SESSIONS` (live sessions)
 and `OPENBASE_MAX_STARTING` (sessions starting at once). With the Docker
-runtime both default to `auto`, derived from the Docker host's CPUs and memory
-and the per-session limits when the control plane starts (the log line
-`session admission` shows the values); the Helm chart and the operator set 50
-and 10, since a cluster has no single host. A create over either cap, or over
+runtime both default to `auto`, derived when the control plane starts from the
+Docker host's CPUs and memory at the expected working set per session and,
+with per-session networks, the Docker daemon's address pools (the log line
+`session admission` shows the values and the rule that bound them;
+[configuration.md](configuration.md#admission) has the arithmetic); the Helm
+chart and the operator set 50 and 10, since a cluster has no single host. A
+session a warm pool serves does not count as starting. A create the start cap
+refuses is admitted for a warm pool only when a pool whose settings match it
+has more ready browsers than creates already admitted for it that way; if its
+browser then goes to another create, it waits up to 5 s for a start slot and
+is then refused with the same `429` and `Retry-After`. Every cold start, first
+or retried, holds a start slot. Sizing by the working set overcommits memory,
+so it comes with a guard: a create is admitted only while the session host's
+available memory, less the working set of each start the host does not show
+yet and of the create itself, stays at or above `OPENBASE_HOST_MEMORY_FLOOR`,
+and a cold start does not begin while the host is under the floor (it waits up
+to 5 s, then is refused). Refused creates get `capacity: the session host is
+low on memory`. The guard stops new starts; it cannot stop running sessions
+from growing, which are left alone. Any other create over either cap, or over
 its project's concurrency, is answered `429` with `Retry-After`
 (`OPENBASE_CAPACITY_RETRY_AFTER`, 5 s by default) in a few milliseconds, and
 its message says what is full and how long to wait (`capacity: 4 starting,

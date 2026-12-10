@@ -382,6 +382,12 @@ func (s *Service) begin(l *live, r store.Session, track *telemetry.Lifecycle, tr
 			s.finish(l, i.ID, ending{status: store.Completed})
 			return i, false
 		}
+		if end := (capacityEnd{}); errors.As(err, &end) {
+			// No start slot, or no memory, within startWait: the create is
+			// refused for capacity, and it is not retried.
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureCapacity, end.Error(), nil})
+			return i, false
+		}
 		if err != nil && errors.Is(err, runtime.ErrUnsupported) {
 			// The runtime cannot enforce a setting: the create is refused
 			// with the reason, and nothing was started. The row keeps the

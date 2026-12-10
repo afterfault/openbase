@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/afterfault/openbase/internal/contract"
@@ -37,6 +39,59 @@ var ErrDeploymentCapacity = errors.New("deployment session capacity reached")
 // ErrStartCapacity is ErrDeploymentCapacity for a create refused because the
 // deployment already has CreateParams.MaxStarting PENDING sessions.
 var ErrStartCapacity = fmt.Errorf("%w: too many sessions starting", ErrDeploymentCapacity)
+
+// ErrMemoryCapacity is ErrDeploymentCapacity for a create refused because
+// the session host's available memory is under its floor
+// (CreateParams.HostMemoryLow).
+var ErrMemoryCapacity = fmt.Errorf("%w: session host memory low", ErrDeploymentCapacity)
+
+// StartQueued begins the start path of a session admitted past the start
+// cap to be served from a warm pool (CreateParams.WarmFirst), which is
+// StartQueued+":"+pool: it holds no start slot until TakeStartSlot gives it
+// one for a cold start.
+const StartQueued = "queued"
+
+// startingSQL selects the sessions that hold a start slot: pending, and
+// neither served from a warm pool (no browser starts for them) nor queued
+// for one.
+const startingSQL = "status='PENDING' AND start_path NOT IN ('warm','fork:warm') AND start_path NOT LIKE '" + StartQueued + "%'"
+
+// unseenSQL counts the starts whose memory the session host's available
+// memory does not show yet: sessions admitted and not running, and warm
+// browsers starting. A running session is not one: the host's reading
+// already has its browser, and counting it again at a whole working set
+// refused creates on a host with most of its memory free. What a running
+// session grows by later is what the floor is for.
+const unseenSQL = `(SELECT count(*) FROM sessions WHERE status='PENDING')
+	+(SELECT count(*) FROM warm_sandboxes WHERE state='starting')`
+
+// slotless reports whether a session with start path path holds no start
+// slot: served from a warm pool, or queued for one.
+func slotless(path string) bool {
+	return path == "warm" || path == "fork:warm" || strings.HasPrefix(path, StartQueued)
+}
+
+// MemoryGuard is the session host's memory as admission sees it. With a
+// Floor, a start is admitted only while Available, less WorkingSet for it
+// and for every start the host may not show yet (unseenSQL), stays at or
+// above Floor.
+type MemoryGuard struct {
+	Available, Floor, WorkingSet int64
+}
+
+// Room is how many more starts the guard admits with unseen starts the
+// host does not show yet; no limit without a Floor.
+func (m MemoryGuard) Room(unseen int) int {
+	switch {
+	case m.Floor <= 0:
+		return math.MaxInt
+	case m.Available < m.Floor:
+		return 0
+	case m.WorkingSet <= 0:
+		return math.MaxInt
+	}
+	return max(int((m.Available-m.Floor)/m.WorkingSet)-unseen, 0)
+}
 
 // Busy is a capacity refusal (ErrCapacity, ErrDeploymentCapacity or
 // ErrStartCapacity) that the client may retry after RetryAfter. Limit is
@@ -109,6 +164,15 @@ type CreateParams struct {
 	// capacity refusal tells the client to wait.
 	MaxSessions, MaxStarting int
 	RetryAfter               time.Duration
+	// Memory refuses the create with ErrMemoryCapacity when the session
+	// host has no room for it (MemoryGuard).
+	Memory MemoryGuard
+	// WarmFirst admits the create past MaxStarting for warm pool WarmPool,
+	// whose browsers start under WarmSpec, to serve, while that pool has
+	// more ready browsers than sessions already queued for it; its row
+	// starts as StartQueued+":"+WarmPool.
+	WarmFirst          bool
+	WarmPool, WarmSpec string
 }
 
 // Session includes the public response and private state needed to recover it.
@@ -262,7 +326,7 @@ func (s *Store) refuseFull(ctx context.Context, p CreateParams) error {
 		limit, count, starting, live int
 		deleting, admitted           bool
 	)
-	err := s.db.QueryRow(ctx, `WITH live AS (SELECT count(*) FILTER (WHERE status='PENDING') AS starting, count(*) AS n FROM sessions WHERE status IN ('PENDING','RUNNING'))
+	err := s.db.QueryRow(ctx, `WITH live AS (SELECT count(*) FILTER (WHERE `+startingSQL+`) AS starting, count(*) AS n FROM sessions WHERE status IN ('PENDING','RUNNING'))
 		SELECT p.concurrency,(SELECT count(*) FROM sessions WHERE project_id=p.id AND status IN ('PENDING','RUNNING')),live.starting,live.n,
 			EXISTS (SELECT FROM project_deletions WHERE project_id=p.id),
 			EXISTS (SELECT FROM sessions WHERE project_id=p.id AND idempotency_key=$2 AND created_at>clock_timestamp()-interval '24 hours')
@@ -296,7 +360,7 @@ func deploymentBusy(p CreateParams, starting, live int) error {
 	if p.MaxSessions > 0 && live >= p.MaxSessions {
 		return &Busy{Err: ErrDeploymentCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxSessions, Starting: starting}
 	}
-	if p.MaxStarting > 0 && starting >= p.MaxStarting {
+	if p.MaxStarting > 0 && starting >= p.MaxStarting && !p.WarmFirst {
 		return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starting}
 	}
 	return nil
@@ -354,16 +418,27 @@ func (s *Store) admit(ctx context.Context, p CreateParams, begin pgx.TxOptions) 
 		if err := projectBusy(p, limit, count); err != nil {
 			return err
 		}
-		if p.MaxSessions > 0 || p.MaxStarting > 0 {
+		if p.MaxSessions > 0 || p.MaxStarting > 0 || p.Memory.Floor > 0 {
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
 				return err
 			}
-			var starting int
-			if err := tx.QueryRow(ctx, "SELECT count(*) FILTER (WHERE status='PENDING'), count(*) FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&starting, &count); err != nil {
+			var starts, unseen int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FILTER (WHERE "+startingSQL+"), count(*), ("+unseenSQL+") FROM sessions WHERE status IN ('PENDING','RUNNING')").Scan(&starts, &count, &unseen); err != nil {
 				return err
 			}
-			if err := deploymentBusy(p, starting, count); err != nil {
+			if err := deploymentBusy(p, starts, count); err != nil {
 				return err
+			}
+			if p.WarmFirst {
+				if p.MaxStarting <= 0 || starts < p.MaxStarting {
+					p.WarmFirst = false // a slot came free: a create like any other
+				} else if err := warmRoom(ctx, tx, p, starts); err != nil {
+					return err
+				}
+			}
+			// Last, so a create the caps refuse hears which cap.
+			if p.Memory.Room(unseen) < 1 {
+				return &Busy{Err: ErrMemoryCapacity, RetryAfter: p.RetryAfter, Starting: starts}
 			}
 		}
 		if p.Timeout != 0 {
@@ -380,10 +455,10 @@ func (s *Store) admit(ctx context.Context, p CreateParams, begin pgx.TxOptions) 
 		}
 		var e error
 		record, e = session(tx.QueryRow(ctx, `INSERT INTO sessions(id,project_id,expires_at,region,keep_alive,metadata,labels,extension_id,
-			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth,idle_timeout_sec,creator_key,creator_client,audio,camera)
-			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING `+sessionCols,
+			viewport_width,viewport_height,record_session,log_session,idempotency_key,public_base,connect_base,context_id,context_persist,ca_certificates,egress,function_bridge,owner,software_webgl,block_resources,observe_options,bot_auth,idle_timeout_sec,creator_key,creator_client,audio,camera,start_path)
+			VALUES(coalesce(nullif($20,''),gen_random_uuid()::text),$1,now()+$2::integer*interval '1 second',$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,nullif($12,''),$13,$14,nullif($15,''),$16,$17,$18,$19,nullif($21,''),$22,$23,$24,$25,$26,$27,$28,$29,$30,$31) RETURNING `+sessionCols,
 			p.ProjectID, timeout, p.Region, p.KeepAlive, p.Metadata, p.Labels, p.ExtensionID, p.Viewport.Width, p.Viewport.Height, p.RecordSession, p.LogSession, retryDigest(p.IdempotencyKey), p.PublicBase, p.ConnectBase,
-			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec, p.CreatorKey, p.CreatorClient, p.Audio, p.Camera))
+			p.ContextID, p.ContextPersist, p.CACertificates, p.Egress, p.FunctionBridge, p.ID, p.Owner, p.SoftwareWebGL, p.BlockResources, p.Observe, p.BotAuth, p.IdleTimeoutSec, p.CreatorKey, p.CreatorClient, p.Audio, p.Camera, startPath(p)))
 		fresh = e == nil
 		if e == nil && p.ContextPersist {
 			_, e = tx.Exec(ctx, "UPDATE contexts SET locked_by=$2,lease_expires_at=now()+$3*interval '1 second' WHERE id=$1", p.ContextID, record.ID, seconds(cmp.Or(p.ContextLease, ContextLease)))
@@ -397,6 +472,72 @@ func (s *Store) admit(ctx context.Context, p CreateParams, begin pgx.TxOptions) 
 		return e
 	})
 	return record, fresh, err
+}
+
+// startPath is a new session's start path until its sandbox starts.
+func startPath(p CreateParams) string {
+	if p.WarmFirst {
+		return StartQueued + ":" + p.WarmPool
+	}
+	return ""
+}
+
+// warmRoom refuses a warm-first create with ErrStartCapacity unless its
+// pool has more ready browsers than sessions already queued for it. Run
+// under the admission lock, so a burst cannot queue more creates than the
+// pool can serve.
+func warmRoom(ctx context.Context, tx pgx.Tx, p CreateParams, starts int) error {
+	var ready, queued int
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM warm_sandboxes WHERE pool=$1 AND spec=$2 AND state='ready'),
+		(SELECT count(*) FROM sessions WHERE status='PENDING' AND start_path=$3)`, p.WarmPool, p.WarmSpec, startPath(p)).Scan(&ready, &queued); err != nil {
+		return err
+	}
+	if ready <= queued {
+		return &Busy{Err: ErrStartCapacity, RetryAfter: p.RetryAfter, Limit: p.MaxStarting, Starting: starts}
+	}
+	return nil
+}
+
+// UnseenStarts counts the starts whose memory the session host may not
+// show yet (MemoryGuard).
+func (s *Store) UnseenStarts(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, "SELECT "+unseenSQL).Scan(&n)
+	return n, err
+}
+
+// TakeStartSlot gives a session a start slot for a cold start: one served
+// from a warm pool or queued for one (slotless) takes a slot when fewer
+// than maxStarting sessions hold one (no cap at 0 or less) and holds it from
+// then on; any other pending session holds one already. It reports whether
+// the session may start; ok is true only once the slot is committed.
+func (s *Store) TakeStartSlot(ctx context.Context, id string, maxStarting int) (bool, error) {
+	var path string
+	if err := s.db.QueryRow(ctx, "SELECT start_path FROM sessions WHERE id=$1", id).Scan(&path); err != nil {
+		return false, missing(err)
+	}
+	if !slotless(path) {
+		return true, nil
+	}
+	ok := false
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(admitLock)); err != nil {
+			return err
+		}
+		if maxStarting > 0 {
+			var n int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE "+startingSQL).Scan(&n); err != nil {
+				return err
+			}
+			if n >= maxStarting {
+				return nil
+			}
+		}
+		tag, err := tx.Exec(ctx, "UPDATE sessions SET start_path='' WHERE id=$1 AND start_path=$2", id, path)
+		ok = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return ok && err == nil, err
 }
 
 // Get returns a project-scoped session.
