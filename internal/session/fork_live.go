@@ -286,7 +286,7 @@ func (w *forkWait) wait(ctx context.Context, deadline time.Time) (again, gone bo
 	}
 	q.waiters = append(q.waiters, w.wake)
 	q.mu.Unlock()
-	t := time.NewTimer(min(left, startPoll*3/4+rand.N(startPoll/2)))
+	t := time.NewTimer(min(left, startPoll*3/4+rand.N(startPoll/2))) // #nosec G404 -- poll jitter, not a secret
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

@@ -205,7 +205,11 @@ func TestLiveForkQueueStreamCarry(t *testing.T) {
 				if len(out.Sessions) != n || out.Failed != 0 {
 					t.Fatalf("fork(%d) carry %s: %+v", n, carry, out)
 				}
-				t.Logf("fork(%d) carry=%s (null: the default) from a warm pool: answered in %s; source longest main-thread gap %s ms", n, carry, took.Round(time.Millisecond), gap)
+				label := carry
+				if carry == "null" {
+					label = "default"
+				}
+				t.Logf("fork(%d) carry=%s from a warm pool: answered in %s; source longest main-thread gap %s ms", n, label, took.Round(time.Millisecond), gap)
 				releaseAll(t, ids(out))
 			}
 		}

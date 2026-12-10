@@ -32,16 +32,16 @@ func testSeed() *forkSeed { return &forkSeed{} }
 // lifecycle does. Like Create, it tells the fork call how its admission
 // went (noteStart).
 type startCap struct {
-	s                *Service
-	limit            int
-	took             time.Duration
-	mu               sync.Mutex
-	starting, most   int
+	s              *Service
+	limit          int
+	took           time.Duration
+	mu             sync.Mutex
+	starting, most int
 	// inflight counts admissions in progress (mostInflight at most).
 	inflight, mostInflight int
-	calls, refusals  atomic.Int32
-	reserved         atomic.Int32
-	cancelledCreates atomic.Int32
+	calls, refusals        atomic.Int32
+	reserved               atomic.Int32
+	cancelledCreates       atomic.Int32
 }
 
 func (c *startCap) create(ctx context.Context, p store.CreateParams) (store.Session, error) {

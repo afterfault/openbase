@@ -117,7 +117,7 @@ func TestForkStreamLines(t *testing.T) {
 	}
 	got := make(chan answer, 1)
 	go func() {
-		resp, err := http.Post(srv.URL, "application/json", nil) //nolint:noctx // test server
+		resp, err := http.Post(srv.URL, "application/json", nil) //nolint:noctx,bodyclose // test server; the body is closed below
 		if err != nil {
 			got <- answer{err: err}
 			return
