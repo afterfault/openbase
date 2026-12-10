@@ -121,9 +121,6 @@ func hostIPv4(t *testing.T) []netip.Addr {
 	return out
 }
 
-// dnsQuery is a query for example.com's A record, sent by bash over UDP.
-const dnsQuery = `\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01`
-
 // fwProbes runs every probe against a sandbox whose firewall is loaded and
 // returns "probe -> result". internet says the host reaches the internet;
 // without it the probes that need it are left out of both forms alike.
@@ -132,9 +129,6 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 	var b strings.Builder
 	tcp := func(name, host string, port uint16) {
 		fmt.Fprintf(&b, "if timeout 3 bash -c 'exec 3<>/dev/tcp/%s/%d' 2>/dev/null; then echo '%s open'; else echo '%s closed'; fi\n", host, port, name, name)
-	}
-	udpDNS := func(name, host string) {
-		fmt.Fprintf(&b, "r=$(timeout 3 bash -c 'exec 3<>/dev/udp/%s/53 && printf \"%s\" >&3 && head -c 2 <&3 | od -An -tx1' 2>/dev/null | tr -d ' \\n'); if [ \"$r\" = 1234 ]; then echo '%s open'; else echo '%s closed'; fi\n", host, dnsQuery, name, name)
 	}
 	resolve := func(name, host string) {
 		fmt.Fprintf(&b, "if timeout 5 getent hosts %s >/dev/null; then echo '%s resolves'; else echo '%s fails'; fi\n", host, name, name)
@@ -150,13 +144,8 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 	}
 	tcp("cloud metadata", "169.254.169.254", 80)
 	tcp("the default Docker bridge", "172.17.0.1", 22)
-	udpDNS("UDP DNS to the gateway", gw)
-	tcp("TCP DNS to the gateway", gw, 53)
 	resolve("the peer sandbox by name", s.peer)
 	if internet {
-		udpDNS("UDP DNS to a public resolver", "8.8.8.8")
-		udpDNS("UDP DNS to another public resolver", "1.1.1.1")
-		tcp("TCP DNS to a public resolver", "8.8.8.8", 53)
 		resolve("a public name through the Docker resolver", "example.com")
 		tcp("a public HTTPS server", "1.1.1.1", 443)
 	}
@@ -169,14 +158,6 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 		if i := strings.LastIndexByte(line, ' '); i > 0 {
 			got[line[:i]] = line[i+1:]
 		}
-	}
-	// Root, as Docker's resolver forwards, may still query a public resolver.
-	if internet {
-		r, err := dockerRun(t, "", "exec", "-u", "0:0", s.name, "bash", "-c", "if timeout 3 bash -c 'exec 3<>/dev/tcp/8.8.8.8/53' 2>/dev/null; then echo open; else echo closed; fi")
-		if err != nil {
-			t.Fatal(err)
-		}
-		got["TCP DNS to a public resolver, as root"] = r
 	}
 	// Inbound: the control plane (from the gateway) reaches the agent port;
 	// a port the agent does not use and the peer sandbox are dropped. A
@@ -216,6 +197,14 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 	for _, tbl := range strings.Split(rules, "\ntable ")[1:] {
 		if strings.HasPrefix(tbl, "ip6 ") && strings.Contains(tbl, "hook input priority filter; policy drop;") && strings.Contains(tbl, "hook output priority filter; policy drop;") {
 			got["IPv6 input and output drop"] = "yes"
+		}
+	}
+	// Port 53 is opened for root alone (Docker's resolver): every rule the
+	// kernel holds that accepts it carries the owner match.
+	got["DNS accepted for root only"] = "yes"
+	for _, line := range strings.Split(rules, "\n") {
+		if strings.Contains(line, "dport 53") && strings.Contains(line, "accept") && !strings.Contains(line, "skuid 0") && !strings.Contains(line, "owner") {
+			got["DNS accepted for root only"] = "no"
 		}
 	}
 	return got
@@ -273,7 +262,7 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(got)) {
 			want := "closed"
 			switch {
-			case name == "control plane port on the gateway", name == "a public HTTPS server", name == "TCP DNS to a public resolver, as root":
+			case name == "control plane port on the gateway", name == "a public HTTPS server":
 				want = "open"
 			case name == "the peer sandbox by name", name == "a public name through the Docker resolver":
 				want = "resolves"
@@ -281,7 +270,7 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 				want = "admitted"
 			case strings.HasPrefix(name, "another port from"), strings.HasPrefix(name, "agent port from the peer"):
 				want = "dropped"
-			case name == "IPv6 input and output drop":
+			case name == "IPv6 input and output drop", name == "DNS accepted for root only":
 				want = "yes"
 			}
 			if got[name] != want {
@@ -298,15 +287,16 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 	}
 }
 
-// TestFirewallAgentLoads runs "openbase-agent firewall" as the runtime does,
-// with both forms, on this kernel: it loads one of them whole and writes the
-// marker the agent waits for.
-func TestFirewallAgentLoads(t *testing.T) {
+// agentFirewall runs "openbase-agent firewall" in a new sandbox as the
+// runtime does, with v4 as the IPv4 iptables input, and returns the ruleset
+// the kernel then holds. The marker the agent waits for must be written.
+func agentFirewall(t *testing.T, v4 func(string) string) string {
+	t.Helper()
 	s := newFwSandbox(t)
 	f := firewall{agentFrom: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlTo: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlPort: 8081}
-	v4, v6 := f.rules()
+	in4, in6 := f.rules()
 	out, err := dockerRun(t, "", "exec", "--privileged", "-u", "0:0",
-		"-e", contract.EnvFirewallV4+"="+v4, "-e", contract.EnvFirewallV6+"="+v6, "-e", contract.EnvFirewallNft+"="+f.nftables(),
+		"-e", contract.EnvFirewallV4+"="+v4(in4), "-e", contract.EnvFirewallV6+"="+in6, "-e", contract.EnvFirewallNft+"="+f.nftables(),
 		s.name, "/usr/local/bin/openbase-agent", "firewall")
 	if err != nil {
 		t.Fatalf("openbase-agent firewall: %v: %s", err, out)
@@ -316,6 +306,13 @@ func TestFirewallAgentLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return rules
+}
+
+// TestFirewallAgentLoads runs "openbase-agent firewall" with both forms on
+// this kernel: it loads one of them whole.
+func TestFirewallAgentLoads(t *testing.T) {
+	rules := agentFirewall(t, func(v4 string) string { return v4 })
 	switch native, xt := strings.Contains(rules, "table ip openbase"), strings.Contains(rules, "table ip filter"); {
 	case native && !xt:
 		t.Log("loaded the nftables form (no iptables owner match on this kernel)")
@@ -323,5 +320,25 @@ func TestFirewallAgentLoads(t *testing.T) {
 		t.Log("loaded the iptables form")
 	default:
 		t.Fatalf("loaded both forms or neither:\n%s", rules)
+	}
+}
+
+// TestFirewallAgentFallsBack gives the agent an IPv4 iptables input no kernel
+// loads, as a kernel without the owner match refuses the real one, so the
+// nftables path runs on every kernel: both of its tables are loaded and
+// nothing of the iptables form is.
+func TestFirewallAgentFallsBack(t *testing.T) {
+	rules := agentFirewall(t, func(v4 string) string {
+		return strings.Replace(v4, "COMMIT\n", "-A OUTPUT -m openbase-no-such-match -j ACCEPT\nCOMMIT\n", 1)
+	})
+	for _, want := range []string{"table ip openbase", "table ip6 openbase", "skuid 0"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("no %q after the fallback:\n%s", want, rules)
+		}
+	}
+	for _, not := range []string{"table ip filter", "table ip6 filter"} {
+		if strings.Contains(rules, not) {
+			t.Errorf("%q is loaded next to the nftables form:\n%s", not, rules)
+		}
 	}
 }

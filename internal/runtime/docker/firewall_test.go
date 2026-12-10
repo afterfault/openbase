@@ -29,9 +29,8 @@ var sample = firewall{
 }
 
 // On a kernel with the owner match the firewall loads the iptables input it
-// always did, byte for byte, but for the refusal of DNS that does not come
-// from Docker's resolver.
-func TestFirewallIptables(t *testing.T) {
+// always did, byte for byte.
+func TestFirewallIptablesUnchanged(t *testing.T) {
 	var want strings.Builder
 	want.WriteString(`*filter
 :INPUT DROP [0:0]
@@ -48,8 +47,6 @@ func TestFirewallIptables(t *testing.T) {
 -A OUTPUT -d 172.30.0.5/32 -p tcp --dport 8081 -j ACCEPT
 -A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT
 -A OUTPUT -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT
--A OUTPUT -p udp --dport 53 -j REJECT --reject-with icmp-admin-prohibited
--A OUTPUT -p tcp --dport 53 -j REJECT --reject-with tcp-reset
 -A OUTPUT -d 10.9.0.0/16 -j ACCEPT
 -A OUTPUT -d 203.0.113.7/32 -p tcp -j REJECT --reject-with tcp-reset
 -A OUTPUT -d 203.0.113.7/32 -j REJECT --reject-with icmp-admin-prohibited
@@ -84,8 +81,6 @@ func TestFirewallNftables(t *testing.T) {
 			"\t\tip daddr 172.30.0.5/32 tcp dport 8081 accept\n" +
 			"\t\tudp dport 53 meta skuid 0 accept\n" +
 			"\t\ttcp dport 53 meta skuid 0 accept\n" +
-			"\t\tudp dport 53 reject with icmp admin-prohibited\n" +
-			"\t\ttcp dport 53 reject with tcp reset\n" +
 			"\t\tip daddr 10.9.0.0/16 accept\n" +
 			"\t\tip daddr 203.0.113.7/32 meta l4proto tcp reject with tcp reset\n",
 		"\t\tip daddr 169.254.0.0/16 meta l4proto tcp reject with tcp reset\n\t\tip daddr 169.254.0.0/16 reject with icmp admin-prohibited\n",

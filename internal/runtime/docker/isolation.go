@@ -412,10 +412,6 @@ func (f firewall) tables() (v4, v6 table) {
 	// this namespace as root; nothing in the sandbox runs as root.
 	add(rule{output: true, proto: "udp", dport: 53, root: true})
 	add(rule{output: true, proto: "tcp", dport: 53, root: true})
-	// Every other query is refused, wherever it goes, so names resolve only
-	// through Docker's resolver and nothing can tunnel through another one.
-	add(rule{output: true, proto: "udp", dport: 53, verdict: prohibit})
-	add(rule{output: true, proto: "tcp", dport: 53, verdict: reset})
 	// What the operator opened (OPENBASE_EGRESS_ALLOW, the proxy pool) wins
 	// over the host's addresses: a service on the host is opened on purpose.
 	for _, p := range f.allow {

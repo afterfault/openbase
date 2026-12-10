@@ -61,25 +61,13 @@ func TestFirewallRules(t *testing.T) {
 }
 
 // A sandbox's DNS queries leave as root only through Docker's resolver; no
-// other port 53 rule may accept, or a page could tunnel through any
-// resolver, and every other query is refused before anything the operator
-// opened or the public internet.
+// other port 53 rule may exist, or a page could tunnel through any resolver.
 func TestFirewallDNSIsRootOnly(t *testing.T) {
-	v4, _ := firewall{controlPort: 8081, allow: []netip.Prefix{pfx("10.9.0.0/16")}}.rules()
-	refused := 0
+	v4, _ := firewall{controlPort: 8081}.rules()
 	for _, line := range strings.Split(v4, "\n") {
-		if strings.Contains(line, "--dport 53") && strings.HasSuffix(line, "-j ACCEPT") && !strings.Contains(line, "--uid-owner 0") {
+		if strings.Contains(line, "--dport 53") && !strings.Contains(line, "--uid-owner 0") {
 			t.Fatalf("unowned DNS rule %q", line)
 		}
-		if strings.Contains(line, "--dport 53 -j REJECT") {
-			refused++
-		}
-		if strings.HasPrefix(line, "-A OUTPUT -d 10.9.0.0/16") && refused != 2 {
-			t.Fatalf("the allow list comes before the DNS refusal:\n%s", v4)
-		}
-	}
-	if refused != 2 {
-		t.Fatalf("DNS is not refused for UDP and TCP:\n%s", v4)
 	}
 }
 

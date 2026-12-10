@@ -39,9 +39,9 @@ func Firewall(stderr io.Writer) int {
 
 // firewallKernelNeeds names what a kernel needs for either form of the
 // firewall, for the error when neither loads.
-const firewallKernelNeeds = "the sandbox firewall needs a kernel with either the iptables owner match " +
-	"(CONFIG_NETFILTER_XT_MATCH_OWNER) or nftables with connection tracking and reject " +
-	"(CONFIG_NF_TABLES_IPV4, CONFIG_NF_TABLES_IPV6, CONFIG_NFT_CT, CONFIG_NFT_REJECT), " +
+const firewallKernelNeeds = "the sandbox firewall needs a kernel with nf_tables (CONFIG_NF_TABLES) and either " +
+	"the iptables owner match (CONFIG_NFT_COMPAT, CONFIG_NETFILTER_XT_MATCH_OWNER) or native nftables with " +
+	"connection tracking and reject (CONFIG_NF_TABLES_IPV4, CONFIG_NF_TABLES_IPV6, CONFIG_NFT_CT, CONFIG_NFT_REJECT), " +
 	"and a browser image with iptables and nft"
 
 // loadFirewall loads the IPv4 and IPv6 iptables input as before. When the
