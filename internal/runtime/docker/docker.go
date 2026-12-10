@@ -249,7 +249,7 @@ func (d *Driver) start(ctx context.Context, name, identity string, labels map[st
 		return instance, fmt.Errorf("docker start: %w", err)
 	}
 	if !cfg.SessionFirewallOff {
-		f, err := d.firewallFor(ctx, netName, control, onInstallation)
+		f, err := d.firewallFor(ctx, result.ID, netName, control, onInstallation)
 		if err == nil {
 			err = d.applyFirewall(ctx, result.ID, f)
 		}
