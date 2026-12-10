@@ -25,6 +25,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 ## Optional
 
 - [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
+- [Live fork](https://github.com/afterfault/openbase/blob/main/docs/live-fork.md): copy a running session into new ones (cookies, tabs, storage, IndexedDB, typed form fields, scroll), forks that wait for start slots, the streamed answer and what a fork does not carry
 - [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
 - [WebMCP site tools](https://github.com/afterfault/openbase/blob/main/docs/webmcp.md): tools a page declares through document.modelContext, listed and called by agents
 - [Stealth](https://github.com/afterfault/openbase/blob/main/docs/stealth.md): personal sessions, your own proxy, CAPTCHA and bot-challenge detection with a handoff to a person
