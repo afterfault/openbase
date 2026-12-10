@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.org/x/sys/unix"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/runtime"
@@ -58,7 +59,7 @@ func TestLiveForkOnKVM(t *testing.T) {
 	}
 	took := time.Since(t0)
 	time.Sleep(time.Second)
-	t.Logf("checkpoint call %v; longest gap between source CDP answers %v", took, gap())
+	t.Logf("checkpoint call %v; longest gap between source CDP answers %v; %s", took, gap(), lastCheckpoint(d, src.ID))
 	if got, err := d.Inspect(ctx, src.ID); err != nil || !got.Running || got.Paused {
 		t.Fatalf("source after the checkpoint: %+v %v", got, err)
 	}
@@ -191,9 +192,9 @@ func TestLiveForkBench(t *testing.T) {
 			pss = append(pss, pssMiB(v.m.Pid()))
 		}
 		slices.Sort(pss)
-		t.Logf("forks=%d checkpoint=%v source CDP gap=%v ready p50=%v p95=%v max=%v pss MiB p50=%.1f max=%.1f load=%s",
+		t.Logf("forks=%d checkpoint=%v source CDP gap=%v ready p50=%v p95=%v max=%v pss MiB p50=%.1f max=%.1f load=%s %s",
 			n, took.Round(time.Millisecond), gap().Round(time.Millisecond), pct(ready, 50), pct(ready, 95), ready[n-1].Round(time.Millisecond),
-			pss[len(pss)/2], pss[len(pss)-1], loadavg())
+			pss[len(pss)/2], pss[len(pss)-1], loadavg(), lastCheckpoint(d, src.ID))
 		for _, f := range forks {
 			_ = d.Remove(ctx, f.ID)
 		}
@@ -201,7 +202,69 @@ func TestLiveForkBench(t *testing.T) {
 	}
 }
 
+// testCheckpoints sets how the KVM tests checkpoint from the environment:
+// OPENBASE_FIRECRACKER_TEST_CHECKPOINTS is diff (the default), full, or
+// full-sync (full and synced to disk, as before diff checkpoints).
+// Checkpoints, 1 GiB each, go to a new directory under
+// OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR (such as one on tmpfs), else under
+// the test's temporary directory, never in the state directory: that one may
+// be under /tmp for its short socket paths, on a small filesystem.
+func testCheckpoints(t *testing.T, cfg *Config) {
+	t.Helper()
+	switch m := os.Getenv("OPENBASE_FIRECRACKER_TEST_CHECKPOINTS"); m {
+	case "", "diff":
+	case "full":
+		cfg.FullCheckpoints = true
+	case "full-sync":
+		cfg.FullCheckpoints, cfg.syncCheckpoints = true, true
+	default:
+		t.Fatalf("OPENBASE_FIRECRACKER_TEST_CHECKPOINTS=%q: want diff, full or full-sync", m)
+	}
+	root := os.Getenv("OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR")
+	if root == "" {
+		root = os.TempDir()
+	}
+	dir, err := os.MkdirTemp(root, "obfc-cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	cfg.CheckpointDir = dir
+}
+
+// checkpointMode names the checkpoint settings for the logs.
+func checkpointMode(d *Driver) string {
+	mode := "diff"
+	if d.cfg.FullCheckpoints {
+		mode = map[bool]string{false: "full", true: "full-sync"}[d.cfg.syncCheckpoints]
+	}
+	var st unix.Statfs_t
+	fs := "disk"
+	if unix.Statfs(d.cfg.checkpoints(), &st) == nil && st.Type == unix.TMPFS_MAGIC {
+		fs = "tmpfs"
+	}
+	return mode + "/" + fs
+}
+
+// lastCheckpoint describes a microVM's last checkpoint for the logs.
+func lastCheckpoint(d *Driver, id string) string {
+	v, err := d.get(id)
+	if err != nil {
+		return err.Error()
+	}
+	v.op.Lock()
+	st := v.last
+	v.op.Unlock()
+	return fmt.Sprintf("mode=%s diff=%v vCPUs stopped=%v written=%.1fMiB fill=%v", checkpointMode(d), st.diff,
+		st.pause.Round(time.Millisecond), float64(st.written)/(1<<20), st.fill.Round(time.Millisecond))
+}
+
 func kvmDriver(t *testing.T) (*Driver, context.Context) {
+	t.Helper()
+	return kvmDriverWith(t, nil)
+}
+
+func kvmDriverWith(t *testing.T, mut func(*Config)) (*Driver, context.Context) {
 	t.Helper()
 	snap := os.Getenv("OPENBASE_FIRECRACKER_TEST_SNAPSHOT")
 	if snap == "" {
@@ -209,6 +272,10 @@ func kvmDriver(t *testing.T) (*Driver, context.Context) {
 	}
 	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
+	testCheckpoints(t, &cfg)
+	if mut != nil {
+		mut(&cfg)
+	}
 	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)

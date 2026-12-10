@@ -46,9 +46,11 @@ for; read [the numbers](#measurements) with that in mind.
     touched, so this trades memory sharing for fewer faults.
 - **Pause, checkpoint, fork.** Pause and resume map to Firecracker's VM state.
   A checkpoint is live: the driver pauses the VM's vCPUs, Firecracker writes a
-  full snapshot under `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for
+  snapshot under `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` (kept for
   `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`, default 1 h), and the VM resumes with
-  the same session, address and client connections. Restoring the checkpoint
+  the same session, address and client connections. By default the snapshot
+  is a diff, and the driver completes it after the VM resumes
+  ([Source pause](#source-pause)). Restoring the checkpoint
   gives a new microVM with its own slot and identity, holding the source's
   agent; the session layer rebinds it to the new session's token, after which
   it refuses the source's.
@@ -124,6 +126,8 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_SUBNET` | `10.210.0.0/16` | IPv4, /29 or wider; first host is the bridge |
 | `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file` or `uffd` |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
+| `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` | `OPENBASE_FIRECRACKER_DIR/checkpoints` | where checkpoints are written; each takes as much room as guest memory. A tmpfs directory also works |
+| `OPENBASE_FIRECRACKER_CHECKPOINTS` | `diff` | `diff`: write only the pages the guest changed while the source is paused. `full`: write all guest memory then, with no dirty page tracking |
 
 The driver test against a real snapshot (start, claim, pause, resume,
 checkpoint, two forks, remove, for both memory backends):
@@ -179,11 +183,10 @@ runtime, with one difference: a checkpoint does not end its session.
   (`POST /v1/sessions/{id}/fork`) takes its checkpoint and forks it in one
   request, on the replica that runs the session; like any checkpoint, it is
   refused with `409` when it reaches another replica.
-- A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
-  while the source is paused, so the source pauses for as long as that write
-  takes: about 3-6.5 s on the test host ([Live checkpoint and
-  fork](#live-checkpoint-and-fork)). Forks map that file privately, so they
-  share the pages they only read.
+- The source is paused only while Firecracker writes the pages the guest
+  changed since its last snapshot or restore ([Source pause](#source-pause)).
+  The finished checkpoint holds all of guest memory (1 GiB for the default
+  VM). Forks map that file privately, so they share the pages they only read.
 
 The driver test for live fork signs in to the guest's test app in a session,
 forks it five times and checks that every fork has the cookie and
@@ -198,6 +201,92 @@ sudo OPENBASE_FIRECRACKER_TEST_SNAPSHOT=/var/lib/fcspike/snaps/base \
   OPENBASE_FIRECRACKER_TEST_FORKS=1,10,50 \
   go test -tags integration -run 'TestLiveFork' -v -timeout 30m ./internal/runtime/firecracker/
 ```
+
+The KVM tests write checkpoints, 1 GiB each, under
+`OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR`, or the test's temporary directory
+if that is unset. `OPENBASE_FIRECRACKER_TEST_CHECKPOINTS` picks `diff` (the
+default), `full`, or `full-sync`: full and synced, as checkpoints were
+before. `TestDiffCheckpointMatchesGuestMemoryOnKVM` (see [Source
+pause](#source-pause)) needs room for two checkpoints there.
+
+### Source pause
+
+A checkpoint must be the guest exactly as it was when its vCPUs stopped. A
+full snapshot gets that by writing all of guest memory while they are
+stopped. With `OPENBASE_FIRECRACKER_CHECKPOINTS=diff` (the default), the stop
+covers only what changed:
+
+- Every microVM is loaded with KVM's dirty page log on
+  (`track_dirty_pages`). The driver keeps open the memory file the guest's
+  memory equals apart from the logged pages: first the snapshot it was
+  restored from, then its own last checkpoint. That file is never written
+  again, and holding it open keeps it readable after its checkpoint is
+  deleted.
+- At a checkpoint, Firecracker writes a diff snapshot: the device state, and
+  a memory file as long as guest memory holding only the pages the guest (or
+  a device emulating for it) wrote since the last snapshot, with a hole for
+  every other page. Then the vCPUs resume.
+- While the guest runs, the driver fills each hole from the same range of
+  the kept file. Those pages were unchanged when the vCPUs stopped, and the
+  kept file never changes, so the finished file is the guest's memory at that
+  moment. Only then does the checkpoint ID go back to the caller, so no fork
+  can start from a half-finished file.
+- If a snapshot fails, Firecracker 1.18 may already have marked pages clean
+  that it never wrote. So the driver forgets the kept file, and the VM's next
+  checkpoint is a full one, which starts a new chain.
+- Holes must mean "not written", page by page. At start the driver writes two
+  pages, one of them zeros, into a sparse file in the checkpoint directory,
+  and checks that exactly those pages read back as data. A tmpfs with huge
+  pages (one written page becomes 2 MiB of data) or a filesystem that stores
+  zero blocks as holes fails this check, and the control plane refuses to
+  start, naming the directory. Choose another directory, or set
+  `OPENBASE_FIRECRACKER_CHECKPOINTS=full`.
+- Checkpoint files are not synced to disk, in either mode. Firecracker's
+  fsync of 1 GiB was most of the old pause (about 2.9 s against 0.7-0.9 s
+  without it, below). Skipping it is safe because a checkpoint never outlives
+  the host that wrote it:
+  - it serves forks on this host only;
+  - the microVMs it could be forked from end with the control plane;
+  - a host crash is the only thing that loses unsynced data.
+  Each checkpoint records the host's boot ID, and a fork of a checkpoint
+  written before the host restarted is refused rather than restored from a
+  file that may be incomplete.
+- Before it pauses the source, a checkpoint checks that its directory has room
+  for all of guest memory, and fails with the free and needed sizes if not.
+  Concurrent checkpoints each check on their own.
+
+`TestDiffCheckpointMatchesGuestMemoryOnKVM` runs three checkpoints in a row
+on a working browser, for both memory backends. It completes each diff and
+compares it byte for byte with the guest's memory, read from the Firecracker
+process while the vCPUs are still stopped. A second snapshot can't be the
+reference, because creating a snapshot writes guest memory itself: the vsock
+device queues a transport reset event, one page.
+
+Trade-offs:
+
+- **Dirty page tracking is on for every microVM** when checkpoints are
+  `diff`. KVM then takes a fault on the guest's first write to each page
+  after a snapshot, and maps guest memory in 4 KiB pages. On the test host,
+  start and fork times with tracking on fell inside the range of earlier runs
+  without it. That was not a controlled comparison ([Checkpoint pause by
+  mode](#checkpoint-pause-by-mode)). A host that never
+  checkpoints can set `OPENBASE_FIRECRACKER_CHECKPOINTS=full` to turn
+  tracking off.
+- **The pause no longer depends on guest memory size**, but the checkpoint
+  call still writes all of it. Filling the holes takes 0.6-1.4 s after the
+  source resumes, so the call returns sooner than a synced full snapshot did
+  (1.2-1.6 s against about 2.9 s on disk), and the source runs meanwhile.
+- **Checkpoint directory.** The default, `OPENBASE_FIRECRACKER_DIR/checkpoints`,
+  is on disk. A tmpfs directory (for example one under `/dev/shm`) cut the
+  measured pause further, from about 90-160 ms to 50-75 ms. Each checkpoint
+  then holds guest memory in RAM until it is deleted or expires
+  (`OPENBASE_FIRECRACKER_CHECKPOINT_TTL`). A tmpfs's free space is its size
+  limit, not free RAM, so size the mount below the RAM the host can spare.
+  The room check counts free space only.
+- **One open memory file per checkpointed microVM.** The driver keeps the
+  file the next diff is completed from. A checkpoint deleted while its source
+  still runs keeps its disk space, or its RAM on tmpfs, until the source's
+  next checkpoint or its end.
 
 ### Disk for clones
 
@@ -341,7 +430,9 @@ from the start of the forks to each fork's first CDP reply through its agent
 on its new token. PSS is each fork's Firecracker process after 30 s idle. The
 runs were capped at 4 CPUs and 20 GiB with `systemd-run --scope`, on the same
 8-vCPU nested-virtualisation host, whose load average from other work was
-30-80. Each row notes its load.
+30-80. Each row notes its load. These runs took full, synced checkpoints, as
+the driver did before diff checkpoints; see [Checkpoint pause by
+mode](#checkpoint-pause-by-mode) for the pause now.
 
 | Forks | Load | Checkpoint | Source CDP gap | Ready p50 / p95 | PSS per fork, p50 |
 | --- | --- | --- | --- | --- | --- |
@@ -372,6 +463,53 @@ runs were capped at 4 CPUs and 20 GiB with `systemd-run --scope`, on the same
   reached the host but neither another fork nor the source. The source
   answered CDP after the forks, and a fork still worked after the checkpoint
   was deleted.
+
+### Checkpoint pause by mode
+
+`TestLiveForkBench` with `OPENBASE_FIRECRACKER_TEST_FORKS=1,1,1,10` once per
+mode. That's four checkpoints of the same signed-in session in a row: three
+with one fork, then one with ten. Each range spans the four.
+`OPENBASE_FIRECRACKER_TEST_CHECKPOINTS` picked the mode, and
+`OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR` the directory: an ext4 volume, or
+`/dev/shm`. The runs were capped at 4 CPUs and 20 GiB on the same 8-vCPU
+nested-virtualisation host, at a 1-minute load of 6-17 from other work.
+*vCPUs stopped* runs from the pause request to the resume reply.
+
+| Checkpoints | Directory | Source CDP gap | vCPUs stopped | Written while stopped | Checkpoint call | One fork ready | 10 forks ready p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| full, synced (before) | disk | 2.72-3.09 s | 2.74-3.10 s | 1024 MiB | 2.74-3.10 s | 0.50-0.72 s | 2.22 / 3.73 s |
+| full | disk | 0.67-0.92 s | 0.69-0.92 s | 1024 MiB | 0.69-0.92 s | 0.37-0.90 s | 3.83 / 4.98 s |
+| full | tmpfs | 0.53-0.78 s | 0.55-0.80 s | 1024 MiB | 0.55-0.80 s | 0.53-0.61 s | 3.81 / 4.74 s |
+| **diff (default)** | disk | **87-158 ms** | 95-141 ms | 19-59 MiB | 1.25-1.62 s | 0.41-0.87 s | 3.30 / 5.69 s |
+| diff | tmpfs | 51-74 ms | 43-79 ms | 21-61 MiB | 0.83-3.21 s | 0.38-1.29 s | 2.17 / 3.46 s |
+
+- **Most of the old pause was the fsync.** Without it, a full snapshot of
+  1 GiB stopped the source for 0.5-0.9 s.
+- **A diff stops it for the dirty pages only:** 19-61 MiB between
+  checkpoints here, and 88-168 MiB for a first checkpoint after the browser
+  had started and loaded a page. The client-visible pause fell from about
+  3 s to under 160 ms on disk, and to under 75 ms on tmpfs.
+- **The checkpoint call is longer than the pause.** Most of it is filling
+  the holes after the source resumes: 0.6-1.4 s, and once 3.2 s on a tmpfs
+  first filled in that run.
+- **Fork readiness didn't change beyond this host's noise.** Ten forks
+  queue for the four CPUs either way.
+- **A uffd-backed source gains the most.** A full checkpoint first faults
+  every page in through the page server (8-8.8 s earlier). In
+  `TestDriverOnKVM` its diff checkpoint stopped the vCPUs for 63 ms, and the
+  file-backed source's for 35 ms.
+- **Tracking cost: within noise.** With tracking on, start to healthy was
+  1.5-1.6 s and single forks were ready in 0.28-0.61 s. Earlier runs without
+  it fell in the same range: 0.5-2.1 s and 0.34-0.90 s. That's not a
+  controlled comparison.
+- **Correctness.** In `TestDiffCheckpointMatchesGuestMemoryOnKVM`, every
+  completed diff equalled guest memory, for both backends and three rounds
+  each:
+  - the first diff wrote 88 MiB in 140 ms (file) and 168 MiB in 238 ms (uffd);
+  - the next ones wrote 52-60 MiB in 63-87 ms.
+
+  Taking the reference full snapshot changed exactly one guest page, the
+  vsock event queue's.
 
 ### Live fork (spike)
 

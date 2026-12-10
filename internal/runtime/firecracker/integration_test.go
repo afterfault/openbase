@@ -115,6 +115,7 @@ func sweepOnKVM(t *testing.T, snap string) {
 func driverOnKVM(t *testing.T, snap string, uffd bool) {
 	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Uffd: uffd, CheckpointTTL: time.Hour}
+	testCheckpoints(t, &cfg)
 	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +213,7 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("checkpoint: %v", time.Since(t1))
+	t.Logf("checkpoint: %v; %s", time.Since(t1), lastCheckpoint(d, inst.ID))
 	// A checkpoint is live: the source goes on, as itself.
 	if got, err := d.Inspect(ctx, inst.ID); err != nil || !got.Running || got.Paused {
 		t.Fatalf("checkpointed microVM: %+v %v", got, err)

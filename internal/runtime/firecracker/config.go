@@ -36,6 +36,27 @@ type Config struct {
 	Uffd bool
 	// CheckpointTTL is how long Maintain keeps a checkpoint for forks.
 	CheckpointTTL time.Duration
+	// CheckpointDir holds checkpoints; empty means Dir/checkpoints. Each
+	// checkpoint takes as much room as guest memory, and a RAM-backed
+	// directory (tmpfs) keeps the source's pause shortest.
+	CheckpointDir string
+	// FullCheckpoints writes all of guest memory while the source is paused,
+	// at every checkpoint. Off, microVMs are loaded with dirty page tracking
+	// and a checkpoint writes only the pages the guest wrote since its last
+	// snapshot or restore while it is paused, and copies the rest from that
+	// snapshot's memory file once it runs again.
+	FullCheckpoints bool
+	// syncCheckpoints has Firecracker fsync a checkpoint before the source
+	// resumes, as checkpoints were before diff checkpoints (tests compare).
+	syncCheckpoints bool
+}
+
+// checkpoints is the directory checkpoints are written to.
+func (c Config) checkpoints() string {
+	if c.CheckpointDir != "" {
+		return c.CheckpointDir
+	}
+	return filepath.Join(c.Dir, "checkpoints")
 }
 
 // tapPrefix names the tap devices the driver makes, one per microVM:
