@@ -68,10 +68,17 @@ each adoption; the chaos job measures it directly.
 A create the deployment cannot start fails fast instead of waiting for the
 start timeout. Two caps decide it: `OPENBASE_MAX_SESSIONS` (live sessions)
 and `OPENBASE_MAX_STARTING` (sessions starting at once). With the Docker
-runtime both default to `auto`, derived from the Docker host's CPUs and memory
-and the per-session limits when the control plane starts (the log line
-`session admission` shows the values); the Helm chart and the operator set 50
-and 10, since a cluster has no single host. A create over either cap, or over
+runtime both default to `auto`, derived when the control plane starts from the
+Docker host's CPUs and memory at the expected working set per session and,
+with per-session networks, the Docker daemon's address pools (the log line
+`session admission` shows the values and the rule that bound them;
+[configuration.md](configuration.md#admission) has the arithmetic); the Helm
+chart and the operator set 50 and 10, since a cluster has no single host. A
+session a warm pool serves does not count as starting. Sizing by the working
+set overcommits memory, so it comes with a guard: while the session host's
+available memory is under `OPENBASE_HOST_MEMORY_FLOOR`, creates are refused
+(`capacity: the session host is low on memory`) and running sessions are left
+alone. A create over either cap, or over
 its project's concurrency, is answered `429` with `Retry-After`
 (`OPENBASE_CAPACITY_RETRY_AFTER`, 5 s by default) in a few milliseconds, and
 its message says what is full and how long to wait (`capacity: 4 starting,
