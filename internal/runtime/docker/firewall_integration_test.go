@@ -219,6 +219,8 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 	control, other := listenHost(t), listenHost(t)
 	results := map[string]map[string]string{}
 	var internet bool
+	// The host's addresses before either sandbox's bridge exists: both forms get the same policy and the same probes.
+	hosts := hostIPv4(t)
 	for _, form := range []string{"iptables", "nftables"} {
 		s := newFwSandbox(t)
 		if form == "iptables" {
@@ -228,7 +230,7 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 		}
 		f := firewall{
 			agentFrom: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlTo: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)},
-			controlPort: control, host: hostIPv4(t),
+			controlPort: control, host: append(slices.Clone(hosts), s.gateway),
 		}
 		v4, v6 := f.rules()
 		var loaded bool
