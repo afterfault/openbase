@@ -327,7 +327,7 @@ func TestForkCarriesPageState(t *testing.T) {
 			}
 			time.Sleep(30 * time.Millisecond)
 			t.Logf("snapshot %s, source main-thread longest gap %s ms", took.Round(time.Millisecond), tab.eval(ctx, t, `document.documentElement.dataset.gap`))
-			raw, err := json.Marshal(seed)
+			raw, err := contract.MarshalSeed(seed)
 			if err != nil {
 				t.Fatal(err)
 			}

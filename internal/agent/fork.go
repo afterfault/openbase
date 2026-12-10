@@ -58,14 +58,24 @@ func (s *api) snapshot(w http.ResponseWriter, r *http.Request) {
 		wsrelay.HTTPError(w, 502, "Browser state could not be read")
 		return
 	}
+	b, err := contract.MarshalSeed(seed)
+	if err != nil {
+		wsrelay.HTTPError(w, 502, "Browser state could not be read")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(seed)
+	_, _ = w.Write(b)
 }
 
+// takeSnapshot reads the browser's cookies, then every tab's URL and DOM
+// storage, as a fork without page state always did; then, when carry asks
+// for it, each tab's page state, pageCaptureParallel tabs at a time, each
+// within pageCaptureTimeout and the snapshot's deadline. A tab whose page
+// state does not come back in time keeps its URL and storage; its page
+// state is reported skipped (timeout).
 func takeSnapshot(ctx context.Context, endpoint string, carry []string) (contract.Seed, error) {
 	seed := contract.Seed{Carry: carry}
-	idbLeft, formsLeft := contract.MaxCarryIndexedDBBytes, contract.MaxCarryFormBytes
 	conn, err := wsrelay.Dial(ctx, endpoint, "", nil)
 	if err != nil {
 		return seed, err
@@ -84,12 +94,17 @@ func takeSnapshot(ctx context.Context, endpoint string, carry []string) (contrac
 	if err := c.call(ctx, "", "Target.getTargets", map[string]any{}, &targets); err != nil {
 		return seed, err
 	}
+	type page struct {
+		target, origin string
+	}
+	var pages []page
 	for _, t := range targets.TargetInfos {
 		if t.Type != "page" || len(seed.Tabs) >= contract.MaxSeedTabs {
 			continue
 		}
 		tab := contract.SeedTab{URL: t.URL}
-		if origin, ok := webOrigin(t.URL); ok {
+		origin, ok := webOrigin(t.URL)
+		if ok {
 			var attach struct{ SessionID string }
 			if err := c.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": t.TargetID, "flatten": true}, &attach); err != nil {
 				continue // closed meanwhile
@@ -99,47 +114,89 @@ func takeSnapshot(ctx context.Context, endpoint string, carry []string) (contrac
 				tab.Session = c.items(ctx, attach.SessionID, origin, false)
 			}
 			_ = c.call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": attach.SessionID}, nil)
-			if len(carry) > 0 {
-				seed.Skipped = append(seed.Skipped, capture(ctx, endpoint, t.TargetID, len(seed.Tabs), &tab, origin, carry, &idbLeft, &formsLeft)...)
-			}
 		}
 		seed.Tabs = append(seed.Tabs, tab)
+		pages = append(pages, page{target: t.TargetID, origin: origin})
+	}
+	if len(carry) > 0 {
+		b := &captureBudget{idb: contract.MaxCarryIndexedDBBytes, forms: contract.MaxCarryFormBytes}
+		skipped := make([][]contract.CarrySkip, len(seed.Tabs))
+		slots := make(chan struct{}, pageCaptureParallel)
+		var wg sync.WaitGroup
+		for i, p := range pages {
+			if p.origin == "" {
+				continue
+			}
+			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				skipped[i] = capture(ctx, endpoint, p.target, i, &seed.Tabs[i], p.origin, carry, b)
+			})
+		}
+		wg.Wait()
+		for _, s := range skipped {
+			seed.Skipped = append(seed.Skipped, s...)
+		}
 	}
 	fitSeed(&seed)
-	if len(seed.Skipped) > contract.MaxCarrySkips {
-		seed.Skipped = seed.Skipped[:contract.MaxCarrySkips]
-	}
+	seed.FitPageState()
 	return seed, nil
 }
 
-// capture adds a tab's page state to tab, within the budgets left, and
-// returns what it left out.
-func capture(ctx context.Context, endpoint, target string, index int, tab *contract.SeedTab, origin string, carry []string, idbLeft, formsLeft *int) []contract.CarrySkip {
-	ctx, cancel := context.WithTimeout(ctx, pageCaptureTimeout)
+// captureBudget is what is left of the page-state caps for the tabs still
+// being read.
+type captureBudget struct {
+	mu         sync.Mutex
+	idb, forms int
+}
+
+// capture adds a tab's page state to tab, within the budget left, and
+// returns what it left out. It gives up at pageCaptureTimeout, or sooner
+// when ctx's deadline less captureMargin comes first.
+func capture(ctx context.Context, endpoint, target string, index int, tab *contract.SeedTab, origin string, carry []string, b *captureBudget) []contract.CarrySkip {
+	timedOut := func() []contract.CarrySkip {
+		var out []contract.CarrySkip
+		for _, item := range carry {
+			out = append(out, carrySkip(item, index, "", "timeout", 1))
+		}
+		return out
+	}
+	by := time.Now().Add(pageCaptureTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Add(-captureMargin).Before(by) {
+		by = dl.Add(-captureMargin)
+	}
+	if time.Until(by) <= scriptMargin {
+		return timedOut()
+	}
+	ctx, cancel := context.WithDeadline(ctx, by)
 	defer cancel()
-	page, err := capturePage(ctx, endpoint, target, index, tab.URL, origin, carry, *idbLeft, *formsLeft)
+	b.mu.Lock()
+	idbLeft, formsLeft := b.idb, b.forms
+	b.mu.Unlock()
+	page, err := capturePage(ctx, endpoint, target, index, tab.URL, origin, carry, idbLeft, formsLeft)
 	if err != nil {
-		reason := "failed"
 		if ctx.Err() != nil {
-			reason = "timeout"
+			return timedOut()
 		}
 		var out []contract.CarrySkip
 		for _, item := range carry {
-			out = append(out, carrySkip(item, index, "", reason, 1))
+			out = append(out, carrySkip(item, index, "", "failed", 1))
 		}
 		return out
 	}
 	skipped := page.Skipped
-	if len(page.IndexedDB) > *idbLeft {
+	b.mu.Lock()
+	if len(page.IndexedDB) > b.idb {
 		skipped = append(skipped, carrySkip(contract.CarryIndexedDB, index, "", "limit", 1))
 		page.IndexedDB = nil
 	}
-	if len(page.Forms) > *formsLeft {
+	if len(page.Forms) > b.forms {
 		skipped = append(skipped, carrySkip(contract.CarryForms, index, "", "limit", 1))
 		page.Forms = nil
 	}
-	*idbLeft -= len(page.IndexedDB)
-	*formsLeft -= len(page.Forms)
+	b.idb -= len(page.IndexedDB)
+	b.forms -= len(page.Forms)
+	b.mu.Unlock()
 	tab.IndexedDB, tab.Forms, tab.Scroll = page.IndexedDB, page.Forms, page.Scroll
 	return skipped
 }
@@ -148,7 +205,7 @@ func capture(ctx context.Context, endpoint, target string, index int, tab *contr
 // always was: the largest page state goes first, reported as a limit.
 func fitSeed(seed *contract.Seed) {
 	for {
-		b, err := json.Marshal(seed)
+		b, err := contract.MarshalSeed(*seed)
 		if err != nil || len(b) <= seedLimit-64<<10 {
 			return
 		}
@@ -203,7 +260,13 @@ func (s *api) seed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var seed contract.Seed
-	if err := json.NewDecoder(io.LimitReader(r.Body, seedLimit)).Decode(&seed); err != nil || seed.Validate() != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, seedLimit)).Decode(&seed); err != nil {
+		wsrelay.HTTPError(w, 400, "Invalid seed")
+		return
+	}
+	// Page state over the caps is left out and reported, never refused.
+	seed.FitPageState()
+	if seed.Validate() != nil {
 		wsrelay.HTTPError(w, 400, "Invalid seed")
 		return
 	}

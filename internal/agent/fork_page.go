@@ -9,10 +9,8 @@ import (
 	"errors"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/gateway/wsrelay"
@@ -30,7 +28,10 @@ import (
 //     reads as data only;
 //   - DOM objects that a page can shadow with named elements (document,
 //     form) are read through the prototypes' own accessors.
-// Password, file and hidden inputs are never read. Values IndexedDB holds
+// File and hidden inputs are never read, nor are fields that may hold a
+// secret: passwords, fields whose autocomplete names a password, one-time
+// code or card or is off, fields marked data-openbase-skip, and the form of
+// a password a show-password toggle revealed. Values IndexedDB holds
 // that JSON cannot (undefined, NaN, -0, bigint, Date, RegExp, ArrayBuffer,
 // typed arrays, Blob, File, Map, Set, sparse arrays, shared and circular
 // references) have a typed encoding and come back as the same type; any other
@@ -43,7 +44,15 @@ const pageWorld = "openbase-fork"
 // does not answer; its state is left out (timeout) rather than holding the
 // fork or the source.
 const (
-	pageCaptureTimeout = 3 * time.Second
+	// pageCaptureTimeout bounds reading one tab's page state; tabs are read
+	// pageCaptureParallel at a time, and none past the snapshot's own
+	// deadline less captureMargin.
+	pageCaptureTimeout  = 3 * time.Second
+	pageCaptureParallel = 4
+	captureMargin       = 500 * time.Millisecond
+	// scriptMargin is how much sooner than the agent the capture script
+	// stops, so what it read in time comes back.
+	scriptMargin = 300 * time.Millisecond
 	// formsLoadWait is how long a fork's tab may take to load before its
 	// fields are set; formsSettle how long fields that a script renders
 	// after the load may take to appear.
@@ -190,19 +199,41 @@ const pageScriptPrelude = `
   };
   const req = (r) => new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
   const clip = (s) => String(s).slice(0, 200);
+  // jsonBytes is the size of JSON text as the seed sends it: UTF-8, with
+  // the line and paragraph separators escaped.
+  const jsonBytes = (s) => {
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) { n += 4; i++; }
+      else if (c === 0x2028 || c === 0x2029) n += 6;
+      else n += 3;
+    }
+    return n;
+  };
+  // BATCH is how many records the capture reads at a time.
+  const BATCH = 500;
 `
 
 // captureScript reads a page's state. Its argument: {idb, forms, scroll}
-// (what to read) and limits; it returns a JSON string.
+// (what to read), limits, and ms, the time it may take: it stops between
+// object stores and between batches of records once that has passed, so a
+// capture the agent gave up on ends in the page too. It returns a JSON
+// string. Sizes are counted in the UTF-8 bytes of the JSON the seed sends.
 const captureScript = `async function (o) {` + pageScriptPrelude + `
-  const L = o.limits, out = { origin: location.origin, href: location.href, skipped: [] };
+  const L = o.limits, end = Date.now() + Math.max(0, Number(o.ms) || 0), out = { origin: location.origin, href: location.href, skipped: [] };
+  const late = () => Date.now() >= end;
   const skip = (item, what, reason, count) => out.skipped.push({ item, what: clip(what), reason, count: count || 1 });
+  const getAttr = own(E, "getAttribute").value, hasAttr = own(E, "hasAttribute").value;
   if (o.idb) {
     const dbs = [];
     let budget = L.idbBytes, list = [];
     try { list = await indexedDB.databases(); } catch (e) { skip("indexeddb", "", "failed"); }
     for (const info of list) {
       const name = String(info.name);
+      if (late()) { skip("indexeddb", name, "timeout"); continue; }
       if (dbs.length >= L.databases) { skip("indexeddb", name, "limit"); continue; }
       let db;
       try {
@@ -215,36 +246,56 @@ const captureScript = `async function (o) {` + pageScriptPrelude + `
           r.onerror = () => fail(r.error);
         });
       } catch (e) { skip("indexeddb", name, "failed"); continue; }
+      // The page's own upgrade or delete of the database goes first.
+      db.onversionchange = () => db.close();
       try {
         const d = { name, version: db.version, stores: [] };
+        budget -= jsonBytes(JSON.stringify(name)) + 64;
         for (const sn of Array.from(db.objectStoreNames)) {
-          const os = db.transaction(sn, "readonly").objectStore(sn);
+          const what = name + "/" + sn;
+          if (late()) { skip("indexeddb", what, "timeout"); continue; }
+          let os = db.transaction(sn, "readonly").objectStore(sn);
           const s = { name: sn, keyPath: os.keyPath, autoIncrement: os.autoIncrement, indexes: [], records: [] };
           for (const iname of Array.from(os.indexNames)) {
             const ix = os.index(iname);
             s.indexes.push({ name: iname, keyPath: ix.keyPath, unique: ix.unique, multiEntry: ix.multiEntry });
           }
-          const [count, keys, values] = await Promise.all([req(os.count()), req(os.getAllKeys(null, L.records)), req(os.getAll(null, L.records))]);
-          let tooLarge = 0, unsupported = 0, over = 0;
-          for (let i = 0; i < keys.length; i++) {
-            const st = { n: 0, max: Math.min(L.valueBytes, budget), seen: new Map(), blobs: [] };
-            try {
-              const rec = [enc(values[i], st)];
-              if (os.keyPath === null) { st.seen = new Map(); rec.push(enc(keys[i], st)); }
-              for (const [n, b] of st.blobs) n.v = b64(new Uint8Array(await b.arrayBuffer()));
-              s.records.push(rec);
-              budget -= st.n;
-            } catch (e) {
-              if (e === UNSUPPORTED) unsupported++;
-              else if (e === TOO_LARGE && st.max < L.valueBytes) over++;
-              else if (e === TOO_LARGE) tooLarge++;
-              else unsupported++;
+          budget -= jsonBytes(JSON.stringify(s)) + 2;
+          const count = await req(os.count());
+          let tooLarge = 0, unsupported = 0, over = 0, read = 0, timedOut = false, range = null;
+          while (read < L.records) {
+            if (late()) { timedOut = true; break; }
+            os = db.transaction(sn, "readonly").objectStore(sn);
+            const want = Math.min(BATCH, L.records - read);
+            const [keys, values] = await Promise.all([req(os.getAllKeys(range, want)), req(os.getAll(range, want))]);
+            if (!keys.length) break;
+            read += keys.length;
+            range = IDBKeyRange.lowerBound(keys[keys.length - 1], true);
+            for (let i = 0; i < keys.length; i++) {
+              const st = { n: 0, max: Math.min(L.valueBytes, budget), seen: new Map(), blobs: [] };
+              try {
+                const rec = [enc(values[i], st)];
+                if (os.keyPath === null) { st.seen = new Map(); rec.push(enc(keys[i], st)); }
+                for (const [n, b] of st.blobs) n.v = b64(new Uint8Array(await b.arrayBuffer()));
+                const size = jsonBytes(JSON.stringify(rec)) + 1;
+                if (size > L.valueBytes) throw TOO_LARGE;
+                if (size > budget) { over++; continue; }
+                s.records.push(rec);
+                budget -= size;
+              } catch (e) {
+                if (e === UNSUPPORTED) unsupported++;
+                else if (e === TOO_LARGE && st.max < L.valueBytes) over++;
+                else if (e === TOO_LARGE) tooLarge++;
+                else unsupported++;
+              }
             }
+            if (keys.length < want) break;
           }
-          const what = name + "/" + sn;
+          const left = Math.max(0, count - read);
           if (tooLarge) skip("indexeddb", what, "too_large", tooLarge);
           if (unsupported) skip("indexeddb", what, "unsupported", unsupported);
-          if (over + count - keys.length > 0) skip("indexeddb", what, "limit", over + count - keys.length);
+          if (timedOut) skip("indexeddb", what, "timeout", Math.max(left, 1));
+          if (over + (timedOut ? 0 : left) > 0) skip("indexeddb", what, "limit", over + (timedOut ? 0 : left));
           d.stores.push(s);
         }
         dbs.push(d);
@@ -257,7 +308,28 @@ const captureScript = `async function (o) {` + pageScriptPrelude + `
     out.idb = dbs;
   }
   if (o.forms) {
-    const SKIP = ["password", "file", "hidden", "submit", "button", "reset", "image"];
+    const SKIP = ["file", "hidden", "submit", "button", "reset", "image"];
+    const PW = /pass|pwd|^pw$/i;
+    const attr = (el, k) => call(getAttr, el, k);
+    // Fields a page marks as secret: autocomplete names a password, a
+    // one-time code or a card, or is off (on the field, or on its form
+    // when the field does not say).
+    const secretAC = (el) => {
+      const a = attr(el, "autocomplete");
+      if (a !== null && a.trim() !== "") {
+        const t = a.toLowerCase().split(/\s+/);
+        return t.some((x) => x === "off" || x === "current-password" || x === "new-password" || x === "one-time-code" || x.startsWith("cc-"));
+      }
+      const f = el.form, fa = f ? attr(f, "autocomplete") : null;
+      return fa !== null && fa.trim().toLowerCase() === "off";
+    };
+    // A password a show-password toggle turned into text looks like any
+    // text field: its whole form stays behind.
+    const revealed = new Set();
+    for (const el of call(qsa, document, "input")) {
+      if (String(el.type) === "text" && attr(el, "autocomplete") === null &&
+          [el.name, call(elId, el), attr(el, "placeholder"), attr(el, "aria-label")].some((x) => x && PW.test(String(x)))) revealed.add(el.form || el);
+    }
     const ids = new Map();
     for (const el of call(qsa, document, "[id]")) { const id = call(elId, el); ids.set(id, (ids.get(id) || 0) + 1); }
     const path = (el) => {
@@ -273,10 +345,11 @@ const captureScript = `async function (o) {` + pageScriptPrelude + `
       return ":root > " + parts.join(" > ");
     };
     const fields = [];
-    let bytes = 0, limit = 0;
+    let bytes = 0, limit = 0, secret = 0;
     for (const el of call(qsa, document, "input, textarea, select")) {
       const tag = call(localName, el), type = tag === "input" ? String(el.type) : tag;
       if (SKIP.includes(type)) continue;
+      if (type === "password" || secretAC(el) || call(hasAttr, el, "data-openbase-skip") || revealed.has(el) || (el.form && revealed.has(el.form))) { secret++; continue; }
       let f;
       if (type === "checkbox" || type === "radio") {
         if (!el.checked && !el.defaultChecked) continue;
@@ -288,14 +361,16 @@ const captureScript = `async function (o) {` + pageScriptPrelude + `
       } else {
         const v = String(el.value);
         if (v === "" && String(el.defaultValue) === "") continue;
-        if (v.length > L.fieldBytes) { skip("forms", el.name || call(elId, el) || type, "too_large"); continue; }
+        if (v.length > L.fieldBytes || jsonBytes(JSON.stringify(v)) > L.fieldBytes) { skip("forms", el.name || call(elId, el) || type, "too_large"); continue; }
         f = { v };
       }
-      if (fields.length >= L.fields || bytes > L.formBytes) { limit++; continue; }
       f.p = path(el); f.tag = tag; f.type = type; f.name = String(el.name || "");
-      bytes += f.p.length + (f.v ? f.v.length : 0) + 64;
+      const size = jsonBytes(JSON.stringify(f)) + 1;
+      if (fields.length >= L.fields || bytes + size + 2 > L.formBytes) { limit++; continue; }
+      bytes += size;
       fields.push(f);
     }
+    if (secret) skip("forms", "", "sensitive", secret);
     if (limit) skip("forms", "", "limit", limit);
     out.forms = fields;
   }
@@ -367,10 +442,11 @@ const probeScript = `function () {
 const restoreFormsScript = `function (fields, todo, scroll) {` + pageScriptPrelude + `
   const left = [];
   let set = 0;
-  const fire = (el) => {
-    call(dispatch, el, new Event("input", { bubbles: true }));
-    call(dispatch, el, new Event("change", { bubbles: true }));
-  };
+  // Every value is set before any event: a handler that acts on one field
+  // (an auto-submit) sees the others in place. Only typed text gets an
+  // event, input, as typing sends; no change, focus, blur or submit.
+  const typed = [];
+  const fire = (el) => { if (call(localName, el) === "textarea" || (call(localName, el) === "input" && el.type !== "checkbox" && el.type !== "radio")) typed.push(el); };
   for (const i of todo) {
     const f = fields[i];
     let el = null;
@@ -393,6 +469,7 @@ const restoreFormsScript = `function (fields, todo, scroll) {` + pageScriptPrelu
     }
     set++;
   }
+  for (const el of typed) call(dispatch, el, new Event("input", { bubbles: true }));
   let scrolled = false;
   if (scroll) {
     window.scrollTo(Number(scroll[0]), Number(scroll[1]));
@@ -495,23 +572,17 @@ func (c *cdpConn) run(ctx context.Context, session string, world int, script str
 	return json.Unmarshal([]byte(text), out)
 }
 
-// carrySkip makes a CarrySkip, its what shortened to valid UTF-8.
+// carrySkip makes a CarrySkip, its what made short text (contract.ClipWhat).
 func carrySkip(item string, tab int, what, reason string, count int) contract.CarrySkip {
-	if len(what) > 200 {
-		what = what[:200]
-	}
-	what = strings.ToValidUTF8(what, "")
-	for !utf8.ValidString(what) {
-		what = what[:len(what)-1]
-	}
-	return contract.CarrySkip{Item: item, Tab: tab, What: what, Reason: reason, Count: max(count, 1)}
+	return contract.CarrySkip{Item: item, Tab: tab, What: contract.ClipWhat(what), Reason: reason, Count: max(count, 1)}
 }
 
 // capturePage reads a tab's page state (carry) under origin, the tab's
-// origin when its URL was read. Its IndexedDB may use up idbBudget bytes and
-// its fields formBudget. State read from another origin than origin (the
-// tab moved on meanwhile) is dropped; fields and scroll read from another
-// page of it too.
+// origin when its URL was read, by ctx's deadline. Its IndexedDB may use up
+// idbBudget bytes and its fields formBudget. State read from another origin
+// than origin (the tab moved on meanwhile) is dropped; fields and scroll
+// read from another page of it too. IndexedDB and Forms come back in
+// contract.CanonicalJSON form, their size the size the seed sends.
 func capturePage(ctx context.Context, endpoint, target string, tab int, rawURL, origin string, carry []string, idbBudget, formBudget int) (capturedPage, error) {
 	var out capturedPage
 	p, err := dialPage(ctx, endpoint, target)
@@ -523,7 +594,12 @@ func capturePage(ctx context.Context, endpoint, target string, tab int, rawURL, 
 	if err != nil {
 		return out, err
 	}
+	ms := int64(10 * time.Second / time.Millisecond)
+	if dl, ok := ctx.Deadline(); ok {
+		ms = max(0, time.Until(dl.Add(-scriptMargin)).Milliseconds())
+	}
 	opts := map[string]any{
+		"ms":  ms,
 		"idb": slices.Contains(carry, contract.CarryIndexedDB), "forms": slices.Contains(carry, contract.CarryForms), "scroll": slices.Contains(carry, contract.CarryScroll),
 		"limits": pageLimits{Records: contract.MaxCarryRecords, ValueBytes: contract.MaxCarryValueBytes, IDBBytes: idbBudget, Databases: contract.MaxCarryDatabases,
 			Fields: contract.MaxCarryFields, FieldBytes: contract.MaxCarryFieldBytes, FormBytes: formBudget},
@@ -547,6 +623,13 @@ func capturePage(ctx context.Context, endpoint, target string, tab int, rawURL, 
 	}
 	if !jsonList(out.IndexedDB) || !jsonList(out.Forms) {
 		return capturedPage{}, errors.New("invalid page state")
+	}
+	for _, raw := range []*json.RawMessage{&out.IndexedDB, &out.Forms} {
+		if len(*raw) > 0 {
+			if *raw, err = contract.CanonicalJSON(*raw); err != nil {
+				return capturedPage{}, err
+			}
+		}
 	}
 	if isEmptyList(out.IndexedDB) {
 		out.IndexedDB = nil
