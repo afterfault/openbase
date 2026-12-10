@@ -65,7 +65,7 @@ func linkExists(name string) bool {
 // process with no parent to kill it, its tap and its directory) and checks
 // that Sweep removes all three.
 func sweepOnKVM(t *testing.T, snap string) {
-	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {
@@ -113,7 +113,7 @@ func sweepOnKVM(t *testing.T, snap string) {
 }
 
 func driverOnKVM(t *testing.T, snap string, uffd bool) {
-	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), Uffd: uffd, CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {

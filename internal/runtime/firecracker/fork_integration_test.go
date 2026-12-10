@@ -207,7 +207,7 @@ func kvmDriver(t *testing.T) (*Driver, context.Context) {
 	if snap == "" {
 		t.Skip("OPENBASE_FIRECRACKER_TEST_SNAPSHOT is not set")
 	}
-	cfg := Config{Dir: t.TempDir(), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
+	cfg := Config{Dir: stateDir(t), Binary: os.Getenv("OPENBASE_FIRECRACKER_TEST_BINARY"), Snapshot: snap,
 		Bridge: os.Getenv("OPENBASE_FIRECRACKER_TEST_BRIDGE"), Subnet: netip.MustParsePrefix("10.210.0.0/16"), CheckpointTTL: time.Hour}
 	d, err := New(cfg)
 	if err != nil {

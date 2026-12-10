@@ -75,13 +75,28 @@ func TestStartRefusesWhatTheSnapshotCannotBecome(t *testing.T) {
 	}
 }
 
+// stateDir is a state directory short enough for the driver's sockets: the
+// test's temporary directory, or one under /tmp when TMPDIR is too long.
+func stateDir(t *testing.T) string {
+	t.Helper()
+	if dir := filepath.Join(t.TempDir(), "state"); checkSocketDir(dir) == nil {
+		return dir
+	}
+	dir, err := os.MkdirTemp("/tmp", "obfc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestNew(t *testing.T) {
 	dir := t.TempDir()
 	snap := filepath.Join(dir, "snap")
 	if err := os.MkdirAll(snap, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Dir: filepath.Join(dir, "state"), Binary: "/usr/bin/firecracker", Snapshot: snap, Bridge: "fcbr0", Subnet: netip.MustParsePrefix("10.210.0.0/16")}
+	cfg := Config{Dir: stateDir(t), Binary: "/usr/bin/firecracker", Snapshot: snap, Bridge: "fcbr0", Subnet: netip.MustParsePrefix("10.210.0.0/16")}
 	if _, err := New(cfg); err == nil {
 		t.Fatal("no base.json, no error")
 	}
@@ -114,6 +129,13 @@ func TestNew(t *testing.T) {
 		if _, err := New(bad); err == nil {
 			t.Errorf("bridge %s accepted", b)
 		}
+	}
+	// A state directory whose microVM sockets would not fit sun_path is
+	// refused before any microVM starts, naming the directory.
+	long := cfg
+	long.Dir = filepath.Join(dir, strings.Repeat("d", 100))
+	if _, err := New(long); err == nil || !strings.Contains(err.Error(), long.Dir) || !strings.Contains(err.Error(), "108 bytes") {
+		t.Fatalf("long state directory: %v", err)
 	}
 }
 

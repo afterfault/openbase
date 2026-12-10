@@ -89,6 +89,9 @@ func New(cfg Config) (*Driver, error) {
 	if err := checkBridge(cfg.Bridge); err != nil {
 		return nil, err
 	}
+	if err := checkSocketDir(cfg.Dir); err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(filepath.Join(cfg.Snapshot, "base.json"))
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: base snapshot settings: %w", err)

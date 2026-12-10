@@ -83,6 +83,13 @@ Host requirements:
   each other through the host (for example `iptables -I FORWARD -i obfc0 -o obfc0 -j DROP`).
   The control plane must listen on the address in `base.json` for agent callbacks.
 - The control plane runs as root (it creates tap devices and `/dev/kvm` VMs).
+- A short `OPENBASE_FIRECRACKER_DIR`. Each microVM's API, vsock and page-server
+  sockets live in `OPENBASE_FIRECRACKER_DIR/vms/<id>/`, and a Unix socket path
+  is limited to 108 bytes, including its ending NUL. The longest one is 34 bytes
+  longer than the directory, so the directory may be at most 73 bytes; the
+  control plane refuses to start with a longer one and names it. Keep it near
+  the root of a filesystem (the default, `/var/lib/openbase/firecracker`, is
+  fine), and give the driver tests a short `TMPDIR` too.
 
 Build a base snapshot and point OpenBase at it:
 
@@ -161,8 +168,10 @@ runtime, with one difference: a checkpoint does not end its session.
   The same sessions are refused as on Modal: recorded, function, context-saving
   and proxied sessions.
 - A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
-  while the source is paused. Forks map that file privately, so they share
-  the pages they only read.
+  while the source is paused, so the source pauses for as long as that write
+  takes: about 3-6.5 s on the test host ([Live checkpoint and
+  fork](#live-checkpoint-and-fork)). Forks map that file privately, so they
+  share the pages they only read.
 
 The driver test for live fork signs in to the guest's test app in a session,
 forks it five times and checks that every fork has the cookie and
@@ -309,7 +318,50 @@ touch, fit about 1.4 times as many. The snapshot runs Chromium headless, so comp
 image too: against that, idle file-backend clones fit about 1.3-1.8 times as many
 per GiB.
 
-### Live fork
+### Live checkpoint and fork
+
+Through the driver, as the session API runs it: a live checkpoint of a
+session signed in to the guest's test app, then N forks restored at once and
+each rebound to its own token. *Checkpoint* is the `Checkpoint` call. *Source
+CDP gap* is the longest wait for a `Browser.getVersion` reply that the source
+answered every 20 ms during that call: the pause a client sees. *Ready* runs
+from the start of the forks to each fork's first CDP reply through its agent
+on its new token. PSS is each fork's Firecracker process after 30 s idle. The
+runs were capped at 4 CPUs and 20 GiB with `systemd-run --scope`, on the same
+8-vCPU nested-virtualisation host, whose load average from other work was
+30-80. Each row notes its load.
+
+| Forks | Load | Checkpoint | Source CDP gap | Ready p50 / p95 | PSS per fork, p50 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 37 | 2.94 s | 2.97 s | 0.99 / 0.99 s | 306 MiB |
+| 10 | 31 | 3.05 s | 3.04 s | 4.16 / 4.51 s | 53.7 MiB |
+| 50 | 82 | 2.94 s | 2.92 s | 34.7 / 45.0 s | 34.4 MiB |
+
+- **The source pauses for as long as the full snapshot takes to write.** The
+  gap a client saw matched the checkpoint call to within 35 ms, and the
+  source then went on with the same session and page. The write covers all
+  guest memory (1 GiB here), so the pause grows with the guest's memory size
+  and shrinks with the disk's write speed and the free page cache. Separately,
+  `TestLiveForkOnKVM` at load about 100 took 6.50 s (gap 6.53 s), and
+  `TestDriverOnKVM` took 3.6 s for a file-backed source and 8.8 s for a
+  uffd-backed one, whose pages the page server first has to fault in.
+- **At 50 forks, latency is bound by CPU on this capped, shared host**, as in
+  [Bursts](#bursts): the forks queue for the 4 CPUs the scope allows, minus
+  what the other work takes. One fork alone answered CDP in 0.99 s, and in
+  `TestDriverOnKVM` single forks answered in 0.82-0.90 s (file-backed
+  source) and 0.39-0.42 s (uffd-backed).
+- **Memory per fork falls as forks are added,** because PSS splits the
+  checkpoint's page-cache pages between the forks that map them. The single
+  fork is charged all the pages it read from the checkpoint file. At 50 forks,
+  each one's own share is 34.4 MiB.
+- `TestLiveForkOnKVM` passed: all 5 forks had the source's cookie,
+  `localStorage` and signed-in user, and refused the source's token. A
+  change in one fork reached neither the others nor the source. A fork
+  reached the host but neither another fork nor the source. The source
+  answered CDP after the forks, and a fork still worked after the checkpoint
+  was deleted.
+
+### Live fork (spike)
 
 A logged-in session (single-page app with a 50,000-entry object in its heap, a
 cookie, `localStorage` and two open WebSockets, one to a server in the VM and one to
@@ -390,9 +442,9 @@ external WebSocket too.
 - **One snapshot per launch class** (viewport, headless, extensions, proxy, CA
   set), built on demand and cached, so the `ErrUnsupported` cases become a slower
   first start instead of a refusal.
-- **Faster live fork.** A full snapshot writes all guest memory (1 GiB) while the
-  source is paused (4.2-8 s here). Diff snapshots with dirty-page tracking write
-  only what changed since the base.
+- **Shorter live-checkpoint pause.** A full snapshot writes all guest memory (1 GiB)
+  while the source is paused (2.9-8.8 s here). Diff snapshots with dirty-page
+  tracking write only what changed since the base.
 - **Memory reclaim.** The guest never gives memory back: add the balloon device
   with free page reporting, or the guest grows to its full size over time.
 - **Egress filtering on the taps**, then `OPENBASE_EGRESS_ALLOW`.

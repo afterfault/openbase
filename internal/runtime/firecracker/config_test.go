@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestCheckSocketDir(t *testing.T) {
+	// The longest socket is dir + "/vms/fc-<16 hex>/uffd.sock", 34 bytes
+	// more than dir: a directory of 73 bytes fits, 74 does not.
+	fits := "/" + strings.Repeat("a", 72)
+	if err := checkSocketDir(fits); err != nil {
+		t.Fatalf("%d-byte directory refused: %v", len(fits), err)
+	}
+	if n := len(longestSocket(fits)); n != maxSocketPath {
+		t.Fatalf("longest socket under a %d-byte directory is %d bytes, want %d", len(fits), n, maxSocketPath)
+	}
+	long := fits + "b"
+	err := checkSocketDir(long)
+	if err == nil || !strings.Contains(err.Error(), long) || !strings.Contains(err.Error(), "108 bytes") || !strings.Contains(err.Error(), "at most 73 bytes") {
+		t.Fatalf("%d-byte directory: %v", len(long), err)
+	}
+}
+
 func TestTapNames(t *testing.T) {
 	if tapName(0) != "obfct0" || tapName(65532) != "obfct65532" {
 		t.Fatalf("%s %s", tapName(0), tapName(65532))
