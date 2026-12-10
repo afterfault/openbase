@@ -6,9 +6,11 @@
 package firecracker
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -76,11 +78,22 @@ func TestStartRefusesWhatTheSnapshotCannotBecome(t *testing.T) {
 }
 
 // stateDir is a state directory short enough for the driver's sockets: the
-// test's temporary directory, or one under /tmp when TMPDIR is too long.
+// test's temporary directory, a short directory under TMPDIR, or one under /tmp
+// when TMPDIR itself is too long.
 func stateDir(t *testing.T) string {
 	t.Helper()
 	if dir := filepath.Join(t.TempDir(), "state"); checkSocketDir(dir) == nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		return dir
+	}
+	if dir, err := os.MkdirTemp("", "obfc"); err == nil {
+		if checkSocketDir(dir) == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			return dir
+		}
+		_ = os.RemoveAll(dir)
 	}
 	dir, err := os.MkdirTemp("/tmp", "obfc")
 	if err != nil {
@@ -136,6 +149,40 @@ func TestNew(t *testing.T) {
 	long.Dir = filepath.Join(dir, strings.Repeat("d", 100))
 	if _, err := New(long); err == nil || !strings.Contains(err.Error(), long.Dir) || !strings.Contains(err.Error(), "108 bytes") {
 		t.Fatalf("long state directory: %v", err)
+	}
+	// Memory mode "auto" (default) uses file when no ws.json exists, and
+	// activates uffd + compiled prefetch automatically once ws.json is present.
+	if d.pages != nil || d.plan != nil {
+		t.Fatalf("auto without ws.json opened uffd: pages=%v plan=%v", d.pages, d.plan)
+	}
+	if err := os.WriteFile(filepath.Join(snap, "mem.snap"), make([]byte, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snap, "ws.json"), []byte("[0,4096]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dAuto, err := New(cfg)
+	if err != nil {
+		t.Fatalf("auto with ws.json: %v", err)
+	}
+	defer dAuto.Close()
+	if dAuto.pages == nil || dAuto.plan == nil || dAuto.plan.Pages() != 2 {
+		t.Fatalf("auto with ws.json: pages=%v plan=%v", dAuto.pages, dAuto.plan)
+	}
+	fileOnly := cfg
+	fileOnly.Memory = "file"
+	dFile, err := New(fileOnly)
+	if err != nil {
+		t.Fatalf("explicit file with ws.json: %v", err)
+	}
+	defer dFile.Close()
+	if dFile.pages != nil || dFile.plan != nil {
+		t.Fatalf("explicit file opened uffd: pages=%v plan=%v", dFile.pages, dFile.plan)
+	}
+	badMem := cfg
+	badMem.Memory = "huge"
+	if _, err := New(badMem); err == nil {
+		t.Error("invalid memory mode accepted")
 	}
 }
 
@@ -210,7 +257,7 @@ func TestAgentPostRetriesWhileUnavailable(t *testing.T) {
 // fakeAPI records the requests a Machine sends to its API socket.
 func fakeAPI(t *testing.T) (*Machine, chan [3]string) {
 	t.Helper()
-	sock := filepath.Join(shortDir(t), "api.sock")
+	sock := filepath.Join(stateDir(t), "api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -267,5 +314,146 @@ func TestRestoreRequest(t *testing.T) {
 	}
 	if r := <-got; r[0] != http.MethodPatch || r[1] != "/vm" || r[2] != `{"state":"Paused"}` {
 		t.Fatalf("pause: %v", r)
+	}
+}
+
+func TestPrewarmRecoversAfterTransientError(t *testing.T) {
+	dir := stateDir(t)
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	var attempts atomic.Int32
+	var dropped atomic.Int32
+
+	d := &Driver{
+		cfg:                Config{Dir: dir, Prewarm: 2},
+		vms:                map[string]*vm{},
+		slots:              map[int]bool{},
+		warm:               make(chan *warmVM, 2),
+		refill:             make(chan struct{}, 1),
+		stopCtx:            stopCtx,
+		stopCancel:         stopCancel,
+		prewarmBackoffBase: 5 * time.Millisecond,
+		prewarmBackoffMax:  20 * time.Millisecond,
+	}
+	d.warmMaker = func(context.Context) (*warmVM, error) {
+		n := attempts.Add(1)
+		if n <= 2 {
+			return nil, errors.New("transient tap error")
+		}
+		id := fmt.Sprintf("fc-%016d", n)
+		wdir := filepath.Join(dir, "pre", id)
+		if err := os.MkdirAll(wdir, 0o700); err != nil {
+			return nil, err
+		}
+		return &warmVM{
+			id:   id,
+			dir:  wdir,
+			slot: d.allocSlot(),
+			m:    &Machine{exited: make(chan struct{})},
+		}, nil
+	}
+	d.warmDropper = func(w *warmVM) {
+		dropped.Add(1)
+		if w.dir != "" {
+			_ = os.RemoveAll(w.dir)
+		}
+		d.freeSlot(w.slot)
+	}
+
+	// Taking while the pool is still empty must return nil and signal refill
+	// without stalling prewarmLoop.
+	if w := d.takeWarm(); w != nil {
+		t.Fatalf("empty pool returned %+v", w)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := d.PrewarmReady(ctx, 2); err != nil {
+		t.Fatalf("PrewarmReady did not recover after transient errors: %v (attempts=%d)", err, attempts.Load())
+	}
+	if attempts.Load() < 4 {
+		t.Fatalf("expected >= 4 attempts (2 errors + 2 successes), got %d", attempts.Load())
+	}
+
+	// Simulate one active session taken from the pool: Close must drain only
+	// the remaining warm entries and leave the active session's directory
+	// under pre/ untouched.
+	active := d.takeWarm()
+	if active == nil {
+		t.Fatal("takeWarm returned nil after PrewarmReady(2)")
+	}
+	if err := d.PrewarmReady(ctx, 2); err != nil {
+		t.Fatalf("pool did not refill after takeWarm: %v", err)
+	}
+
+	d.Close()
+	if dropped.Load() < 2 {
+		t.Fatalf("Close dropped %d warm entries, want >= 2", dropped.Load())
+	}
+	if _, err := os.Stat(active.dir); err != nil {
+		t.Fatalf("Close deleted an active session's pre/ directory: %v", err)
+	}
+
+	// Once the active session is dropped after Close, pre/ is empty and removed.
+	d.drop(&vm{id: active.id, dir: active.dir, slot: active.slot})
+	if _, err := os.Stat(filepath.Join(dir, "pre")); !os.IsNotExist(err) {
+		t.Fatalf("pre/ directory remained after last active VM dropped: %v", err)
+	}
+}
+
+func TestGuestCallHonorsCancelAndDefaultDeadline(t *testing.T) {
+	sock := filepath.Join(stateDir(t), "v.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	// Fake vsock proxy: completes CONNECT handshake, then hangs without replying.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				br := bufio.NewReader(conn)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				_, _ = fmt.Fprintln(conn, "OK 1024")
+				<-done
+			}(c)
+		}
+	}()
+
+	// 1. A context with no deadline must still abort immediately on cancel.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	t0 := time.Now()
+	if _, err := GuestCall(ctx, sock, GuestRequest{Op: "status"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GuestCall cancel err = %v, want context.Canceled", err)
+	}
+	if took := time.Since(t0); took > time.Second {
+		t.Fatalf("GuestCall took %v to notice cancel", took)
+	}
+
+	// 2. When ctx has no deadline and is never cancelled, guestCallOnce must
+	// still return after vsockCallTimeout instead of hanging indefinitely.
+	orig := vsockCallTimeout
+	vsockCallTimeout = 100 * time.Millisecond
+	defer func() { vsockCallTimeout = orig }()
+
+	t1 := time.Now()
+	if _, err := guestCallOnce(context.Background(), sock, GuestRequest{Op: "status"}); err == nil {
+		t.Fatal("guestCallOnce with hanging peer succeeded")
+	}
+	if took := time.Since(t1); took > time.Second {
+		t.Fatalf("guestCallOnce took %v with 100ms default timeout", took)
 	}
 }

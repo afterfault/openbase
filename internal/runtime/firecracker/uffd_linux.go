@@ -62,6 +62,7 @@ type UffdSession struct {
 	p       *PageServer
 	ln      *net.UnixListener
 	uffd    int
+	wakefd  int
 	regions []uffdRegion
 	// Faults counts pages copied on demand, Zero pages mapped as zero,
 	// Prefetched pages copied ahead of a fault.
@@ -83,7 +84,12 @@ func (p *PageServer) Listen(sock string, record bool) (*UffdSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &UffdSession{p: p, ln: ln, uffd: -1, recording: record, ready: make(chan struct{}),
+	wfd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	s := &UffdSession{p: p, ln: ln, uffd: -1, wakefd: wfd, recording: record, ready: make(chan struct{}),
 		stop: make(chan struct{}), done: make(chan struct{})}
 	go s.run()
 	return s, nil
@@ -92,6 +98,9 @@ func (p *PageServer) Listen(sock string, record bool) (*UffdSession, error) {
 // Ready is closed once the VM has handed over its userfaultfd.
 func (s *UffdSession) Ready() <-chan struct{} { return s.ready }
 
+// Done is closed when the session's serving goroutine exits.
+func (s *UffdSession) Done() <-chan struct{} { return s.done }
+
 // Close stops serving; the VM must already be gone.
 func (s *UffdSession) Close() error {
 	select {
@@ -99,8 +108,17 @@ func (s *UffdSession) Close() error {
 	default:
 		close(s.stop)
 	}
+	if s.wakefd >= 0 {
+		var one [8]byte
+		one[0] = 1
+		_, _ = unix.Write(s.wakefd, one[:])
+	}
 	_ = s.ln.Close()
 	<-s.done
+	if s.wakefd >= 0 {
+		_ = unix.Close(s.wakefd)
+		s.wakefd = -1
+	}
 	return s.err
 }
 
@@ -180,24 +198,31 @@ const (
 	uffdEventRemove    = 0x15
 	uffdioCopy         = 0xc028aa03
 	uffdioZeropage     = 0xc020aa04
+	uffdioModeDontwake = 1 << 0
 )
 
 func (s *UffdSession) serve() error {
 	msgs := make([]byte, 32*64)
 	var retry []uint64
-	pfd := []unix.PollFd{{Fd: int32(s.uffd), Events: unix.POLLIN}} //nolint:gosec // fd fits
+	pfd := []unix.PollFd{
+		{Fd: int32(s.uffd), Events: unix.POLLIN},   //nolint:gosec // fd fits
+		{Fd: int32(s.wakefd), Events: unix.POLLIN}, //nolint:gosec // fd fits
+	}
 	for {
 		select {
 		case <-s.stop:
 			return nil
 		default:
 		}
-		timeout := 50
+		timeout := -1
 		if len(retry) > 0 {
 			timeout = 1
 		}
 		if _, err := unix.Poll(pfd, timeout); err != nil && !errors.Is(err, unix.EINTR) {
 			return err
+		}
+		if pfd[1].Revents&unix.POLLIN != 0 {
+			return nil
 		}
 		if pfd[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0 {
 			return nil
@@ -266,24 +291,30 @@ func zero(b []byte) bool {
 
 // copy installs length bytes at dst from the snapshot at off; false on EAGAIN.
 func (s *UffdSession) copy(dst, off, length uint64, fault bool) bool {
-	src := s.p.mem[off : off+length]
+	return s.copyMode(dst, off, length, zero(s.p.mem[off:off+length]), 0, fault)
+}
+
+func (s *UffdSession) copyMode(dst, off, length uint64, isZero bool, mode uint64, fault bool) bool {
 	var err error
-	if zero(src) {
+	if isZero {
 		z := struct {
 			Start, Len, Mode uint64
 			Zeropage         int64
-		}{dst, length, 0, 0}
+		}{dst, length, mode, 0}
 		_, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(s.uffd), uffdioZeropage, uintptr(unsafe.Pointer(&z))) //nolint:gosec // UFFDIO_ZEROPAGE takes a pointer to its argument struct
 		if e != 0 {
 			err = e
 		} else if fault {
 			s.Zero.Add(1)
+		} else {
+			s.Prefetched.Add(int64(length / 4096)) //nolint:gosec // a copy is at most 256 pages
 		}
 	} else {
+		src := s.p.mem[off : off+length]
 		c := struct {
 			Dst, Src, Len, Mode uint64
 			Copy                int64
-		}{dst, uint64(uintptr(unsafe.Pointer(&src[0]))), length, 0, 0} //nolint:gosec // UFFDIO_COPY reads from this address; src stays referenced until the ioctl returns
+		}{dst, uint64(uintptr(unsafe.Pointer(&src[0]))), length, mode, 0} //nolint:gosec // UFFDIO_COPY reads from this address; src stays referenced until the ioctl returns
 		_, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(s.uffd), uffdioCopy, uintptr(unsafe.Pointer(&c))) //nolint:gosec // UFFDIO_COPY takes a pointer to its argument struct
 		if e != 0 {
 			err = e
@@ -304,28 +335,120 @@ func (s *UffdSession) copy(dst, off, length uint64, fault bool) bool {
 	}
 }
 
+type prefetchRun struct {
+	off, length uint64
+	isZero      bool
+}
+
+// PrefetchPlan holds pre-coalesced, pre-classified snapshot page runs so each
+// restore copies them without sorting or scanning pages for zeros.
+type PrefetchPlan struct {
+	runs  []prefetchRun
+	pages int
+}
+
+// Pages returns the number of pages in the plan.
+func (p *PrefetchPlan) Pages() int {
+	if p == nil {
+		return 0
+	}
+	return p.pages
+}
+
+// CompilePrefetch deduplicates offsets, pre-classifies zero pages against the
+// snapshot memory, and merges adjacent pages of the same kind into runs of up
+// to 256 pages (1 MiB). When window > 0, offsets are sorted and coalesced
+// within consecutive windows of that many pages so early-faulted pages are
+// still prefetched first while cutting the UFFDIO_COPY ioctl count; window == 0
+// sorts the whole list.
+func (p *PageServer) CompilePrefetch(offsets []uint64, pageSize uint64, window int) *PrefetchPlan {
+	if len(offsets) == 0 || pageSize == 0 {
+		return nil
+	}
+	memLen := uint64(len(p.mem))
+	seen := make(map[uint64]struct{}, len(offsets))
+	uniq := make([]uint64, 0, len(offsets))
+	for _, off := range offsets {
+		if off+pageSize > memLen {
+			continue
+		}
+		if _, ok := seen[off]; ok {
+			continue
+		}
+		seen[off] = struct{}{}
+		uniq = append(uniq, off)
+	}
+	if len(uniq) == 0 {
+		return nil
+	}
+	if window <= 0 || window >= len(uniq) {
+		slices.Sort(uniq)
+	} else if window > 1 {
+		for start := 0; start < len(uniq); start += window {
+			end := min(start+window, len(uniq))
+			slices.Sort(uniq[start:end])
+		}
+	}
+	isZero := make([]bool, len(uniq))
+	for i, off := range uniq {
+		isZero[i] = zero(p.mem[off : off+pageSize])
+	}
+	runs := make([]prefetchRun, 0, len(uniq)/4+1)
+	for i := 0; i < len(uniq); {
+		j := i + 1
+		for j < len(uniq) && uniq[j] == uniq[j-1]+pageSize && isZero[j] == isZero[i] && j-i < 256 {
+			j++
+		}
+		runs = append(runs, prefetchRun{off: uniq[i], length: uint64(j-i) * pageSize, isZero: isZero[i]}) //nolint:gosec // j > i
+		i = j
+	}
+	return &PrefetchPlan{runs: runs, pages: len(uniq)}
+}
+
+// Runs returns the number of coalesced UFFDIO_COPY/ZEROPAGE calls in the plan.
+func (p *PrefetchPlan) Runs() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.runs)
+}
+
 // Prefetch copies the pages at the given snapshot offsets ahead of any
 // fault (a working set recorded on an earlier restore), merging runs of
 // adjacent pages into one copy. It runs beside the fault loop.
 func (s *UffdSession) Prefetch(offsets []uint64, pageSize uint64) {
-	if len(offsets) == 0 {
+	s.PrefetchPlan(s.p.CompilePrefetch(offsets, pageSize, 0), false)
+}
+
+// PrefetchPlan installs every run in plan into the microVM's guest memory.
+// When dontWake is true (before the vCPUs are resumed), UFFDIO_COPY_MODE_DONTWAKE
+// skips kernel waitqueue wakeups.
+func (s *UffdSession) PrefetchPlan(plan *PrefetchPlan, dontWake bool) {
+	if plan == nil || len(plan.runs) == 0 {
 		return
 	}
-	sorted := append([]uint64(nil), offsets...)
-	slices.Sort(sorted)
-	for i := 0; i < len(sorted); {
-		j := i + 1
-		for j < len(sorted) && sorted[j] == sorted[j-1]+pageSize && j-i < 256 {
-			j++
+	var mode uint64
+	if dontWake {
+		mode = uffdioModeDontwake
+	}
+	for _, run := range plan.runs {
+		select {
+		case <-s.stop:
+			return
+		default:
 		}
-		start, length := sorted[i], uint64(j-i)*pageSize //nolint:gosec // j > i
 		for _, r := range s.regions {
-			if start >= r.Offset && start+length <= r.Offset+r.Size {
-				for !s.copy(r.Base+(start-r.Offset), start, length, false) {
+			if run.off >= r.Offset && run.off+run.length <= r.Offset+r.Size {
+				for !s.copyMode(r.Base+(run.off-r.Offset), run.off, run.length, run.isZero, mode, false) {
+					select {
+					case <-s.stop:
+						return
+					default:
+					}
 					time.Sleep(100 * time.Microsecond)
 				}
+				break
 			}
 		}
-		i = j
 	}
 }

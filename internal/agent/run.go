@@ -201,7 +201,8 @@ func Run(ctx context.Context, cfg config.Agent, logger *slog.Logger) int {
 	defer os.RemoveAll(work) //nolint:errcheck // ephemeral container storage
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
-	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work), started: make(chan struct{})}
+	api := &api{id: cfg.ID, auth: sha256.Sum256([]byte("Bearer " + cfg.Token)), state: newState(cfg, work), started: make(chan struct{}), warmCDPReq: make(chan string, 1)}
+	go api.warmCDPLoop(session)
 	api.touchCDP()
 	if cfg.Browser.Warm {
 		api.warm = &warmSlot{launch: cfg.Browser, ctx: session}
@@ -520,8 +521,12 @@ func supervise(ctx context.Context, closeClients context.CancelFunc, cfg config.
 		}
 	}
 	finishStartup()
+	api.primeWarmCDP(ctx, ready.Endpoint)
 	api.markReady(ready)
-	defer api.ready.Store(nil)
+	defer func() {
+		api.ready.Store(nil)
+		api.closeWarmCDP()
+	}()
 	logger.Info("Chromium ready", "browser", ready.Browser, "prepareMs", prepared.Sub(began).Milliseconds(),
 		"displayMs", displayed.Sub(began).Milliseconds(), "readyMs", time.Since(began).Milliseconds())
 	go st.watch(ctx)
