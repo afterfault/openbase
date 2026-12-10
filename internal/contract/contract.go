@@ -13,8 +13,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -518,19 +520,101 @@ type Checkpoint struct {
 // MaxSeedTabs bounds the tabs a fork copies.
 const MaxSeedTabs = 32
 
+// Page state a live fork's seed can carry on top of cookies, tabs and DOM
+// storage (the request's "carry" list).
+const (
+	CarryIndexedDB = "indexeddb"
+	CarryForms     = "forms"
+	CarryScroll    = "scroll"
+)
+
+// CarryItems is every carry item, the default list.
+var CarryItems = []string{CarryIndexedDB, CarryForms, CarryScroll}
+
+// Limits on the page state a seed carries. What does not fit is left out and
+// reported in Carried.Skipped.
+const (
+	// MaxCarryRecords bounds the records of one IndexedDB object store.
+	MaxCarryRecords = 5000
+	// MaxCarryValueBytes bounds one record (key and value, encoded).
+	MaxCarryValueBytes = 1 << 20
+	// MaxCarryIndexedDBBytes bounds the encoded IndexedDB of all tabs.
+	MaxCarryIndexedDBBytes = 8 << 20
+	// MaxCarryDatabases bounds the databases of one tab's origin.
+	MaxCarryDatabases = 50
+	// MaxCarryFields bounds the form fields of one tab.
+	MaxCarryFields = 500
+	// MaxCarryFieldBytes bounds one form field's value.
+	MaxCarryFieldBytes = 64 << 10
+	// MaxCarryFormBytes bounds the encoded form fields of all tabs.
+	MaxCarryFormBytes = 1 << 20
+	// MaxCarrySkips bounds the entries of Carried.Skipped.
+	MaxCarrySkips = 64
+)
+
 // Seed is a running session's login state as a live fork copies it: the
-// cookie jar (Storage.getCookies' list) and each open tab.
+// cookie jar (Storage.getCookies' list) and each open tab. Carry is the page
+// state the fork asked for (CarryItems); Skipped is what the source's agent
+// left out of it.
 type Seed struct {
 	Cookies json.RawMessage `json:"cookies,omitempty"`
 	Tabs    []SeedTab       `json:"tabs"`
+	Carry   []string        `json:"carry,omitempty"`
+	Skipped []CarrySkip     `json:"skipped,omitempty"`
 }
 
 // SeedTab is one tab: its URL, its origin's localStorage and the tab's
-// sessionStorage, as key/value pairs.
+// sessionStorage, as key/value pairs, and its top frame's page state.
+// IndexedDB and Forms are JSON the source agent's capture script wrote and
+// only the fork agent's restore script reads, as data.
 type SeedTab struct {
-	URL     string      `json:"url"`
-	Local   [][2]string `json:"local,omitempty"`
-	Session [][2]string `json:"session,omitempty"`
+	URL       string          `json:"url"`
+	Local     [][2]string     `json:"local,omitempty"`
+	Session   [][2]string     `json:"session,omitempty"`
+	IndexedDB json.RawMessage `json:"indexedDB,omitempty"`
+	Forms     json.RawMessage `json:"forms,omitempty"`
+	Scroll    *[2]float64     `json:"scroll,omitempty"`
+}
+
+// CarrySkip is page state a fork left out: Item is a carry item, Tab the
+// tab's index, What the database, object store or field (from the page,
+// shortened), Reason one of limit, too_large, unsupported, origin_changed,
+// page_changed, missing, exists, timeout or failed, Count how many.
+type CarrySkip struct {
+	Item   string `json:"item"`
+	Tab    int    `json:"tab"`
+	What   string `json:"what,omitempty"`
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+// Carried is what a live fork's seed brought into its browser. IndexedDB,
+// Forms and Scroll are set when the fork asked for them.
+type Carried struct {
+	Cookies        int            `json:"cookies"`
+	Tabs           int            `json:"tabs"`
+	LocalStorage   int            `json:"localStorage"`
+	SessionStorage int            `json:"sessionStorage"`
+	IndexedDB      *CarriedIDB    `json:"indexeddb,omitempty"`
+	Forms          *CarriedFields `json:"forms,omitempty"`
+	Scroll         *CarriedScroll `json:"scroll,omitempty"`
+	Skipped        []CarrySkip    `json:"skipped"`
+}
+
+// CarriedIDB counts the IndexedDB databases and records written.
+type CarriedIDB struct {
+	Databases int `json:"databases"`
+	Records   int `json:"records"`
+}
+
+// CarriedFields counts the form fields set.
+type CarriedFields struct {
+	Fields int `json:"fields"`
+}
+
+// CarriedScroll counts the tabs scrolled back to their position.
+type CarriedScroll struct {
+	Tabs int `json:"tabs"`
 }
 
 // Validate bounds a seed from another sandbox before it is used.
@@ -541,12 +625,38 @@ func (s Seed) Validate() error {
 	if c := bytes.TrimSpace(s.Cookies); len(c) > 0 && c[0] != '[' {
 		return errors.New("cookies must be a list")
 	}
+	if len(s.Carry) > len(CarryItems) || len(s.Skipped) > MaxCarrySkips {
+		return errors.New("invalid carry")
+	}
+	for _, c := range s.Carry {
+		if !slices.Contains(CarryItems, c) {
+			return errors.New("invalid carry")
+		}
+	}
+	idb, forms := 0, 0
 	for _, t := range s.Tabs {
 		if len(t.URL) > 8<<10 || len(t.Local)+len(t.Session) > 10000 || strings.ContainsAny(t.URL, "\x00\r\n") {
 			return errors.New("invalid tab")
 		}
+		if !jsonList(t.IndexedDB) || !jsonList(t.Forms) {
+			return errors.New("invalid tab page state")
+		}
+		if t.Scroll != nil && (math.IsNaN(t.Scroll[0]) || math.IsNaN(t.Scroll[1]) || math.Abs(t.Scroll[0]) > 1e9 || math.Abs(t.Scroll[1]) > 1e9) {
+			return errors.New("invalid tab scroll")
+		}
+		idb += len(t.IndexedDB)
+		forms += len(t.Forms)
+	}
+	if idb > MaxCarryIndexedDBBytes || forms > MaxCarryFormBytes {
+		return errors.New("page state too large")
 	}
 	return nil
+}
+
+// jsonList is true for nothing or a JSON list.
+func jsonList(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) == 0 || (raw[0] == '[' && json.Valid(raw))
 }
 
 // SelfConnect describes the session's public connect endpoint so the agent can
