@@ -204,10 +204,11 @@ func TestLiveForkBench(t *testing.T) {
 
 // testCheckpoints sets how the KVM tests checkpoint from the environment:
 // OPENBASE_FIRECRACKER_TEST_CHECKPOINTS is diff (the default), full, or
-// full-sync (full and synced to disk, as before diff checkpoints), and
-// checkpoints go to a new directory under
-// OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR (such as one on tmpfs) when it
-// is set.
+// full-sync (full and synced to disk, as before diff checkpoints).
+// Checkpoints, 1 GiB each, go to a new directory under
+// OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR (such as one on tmpfs), else under
+// the test's temporary directory, never in the state directory: that one may
+// be under /tmp for its short socket paths, on a small filesystem.
 func testCheckpoints(t *testing.T, cfg *Config) {
 	t.Helper()
 	switch m := os.Getenv("OPENBASE_FIRECRACKER_TEST_CHECKPOINTS"); m {
@@ -219,14 +220,16 @@ func testCheckpoints(t *testing.T, cfg *Config) {
 	default:
 		t.Fatalf("OPENBASE_FIRECRACKER_TEST_CHECKPOINTS=%q: want diff, full or full-sync", m)
 	}
-	if root := os.Getenv("OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR"); root != "" {
-		dir, err := os.MkdirTemp(root, "obfc-cp")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		cfg.CheckpointDir = dir
+	root := os.Getenv("OPENBASE_FIRECRACKER_TEST_CHECKPOINT_DIR")
+	if root == "" {
+		root = os.TempDir()
 	}
+	dir, err := os.MkdirTemp(root, "obfc-cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	cfg.CheckpointDir = dir
 }
 
 // checkpointMode names the checkpoint settings for the logs.

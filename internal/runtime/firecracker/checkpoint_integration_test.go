@@ -8,6 +8,7 @@ package firecracker
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,8 +20,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/afterfault/openbase/internal/safefile"
 )
 
 // TestDiffCheckpointMatchesGuestMemoryOnKVM checks the dirty page log that
@@ -75,71 +74,7 @@ func TestDiffCheckpointMatchesGuestMemoryOnKVM(t *testing.T) {
 					(window.keep = window.keep || []).push(a);
 					return "ok";
 				})`, round, round))
-				dir, err := os.MkdirTemp(d.cfg.checkpoints(), "cmp")
-				if err != nil {
-					t.Fatal(err)
-				}
-				diffMem, live := filepath.Join(dir, "diff.mem"), filepath.Join(dir, "live.mem")
-				fullMem, liveAfter := filepath.Join(dir, "full.mem"), filepath.Join(dir, "live-after-full.mem")
-				withFull := round == 0
-				v.op.Lock()
-				if err := v.m.Pause(ctx); err != nil {
-					v.op.Unlock()
-					t.Fatal(err)
-				}
-				t0 := time.Now()
-				err = v.m.CreateSnapshot(ctx, SnapshotRequest{State: filepath.Join(dir, "diff.vm"), Mem: diffMem, Diff: true})
-				took := time.Since(t0)
-				if err == nil {
-					err = readGuest(v.m.Pid(), addr, size, live)
-				}
-				if err == nil && withFull {
-					err = v.m.CreateSnapshot(ctx, SnapshotRequest{State: filepath.Join(dir, "full.vm"), Mem: fullMem})
-					if err == nil {
-						err = readGuest(v.m.Pid(), addr, size, liveAfter)
-					}
-				}
-				err = errors.Join(err, v.m.Resume(ctx))
-				var written int64
-				if err == nil {
-					written, err = fillHoles(diffMem, v.image)
-				}
-				// The next round continues from the last snapshot, which
-				// cleared the dirty log: the full one in the first round,
-				// as after a failed checkpoint, else this diff.
-				next := diffMem
-				if withFull {
-					next = fullMem
-				}
-				d.setImageLocked(v, d.openFile(next))
-				v.op.Unlock()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if withFull {
-					same, err := differingPages(fullMem, liveAfter)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(same) != 0 {
-						t.Fatalf("round %d: the full snapshot differs from guest memory read right after it at %s, so the read is not a valid reference", round, offsets(same))
-					}
-					changed, err := differingPages(live, liveAfter)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Logf("round %d: creating the full snapshot changed %d guest pages, at %s", round, len(changed), offsets(changed))
-				}
-				differ, err := differingPages(diffMem, live)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Logf("round %d: the diff wrote %.1f MiB in %v; %d pages differ from guest memory", round,
-					float64(written)/(1<<20), took.Round(time.Millisecond), len(differ))
-				if len(differ) != 0 {
-					t.Fatalf("round %d: the completed diff differs from guest memory at %s", round, offsets(differ))
-				}
-				_ = os.RemoveAll(dir)
+				diffRound(ctx, t, d, v, addr, size, round)
 			}
 			if st := appState(ctx, t, page); st.Who != "user:round2" {
 				t.Fatalf("source after the rounds: %+v", st)
@@ -208,36 +143,137 @@ func guestMapping(pid int, size int64, image os.FileInfo) (uintptr, error) {
 	return found[0], nil
 }
 
-// readGuest copies size bytes of guest memory at addr in process pid to a
-// new file at path. process_vm_readv lets a uffd-backed page fault in
-// through the page server, as Firecracker's own dump does.
-func readGuest(pid int, addr uintptr, size int64, path string) error {
-	out, err := safefile.CreateFile(path, 0o600)
-	if err != nil {
-		return err
+// diffRound takes one diff checkpoint of v by hand and checks it. With the
+// vCPUs stopped it writes the diff, completes it from v's image, and
+// compares it with the guest's memory read from the Firecracker process,
+// streamed, so no copy of guest memory is written. The first round also
+// takes a full snapshot in the same pause. That snapshot must equal guest
+// memory read right after it, which shows the read sees what Firecracker
+// dumps, and the round logs the pages creating it changed. The files go in a
+// directory of their own under the checkpoint directory, removed when the
+// round ends, failed or not.
+func diffRound(ctx context.Context, t *testing.T, d *Driver, v *vm, addr uintptr, size int64, round int) {
+	t.Helper()
+	withFull := round == 0
+	need := size + 1<<20
+	if withFull {
+		need *= 2
 	}
-	buf := make([]byte, 4<<20)
+	if err := hasRoom(d.cfg.checkpoints(), need); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(d.cfg.checkpoints(), "cmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	diffMem, fullMem := filepath.Join(dir, "diff.mem"), filepath.Join(dir, "full.mem")
+	var (
+		took              time.Duration
+		written           int64
+		differ, fullDiffs []int64
+		changed           []int64
+	)
+	pid := v.m.Pid()
+	paused := func() error {
+		t0 := time.Now()
+		if err := v.m.CreateSnapshot(ctx, SnapshotRequest{State: filepath.Join(dir, "diff.vm"), Mem: diffMem, Diff: true}); err != nil {
+			return err
+		}
+		took = time.Since(t0)
+		var err error
+		if written, err = fillHoles(diffMem, v.image); err != nil {
+			return err
+		}
+		if differ, err = compareGuest(pid, addr, size, diffMem); err != nil {
+			return err
+		}
+		// The next round continues from the last snapshot, which cleared
+		// the dirty log: this diff, or the full one in the first round (as
+		// after a failed checkpoint).
+		next := diffMem
+		if withFull {
+			if err := v.m.CreateSnapshot(ctx, SnapshotRequest{State: filepath.Join(dir, "full.vm"), Mem: fullMem}); err != nil {
+				return err
+			}
+			if fullDiffs, err = compareGuest(pid, addr, size, fullMem); err != nil {
+				return err
+			}
+			if changed, err = differingPages(diffMem, fullMem); err != nil {
+				return err
+			}
+			next = fullMem
+		}
+		d.setImageLocked(v, d.openFile(next))
+		return nil
+	}
+	v.op.Lock()
+	err = v.m.Pause(ctx)
+	if err == nil {
+		err = paused()
+		err = errors.Join(err, v.m.Resume(context.WithoutCancel(ctx)))
+	}
+	v.op.Unlock()
+	if err != nil {
+		t.Fatalf("round %d: %v", round, err)
+	}
+	if withFull {
+		if len(fullDiffs) != 0 {
+			t.Fatalf("round %d: the full snapshot differs from guest memory read right after it at %s, so the read is not a valid reference", round, offsets(fullDiffs))
+		}
+		// The diff matched guest memory before the full snapshot (checked
+		// below), so these are the pages creating the full one changed.
+		t.Logf("round %d: creating the full snapshot changed %d guest pages, at %s", round, len(changed), offsets(changed))
+	}
+	t.Logf("round %d: the diff wrote %.1f MiB in %v; %d pages differ from guest memory", round,
+		float64(written)/(1<<20), took.Round(time.Millisecond), len(differ))
+	if len(differ) != 0 {
+		t.Fatalf("round %d: the completed diff differs from guest memory at %s", round, offsets(differ))
+	}
+}
+
+// compareGuest compares size bytes of guest memory at addr in process pid
+// with the file at path, page by page, in 4 MiB chunks, and returns the
+// offsets of the pages that differ. process_vm_readv lets a uffd-backed page
+// fault in through the page server, as Firecracker's own dump does.
+func compareGuest(pid int, addr uintptr, size int64, path string) ([]int64, error) {
+	f, err := os.Open(path) // #nosec G304 -- test files
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() != size {
+		return nil, fmt.Errorf("%s is %d bytes, want %d", path, st.Size(), size)
+	}
+	var out []int64
+	mem, file := make([]byte, 4<<20), make([]byte, 4<<20)
 	for off := int64(0); off < size; {
-		n := min(int64(len(buf)), size-off)
-		local := []unix.Iovec{{Base: &buf[0]}}
+		n := min(int64(len(mem)), size-off)
+		local := []unix.Iovec{{Base: &mem[0]}}
 		local[0].SetLen(int(n))
 		remote := []unix.RemoteIovec{{Base: addr + uintptr(off), Len: int(n)}}
 		got, err := unix.ProcessVMReadv(pid, local, remote, 0)
 		if err != nil {
-			_ = out.Close()
-			return fmt.Errorf("process_vm_readv at guest %#x: %w", off, err)
+			return nil, fmt.Errorf("process_vm_readv at guest %#x: %w", off, err)
 		}
-		if got <= 0 {
-			_ = out.Close()
-			return fmt.Errorf("process_vm_readv at guest %#x read %d bytes", off, got)
+		if got <= 0 || got%pageSize != 0 && off+int64(got) != size {
+			return nil, fmt.Errorf("process_vm_readv at guest %#x read %d bytes", off, got)
 		}
-		if _, err := out.WriteAt(buf[:got], off); err != nil {
-			_ = out.Close()
-			return err
+		if _, err := f.ReadAt(file[:got], off); err != nil {
+			return nil, err
+		}
+		for p := 0; p < got; p += pageSize {
+			if !bytes.Equal(mem[p:min(p+pageSize, got)], file[p:min(p+pageSize, got)]) {
+				out = append(out, off+int64(p))
+			}
 		}
 		off += int64(got)
 	}
-	return out.Close()
+	return out, nil
 }
 
 // differingPages compares two memory files page by page and returns the
