@@ -105,7 +105,7 @@ func (d *Driver) Host(ctx context.Context) (runtime.Host, error) {
 	if err != nil {
 		return runtime.Host{}, err
 	}
-	return runtime.Host{CPUs: info.Info.NCPU, Memory: info.Info.MemTotal}, nil
+	return runtime.Host{CPUs: info.Info.NCPU, Memory: info.Info.MemTotal, Daemon: d.c.DaemonHost()}, nil
 }
 
 // Close releases the Docker client transport.

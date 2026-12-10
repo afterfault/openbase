@@ -79,13 +79,17 @@ type liveForks struct {
 	// of that fork went (a chan error), so the call tries its next fork
 	// only then.
 	admits sync.Map
+	// until holds, by fork session ID, when its call's wait ends: a fork
+	// admitted for a warm pool that has to start cold after all waits for
+	// its start slot until then (startSlot).
+	until sync.Map
 }
 
-// startPoll is about how often a fork call waiting for a start slot tries
+// forkPoll is about how often a fork call waiting for a start slot tries
 // again when no start on this replica ended (one on another replica may
 // have); each wait is jittered by a quarter either way. A variable for
 // tests.
-var startPoll = time.Second
+var forkPoll = time.Second
 
 const (
 	// maxWaitingCalls and maxWaitingCallsPerProject bound the fork calls
@@ -192,6 +196,7 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 			q.StartReserve = s.startReserve()
 			admitted := make(chan error, 1)
 			s.forkq.admits.Store(q.ID, admitted)
+			s.forkq.until.Store(q.ID, deadline)
 			s.fork.seeds.Store(q.ID, cur)
 			done := make(chan struct{})
 			wg.Go(func() {
@@ -201,6 +206,7 @@ func (s *Service) startForks(ctx context.Context, project, id string, n int, p s
 				defer s.fork.seeds.Delete(q.ID)
 				defer s.forkq.carried.Delete(q.ID)
 				defer s.forkq.admits.Delete(q.ID)
+				defer s.forkq.until.Delete(q.ID)
 				// Once admitted, the start runs to its end even when the
 				// caller goes away, so a fork never runs without its seed.
 				r, err := create(context.WithoutCancel(ctx), q)
@@ -261,7 +267,7 @@ type forkWait struct {
 }
 
 // wait waits for a start slot to be freed on this replica (startEnded) or
-// for a jittered startPoll, at most until deadline. It reports whether to
+// for a jittered forkPoll, at most until deadline. It reports whether to
 // try again, and gone when the caller went away. A call over the waiting
 // caps (maxWaitingCalls, maxWaitingCallsPerProject) does not wait.
 func (w *forkWait) wait(ctx context.Context, deadline time.Time) (again, gone bool) {
@@ -286,7 +292,7 @@ func (w *forkWait) wait(ctx context.Context, deadline time.Time) (again, gone bo
 	}
 	q.waiters = append(q.waiters, w.wake)
 	q.mu.Unlock()
-	t := time.NewTimer(min(left, startPoll*3/4+rand.N(startPoll/2))) // #nosec G404 -- poll jitter, not a secret
+	t := time.NewTimer(min(left, forkPoll*3/4+rand.N(forkPoll/2))) // #nosec G404 -- poll jitter, not a secret
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

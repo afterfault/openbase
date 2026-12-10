@@ -89,10 +89,10 @@
 | `OPENBASE_DEFAULT_CONCURRENCY` | `25` | Maximum live sessions for a newly created project, e.g. `4`. |
 | `OPENBASE_SEARCH_URL` | Unset (compose and `openbase up`: `http://searxng:8080`) | Base URL of the SearXNG instance behind `POST /v1/search`, e.g. `http://searxng:8080`. Compose runs one by default; an empty value turns search off. Hosted providers and engine health are in [search.md](search.md). |
 | `OPENBASE_SEARCH_PLAN` | `auto` | When `POST /v1/search` splits a long question into short keyword queries and merges their results: `auto` (long multi-part questions on the built-in engines), `off` (every query as sent) or `always` (every query that splits, on any backend). See [search.md](search.md#multi-part-questions). |
-| `OPENBASE_MAX_SESSIONS` | `auto`; `50` in the Helm chart and the operator | Maximum live (pending or running) sessions across the whole deployment, counted over every replica. A create over it is answered `429` with `Retry-After` at once, and a message such as `capacity: all 16 sessions in use, retry in 5 s`, instead of waiting for a browser the hosts cannot start. `auto` derives it from the Docker host when the control plane starts, by the rules in [Admission](#admission) (14 on an 8-CPU, 8 GiB host with the defaults). The Kubernetes runtime has no single host, so `auto` there means no cap: set it to what the session nodes hold. `0` is no cap. A number is used as set, with no memory guard. See [slo.md](slo.md#admission-and-capacity). |
-| `OPENBASE_MAX_STARTING` | `auto`; `10` in the Helm chart and the operator | Maximum sessions starting (pending) at once across the deployment. A create over it is answered `429` at once with `capacity: N starting, retry in X s`, so a burst larger than the host can start is told to retry instead of waiting out the start timeout. A session a warm pool serves starts no browser, so it neither waits for nor holds a start slot: a create the cap refuses while a pool has a ready browser is admitted for the pool, and if no pool serves it after all (its browser went to another create, or its settings match no pool) it waits for a start slot before it starts cold. A [live fork](live-fork.md#waiting-for-a-start-slot) that needs a cold start waits for a slot instead, up to its `waitSec`. Pool refills are not sessions; `OPENBASE_WARM_POOL_PARALLEL` limits them. `auto` is half the Docker host's CPUs, at least 2 and at most `OPENBASE_MAX_SESSIONS`; with the Kubernetes runtime it means no cap. `0` is no cap. |
-| `OPENBASE_SESSION_WORKING_SET` | `512m` | Memory a session is expected to use, which `OPENBASE_MAX_SESSIONS=auto` sizes the host by, never more than `OPENBASE_SESSION_MEMORY`. A session on a small page uses about 225 MiB and one on a heavy page about 650 MiB ([benchmarks.md](benchmarks.md#memory-and-scale)); raise it if your pages are heavy. Same forms as `OPENBASE_SESSION_MEMORY`, e.g. `768m`. |
-| `OPENBASE_HOST_MEMORY_FLOOR` | `auto` | The memory guard of `OPENBASE_MAX_SESSIONS=auto`: while the session host's available memory (`MemAvailable`) is under it, a create is answered `429` with `Retry-After` and `capacity: the session host is low on memory, retry in N s`, and warm-pool refills pause. Running sessions are not touched. `auto` is the larger of 10% of the host's memory and 512 MiB (about 800 MiB on an 8 GiB host); a byte size sets it, e.g. `1g`. Off with a number for `OPENBASE_MAX_SESSIONS`, and where the control plane cannot read the session host's memory ([Admission](#admission)). |
+| `OPENBASE_MAX_SESSIONS` | `auto`; `50` in the Helm chart and the operator | Maximum live (pending or running) sessions across the whole deployment, counted over every replica. A create over it is answered `429` with `Retry-After` at once, and a message such as `capacity: all 16 sessions in use, retry in 5 s`, instead of waiting for a browser the hosts cannot start. `auto` derives it from the Docker host when the control plane starts, by the rules in [Admission](#admission) (9 on an 8-CPU, 8 GiB host with the defaults). The Kubernetes runtime has no single host, so `auto` there means no cap: set it to what the session nodes hold. `0` is no cap. A number is used as set, with no memory guard. See [slo.md](slo.md#admission-and-capacity). |
+| `OPENBASE_MAX_STARTING` | `auto`; `10` in the Helm chart and the operator | Maximum sessions starting (pending) at once across the deployment. A create over it is answered `429` at once with `capacity: N starting, retry in X s`, so a burst larger than the host can start is told to retry instead of waiting out the start timeout. A session a warm pool serves starts no browser, so it neither waits for nor holds a start slot. A create the cap refuses is admitted for a pool only when a pool whose settings match it (the rule a claim uses) has more ready browsers than creates already admitted for it this way; every other create over the cap gets the `429` at once. If its browser then goes to another create, it waits up to 5 s for a start slot, then is refused with the same `429` and `Retry-After` (a retry with the same idempotency key is a new create). Every cold start holds a start slot, including the cold retry of a session whose warm browser failed to start. A [live fork](live-fork.md#waiting-for-a-start-slot) that needs a cold start waits for a slot instead, up to its `waitSec`. Pool refills are not sessions; `OPENBASE_WARM_POOL_PARALLEL` limits them. `auto` is half the Docker host's CPUs, at least 2 and at most `OPENBASE_MAX_SESSIONS`; with the Kubernetes runtime it means no cap. `0` is no cap. |
+| `OPENBASE_SESSION_WORKING_SET` | `768m` | Memory a session is expected to use, which `OPENBASE_MAX_SESSIONS=auto` sizes the host by and the memory guard counts each start at, never more than `OPENBASE_SESSION_MEMORY`. A session on a small page uses about 225 MiB and one on a heavy page about 650 MiB ([benchmarks.md](benchmarks.md#memory-and-scale)); raise it if your sessions use more. Same forms as `OPENBASE_SESSION_MEMORY`, e.g. `1g`. |
+| `OPENBASE_HOST_MEMORY_FLOOR` | `auto` | The memory guard of `OPENBASE_MAX_SESSIONS=auto`: a create is admitted only while the session host's available memory (`MemAvailable`), less `OPENBASE_SESSION_WORKING_SET` for it and for each start the host does not show yet, stays at or above it; otherwise it is answered `429` with `Retry-After` and `capacity: the session host is low on memory, retry in N s`. Refills of the warm pools obey the same rule ([Admission](#admission)). Running sessions are not touched. `auto` is the larger of 10% of the host's memory and 512 MiB (about 800 MiB on an 8 GiB host); a byte size sets it, e.g. `1g`. Off with a number for `OPENBASE_MAX_SESSIONS`, and where the control plane cannot read the session host's memory ([Admission](#admission)). |
 | `OPENBASE_CAPACITY_RETRY_AFTER` | `5s` | `Retry-After` on a `429` for project or deployment capacity, rounded up to whole seconds; `1s` to `10m`. |
 | `OPENBASE_INBOX_SMTP_ADDR` | Unset (compose: `0.0.0.0:2525`) | Enables the test inbox: a catch-all SMTP sink on this `host:port` that accepts mail for inboxes created through `POST /v1/x/inboxes`, so agents can finish signup and email-verification flows, e.g. `127.0.0.1:2525`. Plain SMTP without TLS or AUTH, and it never relays: mail to any other address is refused. Expose it only to the apps under test. |
 | `OPENBASE_INBOX_DOMAIN` | `inbox.openbase.test` | Domain of every inbox address; the app under test must deliver this domain's mail to the SMTP listener (configure its SMTP host directly, no DNS is needed), e.g. `mail.test.example.org`. |
@@ -110,29 +110,44 @@ the log line `session admission` gives the result, the values it used and the ru
 `cpu` or `networks`):
 
 - **Memory:** 90% of the Docker host's memory at `OPENBASE_SESSION_WORKING_SET` per session (at most
-  `OPENBASE_SESSION_MEMORY`), rounded to the nearest session.
+  `OPENBASE_SESSION_MEMORY`), rounded down.
 - **CPU:** four times the host's CPUs divided by `OPENBASE_SESSION_CPUS`.
 - **Networks** (per-session networks only): the networks the Docker daemon's address pools can still allocate,
-  counting the ones this installation's sessions hold, less one per browser each warm pool may hold (its `max`). The
-  daemon reports its pools only when `daemon.json` sets them; otherwise Docker's defaults are assumed (31 networks) and
-  the log line says so.
+  counting the ones this installation's sessions hold, less one per browser of each warm pool's `size`. A claim hands
+  its warm browser's network to the session, and a pool grows past its `size` only into networks still free (see
+  [Warm pool size](#warm-pool-size)). The daemon reports its pools only when `daemon.json` sets them; otherwise
+  Docker's defaults are assumed (31 networks) and the log line says so.
 
-On an 8-CPU, 8 GiB host with the defaults (working set 512 MiB, 2 CPUs per session, the compose stack's pool of 2):
+On an 8-CPU, 8 GiB host with the defaults (working set 768 MiB, 2 CPUs per session, the compose stack's pool of 2):
 
 | Rule | Arithmetic | Sessions |
 | --- | --- | --- |
-| Memory | 0.9 × 7.77 GiB (what the kernel reports of 8 GiB) / 512 MiB = 13.98 | 14 |
+| Memory | 0.9 × 7.77 GiB (what the kernel reports of 8 GiB) / 768 MiB = 9.32 | 9 |
 | CPU | 4 × 8 CPUs / 2 | 16 |
-| Networks, stock daemon | 31 networks, less 4 the stack holds (`docker0`, the compose stack's backend and search networks, the session network), less 8 for the pool (`max` 8) | 19 |
-| **auto** | fewest | **14, bound by memory** |
+| Networks, stock daemon | 31 networks, less 4 the stack holds (`docker0`, the compose stack's backend and search networks, the session network), less 2 for the pool (`size` 2) | 25 |
+| **auto** | fewest | **9, bound by memory** |
 
 The same host counted at the 2 GiB limit holds 3. A working set is what a session is expected to use, not a ceiling,
-so this overcommits memory, and auto sizes by it only where the control plane can read the session host's available
-memory: it runs on that host (the compose stack, `openbase up`). There the memory guard applies: while the host's
-available memory is under `OPENBASE_HOST_MEMORY_FLOOR`, new creates are refused with `429` and `Retry-After` and
-warm-pool refills pause, so the host is not pushed into the kernel's OOM killer; running sessions are not touched.
-Where the control plane cannot read it (a Docker daemon on another machine, a host without `/proc/meminfo`), the log
-says so in one line and auto counts each session at `OPENBASE_SESSION_MEMORY`, with no guard.
+so this overcommits memory, and auto sizes by it only with the Docker runtime and only where the control plane can
+read the session host's available memory: the Docker daemon is on a local socket and its host's memory is the
+control plane's own (the compose stack, `openbase up`). Any other runtime that reports a host keeps sizing by
+`OPENBASE_SESSION_MEMORY`. Where the control plane cannot read it (a Docker daemon reached over TCP or SSH, one on
+another machine, a host without `/proc/meminfo`), the log says so in one line and auto counts each session at
+`OPENBASE_SESSION_MEMORY`, with no guard.
+
+The memory guard applies where auto sizes by the working set. Admission counts the starts the host's available memory
+does not show yet: sessions admitted and not yet running, sessions that started in the last 30 s, and warm browsers
+starting. A create is admitted only while the available memory, less `OPENBASE_SESSION_WORKING_SET` for each of those
+and for the create itself, stays at or above `OPENBASE_HOST_MEMORY_FLOOR`; this is decided under the admission lock,
+so a burst cannot pass on one reading. Otherwise the create gets `429` with `Retry-After` and `capacity: the session
+host is low on memory`. Warm-pool refills start only as many browsers as the same rule leaves room for. A cold start,
+first or retried, does not begin while the available memory is under the floor: it waits up to 5 s for the host to
+recover, then the create gets the same `429`. The guard stops new starts when the host is low; it cannot stop sessions
+that are already running from growing. A host whose sessions each use more than the working set should raise
+`OPENBASE_SESSION_WORKING_SET` or set `OPENBASE_MAX_SESSIONS`.
+
+When upgrading from a release without these rules, drain the replicas before the new version starts: a replica of the
+older version that adopts a session admitted for a warm pool starts it without a start slot.
 
 To lift the network bound, give the daemon more address pools in `/etc/docker/daemon.json` and restart Docker:
 
@@ -149,12 +164,15 @@ create right after a burst of releases may find the pools full: it waits up to 1
 Every 2 seconds, and after each claim, the leader keeps each pool at `desired` ready browsers:
 `desired = max(size, ⌈ratio × live sessions⌉, claims and misses in the last minute)`, kept within `min` and `max`
 (without a `ratio`, `desired` is `size`). Browsers above `desired` are removed at the next check; a refill starts at most
-`OPENBASE_WARM_POOL_PARALLEL` browsers per pool at a time, and none while the host is under its memory floor. The
+`OPENBASE_WARM_POOL_PARALLEL` browsers per pool at a time, and only as many as the memory guard leaves room for. The
 ceiling is `max`: with `OPENBASE_WARM_POOL_SIZE=N` it is `max(4×N, 4)`, so a pool of 2 can hold 8 browsers after a
 burst, about 1.8 GiB at 225 MiB per idle browser. It shrinks back once the burst's claims are a minute old, to
 `size` or `⌈ratio × live sessions⌉`, whichever is larger. Ready browsers left by an earlier, larger setting are retired
-when the control plane starts, before it serves a create. Each warm browser also holds a network (see the networks
-rule above).
+when the control plane starts, before it serves a create. Each warm browser also holds a network: auto reserves one
+per browser of a pool's `size` (see the networks rule above), and a pool grows past its `size` only while the Docker
+daemon has a session network free. A refill that finds none is skipped and tried again at a later check; the log says
+so once per pause. With no pool configured, browsers an earlier configuration left starting or half claimed are
+removed once they are found, and the pool manager then stops.
 
 ## Command-line clients
 

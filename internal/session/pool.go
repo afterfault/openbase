@@ -5,6 +5,7 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	mrand "math/rand/v2"
 	"net/http"
 	"slices"
 	"sync"
@@ -49,9 +51,10 @@ type pools struct {
 	// any, a pool refills only up to its size, and grows past it after they
 	// end, so a create the pool could not serve is not slowed by growth.
 	cold atomic.Int32
-	// paused: the last reconcile found the session host under its memory
-	// floor and started no refill.
-	paused bool
+	// paused: the last reconcile found no room on the session host's
+	// memory for a refill. netPaused: a pool could not grow, or refill, for
+	// want of a session network.
+	paused, netPaused bool
 }
 
 type poolState struct {
@@ -97,23 +100,31 @@ func (s *Service) warmSpec(c config.WarmPool) string {
 
 func (p *pools) enabled() bool { return len(p.cfg) > 0 && p.pooler != nil }
 
-// canServe reports whether a create the start cap refused may be admitted
-// for a warm pool to serve: a pool has a ready browser, and the create is
-// not a fork of a checkpoint (those are admitted as any create is). A live
-// fork may be: its seed goes into a warm browser as into a cold one.
-func (p *pools) canServe(ctx context.Context, cp store.CreateParams) bool {
+// canServe names the warm pool that would serve a create the start cap
+// refused, by the rule a claim uses (match), or reports false: no pool
+// matches its settings, or it is a fork of a checkpoint (those are admitted
+// as any create is). A live fork may be served: its seed goes into a warm
+// browser as into a cold one. Whether that pool has a ready browser to
+// spare is decided at admission (store.CreateParams.WarmFirst).
+func (p *pools) canServe(ctx context.Context, cp store.CreateParams) (string, bool) {
 	if !p.enabled() {
-		return false
+		return "", false
 	}
 	if _, ok := p.s.fork.starts.Load(cp.ID); ok {
-		return false
+		return "", false
 	}
-	for _, c := range p.cfg {
-		if ok, err := p.s.db.HasReadyWarm(ctx, c.Name, p.spec[c.Name]); err == nil && ok {
-			return true
-		}
+	r := store.Session{ID: cmp.Or(cp.ID, "admission"), ProjectID: cp.ProjectID, KeepAlive: cp.KeepAlive, ExtensionID: cp.ExtensionID, Viewport: cp.Viewport,
+		ContextID: cp.ContextID, ContextPersist: cp.ContextPersist, CACertificates: cp.CACertificates, Egress: cp.Egress, RecordSession: cp.RecordSession,
+		FunctionBridge: cp.FunctionBridge, SoftwareWebGL: cp.SoftwareWebGL, BlockResources: cp.BlockResources, Audio: cp.Audio, Camera: cp.Camera,
+		Observe: cp.Observe, BotAuth: cp.BotAuth}
+	l, err := p.s.launch(ctx, r, p.s.startTimeout())
+	if err != nil {
+		return "", false
 	}
-	return false
+	if pool, _ := p.match(l); pool != nil {
+		return pool.Name, true
+	}
+	return "", false
 }
 
 // coldStart marks a cold start in flight; the returned func ends it and,
@@ -209,7 +220,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	pool, why := s.pools.match(l)
 	if pool == nil {
 		if err := s.startSlot(ctx, r); err != nil {
-			return runtime.Instance{}, store.StartQueued, err
+			return runtime.Instance{}, "", err
 		}
 		defer s.pools.coldStart()()
 		i, err := s.rt.Start(ctx, l)
@@ -231,7 +242,7 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 		s.logger.Warn("warm claim failed; starting cold", "session_id", r.ID, "pool", pool.Name, "error", err.Error())
 	}
 	if err := s.startSlot(ctx, r); err != nil {
-		return runtime.Instance{}, store.StartQueued, err
+		return runtime.Instance{}, "", err
 	}
 	// Same isolation as the pool: its runtime class.
 	l.RuntimeClass = pool.RuntimeClass
@@ -240,24 +251,65 @@ func (s *Service) startOrClaim(ctx context.Context, r store.Session, l runtime.L
 	return i, "cold:" + why, err
 }
 
-// startSlot waits until a session admitted for a warm pool that must start
-// cold after all has a start slot (OPENBASE_MAX_STARTING), or ctx ends.
+// startWait is how long a cold start waits for a start slot and for the
+// session host's memory before its create is refused (capacityEnd). A live
+// fork waits as long as its call does, when that is longer (ForkOptions.Wait).
+const startWait = 5 * time.Second
+
+// startPoll is the least pause between one session's start-slot checks;
+// each pause adds up to half as much again at random.
+var startPoll = 250 * time.Millisecond
+
+// Failure details of a create refused for capacity after its admission.
+const (
+	noSlotDetail    = "no start slot came free in time (OPENBASE_MAX_STARTING)"
+	lowMemoryDetail = "the session host stayed under its memory floor (OPENBASE_HOST_MEMORY_FLOOR)"
+)
+
+// capacityEnd is a cold start that waited startWait in vain for a start
+// slot or, with memory, for the session host's memory.
+type capacityEnd struct{ memory bool }
+
+func (e capacityEnd) Error() string {
+	if e.memory {
+		return lowMemoryDetail
+	}
+	return noSlotDetail
+}
+
+// startSlot is the gate of every cold start, first or retried: it waits
+// until the session host is over its memory floor and the session holds a
+// start slot (OPENBASE_MAX_STARTING); a session served from a warm pool, or
+// queued for one, holds none until it takes one here. After startWait (a
+// live fork: when its call stops waiting, if that is later) it gives up
+// with capacityEnd.
 func (s *Service) startSlot(ctx context.Context, r store.Session) error {
-	if r.StartPath != store.StartQueued {
-		return nil
+	deadline := time.Now().Add(startWait)
+	if until, ok := s.forkq.until.Load(r.ID); ok && until.(time.Time).After(deadline) {
+		// The fork's call wakes first when a slot comes free, so a fork
+		// that was admitted and missed its warm browser gets one later
+		// than startWait; its caller asked to wait that long.
+		deadline = until.(time.Time)
 	}
 	for {
-		ok, err := s.db.TakeStartSlot(ctx, r.ID, s.cfg.MaxStarting)
-		if ok {
-			return nil
+		low := s.hostMemoryLow()
+		if !low {
+			ok, err := s.db.TakeStartSlot(ctx, r.ID, s.cfg.MaxStarting)
+			if err != nil {
+				if ctx.Err() == nil {
+					s.logger.Warn("start slot check will retry", "session_id", r.ID, "error", err.Error())
+				}
+			} else if ok {
+				return nil
+			}
 		}
-		if err != nil && ctx.Err() == nil {
-			s.logger.Warn("start slot check will retry", "session_id", r.ID, "error", err.Error())
+		if !time.Now().Before(deadline) {
+			return capacityEnd{memory: low}
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for a start slot: %w", ctx.Err())
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(startPoll + mrand.N(startPoll/2)): // #nosec G404 -- jitter, not security.
 		}
 	}
 }
@@ -321,12 +373,14 @@ func (s *Service) claimWarm(ctx context.Context, pool config.WarmPool, r store.S
 }
 
 // run is the pool manager; it runs on the leader.
+// With no pool configured it only cleans up what an earlier configuration
+// left (browsers still starting or half claimed), and returns once nothing
+// is left.
 func (p *pools) run(ctx context.Context) {
-	if len(p.cfg) == 0 {
-		return
-	}
 	if p.pooler == nil {
-		p.s.logger.Warn("the session runtime does not support warm pools; OPENBASE_WARM_POOLS is ignored")
+		if len(p.cfg) > 0 {
+			p.s.logger.Warn("the session runtime does not support warm pools; OPENBASE_WARM_POOLS is ignored")
+		}
 		return
 	}
 	var starts sync.WaitGroup
@@ -335,10 +389,15 @@ func (p *pools) run(ctx context.Context) {
 	defer t.Stop()
 	for {
 		work, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if err := p.reconcile(work, ctx, &starts); err != nil && work.Err() == nil {
+		err := p.reconcile(work, ctx, &starts)
+		if err != nil && work.Err() == nil {
 			p.s.logger.Warn("warm pool reconcile will retry", "error", err.Error())
 		}
+		done := err == nil && len(p.cfg) == 0 && p.leftovers(work) == 0
 		cancel()
+		if done {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -386,8 +445,10 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		inst, has := instances[w.ID]
 		switch w.State {
 		case "starting":
-			// A start by an earlier leader that never finished.
-			if inflight[w.Pool] == 0 && now.Sub(w.CreatedAt) > s.cfg.StartTimeoutLimit()+15*time.Second {
+			// A start by an earlier leader that never finished, or one for
+			// a pool no longer configured (its starter, if alive, finds the
+			// row gone and removes its sandbox).
+			if pool == nil || inflight[w.Pool] == 0 && now.Sub(w.CreatedAt) > s.cfg.StartTimeoutLimit()+15*time.Second {
 				p.drop(ctx, w, inst, has)
 				continue
 			}
@@ -426,12 +487,19 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		}
 		_ = s.rt.Remove(ctx, inst.ID) // no row: left by a crashed start
 	}
+	if len(p.cfg) == 0 {
+		return nil
+	}
 	live := -1
-	low := s.hostMemoryLow()
+	room, err := p.memoryRoom(ctx)
+	if err != nil {
+		return err
+	}
+	low := room == 0
 	p.mu.Lock()
 	if low != p.paused {
 		if low {
-			s.logger.Warn("warm pool refills paused: the session host's available memory is under OPENBASE_HOST_MEMORY_FLOOR", "floor_mib", s.memoryFloor>>20)
+			s.logger.Warn("warm pool refills paused: the session host's available memory, less the working set of each start it does not show yet, is under OPENBASE_HOST_MEMORY_FLOOR", "floor_mib", s.memoryFloor>>20)
 		} else {
 			s.logger.Info("warm pool refills resumed: the session host's available memory is back over its floor")
 		}
@@ -457,8 +525,20 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		if now.Before(st.backoff) || low {
 			n = 0
 		}
+		n = min(n, room)
+		p.mu.Unlock()
+		if grow := have + n - c.Size; n > 0 && grow > 0 {
+			// Past its size a pool holds networks sessions may need: it
+			// grows only into networks still free.
+			if free := p.freeNetworks(ctx); free >= 0 && grow > free {
+				n -= grow - free
+				p.networksPaused(c.Name)
+			}
+		}
+		p.mu.Lock()
 		if n > 0 {
 			st.inflight += n
+			room -= n
 		}
 		p.mu.Unlock()
 		for range max(n, 0) {
@@ -469,6 +549,70 @@ func (p *pools) reconcile(ctx, life context.Context, starts *sync.WaitGroup) err
 		}
 	}
 	return nil
+}
+
+// memoryRoom is how many refills the session host's memory has room for
+// (store.MemoryGuard), counting the starts it does not show yet.
+func (p *pools) memoryRoom(ctx context.Context) (int, error) {
+	g := p.s.memoryGuard()
+	if g.Floor <= 0 {
+		return math.MaxInt, nil
+	}
+	unseen, err := p.s.db.UnseenStarts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return g.Room(unseen), nil
+}
+
+// freeNetworks is how many more session networks the runtime can create
+// now; negative when it does not say (no such bound).
+func (p *pools) freeNetworks(ctx context.Context) int {
+	nr, ok := p.s.rt.(runtime.NetworkReporter)
+	if !ok {
+		return -1
+	}
+	n, err := nr.SessionNetworks(ctx)
+	if err != nil {
+		return -1
+	}
+	return n.Free
+}
+
+// networksPaused logs, once until a refill succeeds again, that a pool did
+// not start a browser for want of a session network.
+func (p *pools) networksPaused(pool string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pauseNetworks(pool)
+}
+
+// pauseNetworks is networksPaused with p.mu held.
+func (p *pools) pauseNetworks(pool string) {
+	if !p.netPaused {
+		p.netPaused = true
+		p.s.logger.Info("warm pool growth paused: no session network free; retried as networks free up", "pool", pool)
+	}
+}
+
+// leftovers counts the pool rows and pooled sandboxes still present; -1
+// when they cannot be read.
+func (p *pools) leftovers(ctx context.Context) int {
+	rows, err := p.s.db.Warms(ctx)
+	if err != nil {
+		return -1
+	}
+	list, err := p.s.rt.List(ctx)
+	if err != nil {
+		return -1
+	}
+	n := len(rows)
+	for _, i := range list {
+		if i.Pool != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // desired is how many ready browsers pool c keeps: its size; with a ratio,
@@ -513,18 +657,24 @@ func (p *pools) retireStale(ctx context.Context) error {
 		return err
 	}
 	var gone []string
+	keep := map[string]bool{} // pooled sandboxes another start or claim owns
 	retire := func(w store.Warm) {
-		if ok, _ := s.db.RetireWarm(ctx, w.ID); ok && w.RuntimeID != "" {
+		ok, _ := s.db.RetireWarm(ctx, w.ID)
+		switch {
+		case !ok:
+			keep[w.ID] = true // claimed by another replica meanwhile
+		case w.RuntimeID != "":
 			gone = append(gone, w.RuntimeID)
 		}
 	}
-	keep := map[string]bool{} // pooled sandboxes another start or claim owns
 	ready := map[string][]store.Warm{}
-	now := time.Now()
 	for _, w := range rows {
 		switch {
-		case w.State == "starting" && p.pool(w.Pool) == nil && now.Sub(w.CreatedAt) > s.cfg.StartTimeoutLimit()+15*time.Second:
-			_, _ = s.db.DeleteWarm(ctx, w.ID) // a start that never finished
+		case w.State == "starting" && p.pool(w.Pool) == nil:
+			// A start for a pool no longer configured: its sandbox goes
+			// with the orphans below, and its starter, if alive, finds the
+			// row gone and removes it too.
+			_, _ = s.db.DeleteWarm(ctx, w.ID)
 		case w.State != "ready":
 			keep[w.ID] = true
 		case p.pool(w.Pool) == nil || w.Spec != p.spec[w.Pool]:
@@ -616,14 +766,20 @@ func (p *pools) start(ctx context.Context, c config.WarmPool) {
 	p.mu.Lock()
 	st := p.state[c.Name]
 	st.inflight--
-	if err != nil && ctx.Err() == nil {
+	switch {
+	case err != nil && startCause(err.Error()) == "address pool exhausted":
+		// No session network free: not the pool's failure. The next
+		// reconcile tries again; the pause is logged once.
+		p.pauseNetworks(c.Name)
+	case err != nil && ctx.Err() == nil:
 		st.failures++
 		wait := min(time.Duration(1<<min(st.failures-1, 6))*time.Second, time.Minute)
 		st.backoff = time.Now().Add(wait)
 		s.logger.Warn("warm sandbox failed to start; pool backs off", "pool", c.Name, "retry_in", wait.String(), "error", err.Error())
-	} else if err == nil {
+	case err == nil:
 		st.failures = 0
 		st.backoff = time.Time{}
+		p.netPaused = false
 	}
 	p.mu.Unlock()
 	if err == nil {

@@ -383,7 +383,7 @@ func Load() (Config, error) {
 	if c.Memory, err = byteSize("SESSION_MEMORY", "2g"); err != nil {
 		return c, err
 	}
-	if c.SessionWorkingSet, err = byteSize("SESSION_WORKING_SET", "512m"); err != nil {
+	if c.SessionWorkingSet, err = byteSize("SESSION_WORKING_SET", "768m"); err != nil {
 		return c, err
 	}
 	c.HostMemoryFloor = CapacityAuto

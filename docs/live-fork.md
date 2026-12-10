@@ -46,7 +46,10 @@ context.
 Each fork is a session create, admitted like any other, one at a time: a
 call's next fork is admitted once the one before it was admitted or refused
 for good, and admitted forks start at the same time. A fork the warm pool
-serves starts no browser, so it neither takes nor waits for a start slot. A
+serves starts no browser, so it neither takes nor waits for a start slot; it
+is admitted past the start cap only while its pool has a ready browser to
+spare, and if that browser goes to another session first, it waits for a
+start slot as long as the call does. A
 fork that needs a cold start and is refused only because
 `OPENBASE_MAX_STARTING` sessions are already starting waits, and is tried
 again as soon as a start on the same server ends (or about every second,

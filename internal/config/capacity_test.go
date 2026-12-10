@@ -16,12 +16,12 @@ func TestCapacityMemorySettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SessionWorkingSet != 512<<20 || c.HostMemoryFloor != CapacityAuto {
-		t.Fatalf("defaults: working set %d, floor %d; want 512 MiB and auto", c.SessionWorkingSet, c.HostMemoryFloor)
+	if c.SessionWorkingSet != 768<<20 || c.HostMemoryFloor != CapacityAuto {
+		t.Fatalf("defaults: working set %d, floor %d; want 768 MiB and auto", c.SessionWorkingSet, c.HostMemoryFloor)
 	}
-	t.Setenv("OPENBASE_SESSION_WORKING_SET", "768m")
+	t.Setenv("OPENBASE_SESSION_WORKING_SET", "1g")
 	t.Setenv("OPENBASE_HOST_MEMORY_FLOOR", "1g")
-	if c, err = Load(); err != nil || c.SessionWorkingSet != 768<<20 || c.HostMemoryFloor != 1<<30 {
+	if c, err = Load(); err != nil || c.SessionWorkingSet != 1<<30 || c.HostMemoryFloor != 1<<30 {
 		t.Fatalf("set: working set %d, floor %d, %v", c.SessionWorkingSet, c.HostMemoryFloor, err)
 	}
 	t.Setenv("OPENBASE_HOST_MEMORY_FLOOR", "auto")
