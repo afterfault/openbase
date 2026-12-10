@@ -44,7 +44,12 @@ for; read [the numbers](#measurements) with that in mind.
   the shared pool token, and the first TCP handshake does not wait on ARP.
 - **Guest memory** comes from the snapshot file in one of three modes (`OPENBASE_FIRECRACKER_MEMORY`):
   - `auto` (default): uses `uffd` with fault-order working-set prefetch when the
-    snapshot directory contains a `ws.json`, and `file` otherwise.
+    snapshot directory contains a `ws.json`, and `file` otherwise. Picking `uffd`
+    trades memory density for lower restore latency: each clone owns a private
+    copy of its working set (58-66 MiB PSS per clone in 10-50 clone bursts, vs
+    37-39 MiB on `file` where clean snapshot pages stay shared). Set
+    `OPENBASE_FIRECRACKER_MEMORY=file` when clone density matters more than
+    single-session restore latency.
   - `file`: Firecracker maps `mem.snap` privately. Pages a clone only reads stay
     in the host page cache, shared by every clone; a clone pays only for the pages
     it writes.
@@ -133,7 +138,7 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_DIR` | `/var/lib/openbase/firecracker` | per-VM sockets and logs, checkpoints |
 | `OPENBASE_FIRECRACKER_BRIDGE` | `obfc0` | bridge the taps join |
 | `OPENBASE_FIRECRACKER_SUBNET` | `10.210.0.0/16` | IPv4, /29 or wider; first host is the bridge |
-| `OPENBASE_FIRECRACKER_MEMORY` | `auto` | `auto` (`uffd` + prefetch when `ws.json` exists, else `file`), `file`, or `uffd` |
+| `OPENBASE_FIRECRACKER_MEMORY` | `auto` | `auto` (`uffd` + prefetch when `ws.json` exists, else `file`), `file`, or `uffd`. Note: `auto` trades clone density for latency when `ws.json` is present (58-66 MiB PSS/clone on `uffd` vs 37-39 MiB on `file`); set `file` to maximise density |
 | `OPENBASE_FIRECRACKER_PREWARM` | `2` | pre-spawned Firecracker processes and taps ready for restore (`0`-`64`; `0` disables) |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
 

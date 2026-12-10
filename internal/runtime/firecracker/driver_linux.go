@@ -49,13 +49,18 @@ type Driver struct {
 	slots     map[int]bool
 	bridgeMAC string
 
-	warm        chan *warmVM
-	refill      chan struct{}
-	prewarmOnce sync.Once
-	closeOnce   sync.Once
-	stopCtx     context.Context
-	stopCancel  context.CancelFunc
-	prewarmWG   sync.WaitGroup
+	warm               chan *warmVM
+	refill             chan struct{}
+	warmAdded          chan struct{}
+	warmMaker          func(context.Context) (*warmVM, error)
+	warmDropper        func(*warmVM)
+	prewarmBackoffBase time.Duration
+	prewarmBackoffMax  time.Duration
+	prewarmOnce        sync.Once
+	closeOnce          sync.Once
+	stopCtx            context.Context
+	stopCancel         context.CancelFunc
+	prewarmWG          sync.WaitGroup
 }
 
 type warmVM struct {
@@ -67,14 +72,15 @@ type warmVM struct {
 }
 
 type vm struct {
-	id, session, dir string
-	slot             int
-	addr, gateway    netip.Addr
-	mac, tap         string
-	m                *Machine
-	us               *UffdSession
-	console          *os.File
-	paused, removed  bool
+	id, session, dir  string
+	slot              int
+	addr, gateway     netip.Addr
+	mac, tap          string
+	m                 *Machine
+	us                *UffdSession
+	console           *os.File
+	paused, removed   bool
+	claimedInIdentity bool
 	// op orders pause, resume and checkpoint, which all change the vCPUs'
 	// state.
 	op sync.Mutex
@@ -169,7 +175,8 @@ func New(cfg Config) (*Driver, error) {
 }
 
 // Close stops any pre-warmed Firecracker processes, deletes their taps and
-// unmaps the page server's snapshot file.
+// unmaps the page server's snapshot file. It leaves directories of already-
+// running sessions under pre/ intact and removes pre/ only once empty.
 func (d *Driver) Close() {
 	d.closeOnce.Do(func() {
 		if d.stopCancel != nil {
@@ -180,13 +187,15 @@ func (d *Driver) Close() {
 			for {
 				select {
 				case w := <-d.warm:
-					d.dropWarm(w)
+					d.dropWarmEntry(w)
 				default:
 					goto drained
 				}
 			}
 		drained:
-			_ = os.RemoveAll(filepath.Join(d.cfg.Dir, "pre"))
+			// Remove pre/ only when empty so active sessions taken from the
+			// pool keep their sockets and console log until Remove cleans them.
+			_ = os.Remove(filepath.Join(d.cfg.Dir, "pre"))
 		}
 		if d.pages != nil {
 			_ = d.pages.Close()
@@ -204,6 +213,45 @@ func (d *Driver) startPrewarm() {
 	})
 }
 
+func (d *Driver) signalRefill() {
+	if d.refill == nil {
+		return
+	}
+	select {
+	case d.refill <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Driver) notifyWarmAdded() {
+	d.mu.Lock()
+	if d.warmAdded != nil {
+		close(d.warmAdded)
+		d.warmAdded = make(chan struct{})
+	}
+	d.mu.Unlock()
+}
+
+func (d *Driver) dropWarmEntry(w *warmVM) {
+	if d.warmDropper != nil {
+		d.warmDropper(w)
+		return
+	}
+	d.dropWarm(w)
+}
+
+func (d *Driver) prewarmBackoffs() (base, limit time.Duration) {
+	base = d.prewarmBackoffBase
+	if base <= 0 {
+		base = 100 * time.Millisecond
+	}
+	limit = d.prewarmBackoffMax
+	if limit <= 0 {
+		limit = 5 * time.Second
+	}
+	return base, max(limit, base)
+}
+
 // PrewarmReady waits until at least n pre-warmed microVMs are ready or ctx ends.
 func (d *Driver) PrewarmReady(ctx context.Context, n int) error {
 	if d.warm == nil || n <= 0 {
@@ -211,38 +259,57 @@ func (d *Driver) PrewarmReady(ctx context.Context, n int) error {
 	}
 	d.startPrewarm()
 	want := min(n, cap(d.warm))
-	for len(d.warm) < want {
+	for {
+		d.mu.Lock()
+		if d.warmAdded == nil {
+			d.warmAdded = make(chan struct{})
+		}
+		ch := d.warmAdded
+		d.mu.Unlock()
+		if len(d.warm) >= want {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-d.stopCtx.Done():
 			return d.stopCtx.Err()
-		case <-time.After(2 * time.Millisecond):
+		case <-ch:
 		}
 	}
-	return nil
 }
 
 func (d *Driver) prewarmLoop() {
 	defer d.prewarmWG.Done()
+	makeFn := d.makeWarm
+	if d.warmMaker != nil {
+		makeFn = d.warmMaker
+	}
+	baseBackoff, maxBackoff := d.prewarmBackoffs()
+	backoff := baseBackoff
 	for {
 		for len(d.warm) < cap(d.warm) {
 			if d.stopCtx.Err() != nil {
 				return
 			}
-			w, err := d.makeWarm(d.stopCtx)
+			w, err := makeFn(d.stopCtx)
 			if err != nil {
+				timer := time.NewTimer(backoff)
 				select {
 				case <-d.stopCtx.Done():
+					timer.Stop()
 					return
-				case <-time.After(100 * time.Millisecond):
+				case <-timer.C:
 				}
-				break
+				backoff = min(backoff*2, maxBackoff)
+				continue
 			}
+			backoff = baseBackoff
 			select {
 			case d.warm <- w:
+				d.notifyWarmAdded()
 			case <-d.stopCtx.Done():
-				d.dropWarm(w)
+				d.dropWarmEntry(w)
 				return
 			}
 		}
@@ -325,18 +392,16 @@ func (d *Driver) takeWarm() *warmVM {
 	for {
 		select {
 		case w := <-d.warm:
-			select {
-			case d.refill <- struct{}{}:
-			default:
-			}
+			d.signalRefill()
 			select {
 			case <-w.m.Exited():
-				d.dropWarm(w)
+				d.dropWarmEntry(w)
 				continue
 			default:
 				return w
 			}
 		default:
+			d.signalRefill()
 			return nil
 		}
 	}
@@ -489,7 +554,7 @@ func (d *Driver) restore(ctx context.Context, snap, session string, claim *contr
 				select {
 				case <-us.Ready():
 					us.PrefetchPlan(plan, false)
-				case <-time.After(time.Minute):
+				case <-us.Done():
 				}
 			}()
 		}
@@ -521,6 +586,7 @@ func (d *Driver) restore(ctx context.Context, snap, session string, claim *contr
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: guest identity: %w", err)
 	}
+	v.claimedInIdentity = rep.Claimed
 	// Older snapshots whose guest init does not execute Claim inside "identity"
 	// leave rep.Claimed false; fall back to a second vsock round trip.
 	if claim != nil && !rep.Claimed {
@@ -591,6 +657,9 @@ func (d *Driver) drop(v *vm) {
 	}
 	if v.dir != "" {
 		_ = os.RemoveAll(v.dir)
+		if d.stopCtx != nil && d.stopCtx.Err() != nil {
+			_ = os.Remove(filepath.Join(d.cfg.Dir, "pre"))
+		}
 	}
 	d.mu.Lock()
 	delete(d.slots, v.slot)

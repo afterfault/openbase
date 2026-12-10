@@ -98,6 +98,9 @@ func (p *PageServer) Listen(sock string, record bool) (*UffdSession, error) {
 // Ready is closed once the VM has handed over its userfaultfd.
 func (s *UffdSession) Ready() <-chan struct{} { return s.ready }
 
+// Done is closed when the session's serving goroutine exits.
+func (s *UffdSession) Done() <-chan struct{} { return s.done }
+
 // Close stops serving; the VM must already be gone.
 func (s *UffdSession) Close() error {
 	select {

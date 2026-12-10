@@ -57,6 +57,16 @@ type GuestReply struct {
 	Log        string `json:"log,omitempty"`
 }
 
+const (
+	// vsockDialTimeout bounds the vsock CONNECT handshake so a stalled
+	// pre-reset connect retries quickly.
+	vsockDialTimeout = 3 * time.Second
+)
+
+// vsockCallTimeout bounds an accepted vsock request when the caller's context
+// carries no deadline. Package var so tests can shorten it.
+var vsockCallTimeout = 30 * time.Second
+
 // DialVsock connects to a guest vsock port through Firecracker's host socket.
 func DialVsock(ctx context.Context, uds string, port uint32) (net.Conn, *bufio.Reader, error) {
 	var d net.Dialer
@@ -67,6 +77,8 @@ func DialVsock(ctx context.Context, uds string, port uint32) (net.Conn, *bufio.R
 	if dl, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
 	}
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
 	if _, err := fmt.Fprintf(c, "CONNECT %d\n", port); err != nil {
 		_ = c.Close()
 		return nil, nil, err
@@ -107,20 +119,22 @@ func GuestCall(ctx context.Context, uds string, req GuestRequest) (GuestReply, e
 
 func guestCallOnce(ctx context.Context, uds string, req GuestRequest) (GuestReply, error) {
 	// Bound only the vsock CONNECT handshake so a stalled pre-reset connect
-	// retries quickly, while an accepted request gets ctx's full deadline and
-	// is not re-sent under heavy burst contention.
-	dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// retries quickly, while an accepted request gets ctx's full deadline (or a
+	// sane default upper bound when ctx has none) and honors ctx cancellation.
+	dialCtx, cancel := context.WithTimeout(ctx, vsockDialTimeout)
 	c, br, err := DialVsock(dialCtx, uds, GuestPort)
 	cancel()
 	if err != nil {
 		return GuestReply{}, err
 	}
 	defer c.Close() //nolint:errcheck // one request per connection
-	if dl, ok := ctx.Deadline(); ok {
-		_ = c.SetDeadline(dl)
-	} else {
-		_ = c.SetDeadline(time.Time{})
+	dl, ok := ctx.Deadline()
+	if !ok {
+		dl = time.Now().Add(vsockCallTimeout)
 	}
+	_ = c.SetDeadline(dl)
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
 	b, _ := json.Marshal(req)
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return GuestReply{}, err
