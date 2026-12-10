@@ -35,6 +35,9 @@ var ErrForkAsleep = errors.New("the session is asleep (idleTimeoutSec); connect 
 
 // ForkLive starts n forks of a running session with the settings in p.
 func (s *Service) ForkLive(ctx context.Context, project, id string, n int, p store.CreateParams) ([]store.Session, error) {
+	if _, live := s.liveCheckpointer(); live {
+		return s.forkSnapshot(ctx, project, id, n, p)
+	}
 	if s.cfg.Runtime != config.RuntimeDocker {
 		return nil, refuse("live fork needs the Docker runtime; on Modal use POST /v1/x/sessions/{id}/checkpoint and fork the checkpoint")
 	}
@@ -90,6 +93,33 @@ func (s *Service) ForkLive(ctx context.Context, project, id string, n int, p sto
 	}
 	s.emit(project, "session.forked", map[string]any{"sessionId": id, "forks": len(started)})
 	return started, first
+}
+
+// forkSnapshot is a live fork on a runtime that checkpoints live
+// (Firecracker): a checkpoint of the running source, whose sandbox is paused
+// only while it is written, then n forks of it. Each fork is a copy of the
+// whole machine, so it keeps everything the source's browser held, not only
+// what the agent's seed carries. The checkpoint is deleted once the forks
+// started: nothing else can fork it, and the forks no longer need its files.
+func (s *Service) forkSnapshot(ctx context.Context, project, id string, n int, p store.CreateParams) ([]store.Session, error) {
+	if n < 1 || n > MaxForks {
+		return nil, ErrForkCount
+	}
+	c, err := s.Checkpoint(ctx, project, id)
+	if err != nil {
+		return nil, err
+	}
+	// As for a seeded fork, a caller that disconnects does not cut the
+	// starts short.
+	bg := context.WithoutCancel(ctx)
+	started, err := s.Fork(bg, project, c.ID, n, p)
+	if derr := s.DeleteCheckpoint(bg, project, c.ID); derr != nil {
+		s.logger.Warn("live fork's checkpoint not deleted", "session_id", id, "checkpoint_id", c.ID, "error", derr.Error())
+	}
+	if len(started) > 0 {
+		s.emit(project, "session.forked", map[string]any{"sessionId": id, "forks": len(started)})
+	}
+	return started, err
 }
 
 // snapshot reads the source's state from its agent.

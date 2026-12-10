@@ -213,9 +213,11 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 		t.Fatal(err)
 	}
 	t.Logf("checkpoint: %v", time.Since(t1))
-	if _, err := d.Inspect(ctx, inst.ID); !errors.Is(err, contract.ErrNotFound) {
-		t.Fatalf("checkpointed microVM still listed: %v", err)
+	// A checkpoint is live: the source goes on, as itself.
+	if got, err := d.Inspect(ctx, inst.ID); err != nil || !got.Running || got.Paused {
+		t.Fatalf("checkpointed microVM: %+v %v", got, err)
 	}
+	healthy(ctx, t, inst.AgentURL, launch.Token)
 	seen := map[string]bool{}
 	for range 2 {
 		t2 := time.Now()
@@ -235,7 +237,7 @@ func driverOnKVM(t *testing.T, snap string, uffd bool) {
 		t.Logf("fork %s ready in %v", f.AgentURL, time.Since(t2))
 	}
 	list, _ := d.List(ctx)
-	if len(list) != 2 {
+	if len(list) != 3 {
 		t.Fatalf("list: %+v", list)
 	}
 	for _, i := range list {

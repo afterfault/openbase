@@ -13,8 +13,9 @@ import (
 	"github.com/afterfault/openbase/internal/store"
 )
 
-// Experimental checkpoint/fork (docs/runtimes/modal.md). Off unless the
-// server runs sessions on Modal with OPENBASE_MODAL_SNAPSHOTS=true.
+// Experimental checkpoint/fork (docs/runtimes/modal.md,
+// docs/runtimes/firecracker.md). Off unless the server runs sessions on Modal
+// with OPENBASE_MODAL_SNAPSHOTS=true or on Firecracker.
 func (a *API) checkpointRoutes() map[string]endpoint {
 	return map[string]endpoint{
 		"POST /v1/x/sessions/{id}/checkpoint": a.checkpoint,
@@ -27,7 +28,9 @@ func (a *API) checkpointRoutes() map[string]endpoint {
 
 type checkpointView struct {
 	store.Checkpoint
-	// SourceEnded is always true: a memory snapshot ends the source sandbox.
+	// SourceEnded is true when taking the checkpoint ended its session
+	// (Modal); a live checkpoint (Firecracker) pauses it while the snapshot
+	// is written and the session goes on.
 	SourceEnded bool     `json:"sourceEnded"`
 	Forks       []string `json:"forks"`
 }
@@ -37,7 +40,7 @@ func (a *API) checkpoint(w http.ResponseWriter, r *http.Request, p store.Project
 	if err != nil {
 		return err
 	}
-	write(w, 201, checkpointView{Checkpoint: c, SourceEnded: true, Forks: []string{}})
+	write(w, 201, checkpointView{Checkpoint: c, SourceEnded: a.service.CheckpointsEndSource(), Forks: []string{}})
 	return nil
 }
 
@@ -53,7 +56,7 @@ func (a *API) getCheckpoint(w http.ResponseWriter, r *http.Request, p store.Proj
 	if err != nil {
 		return err
 	}
-	write(w, 200, checkpointView{Checkpoint: c, SourceEnded: true, Forks: forks})
+	write(w, 200, checkpointView{Checkpoint: c, SourceEnded: a.service.CheckpointsEndSource(), Forks: forks})
 	return nil
 }
 

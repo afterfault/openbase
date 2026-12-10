@@ -21,7 +21,9 @@ type liveForkResponse struct {
 
 // forkLive starts up to session.MaxForks sessions that begin with a running
 // session's cookies and open tabs, with each tab's top-frame localStorage
-// and sessionStorage (Docker runtime). The source keeps running. Forks take
+// and sessionStorage (Docker runtime), or with a copy of its whole running
+// machine (Firecracker: a live checkpoint and forks of it). The source keeps
+// running. Forks take
 // the source's settings (forkParams) and never persist a context or record.
 func (a *API) forkLive(w http.ResponseWriter, r *http.Request, p store.Project) error {
 	var v forkRequest

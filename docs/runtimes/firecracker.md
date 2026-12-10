@@ -45,11 +45,19 @@ for; read [the numbers](#measurements) with that in mind.
     pages are copied in before the guest runs. Each clone owns every page it
     touched, so this trades memory sharing for fewer faults.
 - **Pause, checkpoint, fork.** Pause and resume map to Firecracker's VM state.
-  A checkpoint is a full snapshot of the running VM written under
-  `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`,
-  default 1 h), after which the source VM ends. Restoring it gives a new microVM
-  with its own slot and identity, holding the old session's agent; the session
-  layer rebinds it to the new session's token.
+  A checkpoint is live: the driver pauses the VM's vCPUs, Firecracker writes a
+  full snapshot under `OPENBASE_FIRECRACKER_DIR/checkpoints` (kept for
+  `OPENBASE_FIRECRACKER_CHECKPOINT_TTL`, default 1 h), and the VM resumes with
+  the same session, address and client connections. Restoring the checkpoint
+  gives a new microVM with its own slot and identity, holding the source's
+  agent; the session layer rebinds it to the new session's token, after which
+  it refuses the source's.
+- **Disk.** The root filesystem is attached read-only and shared by every
+  microVM; everything the browser writes (profile, cookies, storage, caches,
+  downloads) is on tmpfs inside the guest, so it is part of guest memory. A
+  clone's writable state therefore always matches its memory snapshot and is
+  copy-on-write through the private mapping of the memory file; there is no
+  per-clone disk to copy. See [Disk for clones](#disk-for-clones).
 - **Lifecycle.** Firecracker processes are children of the control plane and
   end with it; a dead microVM is reported through `Watch` and ends its session.
   Taps are named `obfct<slot>`. A microVM that exits by itself gives up its tap and
@@ -131,9 +139,65 @@ The driver refuses (`ErrUnsupported`) a session the snapshot cannot become:
 
 The control plane also refuses to start with the runtime when
 `OPENBASE_EGRESS_ALLOW` or warm pools are set: the taps have no egress
-filtering yet, and every start is already a restore. Checkpoint and fork are
-implemented in the driver but not yet offered through the session API, which
-enables them only on Modal today. A control-plane restart ends every microVM.
+filtering yet, and every start is already a restore. A control-plane restart
+ends every microVM, and checkpoints are kept on the host that took them.
+
+## Checkpoint and fork
+
+The [checkpoint and fork API](modal.md#experimental-checkpoint-and-fork) works on this
+runtime, with one difference: a checkpoint does not end its session.
+
+- `POST /v1/sessions/{id}/fork` with `{"count": N}` (1 to 50) takes a live
+  checkpoint of the running session and starts N forks of it. The source is
+  paused only while its snapshot is written, then goes on with its clients
+  connected. Each fork is a copy of the whole machine: its tabs, page state,
+  JavaScript heap, cookies, `localStorage`, `sessionStorage`, IndexedDB and
+  connections inside the VM. The checkpoint is deleted once the forks started.
+- `POST /v1/x/sessions/{id}/checkpoint` answers `sourceEnded: false`; the
+  checkpoint can be forked (`POST /v1/x/checkpoints/{id}/fork`) until
+  `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` (its `expiresAt`), and
+  `DELETE /v1/x/checkpoints/{id}` frees its files at once.
+- Forks count against the project's concurrent sessions like any session.
+  The same sessions are refused as on Modal: recorded, function, context-saving
+  and proxied sessions.
+- A checkpoint writes all of guest memory (1 GiB for the default VM) to disk
+  while the source is paused. Forks map that file privately, so they share
+  the pages they only read.
+
+The driver test for live fork signs in to the guest's test app in a session,
+forks it five times and checks that every fork has the cookie and
+`localStorage`, that a change in one fork reaches neither the others nor the
+source, that forks cannot reach each other, and that the source still
+answers CDP. `TestLiveForkBench` measures the pause and the forks for the
+counts in `OPENBASE_FIRECRACKER_TEST_FORKS`:
+
+```sh
+sudo OPENBASE_FIRECRACKER_TEST_SNAPSHOT=/var/lib/fcspike/snaps/base \
+  OPENBASE_FIRECRACKER_TEST_BINARY=/var/lib/fcspike/bin/firecracker OPENBASE_FIRECRACKER_TEST_BRIDGE=fcbr0 \
+  OPENBASE_FIRECRACKER_TEST_FORKS=1,10,50 \
+  go test -tags integration -run 'TestLiveFork' -v -timeout 30m ./internal/runtime/firecracker/
+```
+
+### Disk for clones
+
+A writable block device would have to be copied per clone at exactly the
+moment of the snapshot, and on ext4 there are no reflinks. The options were:
+
+- a sparse copy of the image per clone: simple, but it reads and writes the
+  whole used part of the image for every clone, on the fork's critical path;
+- an overlay filesystem: not possible for a block device the guest mounts
+  itself (Firecracker has no shared filesystem device);
+- a device-mapper snapshot (or thin snapshot) per clone over a read-only
+  origin: constant-time to create, copy-on-write per clone, but it needs loop
+  devices and device-mapper tables per VM and a way to freeze the source's
+  disk at the snapshot.
+
+None is needed today: the root filesystem is read-only and every write the
+guest makes lands in tmpfs, which the memory snapshot already holds and the
+private mapping already makes copy-on-write. A writable workspace disk (see
+[Co-located workspace](#co-located-workspace-design)) would use a
+device-mapper snapshot per clone, the only option that is copy-on-write and
+constant-time on ext4.
 
 ## Security and isolation
 
@@ -332,7 +396,6 @@ external WebSocket too.
 - **Memory reclaim.** The guest never gives memory back: add the balloon device
   with free page reporting, or the guest grows to its full size over time.
 - **Egress filtering on the taps**, then `OPENBASE_EGRESS_ALLOW`.
-- **Session-layer wiring** for checkpoint and fork, as on Modal.
 
 ## Co-located workspace (design)
 
