@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Errors returned across the seam. Callers compare with errors.Is.
@@ -528,8 +530,18 @@ const (
 	CarryScroll    = "scroll"
 )
 
-// CarryItems is every carry item, the default list.
+// CarryItems is every carry item.
 var CarryItems = []string{CarryIndexedDB, CarryForms, CarryScroll}
+
+// DefaultCarry is what a fork carries when the request does not say: form
+// fields are opt-in, because restoring them runs the page's input handlers.
+var DefaultCarry = []string{CarryIndexedDB, CarryScroll}
+
+// CarryReasons are the reasons a CarrySkip may give.
+var CarryReasons = []string{"limit", "too_large", "unsupported", "origin_changed", "page_changed", "missing", "exists", "timeout", "failed", "sensitive"}
+
+// MaxCarryWhat bounds CarrySkip.What, in bytes.
+const MaxCarryWhat = 200
 
 // Limits on the page state a seed carries. What does not fit is left out and
 // reported in Carried.Skipped.
@@ -579,7 +591,8 @@ type SeedTab struct {
 // CarrySkip is page state a fork left out: Item is a carry item, Tab the
 // tab's index, What the database, object store or field (from the page,
 // shortened), Reason one of limit, too_large, unsupported, origin_changed,
-// page_changed, missing, exists, timeout or failed, Count how many.
+// page_changed, missing, exists, timeout, failed or sensitive (CarryReasons),
+// Count how many.
 type CarrySkip struct {
 	Item   string `json:"item"`
 	Tab    int    `json:"tab"`
@@ -651,6 +664,142 @@ func (s Seed) Validate() error {
 		return errors.New("page state too large")
 	}
 	return nil
+}
+
+// MarshalSeed encodes a seed as every hop sends it: without HTML escaping,
+// so page state in CanonicalJSON form is sent byte for byte and its size on
+// the wire is the size the caps measure.
+func MarshalSeed(s Seed) ([]byte, error) {
+	return marshalNoHTML(s)
+}
+
+// CanonicalJSON is raw as MarshalSeed sends it (compact, the escapes the
+// encoder always writes). Page state is kept in this form from the moment
+// it is read, so no hop changes its size.
+func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
+	return marshalNoHTML(raw)
+}
+
+func marshalNoHTML(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+// FitPageState leaves out, tab by tab, the IndexedDB and form fields that
+// would take the seed over MaxCarryIndexedDBBytes or MaxCarryFormBytes, and
+// reports each as skipped (limit). It also cleans Skipped (CleanSkips). Page
+// state that does not fit never fails a fork.
+func (s *Seed) FitPageState() {
+	s.Skipped = CleanSkips(s.Skipped)
+	idb, forms := 0, 0
+	for i := range s.Tabs {
+		t := &s.Tabs[i]
+		if n := len(t.IndexedDB); n > 0 && idb+n > MaxCarryIndexedDBBytes {
+			t.IndexedDB = nil
+			s.Skipped = addSkip(s.Skipped, CarrySkip{Item: CarryIndexedDB, Tab: i, Reason: "limit", Count: 1})
+		} else {
+			idb += n
+		}
+		if n := len(t.Forms); n > 0 && forms+n > MaxCarryFormBytes {
+			t.Forms = nil
+			s.Skipped = addSkip(s.Skipped, CarrySkip{Item: CarryForms, Tab: i, Reason: "limit", Count: 1})
+		} else {
+			forms += n
+		}
+	}
+}
+
+// addSkip adds k to skips; at MaxCarrySkips it takes the last entry's place,
+// so a skip for page state left out is always reported.
+func addSkip(skips []CarrySkip, k CarrySkip) []CarrySkip {
+	if len(skips) >= MaxCarrySkips {
+		skips[MaxCarrySkips-1] = k
+		return skips[:MaxCarrySkips]
+	}
+	return append(skips, k)
+}
+
+// ClipWhat makes text from a page fit CarrySkip.What: valid UTF-8 without
+// control characters, at most MaxCarryWhat bytes.
+func ClipWhat(what string) string {
+	what = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(what, ""))
+	for len(what) > MaxCarryWhat {
+		_, size := utf8.DecodeLastRuneInString(what)
+		what = what[:len(what)-size]
+	}
+	return what
+}
+
+// CleanSkips bounds skip reports that come from a sandbox: at most
+// MaxCarrySkips entries, known items and reasons only, What clipped
+// (ClipWhat), Tab and Count within range.
+func CleanSkips(in []CarrySkip) []CarrySkip {
+	out := make([]CarrySkip, 0, min(len(in), MaxCarrySkips))
+	for _, k := range in {
+		if len(out) == MaxCarrySkips {
+			break
+		}
+		if (!slices.Contains(CarryItems, k.Item) && k.Item != "page") || !slices.Contains(CarryReasons, k.Reason) {
+			continue
+		}
+		k.What = ClipWhat(k.What)
+		k.Tab = min(max(k.Tab, 0), MaxSeedTabs-1)
+		k.Count = min(max(k.Count, 1), math.MaxInt32)
+		out = append(out, k)
+	}
+	return out
+}
+
+// Clean bounds what a fork's agent reported it carried of seed: counts
+// between zero and what the seed held or the limits allow, page-state items
+// only when the seed carried them, and Skipped cleaned (CleanSkips).
+func (c *Carried) Clean(seed Seed) {
+	var cookies []json.RawMessage
+	_ = json.Unmarshal(seed.Cookies, &cookies)
+	local, session := 0, 0
+	for _, t := range seed.Tabs {
+		local += len(t.Local)
+		session += len(t.Session)
+	}
+	tabs := len(seed.Tabs)
+	clamp := func(n *int, most int) { *n = min(max(*n, 0), most) }
+	clamp(&c.Cookies, len(cookies))
+	clamp(&c.Tabs, tabs)
+	clamp(&c.LocalStorage, local)
+	clamp(&c.SessionStorage, session)
+	if c.IndexedDB != nil {
+		if !slices.Contains(seed.Carry, CarryIndexedDB) {
+			c.IndexedDB = nil
+		} else {
+			clamp(&c.IndexedDB.Databases, MaxCarryDatabases*tabs)
+			clamp(&c.IndexedDB.Records, MaxCarryIndexedDBBytes)
+		}
+	}
+	if c.Forms != nil {
+		if !slices.Contains(seed.Carry, CarryForms) {
+			c.Forms = nil
+		} else {
+			clamp(&c.Forms.Fields, MaxCarryFields*tabs)
+		}
+	}
+	if c.Scroll != nil {
+		if !slices.Contains(seed.Carry, CarryScroll) {
+			c.Scroll = nil
+		} else {
+			clamp(&c.Scroll.Tabs, tabs)
+		}
+	}
+	c.Skipped = CleanSkips(c.Skipped)
 }
 
 // jsonList is true for nothing or a JSON list.
