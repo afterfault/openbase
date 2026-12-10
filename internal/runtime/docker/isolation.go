@@ -348,6 +348,9 @@ type firewall struct {
 	host []netip.Addr
 	// allow are the operator's OPENBASE_EGRESS_ALLOW ranges and proxy pool.
 	allow []netip.Prefix
+	// dns are non-loopback IPv4 resolvers from the sandbox's /etc/resolv.conf
+	// when its network has no Docker embedded resolver (the default bridge).
+	dns []netip.Addr
 }
 
 // verdict is what a firewall rule does with the packets it matches.
@@ -424,6 +427,21 @@ func (f firewall) tables() (v4, v6 table) {
 			add(rule{output: true, dst: p})
 		}
 	}
+	// On a network without Docker's embedded resolver (the default bridge),
+	// the sandbox's own processes query /etc/resolv.conf's nameservers
+	// directly on port 53; keep those resolvers reachable on port 53.
+	for _, a := range f.dns {
+		if a.Is4() && !a.IsLoopback() && !a.IsUnspecified() {
+			p := netip.PrefixFrom(a, 32)
+			add(rule{output: true, dst: p, proto: "udp", dport: 53})
+			add(rule{output: true, dst: p, proto: "tcp", dport: 53})
+		}
+	}
+	// Refuse every other query on port 53 so the session's processes resolve
+	// through Docker's embedded resolver (or an allowed range) rather than a
+	// public resolver of their choice.
+	add(rule{output: true, proto: "udp", dport: 53, verdict: prohibit})
+	add(rule{output: true, proto: "tcp", dport: 53, verdict: reset})
 	for _, a := range f.host {
 		if a.Is4() {
 			refuse(netip.PrefixFrom(a, 32))
@@ -573,7 +591,7 @@ func (t table) nft(family string) string {
 // firewallFor works out a sandbox's firewall from its network. onInstallation
 // says the sandbox is attached to the installation network too
 // (joinInstallation).
-func (d *Driver) firewallFor(ctx context.Context, name, control string, onInstallation bool) (firewall, error) {
+func (d *Driver) firewallFor(ctx context.Context, containerID, name, control string, onInstallation bool) (firewall, error) {
 	self, err := d.locate(ctx)
 	if err != nil {
 		return firewall{}, err
@@ -643,7 +661,79 @@ func (d *Driver) firewallFor(ctx context.Context, name, control string, onInstal
 	if f.allow, err = d.allowed(ctx); err != nil {
 		return firewall{}, err
 	}
+	if isDefaultBridge(n.Network) {
+		if f.dns, err = d.containerResolvers(ctx, containerID); err != nil {
+			return firewall{}, err
+		}
+	}
 	return f, nil
+}
+
+// isDefaultBridge reports whether n is Docker's built-in default bridge
+// network, which does not run Docker's embedded DNS server (127.0.0.11).
+func isDefaultBridge(n network.Inspect) bool {
+	return n.Options["com.docker.network.bridge.default_bridge"] == "true"
+}
+
+// parseResolvConf extracts unique non-loopback IPv4 nameserver addresses
+// from a resolv.conf file.
+func parseResolvConf(text string) []netip.Addr {
+	var out []netip.Addr
+	for _, line := range strings.Split(text, "\n") {
+		if i := strings.IndexAny(line, "#;"); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		a, err := netip.ParseAddr(fields[1])
+		if err != nil || !a.Is4() || a.IsLoopback() || a.IsUnspecified() {
+			continue
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// containerResolvers reads /etc/resolv.conf from a started sandbox and
+// returns its non-loopback IPv4 nameserver addresses.
+func (d *Driver) containerResolvers(ctx context.Context, id string) ([]netip.Addr, error) {
+	ex, err := d.c.ExecCreate(ctx, id, client.ExecCreateOptions{
+		AttachStdout: true, AttachStderr: true,
+		Cmd: []string{"/bin/cat", "/etc/resolv.conf"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+	}
+	att, err := d.c.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+	}
+	stop := context.AfterFunc(ctx, att.Close)
+	defer stop()
+	var out, errOut bytes.Buffer
+	_, _ = stdcopy.StdCopy(&out, &errOut, bufio.NewReader(att.Reader))
+	att.Close()
+	for {
+		r, err := d.c.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+		}
+		if !r.Running {
+			if r.ExitCode != 0 {
+				return nil, fmt.Errorf("read sandbox resolv.conf: exit %d: %s", r.ExitCode, strings.TrimSpace(errOut.String()))
+			}
+			return parseResolvConf(out.String()), nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // allowed is what the operator opened to sandboxes: OPENBASE_EGRESS_ALLOW

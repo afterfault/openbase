@@ -40,7 +40,7 @@ check it.
 | Another session, of any project, on the same host | No | On Docker, each session runs on a network of its own and a firewall inside each sandbox admits only the control plane to the agent port. When `OPENBASE_EGRESS_ALLOW` opens a container on the session network, sessions are also attached to that network, where the same firewall refuses every address that is not allowed, other than the control plane's internal port, and admits nothing. On every runtime, Chromium's CDP port listens on loopback inside the sandbox and the agent needs a per-session token. |
 | Another process on the host | No | Sandboxes publish no ports on the host. Reaching a sandbox from the host takes access to Docker itself, which is the operator's. |
 | Something on the internet | No | Only the control plane is exposed; it checks the signing key or the API key on every request. |
-| A page the browser opens | Only the public internet | The browser's egress proxy refuses loopback, private, link-local and metadata ranges, and DNS rebinding. On Docker, the sandbox's firewall also refuses the Docker gateway, the host's addresses, private and metadata ranges and IPv6, so other sandboxes and the database are out of reach even outside the browser. |
+| A page the browser opens | Only the public internet | The browser's egress proxy refuses loopback, private, link-local and metadata ranges, and DNS rebinding. On Docker, the sandbox's firewall also refuses the Docker gateway, the host's addresses, private and metadata ranges, IPv6, and DNS on port 53 outside Docker's resolver and `OPENBASE_EGRESS_ALLOW`, so other sandboxes and the database are out of reach even outside the browser. |
 | Someone with a leaked link | See [leaked links](#leaked-links) | |
 
 On Kubernetes the same holds through a NetworkPolicy that admits only the
@@ -60,12 +60,15 @@ iptables compatibility layer and owner match (`CONFIG_NFT_COMPAT`,
 it loads as iptables rules. A kernel built without them, as many microVM
 guest kernels are, gets the same rules as one native nftables ruleset
 instead; that needs `CONFIG_NF_TABLES_IPV4`, `CONFIG_NF_TABLES_IPV6`,
-`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are
-made from one list of rules, so they allow and refuse the same things; in
-both, only root, as Docker's resolver forwards, may send DNS to the host's
-or a private address. When neither form loads, the session fails to
-start with an error that names these kernel options and what each tool
-reported; the firewall is never loaded in part or left out.
+`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are made from one list of rules, so they allow and refuse the same
+things. In both, port 53 (UDP and TCP) is accepted for root (as Docker's
+embedded resolver forwards), for destinations inside `OPENBASE_EGRESS_ALLOW`,
+and (on Docker's default bridge network, which has no embedded resolver) for
+the non-loopback resolvers in the sandbox's `/etc/resolv.conf`; every other
+query to port 53 is refused. DNS over HTTPS, over TLS (port 853) or on another
+port is ordinary public traffic and is not refused. When neither form loads,
+the session fails to start with an error that names these kernel options and
+what each tool reported; the firewall is never loaded in part or left out.
 
 ### Leaked links
 
@@ -196,7 +199,7 @@ These run in CI on every pull request, against a real Docker host and Chromium:
 
 | Test | What it checks |
 | --- | --- |
-| `TestHostileNeighbour` | From inside one session, as a page that broke out of Chromium's sandbox would: no port of another project's session, of the control plane beyond its own callback, of the database or of the host is reachable; no published ports; separate networks; no link or key of one session opens another. |
+| `TestHostileNeighbour` | From inside one session, as a page that broke out of Chromium's sandbox would: no port of another project's session, of the control plane beyond its own callback, of the database or of the host is reachable; no direct DNS on port 53 to public resolvers; no published ports; separate networks; no link or key of one session opens another. |
 | `TestLiveAndMediaLinks` | Links never carry the signing key, open only their own session, expire, and stop working when revoked, one session's or the whole project's; a watch link cannot send input. |
 | `TestPrivacy` | Stored frames and screenshots have form fields painted over, inside closed shadow roots too; the DOM recording and the CDP log never hold what was typed; `strict` stores no recording or screenshot. |
 | `TestMCP` | Each project sees only its own sessions; a client lists and drives only the sessions it started unless it passes `all=true` or `force=true`. |

@@ -12,7 +12,9 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/client"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/contract"
@@ -49,13 +52,96 @@ func mustDocker(t *testing.T, args ...string) string {
 
 // fwSandbox is a container from the browser image as a session runs it (its
 // own bridge network, no capabilities, the browser's user), with a peer on
-// the same network standing in for another sandbox.
+// the same network standing in for another sandbox and an optional allowed
+// container running a real UDP and TCP port-53 listener.
 type fwSandbox struct {
-	name, peer, ip, peerIP string
-	gateway                netip.Addr
+	name, peer, allowed, ip, peerIP string
+	allowedIP                       netip.Addr
+	gateway                         netip.Addr
 }
 
-func newFwSandbox(t *testing.T) fwSandbox {
+// buildDNS53 compiles a tiny static UDP+TCP port-53 responder for the browser
+// image's architecture, so the allowed-range DNS probe tests a real listener.
+func buildDNS53(t *testing.T) string {
+	t.Helper()
+	arch := mustDocker(t, "image", "inspect", "-f", "{{.Architecture}}", config.IntegrationImage())
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	bin := filepath.Join(dir, "dns53")
+	const code = `package main
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"os"
+)
+
+func main() {
+	u, err := net.ListenPacket("udp4", ":53")
+	if err != nil {
+		panic(err)
+	}
+	tl, err := net.Listen("tcp4", ":53")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile("/tmp/dns53.ready", []byte("ok\n"), 0o644); err != nil {
+		panic(err)
+	}
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := u.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n >= 2 {
+				resp := []byte{buf[0], buf[1], 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}
+				_, _ = u.WriteTo(resp, addr)
+			}
+		}
+	}()
+	for {
+		c, err := tl.Accept()
+		if err != nil {
+			return
+		}
+		go func(c net.Conn) {
+			defer func() { _ = c.Close() }()
+			var hdr [2]byte
+			if _, err := io.ReadFull(c, hdr[:]); err != nil {
+				return
+			}
+			n := int(binary.BigEndian.Uint16(hdr[:]))
+			if n < 2 || n > 512 {
+				return
+			}
+			q := make([]byte, n)
+			if _, err := io.ReadFull(c, q); err != nil {
+				return
+			}
+			resp := []byte{0, 12, q[0], q[1], 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}
+			_, _ = c.Write(resp)
+		}(c)
+	}
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, src)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build dns53: %v: %s", err, out)
+	}
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func newFwSandbox(t *testing.T, dns53Bin string) fwSandbox {
 	t.Helper()
 	id := uuid.NewString()[:8]
 	s := fwSandbox{name: "obfw-" + id, peer: "obfw-peer-" + id}
@@ -66,6 +152,29 @@ func newFwSandbox(t *testing.T) fwSandbox {
 		args := append([]string{"run", "-d", "--name", n, "--network", netName, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}, dockertest.LabelArgs()...)
 		mustDocker(t, append(args, "--entrypoint", "sleep", config.IntegrationImage(), "infinity")...)
 		t.Cleanup(func() { dockertest.RemoveContainers(t, n) })
+	}
+	if dns53Bin != "" {
+		s.allowed = "obfw-allow-" + id
+		args := append([]string{"run", "-d", "--name", s.allowed, "--network", netName, "-u", "0:0", "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges"}, dockertest.LabelArgs()...)
+		mustDocker(t, append(args, "--entrypoint", "sleep", config.IntegrationImage(), "infinity")...)
+		t.Cleanup(func() { dockertest.RemoveContainers(t, s.allowed) })
+		mustDocker(t, "cp", dns53Bin, s.allowed+":/tmp/dns53")
+		mustDocker(t, "exec", "-d", "-u", "0:0", s.allowed, "/tmp/dns53")
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := dockerRun(t, "", "exec", s.allowed, "test", "-f", "/tmp/dns53.ready"); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("dns53 listener in allowed container never became ready")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		ip, err := netip.ParseAddr(mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", s.allowed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.allowedIP = ip
 	}
 	s.ip = mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", s.name)
 	s.peerIP = mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", s.peer)
@@ -121,6 +230,22 @@ func hostIPv4(t *testing.T) []netip.Addr {
 	return out
 }
 
+// A 29-byte standard DNS query for example.com (IN A) with transaction ID 0x1234.
+const (
+	dnsQueryUDP = `\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01`
+	dnsQueryTCP = `\x00\x1d` + dnsQueryUDP
+)
+
+func writeUDPDNSProbe(b *strings.Builder, name, host string) {
+	fmt.Fprintf(b, `if timeout 3 bash -c 'exec 3<>/dev/udp/%s/53 && printf "%s" >&3 && got=$(dd bs=512 count=1 <&3 2>/dev/null | head -c 2 | od -An -tx1 | tr -d " \n") && [ "$got" = "1234" ]' 2>/dev/null; then echo '%s open'; else echo '%s closed'; fi`+"\n",
+		host, dnsQueryUDP, name, name)
+}
+
+func writeTCPDNSProbe(b *strings.Builder, name, host string) {
+	fmt.Fprintf(b, `if timeout 3 bash -c 'exec 3<>/dev/tcp/%s/53 && printf "%s" >&3 && got=$(head -c 4 <&3 2>/dev/null | od -An -tx1 | tr -d " \n") && [ "${got:4:4}" = "1234" ]' 2>/dev/null; then echo '%s open'; else echo '%s closed'; fi`+"\n",
+		host, dnsQueryTCP, name, name)
+}
+
 // fwProbes runs every probe against a sandbox whose firewall is loaded and
 // returns "probe -> result". internet says the host reaches the internet;
 // without it the probes that need it are left out of both forms alike.
@@ -145,9 +270,15 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 	tcp("cloud metadata", "169.254.169.254", 80)
 	tcp("the default Docker bridge", "172.17.0.1", 22)
 	resolve("the peer sandbox by name", s.peer)
+	if s.allowedIP.IsValid() {
+		writeUDPDNSProbe(&b, "UDP 53 to an allowed resolver", s.allowedIP.String())
+		writeTCPDNSProbe(&b, "TCP 53 to an allowed resolver", s.allowedIP.String())
+	}
 	if internet {
 		resolve("a public name through the Docker resolver", "example.com")
 		tcp("a public HTTPS server", "1.1.1.1", 443)
+		writeUDPDNSProbe(&b, "UDP 53 to a public resolver as browser", "1.1.1.1")
+		writeTCPDNSProbe(&b, "TCP 53 to a public resolver as browser", "1.1.1.1")
 	}
 	out, err := dockerRun(t, "", "exec", "-u", "10001:10001", s.name, "bash", "-c", b.String())
 	if err != nil {
@@ -157,6 +288,20 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 	for _, line := range strings.Split(out, "\n") {
 		if i := strings.LastIndexByte(line, ' '); i > 0 {
 			got[line[:i]] = line[i+1:]
+		}
+	}
+	if internet {
+		var rb strings.Builder
+		writeUDPDNSProbe(&rb, "UDP 53 to a public resolver as root", "1.1.1.1")
+		writeTCPDNSProbe(&rb, "TCP 53 to a public resolver as root", "1.1.1.1")
+		rout, err := dockerRun(t, "", "exec", "-u", "0:0", s.name, "bash", "-c", rb.String())
+		if err != nil {
+			t.Fatalf("root DNS probes: %v: %s", err, rout)
+		}
+		for _, line := range strings.Split(rout, "\n") {
+			if i := strings.LastIndexByte(line, ' '); i > 0 {
+				got[line[:i]] = line[i+1:]
+			}
 		}
 	}
 	// Inbound: the control plane (from the gateway) reaches the agent port;
@@ -217,12 +362,13 @@ func fwProbes(t *testing.T, s fwSandbox, f firewall, control, other uint16, inte
 // the test fails if neither loads.
 func TestFirewallFormsOnKernel(t *testing.T) {
 	control, other := listenHost(t), listenHost(t)
+	dns53Bin := buildDNS53(t)
 	results := map[string]map[string]string{}
 	var internet bool
 	// The host's addresses before either sandbox's bridge exists: both forms get the same policy and the same probes.
 	hosts := hostIPv4(t)
 	for _, form := range []string{"iptables", "nftables"} {
-		s := newFwSandbox(t)
+		s := newFwSandbox(t, dns53Bin)
 		if form == "iptables" {
 			_, err := dockerRun(t, "", "exec", "-u", "10001:10001", s.name, "bash", "-c", "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'")
 			internet = err == nil
@@ -231,6 +377,7 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 		f := firewall{
 			agentFrom: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlTo: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)},
 			controlPort: control, host: append(slices.Clone(hosts), s.gateway),
+			allow: []netip.Prefix{netip.PrefixFrom(s.allowedIP, 32)},
 		}
 		v4, v6 := f.rules()
 		var loaded bool
@@ -264,7 +411,9 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(got)) {
 			want := "closed"
 			switch {
-			case name == "control plane port on the gateway", name == "a public HTTPS server":
+			case name == "control plane port on the gateway", name == "a public HTTPS server",
+				name == "UDP 53 to an allowed resolver", name == "TCP 53 to an allowed resolver",
+				name == "UDP 53 to a public resolver as root", name == "TCP 53 to a public resolver as root":
 				want = "open"
 			case name == "the peer sandbox by name", name == "a public name through the Docker resolver":
 				want = "resolves"
@@ -294,7 +443,7 @@ func TestFirewallFormsOnKernel(t *testing.T) {
 // the kernel then holds. The marker the agent waits for must be written.
 func agentFirewall(t *testing.T, v4 func(string) string) string {
 	t.Helper()
-	s := newFwSandbox(t)
+	s := newFwSandbox(t, "")
 	f := firewall{agentFrom: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlTo: []netip.Prefix{netip.PrefixFrom(s.gateway, 32)}, controlPort: 8081}
 	in4, in6 := f.rules()
 	out, err := dockerRun(t, "", "exec", "--privileged", "-u", "0:0",
@@ -342,5 +491,126 @@ func TestFirewallAgentFallsBack(t *testing.T) {
 		if strings.Contains(rules, not) {
 			t.Errorf("%q is loaded next to the nftables form:\n%s", not, rules)
 		}
+	}
+}
+
+// TestFirewallDefaultBridgeResolvers checks a sandbox on Docker's default
+// bridge network, which does not run Docker's embedded DNS server (127.0.0.11).
+// Without f.dns, DNS breaks for the browser user; with f.dns populated from
+// /etc/resolv.conf, names resolve through the configured resolvers while
+// unconfigured public resolvers on port 53 remain refused in both forms.
+func TestFirewallDefaultBridgeResolvers(t *testing.T) {
+	dc, err := client.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dc.Close() })
+	drv := &Driver{c: dc, cfg: config.Config{SessionNetwork: "bridge", SharedSessionNetwork: true}}
+	hosts := hostIPv4(t)
+	gw, err := netip.ParseAddr(mustDocker(t, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}}{{end}}", "bridge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var internet bool
+	loaded := 0
+	for _, form := range []string{"iptables", "nftables"} {
+		name := "obfw-defbridge-" + uuid.NewString()[:8]
+		args := append([]string{"run", "-d", "--name", name, "--network", "bridge", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}, dockertest.LabelArgs()...)
+		mustDocker(t, append(args, "--entrypoint", "sleep", config.IntegrationImage(), "infinity")...)
+		t.Cleanup(func() { dockertest.RemoveContainers(t, name) })
+		if form == "iptables" {
+			_, err := dockerRun(t, "", "exec", "-u", "10001:10001", name, "bash", "-c", "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'")
+			internet = err == nil
+		}
+		resolv := mustDocker(t, "exec", name, "cat", "/etc/resolv.conf")
+		if strings.Contains(resolv, "127.0.0.11") {
+			t.Fatalf("default bridge container unexpectedly has embedded DNS:\n%s", resolv)
+		}
+		// Exercise firewallFor -> isDefaultBridge -> containerResolvers against Docker.
+		fromDriver, err := drv.firewallFor(t.Context(), name, "bridge", "http://"+gw.String()+":8081", false)
+		if err != nil {
+			t.Fatalf("%s: firewallFor on default bridge: %v", form, err)
+		}
+		resolvers := fromDriver.dns
+		if len(resolvers) == 0 {
+			t.Fatalf("default bridge container has no non-loopback IPv4 resolvers:\n%s", resolv)
+		}
+		// Pick a public resolver not in /etc/resolv.conf to prove other
+		// resolvers remain refused on port 53.
+		var otherResolver string
+		for _, cand := range []string{"1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"} {
+			if !slices.Contains(resolvers, netip.MustParseAddr(cand)) {
+				otherResolver = cand
+				break
+			}
+		}
+		load := func(f firewall) bool {
+			switch form {
+			case "iptables":
+				v4, v6 := f.rules()
+				out, err := dockerRun(t, v4, "exec", "-i", "--privileged", "-u", "0:0", name, "/usr/sbin/iptables-nft-restore")
+				if err != nil {
+					t.Logf("iptables does not load on this kernel: %v: %s", err, out)
+					return false
+				}
+				if out, err := dockerRun(t, v6, "exec", "-i", "--privileged", "-u", "0:0", name, "/usr/sbin/ip6tables-nft-restore"); err != nil {
+					t.Fatalf("ip6tables: %v: %s", err, out)
+				}
+				return true
+			default:
+				out, err := dockerRun(t, f.nftables(), "exec", "-i", "--privileged", "-u", "0:0", name, "/usr/sbin/nft", "-f", "-")
+				if err != nil {
+					t.Logf("nftables does not load on this kernel: %v: %s", err, out)
+					return false
+				}
+				return true
+			}
+		}
+		base := firewall{
+			agentFrom: []netip.Prefix{netip.PrefixFrom(gw, 32)}, controlTo: []netip.Prefix{netip.PrefixFrom(gw, 32)},
+			controlPort: 8081, host: append(slices.Clone(hosts), gw),
+		}
+		if !load(base) {
+			continue
+		}
+		loaded++
+		if !internet {
+			continue
+		}
+		// Without f.dns, resolution on the default bridge fails for the browser user.
+		if _, err := dockerRun(t, "", "exec", "-u", "10001:10001", name, "timeout", "5", "getent", "hosts", "example.com"); err == nil {
+			t.Errorf("%s: example.com resolved on default bridge without f.dns", form)
+		}
+		// With f.dns, resolution works while unconfigured resolvers stay refused.
+		withDNS := base
+		withDNS.dns = resolvers
+		if !load(withDNS) {
+			t.Fatalf("%s: failed to load firewall with f.dns=%v", form, resolvers)
+		}
+		if out, err := dockerRun(t, "", "exec", "-u", "10001:10001", name, "timeout", "5", "getent", "hosts", "example.com"); err != nil {
+			t.Errorf("%s: example.com failed to resolve on default bridge with f.dns=%v: %v: %s", form, resolvers, err, out)
+		}
+		var bb, rb strings.Builder
+		writeUDPDNSProbe(&bb, "udp", otherResolver)
+		writeTCPDNSProbe(&bb, "tcp", otherResolver)
+		bout, err := dockerRun(t, "", "exec", "-u", "10001:10001", name, "bash", "-c", bb.String())
+		if err != nil {
+			t.Fatalf("%s: browser probe: %v: %s", form, err, bout)
+		}
+		if !strings.Contains(bout, "udp closed") || !strings.Contains(bout, "tcp closed") {
+			t.Errorf("%s: unconfigured resolver %s reachable by browser: %q", form, otherResolver, bout)
+		}
+		writeUDPDNSProbe(&rb, "udp", otherResolver)
+		writeTCPDNSProbe(&rb, "tcp", otherResolver)
+		rout, err := dockerRun(t, "", "exec", "-u", "0:0", name, "bash", "-c", rb.String())
+		if err != nil {
+			t.Fatalf("%s: root probe: %v: %s", form, err, rout)
+		}
+		if !strings.Contains(rout, "udp open") || !strings.Contains(rout, "tcp open") {
+			t.Errorf("%s: unconfigured resolver %s unreachable by root: %q", form, otherResolver, rout)
+		}
+	}
+	if loaded == 0 {
+		t.Fatal("neither form of the firewall loads on this kernel")
 	}
 }

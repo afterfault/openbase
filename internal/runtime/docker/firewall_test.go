@@ -28,8 +28,7 @@ var sample = firewall{
 	allow:       []netip.Prefix{pfx("10.9.0.0/16"), pfx("2001:db8::/32")},
 }
 
-// On a kernel with the owner match the firewall loads the iptables input it
-// always did, byte for byte.
+// The IPv4 and IPv6 iptables-restore golden output for sample.
 func TestFirewallIptablesUnchanged(t *testing.T) {
 	var want strings.Builder
 	want.WriteString(`*filter
@@ -48,6 +47,8 @@ func TestFirewallIptablesUnchanged(t *testing.T) {
 -A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT
 -A OUTPUT -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT
 -A OUTPUT -d 10.9.0.0/16 -j ACCEPT
+-A OUTPUT -p udp --dport 53 -j REJECT --reject-with icmp-admin-prohibited
+-A OUTPUT -p tcp --dport 53 -j REJECT --reject-with tcp-reset
 -A OUTPUT -d 203.0.113.7/32 -p tcp -j REJECT --reject-with tcp-reset
 -A OUTPUT -d 203.0.113.7/32 -j REJECT --reject-with icmp-admin-prohibited
 `)
@@ -82,6 +83,8 @@ func TestFirewallNftables(t *testing.T) {
 			"\t\tudp dport 53 meta skuid 0 accept\n" +
 			"\t\ttcp dport 53 meta skuid 0 accept\n" +
 			"\t\tip daddr 10.9.0.0/16 accept\n" +
+			"\t\tudp dport 53 reject with icmp admin-prohibited\n" +
+			"\t\ttcp dport 53 reject with tcp reset\n" +
 			"\t\tip daddr 203.0.113.7/32 meta l4proto tcp reject with tcp reset\n",
 		"\t\tip daddr 169.254.0.0/16 meta l4proto tcp reject with tcp reset\n\t\tip daddr 169.254.0.0/16 reject with icmp admin-prohibited\n",
 		"table ip6 openbase {}\ndelete table ip6 openbase\ntable ip6 openbase {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n" +
@@ -299,6 +302,7 @@ func agree(t *testing.T, f firewall) {
 func TestFirewallFormsAgree(t *testing.T) {
 	agree(t, sample)
 	agree(t, firewall{controlPort: 8081})
+	agree(t, firewall{controlPort: 8081, allow: []netip.Prefix{pfx("10.9.0.0/16")}, dns: []netip.Addr{addr("8.8.8.8"), addr("10.0.0.2")}})
 	r := rand.New(rand.NewPCG(1, 2))
 	prefix := func() netip.Prefix {
 		switch r.IntN(4) {
@@ -327,7 +331,7 @@ func TestFirewallFormsAgree(t *testing.T) {
 		return out
 	}
 	for range 500 {
-		agree(t, firewall{agentFrom: prefixes(), refuseFirst: addrs(), controlTo: prefixes(), controlPort: uint16(r.IntN(65536)), host: addrs(), allow: prefixes()})
+		agree(t, firewall{agentFrom: prefixes(), refuseFirst: addrs(), controlTo: prefixes(), controlPort: uint16(r.IntN(65536)), host: addrs(), allow: prefixes(), dns: addrs()})
 	}
 }
 
@@ -338,7 +342,8 @@ func TestFirewallFormsAgree(t *testing.T) {
 func TestFirewallHostileValues(t *testing.T) {
 	odd := []netip.Prefix{{}, pfx("::ffff:10.0.0.0/104"), pfx("::/0"), netip.PrefixFrom(netip.MustParseAddr("fe80::1%eth0"), 128)}
 	oddAddrs := []netip.Addr{{}, addr("::ffff:10.1.2.3"), addr("fe80::1%eth0"), addr("::")}
-	f := firewall{agentFrom: odd, refuseFirst: oddAddrs, controlTo: odd, controlPort: 8081, host: oddAddrs, allow: odd}
+	oddDNS := append(slices.Clone(oddAddrs), addr("127.0.0.11"), addr("127.0.0.1"), addr("0.0.0.0"))
+	f := firewall{agentFrom: odd, refuseFirst: oddAddrs, controlTo: odd, controlPort: 8081, host: oddAddrs, allow: odd, dns: oddDNS}
 	base := firewall{controlPort: 8081}
 	v4, v6 := f.rules()
 	b4, b6 := base.rules()
@@ -349,5 +354,176 @@ func TestFirewallHostileValues(t *testing.T) {
 	// A zone, the only free text an address carries, has no way in.
 	if strings.Contains(f.nftables(), "eth0") || strings.Contains(v4+v6, "eth0") {
 		t.Fatal("a zone reached the rules")
+	}
+}
+
+// matchOutput simulates the OUTPUT chain of t for a non-loopback, untracked
+// packet and returns the verdict and the matching rule index (-1 for chain
+// policy).
+func matchOutput(t table, dst netip.Addr, proto string, dport uint16, uid uint32) (verdict, int) {
+	for i, r := range t.rules {
+		if !r.output || r.lo || r.tracked {
+			continue
+		}
+		if r.dst.IsValid() && !r.dst.Contains(dst) {
+			continue
+		}
+		if r.proto != "" && r.proto != proto {
+			continue
+		}
+		if r.dport != 0 && r.dport != dport {
+			continue
+		}
+		if r.root && uid != 0 {
+			continue
+		}
+		return r.verdict, i
+	}
+	if t.outputAccept {
+		return accept, -1
+	}
+	return prohibit, -1
+}
+
+// Both forms refuse non-root port 53 after the operator's allow list and
+// before the host and private-range refusals, leaving port 53 inside an
+// allowed range accepted by an earlier rule, and leaving ports 853 and 443
+// untouched.
+func TestFirewallDNSRuleOrder(t *testing.T) {
+	v4, _ := sample.rules()
+	ipTab, err := parseIptables(v4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nftTab, err := parseNft(sample.nftables(), "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []struct {
+		name string
+		tab  table
+	}{{"iptables", ipTab}, {"nftables", nftTab}} {
+		t.Run(form.name, func(t *testing.T) {
+			idx := func(pred func(rule) bool, desc string) int {
+				i := slices.IndexFunc(form.tab.rules, pred)
+				if i < 0 {
+					t.Fatalf("missing rule: %s", desc)
+				}
+				return i
+			}
+			rootUDP := idx(func(r rule) bool {
+				return r.output && !r.dst.IsValid() && r.proto == "udp" && r.dport == 53 && r.root && r.verdict == accept
+			}, "root udp/53 accept")
+			rootTCP := idx(func(r rule) bool {
+				return r.output && !r.dst.IsValid() && r.proto == "tcp" && r.dport == 53 && r.root && r.verdict == accept
+			}, "root tcp/53 accept")
+			allowIdx := idx(func(r rule) bool {
+				return r.output && r.dst == pfx("10.9.0.0/16") && r.proto == "" && r.dport == 0 && r.verdict == accept
+			}, "allow 10.9.0.0/16")
+			refuseUDP := idx(func(r rule) bool {
+				return r.output && !r.dst.IsValid() && r.proto == "udp" && r.dport == 53 && !r.root && r.verdict == prohibit
+			}, "udp/53 prohibit")
+			refuseTCP := idx(func(r rule) bool {
+				return r.output && !r.dst.IsValid() && r.proto == "tcp" && r.dport == 53 && !r.root && r.verdict == reset
+			}, "tcp/53 reset")
+			hostIdx := idx(func(r rule) bool {
+				return r.output && r.dst == pfx("203.0.113.7/32") && r.verdict == reset
+			}, "host refuse")
+			privIdx := idx(func(r rule) bool {
+				return r.output && r.dst == pfx("10.0.0.0/8") && r.verdict == reset
+			}, "private refuse")
+
+			if rootUDP >= allowIdx || rootTCP >= allowIdx || allowIdx >= refuseUDP || allowIdx >= refuseTCP || refuseUDP >= hostIdx || refuseTCP >= hostIdx || hostIdx >= privIdx {
+				t.Fatalf("wrong rule order: rootUDP=%d rootTCP=%d allow=%d refuseUDP=%d refuseTCP=%d host=%d priv=%d",
+					rootUDP, rootTCP, allowIdx, refuseUDP, refuseTCP, hostIdx, privIdx)
+			}
+			// Only port 53 is targeted; no rules for DoT (853) or DoH (443).
+			for _, r := range form.tab.rules {
+				if r.dport == 853 || r.dport == 443 {
+					t.Fatalf("unexpected rule for port %d: %+v", r.dport, r)
+				}
+			}
+
+			for _, tc := range []struct {
+				name      string
+				dst       string
+				proto     string
+				dport     uint16
+				uid       uint32
+				want      verdict
+				beforeIdx int // if >= 0, matched rule must precede this index
+			}{
+				{"browser udp/53 to public resolver", "1.1.1.1", "udp", 53, 10001, prohibit, -1},
+				{"browser tcp/53 to public resolver", "1.1.1.1", "tcp", 53, 10001, reset, -1},
+				{"root udp/53 to public resolver", "1.1.1.1", "udp", 53, 0, accept, refuseUDP},
+				{"root tcp/53 to public resolver", "1.1.1.1", "tcp", 53, 0, accept, refuseTCP},
+				{"browser udp/53 inside allow range", "10.9.0.53", "udp", 53, 10001, accept, refuseUDP},
+				{"browser tcp/53 inside allow range", "10.9.0.53", "tcp", 53, 10001, accept, refuseTCP},
+				{"browser udp/53 to unallowed private resolver", "10.0.0.53", "udp", 53, 10001, prohibit, -1},
+				{"browser tcp/53 to unallowed private resolver", "10.0.0.53", "tcp", 53, 10001, reset, -1},
+				{"browser tcp/853 to public resolver stays open", "1.1.1.1", "tcp", 853, 10001, accept, -1},
+				{"browser tcp/443 to public resolver stays open", "1.1.1.1", "tcp", 443, 10001, accept, -1},
+			} {
+				got, hit := matchOutput(form.tab, addr(tc.dst), tc.proto, tc.dport, tc.uid)
+				if got != tc.want {
+					t.Errorf("%s: verdict %v (rule %d), want %v", tc.name, got, hit, tc.want)
+				}
+				if tc.beforeIdx >= 0 && (hit < 0 || hit >= tc.beforeIdx) {
+					t.Errorf("%s: matched rule %d, want an earlier rule than %d", tc.name, hit, tc.beforeIdx)
+				}
+			}
+		})
+	}
+}
+
+// On a network without Docker's embedded resolver, non-loopback IPv4 resolvers
+// from /etc/resolv.conf stay reachable on port 53 only (never other ports on a
+// private resolver, and never port 53 to any other resolver).
+func TestFirewallDefaultBridgeDNSRules(t *testing.T) {
+	f := sample
+	f.dns = []netip.Addr{addr("8.8.8.8"), addr("10.0.0.2"), addr("127.0.0.11"), addr("0.0.0.0"), addr("2001:4860:4860::8888")}
+	agree(t, f)
+	v4, _ := f.rules()
+	ipTab, err := parseIptables(v4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nftTab, err := parseNft(f.nftables(), "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []struct {
+		name string
+		tab  table
+	}{{"iptables", ipTab}, {"nftables", nftTab}} {
+		t.Run(form.name, func(t *testing.T) {
+			refuseUDP := slices.IndexFunc(form.tab.rules, func(r rule) bool {
+				return r.output && !r.dst.IsValid() && r.proto == "udp" && r.dport == 53 && !r.root && r.verdict == prohibit
+			})
+			for _, tc := range []struct {
+				name      string
+				dst       string
+				proto     string
+				dport     uint16
+				want      verdict
+				beforeIdx int
+			}{
+				{"configured public resolver udp/53", "8.8.8.8", "udp", 53, accept, refuseUDP},
+				{"configured public resolver tcp/53", "8.8.8.8", "tcp", 53, accept, refuseUDP},
+				{"configured private resolver udp/53", "10.0.0.2", "udp", 53, accept, refuseUDP},
+				{"configured private resolver tcp/53", "10.0.0.2", "tcp", 53, accept, refuseUDP},
+				{"configured private resolver other port refused", "10.0.0.2", "tcp", 80, reset, -1},
+				{"unconfigured public resolver udp/53 refused", "1.1.1.1", "udp", 53, prohibit, -1},
+				{"unconfigured public resolver tcp/53 refused", "1.1.1.1", "tcp", 53, reset, -1},
+			} {
+				got, hit := matchOutput(form.tab, addr(tc.dst), tc.proto, tc.dport, 10001)
+				if got != tc.want {
+					t.Errorf("%s: verdict %v (rule %d), want %v", tc.name, got, hit, tc.want)
+				}
+				if tc.beforeIdx >= 0 && (hit < 0 || hit >= tc.beforeIdx) {
+					t.Errorf("%s: matched rule %d, want < %d", tc.name, hit, tc.beforeIdx)
+				}
+			}
+		})
 	}
 }
