@@ -12,20 +12,20 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@browserbasehq/sdk": "2.28.0",
-    "@browserbasehq/stagehand": "4.4.0",
+    "@browserbasehq/sdk": "2.30.0",
+    "@browserbasehq/stagehand": "4.5.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "fflate": "0.8.3",
-    "playwright-core": "1.58.2",
+    "fflate": "0.8.4",
+    "playwright-core": "1.65.2",
     "puppeteer-core": "24.37.5",
     "ws": "8.23.1",
     "yaml": "2.8.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.3.11",
+    "@biomejs/biome": "2.6.10",
     "@types/node": "22.19.15",
-    "@types/ws": "8.18.1",
+    "@types/ws": "8.18.2",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   },
