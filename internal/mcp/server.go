@@ -265,8 +265,10 @@ func (s *Server) register() {
 		Logger:                    d.Logger,
 		SupportedProtocolVersions: protocolVersions,
 	})
-	s.srv.AddReceivingMiddleware(recovering(s.log), s.listTools, aliasing(s.toolProps))
+	s.srv.AddReceivingMiddleware(recovering(s.log), appsListing, s.listTools, aliasing(s.toolProps))
 	s.registerTools()
+	addApps(s.srv)
+	addAppTools(s.srv, s)
 }
 
 // registerTools adds every tool (to the MCP server, or to local mode).

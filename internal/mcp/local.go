@@ -285,7 +285,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		if l.remote.o.Logger == nil {
 			l.remote.o.Logger = o.Logger
 		}
-		l.remote.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-local", Version: version.Version}, nil)
+		l.remote.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-local", Version: version.Version}, &sdk.ClientOptions{Capabilities: appsClientCaps()})
 	}
 	l.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: localInstructions, Logger: o.Logger})
 	for _, name := range l.order {
@@ -317,7 +317,9 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		sdk.AddTool(l.srv, localStatusTool(), l.status)
 		l.listed[localStatusName] = true
 	}
-	l.srv.AddReceivingMiddleware(recovering(o.Logger), l.unlisted, aliasing(l.s.toolProps))
+	addApps(l.srv)
+	addAppTools(l.srv, l)
+	l.srv.AddReceivingMiddleware(recovering(o.Logger), appsListing, l.unlisted, aliasing(l.s.toolProps))
 	return l, nil
 }
 
@@ -764,7 +766,7 @@ func (l *localSide) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
 			return next(ctx, method, req)
 		}
 		cr, ok := req.(*sdk.CallToolRequest)
-		if !ok || cr.Params == nil || l.listed[cr.Params.Name] {
+		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || appToolNames[cr.Params.Name] || appsOnlyTools[cr.Params.Name] {
 			return next(ctx, method, req)
 		}
 		name := cr.Params.Name
