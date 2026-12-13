@@ -84,6 +84,22 @@ what each tool reported; the firewall is never loaded in part or left out.
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
 | Handoff links | Let a person finish one step | At most one hour | Same |
 
+### The live view in an MCP client
+
+A client that draws MCP Apps views shows the session inside the
+conversation ([MCP](mcp.md#live-view-in-the-conversation)). The view has
+no link and no network access: it calls app-only MCP tools through the
+client, on the MCP connection's API key. Watching gives nothing the
+connection's `screenshot` does not, and a person's private tabs are left
+out. Acting as the person (taking or giving back control, input while they
+hold it, which follows a person's [tab ownership](tab-ownership.md) rules,
+and pointing at elements) also needs the view's grant, an HMAC of the MCP
+connection's id and an expiry 24 hours ahead. It travels only in result
+metadata, which the client gives the view and not the model, so a client
+that let the model call app-only tools still could not act as the person
+with it. The view cannot approve or reject held actions or answer passkey
+requests.
+
 A link works for its own session only, and editing it (say, turning a watch
 link into a control link) makes it invalid. None of them carries the session's
 signing key. Revoking closes open views at once. `POST /v1/x/links/revoke`

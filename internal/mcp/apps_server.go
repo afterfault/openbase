@@ -542,4 +542,3 @@ func (s *Server) liveWall(ctx context.Context, req *sdk.CallToolRequest, in live
 
 // liveViewNote is what live_view adds for a client that draws the view.
 const liveViewNote = "The session's screen is shown live in this conversation: the person can watch, take control (your driving tools then return human_in_control until they give it back), point at elements (annotations lists them) and write to you."
-

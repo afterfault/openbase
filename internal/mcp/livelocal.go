@@ -35,10 +35,10 @@ type localLive struct {
 	info    browser.FrameInfo
 	page    string // the tab frame shows
 	seq     int64
-	changed chan struct{} // closed and replaced on each frame
-	viewers int           // open streams of the loopback page
-	polled  time.Time     // the in-conversation view's last poll
-	pin     string        // the tab that poll asked for ("" the active tab)
+	changed chan struct{}    // closed and replaced on each frame
+	viewers int              // open streams of the loopback page
+	polled  time.Time        // the in-conversation view's last poll
+	pin     string           // the tab that poll asked for ("" the active tab)
 	b       *browser.Browser // the browser and tab being watched
 	tab     string
 	stop    func()
