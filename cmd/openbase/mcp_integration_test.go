@@ -598,7 +598,9 @@ func TestMCP(t *testing.T) {
 					continue
 				}
 				n := binary.BigEndian.Uint32(data)
-				var head struct{ Metadata struct{ DeviceWidth, DeviceHeight float64 } }
+				var head struct {
+					Metadata struct{ DeviceWidth, DeviceHeight float64 }
+				}
 				if err := json.Unmarshal(data[4:4+n], &head); err != nil {
 					t.Fatal(err)
 				}
