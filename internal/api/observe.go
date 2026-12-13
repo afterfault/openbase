@@ -445,10 +445,13 @@ var liveMethods = map[string]bool{
 }
 
 // fitParams rebuilds a viewer's Emulation.setDeviceMetricsOverride from the
-// fields a viewer may set: the page's size in CSS pixels and the pixel ratio
-// of the person's screen, so the page fills their window at its sharpness.
-// Anything else the message carried (screen size, position, a display
-// feature) is dropped; values out of range are refused.
+// fields a viewer may set: the page's size in CSS pixels, so the page fills
+// the person's window and its frames are shown 1:1 rather than stretched,
+// and a scale factor (0 keeps the browser's own). An emulated scale factor
+// changes the page's devicePixelRatio but not the screencast, which copies
+// the browser's surface at its own scale. Anything else the message carried
+// (screen size, position, a display feature) is dropped; values out of range
+// are refused.
 func fitParams(raw json.RawMessage) (json.RawMessage, error) {
 	var v struct {
 		Width             int     `json:"width"`
@@ -462,8 +465,8 @@ func fitParams(raw json.RawMessage) (json.RawMessage, error) {
 	if v.Width < 200 || v.Width > 3840 || v.Height < 200 || v.Height > 2160 {
 		return nil, errors.New("width must be 200-3840 and height 200-2160 CSS pixels")
 	}
-	if v.DeviceScaleFactor < 1 || v.DeviceScaleFactor > 2 || math.IsNaN(v.DeviceScaleFactor) {
-		return nil, errors.New("deviceScaleFactor must be 1-2")
+	if v.DeviceScaleFactor != 0 && (v.DeviceScaleFactor < 1 || v.DeviceScaleFactor > 2 || math.IsNaN(v.DeviceScaleFactor)) {
+		return nil, errors.New("deviceScaleFactor must be 0 (the browser's own) or 1-2")
 	}
 	return json.Marshal(map[string]any{"width": v.Width, "height": v.Height, "deviceScaleFactor": v.DeviceScaleFactor, "mobile": v.Mobile})
 }

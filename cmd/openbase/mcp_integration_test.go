@@ -540,6 +540,9 @@ func TestMCP(t *testing.T) {
 	})
 
 	t.Run("a person's live view lays the page out at its window, in binary frames", func(t *testing.T) {
+		// What a viewer opened through the link does: fit=1 lays the page
+		// out at the window's size; frames=bin gets frames as binary
+		// messages the server acknowledges.
 		link := func(input bool) string {
 			token := "fit-handoff-token-" + uuid.NewString()
 			h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: sid, Message: "fit", AllowInput: input,
@@ -623,14 +626,14 @@ func TestMCP(t *testing.T) {
 				t.Fatalf("fit %v accepted", bad)
 			}
 		}
-		if msg := call(person, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 640, "deviceScaleFactor": 2, "screenWidth": 1}); msg != "" {
+		if msg := call(person, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 640, "deviceScaleFactor": 0, "screenWidth": 1}); msg != "" {
 			t.Fatalf("fit: %s", msg)
 		}
 		if msg := call(person, "Page.startScreencast", cast); msg != "" {
 			t.Fatalf("screencast: %s", msg)
 		}
-		if dw, dh, w, h := frame(person); dw != 900 || dh != 640 || w != 1800 || h != 1280 {
-			t.Fatalf("fitted frame: page %vx%v, JPEG %dx%d; want 900x640 at 2x (1800x1280)", dw, dh, w, h)
+		if dw, dh, w, h := frame(person); dw != 900 || dh != 640 || w != 900 || h != 640 {
+			t.Fatalf("fitted frame: page %vx%v, JPEG %dx%d; want 900x640 shown 1:1", dw, dh, w, h)
 		}
 		// A second frame comes with no ack from the viewer.
 		if msg := call(person, "Page.reload", map[string]any{}); msg != "" {

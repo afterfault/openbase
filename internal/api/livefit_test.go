@@ -54,13 +54,15 @@ func TestFitParams(t *testing.T) {
 	if len(got) != 4 || got["width"] != 1600.0 || got["height"] != 900.0 || got["deviceScaleFactor"] != 1.25 || got["mobile"] != false {
 		t.Fatalf("params %s", p)
 	}
+	if p, err := fitParams(json.RawMessage(`{"width":1600,"height":900,"deviceScaleFactor":0}`)); err != nil || !bytes.Contains(p, []byte(`"deviceScaleFactor":0`)) {
+		t.Fatalf("scale 0 keeps the browser's own: %s %v", p, err)
+	}
 	for _, bad := range []string{
+		`{"width":1600,"height":900,"deviceScaleFactor":0.5}`,
 		`{"width":100,"height":900,"deviceScaleFactor":1}`,
 		`{"width":5000,"height":900,"deviceScaleFactor":1}`,
 		`{"width":1600,"height":9000,"deviceScaleFactor":1}`,
-		`{"width":1600,"height":900,"deviceScaleFactor":0}`,
 		`{"width":1600,"height":900,"deviceScaleFactor":3}`,
-		`{"width":1600,"height":900}`,
 		`{"width":"1600","height":900,"deviceScaleFactor":1}`,
 		`[]`,
 	} {

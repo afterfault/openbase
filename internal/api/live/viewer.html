@@ -74,9 +74,9 @@
   const forceBar = q.get("navbar") === "true", noBar = q.get("navbar") === "false";
   if (noBar) bar.classList.add("hidden");
   // fit=1 (a person's handoff or control link): the page is laid out at the
-  // size of this window and the screen's pixel ratio while this viewer is
-  // open, so it fills the window and is as sharp as the screen. The server
-  // takes the override away again when the viewer's connection closes.
+  // size of this window while this viewer is open, so it fills the window
+  // and its frames show 1:1, not stretched. The override goes away with the
+  // viewer's connection.
   const fit = q.get("fit") === "1";
   const canvas = document.getElementById("screen"), stage = document.getElementById("stage"), kbd = document.getElementById("kbd"), kb = document.getElementById("kb");
   const paint = canvas.getContext("2d", { alpha: false });
@@ -160,7 +160,9 @@
     const key = w + "x" + h + "@" + d;
     if (key === lastFit && !force) { place(); return; }
     lastFit = key;
-    if (fit) send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: Math.round(d * 100) / 100, mobile: false });
+    // Size only: an emulated scale factor would not sharpen the frames (the
+    // screencast copies the browser's surface at its own scale).
+    if (fit) send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: false });
     cast();
     place();
   }

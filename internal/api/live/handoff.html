@@ -77,8 +77,8 @@
     expires = new Date(v.expiresAt).getTime(); control = Boolean(v.allowInput);
     left(); timer = setInterval(left, 15000);
     if (v.done) { finished(); return; }
-    // fit=1: with control, the page is laid out at this window's size and
-    // the screen's pixel ratio for as long as the view is open.
+    // fit=1: with control, the page is laid out at this window's size for
+    // as long as the view is open.
     el("view").src = v.liveUrl + (control ? "&fit=1" : "");
     el("view").hidden = false;
     el("view").addEventListener("load", () => { try { el("view").contentWindow.focus(); } catch { /* another origin */ } });
