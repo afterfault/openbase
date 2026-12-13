@@ -223,8 +223,8 @@ func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 		case *sdk.InitializeResult:
 			// During initialize the session has not stored the client's
 			// parameters yet: read them from the request.
-			if ir, ok := req.(*sdk.InitializeRequest); ok && ir.Params != nil {
-				apps = apps || appsCaps(ir.Params.Capabilities)
+			if p, ok := req.GetParams().(*sdk.InitializeParams); ok && p != nil {
+				apps = apps || appsCaps(p.Capabilities)
 			}
 			if r != nil {
 				out := *r

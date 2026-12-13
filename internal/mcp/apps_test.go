@@ -135,6 +135,27 @@ func TestWithAppsInstructions(t *testing.T) {
 	}
 }
 
+// A legacy initialize gets the view's sentence when its parameters name the
+// extension, before the session has stored them.
+func TestAppsListingInitialize(t *testing.T) {
+	next := func(context.Context, string, sdk.Request) (sdk.Result, error) {
+		return &sdk.InitializeResult{Instructions: "Use the browser."}, nil
+	}
+	for _, apps := range []bool{true, false} {
+		p := &sdk.InitializeParams{Capabilities: &sdk.ClientCapabilities{}}
+		if apps {
+			p.Capabilities = appsClientCaps()
+		}
+		res, err := appsListing(next)(t.Context(), "initialize", &sdk.ServerRequest[*sdk.InitializeParams]{Params: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(res.(*sdk.InitializeResult).Instructions, appsInstructions); got != apps {
+			t.Fatalf("client drawing views=%v: instructions mention the view=%v", apps, got)
+		}
+	}
+}
+
 // Local mode's steering tools refuse a call without this connection's
 // grant before anything else.
 func TestLocalSteeringNeedsTheGrant(t *testing.T) {
