@@ -6,12 +6,15 @@ package mcp
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/afterfault/openbase/internal/store"
 )
 
 // MCP Apps (the io.modelcontextprotocol/ui extension): a client that
@@ -53,10 +56,35 @@ func appsClient(ss *sdk.ServerSession) bool {
 		return false
 	}
 	ip := ss.InitializeParams()
-	if ip == nil || ip.Capabilities == nil {
+	if ip == nil {
 		return false
 	}
-	v, ok := ip.Capabilities.Extensions[uiExtension]
+	return appsCaps(ip.Capabilities)
+}
+
+// appsReq reports whether the client a request came from draws views. The
+// HTTP server runs stateless, so there it is the connection's stored flag
+// (set at initialize); over stdio, the session's initialize parameters.
+func appsReq(req sdk.Request) bool {
+	if appsOff || req == nil {
+		return false
+	}
+	if ex := req.GetExtra(); ex != nil && ex.TokenInfo != nil {
+		if m, ok := ex.TokenInfo.Extra["mcp"].(*store.MCPSession); ok && m != nil {
+			return m.Apps
+		}
+	}
+	ss, _ := req.GetSession().(*sdk.ServerSession)
+	return appsClient(ss)
+}
+
+// appsCaps reports whether a client's capabilities name the extension with
+// an HTML view type.
+func appsCaps(caps *sdk.ClientCapabilities) bool {
+	if appsOff || caps == nil {
+		return false
+	}
+	v, ok := caps.Extensions[uiExtension]
 	if !ok {
 		return false
 	}
@@ -167,9 +195,9 @@ func forClient(apps bool, tools []*sdk.Tool) []*sdk.Tool {
 // the person do not offer them.
 func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
-		ss, _ := req.GetSession().(*sdk.ServerSession)
+		apps := appsReq(req)
 		if method == "tools/call" {
-			if cr, ok := req.(*sdk.CallToolRequest); ok && cr.Params != nil && appToolNames[cr.Params.Name] && !appsClient(ss) {
+			if cr, ok := req.(*sdk.CallToolRequest); ok && cr.Params != nil && appToolNames[cr.Params.Name] && !apps {
 				return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: cr.Params.Name + " serves the live view of MCP Apps clients; this client does not draw views. Use live_view for a link."}}}, nil
 			}
 		}
@@ -183,7 +211,7 @@ func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 				return res, nil
 			}
 			out := *r
-			out.Tools = forClient(appsClient(ss), r.Tools)
+			out.Tools = forClient(apps, r.Tools)
 			return &out, nil
 		case *sdk.ListResourcesResult:
 			if r == nil {
@@ -193,7 +221,7 @@ func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 			out.Resources = slices.DeleteFunc(slices.Clone(r.Resources), func(x *sdk.Resource) bool { return strings.HasPrefix(x.URI, "ui://") })
 			return &out, nil
 		case *sdk.InitializeResult:
-			if r != nil && appsClient(ss) {
+			if r != nil && apps {
 				out := *r
 				out.Instructions = strings.TrimSpace(out.Instructions + " " + appsInstructions)
 				return &out, nil
@@ -295,6 +323,7 @@ type liveInputIn struct {
 	SessionID string           `json:"sessionId,omitempty" jsonschema:"the session; default: this connection's current session"`
 	PageID    string           `json:"pageId" jsonschema:"the tab the input is for"`
 	Events    []liveInputEvent `json:"events" jsonschema:"CDP calls to make in order: Input.dispatchMouseEvent, Input.dispatchKeyEvent, Input.insertText, Page.navigate, Page.reload, Page.getNavigationHistory or Page.navigateToHistoryEntry"`
+	Grant     string           `json:"grant,omitempty" jsonschema:"the view's grant, from the _meta of the result that opened the view"`
 }
 
 type liveInputEvent struct {
@@ -312,6 +341,7 @@ var liveInputMethods = map[string]bool{
 type liveControlIn struct {
 	SessionID string `json:"sessionId,omitempty" jsonschema:"the session; default: this connection's current session"`
 	Holder    string `json:"holder" jsonschema:"human to take control of the browser, agent to give it back"`
+	Grant     string `json:"grant,omitempty" jsonschema:"the view's grant, from the _meta of the result that opened the view"`
 }
 
 type liveAnnotateIn struct {
@@ -322,6 +352,7 @@ type liveAnnotateIn struct {
 	Width     float64 `json:"width,omitempty" jsonschema:"box width; 0 for a point"`
 	Height    float64 `json:"height,omitempty" jsonschema:"box height; 0 for a point"`
 	Note      string  `json:"note,omitempty" jsonschema:"what the person says about it"`
+	Grant     string  `json:"grant,omitempty" jsonschema:"the view's grant, from the _meta of the result that opened the view"`
 }
 
 // liveAnnotation is what the agent's annotations tool will report about
@@ -415,4 +446,56 @@ func addTyped[In, Out any](srv *sdk.Server, fw liveForwarder, t *sdk.Tool, h fun
 		}
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}, StructuredContent: out}, nil, nil
 	})
+}
+
+// grantTools are the tools whose results give an app client's view its
+// grant (_meta.openbase.viewGrant): those that open a view, and the view's
+// session list.
+var grantTools = map[string]bool{"session_create": true, "session_use": true, "live_view": true, "live_wall": true, "live_sessions": true}
+
+// errNoGrant refuses a call that steers a session without the view's grant.
+var errNoGrant = errors.New("this view cannot steer the session: its grant is missing or expired; open the live view again (live_view)")
+
+// granting puts a view grant from mint in the results of grantTools for a
+// client that draws views, unless the result has one (a server's result
+// relayed by local mode keeps the server's). Steering calls (take or give
+// back control, input, pointing) need it: a host shows result metadata to
+// the view, not to the model, so a host that let the model call app-only
+// tools still could not act as the person.
+func granting(mint func(req *sdk.CallToolRequest) string) sdk.Middleware {
+	return func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			cr, ok := req.(*sdk.CallToolRequest)
+			out, isCall := res.(*sdk.CallToolResult)
+			if err != nil || !ok || !isCall || out == nil || out.IsError || cr.Params == nil || !grantTools[cr.Params.Name] {
+				return res, err
+			}
+			if !appsReq(cr) || viewGrantOf(out.Meta) != "" {
+				return res, err
+			}
+			g := mint(cr)
+			if g == "" {
+				return res, err
+			}
+			if out.Meta == nil {
+				out.Meta = sdk.Meta{}
+			}
+			ob, _ := out.Meta["openbase"].(map[string]any)
+			ob = maps.Clone(ob)
+			if ob == nil {
+				ob = map[string]any{}
+			}
+			ob["viewGrant"] = g
+			out.Meta["openbase"] = ob
+			return out, nil
+		}
+	}
+}
+
+// viewGrantOf reads a result's view grant.
+func viewGrantOf(m sdk.Meta) string {
+	ob, _ := m["openbase"].(map[string]any)
+	g, _ := ob["viewGrant"].(string)
+	return g
 }

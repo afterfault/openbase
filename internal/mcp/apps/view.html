@@ -39,6 +39,7 @@ button.primary{background:var(--color-background-inverse);color:var(--color-text
 button.primary:hover,button.primary:focus-visible{opacity:.86}
 button.on{background:var(--human-fill);color:var(--human)}
 button[hidden]{display:none}
+button:disabled{opacity:.5;cursor:default}
 .app{display:flex;flex-direction:column;gap:6px;padding:6px}
 .bar{display:flex;align-items:center;gap:8px;min-height:28px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--color-text-tertiary);flex:none}
@@ -191,6 +192,7 @@ let frameW = 0, frameH = 0; // the page viewport of the frame, in CSS px
 let focusGen = 0;        // bumps when the focus changes, to stop old loops
 let gone = false;        // torn down
 let tookAt = 0;          // when the person took control (ms)
+let grant = "";          // the view's grant: steering calls need it
 
 function toast(text, err) {
   const t = $("toast");
@@ -240,6 +242,8 @@ function render(st) {
   $("steps").textContent = steps && !human ? "agent: " + steps : "";
   const take = $("take");
   take.hidden = st.status !== "running";
+  take.disabled = $("point").disabled = !grant;
+  take.title = $("point").title = grant ? "" : "Ask the agent to show the live view again to steer from here";
   take.textContent = human ? "Give back to the agent" : "Take control";
   take.className = human ? "on" : "primary";
   $("point").hidden = st.status !== "running";
@@ -293,7 +297,8 @@ async function follow(gen) {
 // --- Control, input, pointing, messages --------------------------------------
 let pointing = false;
 function pageId() { return pinned || (state && state.pageId) || ""; }
-function sid() { return sessionId ? { sessionId } : {}; }
+function sid() { return Object.assign(sessionId ? { sessionId } : {}, grant ? { grant } : {}); }
+function noteGrant(r) { const g = r && r._meta && r._meta.openbase && r._meta.openbase.viewGrant; if (g) { grant = g; if (state) render(Object.assign({}, state, { frame: null })); } }
 
 async function setHolder(holder) {
   try {
@@ -494,6 +499,7 @@ let wallAll = false, tiles = new Map(), wallGen = 0;
 async function refreshWall() {
   try {
     const r = await callTool("live_sessions", { all: wallAll });
+    noteGrant(r);
     showSessions((r.structuredContent && r.structuredContent.sessions) || []);
     $("wallNote").textContent = "";
   } catch (e) { $("wallNote").textContent = String(e.message || e); }
@@ -589,6 +595,7 @@ handlers["ui/notifications/tool-result"] = (p) => {
     $("empty").textContent = "The session did not start."; $("where").textContent = "";
     return;
   }
+  noteGrant(p);
   if (meta && meta.sessionId) sessionId = meta.sessionId;
   else if (sc && sc.sessionId) sessionId = sc.sessionId;
   start(sc);

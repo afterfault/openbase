@@ -268,7 +268,7 @@ func (s *Server) register() {
 		Logger:                    d.Logger,
 		SupportedProtocolVersions: protocolVersions,
 	})
-	s.srv.AddReceivingMiddleware(recovering(s.log), appsListing, s.listTools, aliasing(s.toolProps))
+	s.srv.AddReceivingMiddleware(recovering(s.log), appsListing, granting(s.mintGrant), s.listTools, aliasing(s.toolProps))
 	s.registerTools()
 	addApps(s.srv)
 	addAppTools(s.srv, s)
@@ -330,8 +330,7 @@ func (s *Server) listTools(next sdk.MethodHandler) sdk.MethodHandler {
 		if len(hidden) == 0 && profile != ProfileBrowse && profile != ProfileCore {
 			return res, nil
 		}
-		ss, _ := req.GetSession().(*sdk.ServerSession)
-		apps := appsClient(ss)
+		apps := appsReq(req)
 		out := *list
 		out.Tools = make([]*sdk.Tool, 0, len(list.Tools))
 		for _, t := range list.Tools {
@@ -520,7 +519,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			state = &m
 		case r.Method == http.MethodPost:
-			client, name, init, err := initializing(w, r)
+			client, name, init, apps, err := initializing(w, r)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 				return
@@ -530,7 +529,7 @@ func (s *Server) Handler() http.Handler {
 				// The owner label, unless the client sends one (ClientHeader)
 				// by its first tool call: its name and the MCP session id.
 				label := clientLabel(cmp.Or(clientLabel(name), "mcp") + " #" + id[:8])
-				m, err := s.d.DB.CreateMCPSession(ctx, store.MCPSession{ID: id, ProjectID: p.ID, Client: client, Key: api.KeyID(r), Label: label})
+				m, err := s.d.DB.CreateMCPSession(ctx, store.MCPSession{ID: id, ProjectID: p.ID, Client: client, Key: api.KeyID(r), Label: label, Apps: apps})
 				if err != nil {
 					problem(w, err)
 					return
@@ -571,20 +570,21 @@ func sessionProblem(w http.ResponseWriter, err error) {
 // whether it is an initialize request, with the client's name and version
 // and its bare name.
 // The body is put back for the SDK.
-func initializing(w http.ResponseWriter, r *http.Request) (client, name string, init bool, err error) {
+func initializing(w http.ResponseWriter, r *http.Request) (client, name string, init, apps bool, err error) {
 	if r.Body == nil {
-		return "", "", false, nil
+		return "", "", false, false, nil
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	_ = r.Body.Close()
 	if err != nil {
-		return "", "", false, fmt.Errorf("request body exceeds %d bytes", maxBody)
+		return "", "", false, false, fmt.Errorf("request body exceeds %d bytes", maxBody)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	type message struct {
 		Method string `json:"method"`
 		Params struct {
-			ClientInfo *sdk.Implementation `json:"clientInfo"`
+			ClientInfo   *sdk.Implementation     `json:"clientInfo"`
+			Capabilities *sdk.ClientCapabilities `json:"capabilities"`
 		} `json:"params"`
 	}
 	var msgs []message
@@ -598,10 +598,10 @@ func initializing(w http.ResponseWriter, r *http.Request) (client, name string, 
 			if ci := m.Params.ClientInfo; ci != nil {
 				client, name = strings.TrimSpace(ci.Name+" "+ci.Version), ci.Name
 			}
-			return client, name, true, nil
+			return client, name, true, appsCaps(m.Params.Capabilities), nil
 		}
 	}
-	return "", "", false, nil
+	return "", "", false, false, nil
 }
 
 // errNoSession refuses a tool call made outside an MCP session.

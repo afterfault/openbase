@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +43,52 @@ func (l *localSide) liveForward(ctx context.Context, req *sdk.CallToolRequest) *
 	if in.SessionID == localSessionID || (in.SessionID == "" && !onRemote) {
 		return nil
 	}
-	return l.forward(ctx, req, name, req.Params.Arguments)
+	args := req.Params.Arguments
+	if steers[name] {
+		var err error
+		if args, err = l.remoteArgs(ctx, req, args); err != nil {
+			return stamp(toolText(true, err.Error()), ModeRemote, l.remoteLine())
+		}
+	}
+	return l.forward(ctx, req, name, args)
+}
+
+// steers are the app tools that act as the person and need the grant.
+var steers = map[string]bool{"live_input": true, "live_control": true, "live_annotate": true}
+
+// grantOK checks a steering call's grant against this connection's.
+func (l *localSide) grantOK(g string) bool {
+	return g != "" && subtle.ConstantTimeCompare([]byte(g), []byte(l.grant)) == 1
+}
+
+// remoteArgs swaps this connection's grant in a steering call relayed to
+// the server for the server's own (from the server's results, or asked
+// for with live_sessions). A server grant the view already has passes.
+func (l *localSide) remoteArgs(ctx context.Context, req *sdk.CallToolRequest, args json.RawMessage) (json.RawMessage, error) {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return args, nil
+	}
+	g, _ := m["grant"].(string)
+	if !l.grantOK(g) {
+		return args, nil
+	}
+	l.mu.Lock()
+	remote := l.remoteGrant
+	l.mu.Unlock()
+	if remote == "" {
+		if _, err := l.callRemote(ctx, req, "live_sessions", json.RawMessage("{}")); err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		remote = l.remoteGrant
+		l.mu.Unlock()
+	}
+	if remote == "" {
+		return nil, errNoGrant
+	}
+	m["grant"] = remote
+	return json.Marshal(m)
 }
 
 // localSession refuses a session that is not this connection's local one.
@@ -164,6 +210,9 @@ func (l *localSide) liveInput(ctx context.Context, req *sdk.CallToolRequest, in 
 	if err := localSession(in.SessionID); err != nil {
 		return liveState{}, "", err
 	}
+	if !l.grantOK(in.Grant) {
+		return liveState{}, "", errNoGrant
+	}
 	if c, _ := l.control(); c.Holder != store.HolderHuman {
 		return liveState{}, "", errors.New("the agent holds the browser: take control first (live_control holder=human)")
 	}
@@ -205,6 +254,9 @@ func (l *localSide) liveControl(ctx context.Context, req *sdk.CallToolRequest, i
 	if err := localSession(in.SessionID); err != nil {
 		return liveState{}, "", err
 	}
+	if !l.grantOK(in.Grant) {
+		return liveState{}, "", errNoGrant
+	}
 	switch in.Holder {
 	case store.HolderHuman, store.HolderAgent:
 	default:
@@ -218,6 +270,9 @@ func (l *localSide) liveControl(ctx context.Context, req *sdk.CallToolRequest, i
 func (l *localSide) liveAnnotate(ctx context.Context, req *sdk.CallToolRequest, in liveAnnotateIn) (liveAnnotation, string, error) {
 	if err := localSession(in.SessionID); err != nil {
 		return liveAnnotation{}, "", err
+	}
+	if !l.grantOK(in.Grant) {
+		return liveAnnotation{}, "", errNoGrant
 	}
 	if (in.Width > 0) != (in.Height > 0) {
 		return liveAnnotation{}, "", errors.New("a box needs both width and height")

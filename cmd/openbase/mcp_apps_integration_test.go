@@ -101,7 +101,18 @@ func TestMCPApps(t *testing.T) {
 		t.Fatalf("live_poll before any session: %v", st)
 	}
 
-	created, _ := a.call("session_create", nil)
+	opened := a.result("session_create", nil)
+	created, _ := text(opened)
+	ob, _ := opened.Meta["openbase"].(map[string]any)
+	grant, _ := ob["viewGrant"].(string)
+	if grant == "" {
+		t.Fatalf("session_create gave the view no grant: %v", opened.Meta)
+	}
+	if plainRes := plain.result("session_create", nil); plainRes.Meta["openbase"] != nil {
+		if pob, _ := plainRes.Meta["openbase"].(map[string]any); pob["viewGrant"] != nil {
+			t.Fatal("a client that draws no views got a view grant")
+		}
+	}
 	m := sessionPattern.FindStringSubmatch(created)
 	if m == nil {
 		t.Fatalf("session_create: %s", created)
@@ -147,28 +158,37 @@ func TestMCPApps(t *testing.T) {
 			map[string]any{"method": "Input.dispatchMouseEvent", "params": map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}},
 		}
 	}
-	if msg := a.fail("live_input", map[string]any{"pageId": page, "events": click(170, 40)}); !strings.Contains(msg, "take control") {
+	for _, g := range []string{"", grant + "0", "1." + strings.Repeat("0", 64)} {
+		if msg := a.fail("live_control", map[string]any{"holder": "human", "grant": g}); !strings.Contains(msg, "grant") {
+			t.Fatalf("live_control with grant %q: %s", g, msg)
+		}
+	}
+	other := connectApps(t, f, f.key)
+	if msg := other.fail("live_control", map[string]any{"sessionId": id, "holder": "human", "grant": grant}); !strings.Contains(msg, "grant") {
+		t.Fatalf("another MCP connection steered with this one's grant: %s", msg)
+	}
+	if msg := a.fail("live_input", map[string]any{"grant": grant, "pageId": page, "events": click(170, 40)}); !strings.Contains(msg, "take control") {
 		t.Fatalf("input without control: %s", msg)
 	}
-	a.call("live_control", map[string]any{"holder": "human"})
+	a.call("live_control", map[string]any{"holder": "human", "grant": grant})
 	if msg := a.fail("click", map[string]any{"selector": "#greet"}); !strings.Contains(msg, "human_in_control") {
 		t.Fatalf("the agent's click while a person holds control: %s", msg)
 	}
 	events := append(click(170, 40), map[string]any{"method": "Input.insertText", "params": map[string]any{"text": "Ada"}})
 	events = append(events, click(390, 40)...)
-	a.call("live_input", map[string]any{"pageId": page, "events": events})
-	if msg := a.fail("live_input", map[string]any{"pageId": page, "events": []any{map[string]any{"method": "Runtime.evaluate", "params": map[string]any{"expression": "1"}}}}); !strings.Contains(msg, "not live-view input") {
+	a.call("live_input", map[string]any{"grant": grant, "pageId": page, "events": events})
+	if msg := a.fail("live_input", map[string]any{"grant": grant, "pageId": page, "events": []any{map[string]any{"method": "Runtime.evaluate", "params": map[string]any{"expression": "1"}}}}); !strings.Contains(msg, "not live-view input") {
 		t.Fatalf("live_input passed a call that is not input: %s", msg)
 	}
 	if st := appsState(t, a.result("live_poll", map[string]any{"waitMs": -1})); st["holder"] != "human" || !strings.Contains(fmt.Sprint(st["by"]), "apps-integration") {
 		t.Fatalf("state while the person holds control: %v", st)
 	}
-	a.call("live_control", map[string]any{"holder": "agent"})
+	a.call("live_control", map[string]any{"holder": "agent", "grant": grant})
 	if snap, _ := a.call("snapshot", nil); !strings.Contains(snap, "Hello Ada") {
 		t.Fatalf("the person's input did not reach the page:\n%s", snap)
 	}
 
-	ann := appsState(t, a.result("live_annotate", map[string]any{"pageId": page, "x": 390, "y": 40, "note": "press this one"}))
+	ann := appsState(t, a.result("live_annotate", map[string]any{"grant": grant, "pageId": page, "x": 390, "y": 40, "note": "press this one"}))
 	if !strings.Contains(fmt.Sprint(ann["text"]), `name="Greet"`) {
 		t.Fatalf("live_annotate: %v", ann)
 	}

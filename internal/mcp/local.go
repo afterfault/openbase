@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -248,6 +249,9 @@ type localSide struct {
 	annSeq int64
 	// steps are the agent's latest page calls, for the view.
 	steps []liveStep
+	// grant is this connection's view grant (apps.go granting);
+	// remoteGrant the server's, for steering calls relayed to it.
+	grant, remoteGrant string
 }
 
 type localTool struct {
@@ -292,7 +296,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		}
 	}
 	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login,
-		ctl: store.Control{Holder: store.HolderAgent}, ctlChanged: make(chan struct{})}
+		ctl: store.Control{Holder: store.HolderAgent}, ctlChanged: make(chan struct{}), grant: rand.Text()}
 	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
 	l.s.registerTools()
 	if o.Remote != nil {
@@ -343,7 +347,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 	}
 	addApps(l.srv)
 	addAppTools(l.srv, l)
-	l.srv.AddReceivingMiddleware(recovering(o.Logger), appsListing, l.unlisted, aliasing(l.s.toolProps))
+	l.srv.AddReceivingMiddleware(recovering(o.Logger), appsListing, granting(func(*sdk.CallToolRequest) string { return l.grant }), l.unlisted, aliasing(l.s.toolProps))
 	return l, nil
 }
 
@@ -828,7 +832,15 @@ func (l *localSide) callRemote(ctx context.Context, req *sdk.CallToolRequest, na
 	if tok := req.Params.GetProgressToken(); tok != nil {
 		p.Meta = sdk.Meta{"progressToken": tok}
 	}
-	return br.callRemote(ctx, remote, p)
+	res, err := br.callRemote(ctx, remote, p)
+	if err == nil && res != nil {
+		if g := viewGrantOf(res.Meta); g != "" {
+			l.mu.Lock()
+			l.remoteGrant = g
+			l.mu.Unlock()
+		}
+	}
+	return res, err
 }
 
 // unlisted answers a call to a tool this connection does not list: a
@@ -1010,7 +1022,7 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		if onRemote {
 			return l.forward(ctx, req, name, args)
 		}
-		text, err := l.liveView(ctx, appsClient(req.Session))
+		text, err := l.liveView(ctx, appsReq(req))
 		if err != nil {
 			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
 		}

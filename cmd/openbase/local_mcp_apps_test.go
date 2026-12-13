@@ -116,6 +116,18 @@ func TestLocalMCPApps(t *testing.T) {
 	}
 
 	a.ok("navigate", map[string]any{"url": site.URL + "/"})
+	_, opened := a.call("live_view", nil)
+	ob, _ := opened.Meta["openbase"].(map[string]any)
+	grant, _ := ob["viewGrant"].(string)
+	if grant == "" {
+		t.Fatalf("live_view gave the view no grant: %v", opened.Meta)
+	}
+	if text, res := a.call("live_control", map[string]any{"holder": "human"}); !res.IsError || !strings.Contains(text, "grant") {
+		t.Fatalf("live_control without the view's grant: %s", text)
+	}
+	if text, res := a.call("live_control", map[string]any{"holder": "human", "grant": grant + "x"}); !res.IsError || !strings.Contains(text, "grant") {
+		t.Fatalf("live_control with a wrong grant: %s", text)
+	}
 	var boxes map[string]struct{ X, Y, Width, Height float64 }
 	out := a.ok("evaluate", map[string]any{"expression": `JSON.stringify(Object.fromEntries(["name","greet"].map(id => [id, document.getElementById(id).getBoundingClientRect()])))`})
 	if i := strings.Index(out, "{"); i >= 0 {
@@ -149,7 +161,7 @@ func TestLocalMCPApps(t *testing.T) {
 		t.Fatalf("a still page sent a new frame or did not wait: %v after %s", st["frame"] != nil, time.Since(began))
 	}
 
-	if text, res := a.call("live_input", map[string]any{"pageId": st["pageId"], "events": []any{map[string]any{"method": "Input.insertText", "params": map[string]any{"text": "x"}}}}); !res.IsError || !strings.Contains(text, "take control") {
+	if text, res := a.call("live_input", map[string]any{"grant": grant, "pageId": st["pageId"], "events": []any{map[string]any{"method": "Input.insertText", "params": map[string]any{"text": "x"}}}}); !res.IsError || !strings.Contains(text, "take control") {
 		t.Fatalf("input without control: %s", text)
 	}
 
@@ -160,7 +172,7 @@ func TestLocalMCPApps(t *testing.T) {
 		done <- text
 	}()
 	time.Sleep(1500 * time.Millisecond)
-	a.ok("live_control", map[string]any{"holder": "human"})
+	a.ok("live_control", map[string]any{"holder": "human", "grant": grant})
 	select {
 	case text := <-done:
 		if !strings.Contains(text, "human_in_control") {
@@ -179,18 +191,18 @@ func TestLocalMCPApps(t *testing.T) {
 	pid := st["pageId"]
 	nx, ny := center("name")
 	gx, gy := center("greet")
-	a.ok("live_input", map[string]any{"pageId": pid, "events": []any{
+	a.ok("live_input", map[string]any{"grant": grant, "pageId": pid, "events": []any{
 		map[string]any{"method": "Page.navigate", "params": map[string]any{"url": site.URL + "/"}},
 	}})
 	time.Sleep(time.Second)
-	a.ok("live_input", map[string]any{"pageId": pid, "events": []any{
+	a.ok("live_input", map[string]any{"grant": grant, "pageId": pid, "events": []any{
 		map[string]any{"method": "Input.dispatchMouseEvent", "params": map[string]any{"type": "mousePressed", "x": nx, "y": ny, "button": "left", "clickCount": 1}},
 		map[string]any{"method": "Input.dispatchMouseEvent", "params": map[string]any{"type": "mouseReleased", "x": nx, "y": ny, "button": "left", "clickCount": 1}},
 		map[string]any{"method": "Input.insertText", "params": map[string]any{"text": "Ada"}},
 		map[string]any{"method": "Input.dispatchMouseEvent", "params": map[string]any{"type": "mousePressed", "x": gx, "y": gy, "button": "left", "clickCount": 1}},
 		map[string]any{"method": "Input.dispatchMouseEvent", "params": map[string]any{"type": "mouseReleased", "x": gx, "y": gy, "button": "left", "clickCount": 1}},
 	}})
-	if text, res := a.call("live_input", map[string]any{"pageId": pid, "events": []any{map[string]any{"method": "Runtime.evaluate", "params": map[string]any{"expression": "1"}}}}); !res.IsError {
+	if text, res := a.call("live_input", map[string]any{"grant": grant, "pageId": pid, "events": []any{map[string]any{"method": "Runtime.evaluate", "params": map[string]any{"expression": "1"}}}}); !res.IsError {
 		t.Fatalf("live_input passed a call that is not input: %s", text)
 	}
 
@@ -198,7 +210,7 @@ func TestLocalMCPApps(t *testing.T) {
 	waited := make(chan string, 1)
 	go func() { waited <- a.ok("wait_for_human", map[string]any{"timeoutSeconds": 30}) }()
 	time.Sleep(time.Second)
-	a.ok("live_control", map[string]any{"holder": "agent"})
+	a.ok("live_control", map[string]any{"holder": "agent", "grant": grant})
 	select {
 	case text := <-waited:
 		if !strings.Contains(text, "gave control back") {
@@ -212,7 +224,7 @@ func TestLocalMCPApps(t *testing.T) {
 	}
 
 	// Pointing: the agent's next call says so, and annotations shows it.
-	_, res = a.call("live_annotate", map[string]any{"pageId": pid, "x": gx, "y": gy, "note": "press this one"})
+	_, res = a.call("live_annotate", map[string]any{"grant": grant, "pageId": pid, "x": gx, "y": gy, "note": "press this one"})
 	ann := appState(t, res)
 	if res.IsError || !strings.Contains(fmt.Sprint(ann["text"]), `name="Greet"`) {
 		t.Fatalf("live_annotate: %v", ann)

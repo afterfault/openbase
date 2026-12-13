@@ -304,7 +304,7 @@ func (s *Server) sessionTools() {
 				return result{}, err
 			}
 			_, watch, control := s.d.API.Links(r)
-			if k.req != nil && appsClient(k.req.Session) {
+			if k.req != nil && appsReq(k.req) {
 				return textf("%s\nlinks for a browser, each opens a view for 15 minutes:\nwatch only: %s\nwatch and control: %s\ndashboard: %s", liveViewNote, watch, control, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
 			}
 			return textf("live view links, each opens a view for 15 minutes (call live_view again for fresh ones):\nwatch only: %s\nwatch and control: %s\ndashboard: %s", watch, control, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil

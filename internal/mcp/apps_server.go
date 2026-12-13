@@ -219,6 +219,33 @@ func (s *Server) stepsOf(session string) []liveStep {
 	return out
 }
 
+// mcpID is the id of a call's MCP connection ("" outside one).
+func mcpID(req *sdk.CallToolRequest) string {
+	if req == nil || req.Extra == nil || req.Extra.TokenInfo == nil {
+		return ""
+	}
+	m, _ := req.Extra.TokenInfo.Extra["mcp"].(*store.MCPSession)
+	if m == nil {
+		return ""
+	}
+	return m.ID
+}
+
+// mintGrant is a view grant for the call's MCP connection.
+func (s *Server) mintGrant(req *sdk.CallToolRequest) string {
+	id := mcpID(req)
+	if id == "" || s.d.API == nil {
+		return ""
+	}
+	return s.d.API.ViewGrant(id)
+}
+
+// grantOK checks a steering call's view grant.
+func (s *Server) grantOK(req *sdk.CallToolRequest, grant string) bool {
+	id := mcpID(req)
+	return id != "" && s.d.API != nil && s.d.API.VerifyViewGrant(id, grant)
+}
+
 // appSession is the session an app call is about: the one it names or the
 // connection's current one, of the connection's project. It never starts
 // one. A nil session with no error means the connection has none yet.
@@ -372,6 +399,9 @@ func (s *Server) livePoll(ctx context.Context, req *sdk.CallToolRequest, in live
 }
 
 func (s *Server) liveInput(ctx context.Context, req *sdk.CallToolRequest, in liveInputIn) (liveState, string, error) {
+	if !s.grantOK(req, in.Grant) {
+		return liveState{}, "", errNoGrant
+	}
 	_, rec, err := s.appSession(ctx, req, in.SessionID)
 	if err != nil {
 		return liveState{}, "", err
@@ -416,6 +446,9 @@ func (s *Server) liveControl(ctx context.Context, req *sdk.CallToolRequest, in l
 	if in.Holder != store.HolderHuman && in.Holder != store.HolderAgent {
 		return liveState{}, "", errors.New("holder is human or agent")
 	}
+	if !s.grantOK(req, in.Grant) {
+		return liveState{}, "", errNoGrant
+	}
 	_, rec, err := s.appSession(ctx, req, in.SessionID)
 	if err != nil {
 		return liveState{}, "", err
@@ -434,6 +467,9 @@ func (s *Server) liveControl(ctx context.Context, req *sdk.CallToolRequest, in l
 }
 
 func (s *Server) liveAnnotate(ctx context.Context, req *sdk.CallToolRequest, in liveAnnotateIn) (liveAnnotation, string, error) {
+	if !s.grantOK(req, in.Grant) {
+		return liveAnnotation{}, "", errNoGrant
+	}
 	_, rec, err := s.appSession(ctx, req, in.SessionID)
 	if err != nil {
 		return liveAnnotation{}, "", err

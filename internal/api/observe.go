@@ -483,6 +483,19 @@ func (a *API) PageSocket(rec store.Session, page string) (endpoint, token string
 	return u.String(), a.signer.AgentToken(rec.ID), nil
 }
 
+// viewGrantFor is how long a view grant (ViewGrant) steers.
+const viewGrantFor = 24 * time.Hour
+
+// ViewGrant is a fresh grant for the MCP Apps views of MCP connection conn.
+func (a *API) ViewGrant(conn string) string {
+	return a.signer.ViewGrant(conn, time.Now().Add(viewGrantFor).Unix())
+}
+
+// VerifyViewGrant reports whether grant is a live view grant of conn.
+func (a *API) VerifyViewGrant(conn, grant string) bool {
+	return a.signer.VerifyViewGrant(conn, grant, time.Now())
+}
+
 // PersonInput says why a person's input may not reach page now ("" when
 // it may): the tab-ownership rules a person's control link follows.
 func (a *API) PersonInput(ctx context.Context, rec store.Session, page string) string {
