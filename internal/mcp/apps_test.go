@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -161,13 +162,13 @@ func TestAppsListingInitialize(t *testing.T) {
 func TestLocalSteeringNeedsTheGrant(t *testing.T) {
 	l := &localSide{grant: "right"}
 	for _, g := range []string{"", "wrong", "righ", "right "} {
-		if _, _, err := l.liveControl(t.Context(), nil, liveControlIn{Holder: store.HolderHuman, Grant: g}); err != errNoGrant {
+		if _, _, err := l.liveControl(t.Context(), nil, liveControlIn{Holder: store.HolderHuman, Grant: g}); !errors.Is(err, errNoGrant) {
 			t.Fatalf("live_control with grant %q: %v", g, err)
 		}
-		if _, _, err := l.liveInput(t.Context(), nil, liveInputIn{Grant: g}); err != errNoGrant {
+		if _, _, err := l.liveInput(t.Context(), nil, liveInputIn{Grant: g}); !errors.Is(err, errNoGrant) {
 			t.Fatalf("live_input with grant %q: %v", g, err)
 		}
-		if _, _, err := l.liveAnnotate(t.Context(), nil, liveAnnotateIn{Grant: g}); err != errNoGrant {
+		if _, _, err := l.liveAnnotate(t.Context(), nil, liveAnnotateIn{Grant: g}); !errors.Is(err, errNoGrant) {
 			t.Fatalf("live_annotate with grant %q: %v", g, err)
 		}
 	}
