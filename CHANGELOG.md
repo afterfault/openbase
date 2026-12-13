@@ -6,6 +6,61 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.7
+
+### Handoff and live view
+
+- A handoff link opens a full-window view: while a person with input rights
+  has it open, the page is laid out at the size of their window, so frames
+  show 1:1 instead of stretched. The agent's own layout comes back when the
+  viewer closes. A watch-only link cannot change the layout.
+- One thin bar (message, time left, Note, Done) sits over the page; on a
+  phone it shrinks to message, Note and Done, with a Keyboard button for
+  touch screens.
+- Live-view clients can ask for binary frames (`frames=bin`: a 4-byte
+  length, a JSON header, then the JPEG, no base64) and for the page to fit
+  their window (`fit=1`). The server acknowledges binary frames itself, so
+  the next frame is produced while this one crosses the network. Clients that
+  send neither parameter keep the old protocol.
+- Input behaves like a computer: drag selection, wheel scrolling coalesced
+  per frame, touch tap and scroll, and typing with IME composition and paste
+  (Cmd maps to Ctrl on macOS).
+- `handoff` and `account_connect` results start with the link on its own
+  line and ask the agent to put it in its reply. Through `openbase mcp`, a
+  loopback link from the server is rewritten to the address the bridge
+  reaches the server at (a tunnel's local port), and on a machine with a
+  screen the link also opens in the default browser.
+  `OPENBASE_OPEN_LINKS=off` turns the opening off.
+
+### MCP: live view in the conversation
+
+- Clients that draw MCP Apps views (`io.modelcontextprotocol/ui`) show the
+  session's screen inside the conversation: `session_create`, `session_use`
+  and `live_view` show one session live, and the new `live_wall` tool shows
+  every running session of the project. Other clients are unchanged.
+- From the view a person can take control and give it back (the agent's
+  driving tools return `human_in_control` meanwhile), click and type into the
+  page, point at elements (listed by `annotations`), and write to the agent.
+  Held actions are still decided in the dashboard.
+- Works for server sessions and for local mode, where `wait_for_human`,
+  `control_state` and `annotations` now work without a server.
+- `OPENBASE_MCP_APPS=off` turns the views off.
+
+### Session firewall
+
+- With `OPENBASE_SESSION_FIREWALL=on` (the default), the in-sandbox firewall
+  now refuses UDP and TCP port 53 from a session's own processes to a resolver
+  of their choice, in both its iptables and nftables forms. Names keep
+  resolving through Docker's embedded resolver.
+- Port 53 inside `OPENBASE_EGRESS_ALLOW` ranges stays open, so an internal
+  resolver opened there is still reachable.
+- On Docker's default bridge network, which has no embedded resolver, the
+  resolvers in the sandbox's `/etc/resolv.conf` (the first three IPv4 ones)
+  are reachable on port 53 and on no other port. A private resolver there no
+  longer needs `OPENBASE_EGRESS_ALLOW` for names to resolve.
+- DNS over HTTPS, over TLS (port 853) or on another port is ordinary public
+  traffic and is not refused.
+
 ## v0.3.6
 
 ### Admission and warm pools
