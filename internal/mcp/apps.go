@@ -261,7 +261,8 @@ type liveState struct {
 	SessionID string `json:"sessionId"`
 	// Where is "local" (this machine's browser) or "server".
 	Where string `json:"where"`
-	// Status is "running" or "ended".
+	// Status is "running", "idle" (no browser yet: it opens with the
+	// agent's next page call) or "ended".
 	Status string `json:"status"`
 	// Holder is "agent" or "human"; By names the person holding control.
 	Holder string     `json:"holder"`
@@ -354,6 +355,13 @@ type liveApp interface {
 	liveWall(ctx context.Context, req *sdk.CallToolRequest, in liveSessionsIn) (liveSessions, string, error)
 }
 
+// liveForwarder is a liveApp that passes some calls on unchanged: local
+// mode, for a session on the server. liveForward returns nil to serve the
+// call here.
+type liveForwarder interface {
+	liveForward(ctx context.Context, req *sdk.CallToolRequest) *sdk.CallToolResult
+}
+
 // appToolNames are the tools only the view calls.
 var appToolNames = map[string]bool{"live_poll": true, "live_input": true, "live_control": true, "live_annotate": true, "live_sessions": true}
 
@@ -362,15 +370,16 @@ var appToolNames = map[string]bool{"live_poll": true, "live_input": true, "live_
 // watching is not one of the session's steps, is not recorded in an eval
 // run and does not keep the session alive.
 func addAppTools(srv *sdk.Server, a liveApp) []string {
+	fw, _ := a.(liveForwarder)
 	appTool := func(name, desc string, readOnly bool) *sdk.Tool {
 		return &sdk.Tool{Name: name, Description: desc, Meta: appOnlyMeta(liveAppURI), Annotations: &sdk.ToolAnnotations{ReadOnlyHint: readOnly}}
 	}
-	addTyped(srv, appTool("live_poll", "The live view's frames: the session's state and its newest frame, waiting up to waitMs for one newer than after.", true), a.livePoll)
-	addTyped(srv, appTool("live_input", "The live view's input: a person's mouse, keyboard and navigation on a tab, while they hold control.", false), a.liveInput)
-	addTyped(srv, appTool("live_control", "The live view's control button: a person takes control of the browser or gives it back.", false), a.liveControl)
-	addTyped(srv, appTool("live_annotate", "The live view's pointer: a person points at an element (a point or a box, with a note) for the agent.", false), a.liveAnnotate)
-	addTyped(srv, appTool("live_sessions", "The agent wall's list of running sessions.", true), a.liveSessions)
-	addTyped(srv, &sdk.Tool{Name: "live_wall",
+	addTyped(srv, fw, appTool("live_poll", "The live view's frames: the session's state and its newest frame, waiting up to waitMs for one newer than after.", true), a.livePoll)
+	addTyped(srv, fw, appTool("live_input", "The live view's input: a person's mouse, keyboard and navigation on a tab, while they hold control.", false), a.liveInput)
+	addTyped(srv, fw, appTool("live_control", "The live view's control button: a person takes control of the browser or gives it back.", false), a.liveControl)
+	addTyped(srv, fw, appTool("live_annotate", "The live view's pointer: a person points at an element (a point or a box, with a note) for the agent.", false), a.liveAnnotate)
+	addTyped(srv, fw, appTool("live_sessions", "The agent wall's list of running sessions.", true), a.liveSessions)
+	addTyped(srv, fw, &sdk.Tool{Name: "live_wall",
 		Description: "Show the person a live wall of the running browser sessions (this connection's, or every one of the project with all): each screen live, and the one they pick in focus to take control, point at elements or write to you. Returns the sessions as text.",
 		Meta:        uiMeta(wallAppURI), Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, a.liveWall)
 	return []string{"live_poll", "live_input", "live_control", "live_annotate", "live_sessions", "live_wall"}
@@ -378,8 +387,13 @@ func addAppTools(srv *sdk.Server, a liveApp) []string {
 
 // addTyped adds a tool whose handler returns a structured result and a
 // line of text.
-func addTyped[In, Out any](srv *sdk.Server, t *sdk.Tool, h func(context.Context, *sdk.CallToolRequest, In) (Out, string, error)) {
+func addTyped[In, Out any](srv *sdk.Server, fw liveForwarder, t *sdk.Tool, h func(context.Context, *sdk.CallToolRequest, In) (Out, string, error)) {
 	sdk.AddTool(srv, t, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
+		if fw != nil {
+			if res := fw.liveForward(ctx, req); res != nil {
+				return res, nil, nil
+			}
+		}
 		out, text, err := h(ctx, req, in)
 		if err != nil {
 			return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: describe(err)}}}, nil, nil
