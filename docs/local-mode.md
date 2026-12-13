@@ -234,7 +234,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `handoff` | yes | opens the page in a window on your screen and returns when you click Done, with your cookies and storage kept (see [handoff](#handoff)); `url` and `timeoutSeconds` are local arguments. On a server session it makes a live-view link, as in server mode |
 | `session_use` | server only | local mode has one browser session per connection |
 | `session_extend` | server only | local sessions have no idle timeout to extend |
-| `live_view` | yes | a watch-only page on `127.0.0.1` that streams the session's active tab (see [live view](#live-view)); on a server session, the server's live-view links |
+| `live_view` | yes | a watch-only page on `127.0.0.1` that streams the session's active tab (see [live view](#live-view)), or in a client that draws MCP Apps views the session's screen in the conversation; on a server session, the server's live-view links |
 | `recording` | server only | session recordings are made and stored by the server |
 | `audio_record` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `audio_play` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
@@ -323,6 +323,16 @@ this machine.
   shows.
 - It lasts until the MCP connection ends; calling `live_view` again returns
   the same link.
+
+In a client that draws MCP Apps views (see
+[live view in the conversation](mcp.md#live-view-in-the-conversation)),
+`live_view` shows the local browser inside the conversation instead, and the
+person can take control there: while they hold it, the agent's driving tools
+return `human_in_control`, `wait_for_human` waits for them to give it back,
+and `control_state` shows who holds it. What they point at is listed by
+`annotations`. No page is served on `127.0.0.1` for it; the view reads frames
+through the MCP connection. In auto mode the view of a server session goes to
+the server.
 
 ## Saved logins
 

@@ -465,6 +465,49 @@ func (a *API) liveOrigin(origin string) bool {
 	return slices.Contains(a.cfg.LiveOrigins, got)
 }
 
+// PageSocket is the session agent's CDP socket for one page of a running
+// session and the token that opens it: what the live view relays to.
+// Connecting to it bypasses the gateway, so it never counts as a client of
+// the session, never keeps it alive, and still works while a person holds
+// control (the gateway refuses the agent's own connections then).
+func (a *API) PageSocket(rec store.Session, page string) (endpoint, token string, err error) {
+	if !wsrelay.TargetID(page) {
+		return "", "", bad("pageId is required")
+	}
+	u, err := url.Parse(rec.AgentURL)
+	if err != nil || u.Host == "" || rec.Status != store.Running {
+		return "", "", contract.ErrNotRunning
+	}
+	u.Scheme = "ws" + strings.TrimPrefix(u.Scheme, "http")
+	u.Path = strings.TrimRight(u.Path, "/") + contract.AgentPathPageCDP + page
+	return u.String(), a.signer.AgentToken(rec.ID), nil
+}
+
+// viewGrantFor is how long a view grant (ViewGrant) steers.
+const viewGrantFor = 24 * time.Hour
+
+// ViewGrant is a fresh grant for the MCP Apps views of MCP connection conn.
+func (a *API) ViewGrant(conn string) string {
+	return a.signer.ViewGrant(conn, time.Now().Add(viewGrantFor).Unix())
+}
+
+// VerifyViewGrant reports whether grant is a live view grant of conn.
+func (a *API) VerifyViewGrant(conn, grant string) bool {
+	return a.signer.VerifyViewGrant(conn, grant, time.Now())
+}
+
+// PersonInput says why a person's input may not reach page now ("" when
+// it may): the tab-ownership rules a person's control link follows.
+func (a *API) PersonInput(ctx context.Context, rec store.Session, page string) string {
+	return (&humanInput{a: a, rec: rec, page: page}).refusal(ctx)
+}
+
+// AgentHiddenTabs is the tabs, of ids, that the agent's own credentials may
+// not see (private to someone, or not an open page).
+func (a *API) AgentHiddenTabs(ctx context.Context, rec store.Session, ids []string) (map[string]bool, error) {
+	return a.hiddenTabs(ctx, rec, liveAccess{key: true}, ids)
+}
+
 // liveSocket relays the viewer to one page's CDP socket on the session agent.
 // It bypasses the gateway, so a viewer never keeps a session alive or counts
 // as one of its clients.
@@ -485,14 +528,12 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 		fail(w, bad("pageId is required"))
 		return
 	}
-	endpoint, err := url.Parse(record.AgentURL)
-	if err != nil || endpoint.Host == "" {
-		fail(w, contract.ErrNotRunning)
+	endpoint, token, err := a.PageSocket(record, target)
+	if err != nil {
+		fail(w, err)
 		return
 	}
-	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
-	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + contract.AgentPathPageCDP + target
-	up, err := wsrelay.Dial(r.Context(), endpoint.String(), a.signer.AgentToken(record.ID), nil)
+	up, err := wsrelay.Dial(r.Context(), endpoint, token, nil)
 	if err != nil {
 		fail(w, problem{http.StatusBadGateway, "page unavailable"})
 		return

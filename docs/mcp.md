@@ -279,11 +279,57 @@ read-only tools still work. `wait_for_human` without `handoffId` waits until
 the person gives control back, and `control_state` or `session_info` shows
 who holds it.
 
+### Live view in the conversation
+
+Clients that draw [MCP Apps](https://modelcontextprotocol.io/extensions/apps)
+views (the `io.modelcontextprotocol/ui` extension) show the session's screen
+inside the conversation. When the client's `initialize` names the extension
+with an HTML view type, `session_create`, `session_use` and `live_view`
+show one session live, and `live_wall` shows every running session of the
+project (this client's by default, all with `all: true`), as a grid to pick
+from. `live_view` is listed to these clients in every profile, so an agent
+on the core profile can open the view too. Clients without the extension see
+none of this and keep the links `live_view` returns; `OPENBASE_MCP_APPS=off`
+in the server's environment turns the views off for every client.
+
+From the view a person can:
+
+- **Watch.** Frames stream while the view is open (JPEG, at most 1280 pixels
+  wide), with the tab's title and address, the agent's latest calls, and a tab
+  list to follow another tab.
+- **Take control and give it back.** While they hold it, the agent's driving
+  tools return `human_in_control` as in [take control](#take-control), and a
+  driving call already running stops. Their clicks, scrolling and typing go to
+  the page. Giving control back tells the agent where the page is now.
+- **Point at an element.** A click or a dragged box, with an optional note,
+  becomes an annotation (`annotations` lists it, and the agent's next call
+  says so). A note is also sent to the agent as a message.
+- **Write to the agent.** The view's message box posts into the conversation.
+
+Held actions are not decided from the view: it shows how many wait and a
+button that opens the dashboard, where a person decides them.
+
+The view runs in the client's sandbox and makes no network requests. It reads
+frames and steers through app-only tools (`live_poll`, `live_input`,
+`live_control`, `live_annotate`, `live_sessions`), which the client calls
+for it over the same MCP connection; clients hide them from the model. On a
+server, watching uses the session agent's own page connection, the one the
+live viewer uses: it never keeps a session alive, is not recorded in eval
+runs, and keeps working while a person holds control. A person's private
+tabs ([tab ownership](tab-ownership.md)) are left out of the view.
+
+Taking or giving back control, input and pointing also need the view's
+grant: the results that open a view carry it in `_meta.openbase.viewGrant`,
+which the client gives the view and not the model. A grant steers only its
+own MCP connection and lasts 24 hours; opening the view again gives a fresh
+one. A view without one can still watch.
+
 ### `_meta`
 
 `session_create` and `session_use` results carry
 `_meta.openbase = {sessionId, viewerUrl, eventsUrl, embedToken, embedTokenExpiresAt}`
-(a 15-minute view token); every driving tool's result carries
+(a 15-minute view token), plus `viewGrant` for a client that draws views
+([live view in the conversation](#live-view-in-the-conversation)); every driving tool's result carries
 `_meta.openbase.sessionId`, and a page that asks to sign in adds
 `connectRequest`. See [embed.md](embed.md#the-_meta-contract).
 

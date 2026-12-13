@@ -73,7 +73,7 @@ func (in createIn) stealthSettings(bs map[string]any) {
 }
 
 func (s *Server) sessionTools() {
-	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current for this MCP connection. Returns its id, plus the CDP connect URL when the project enables evaluate; live_view gives a link to watch it."},
+	add(s, &sdk.Tool{Name: "session_create", Description: "Start a cloud browser session and make it current for this MCP connection. Returns its id, plus the CDP connect URL when the project enables evaluate; live_view gives a link to watch it.", Meta: uiMeta(liveAppURI)},
 		func(ctx context.Context, k *call, in createIn) (result, error) {
 			body := map[string]any{}
 			for key, v := range in.Options {
@@ -297,13 +297,16 @@ func (s *Server) sessionTools() {
 			return textf("session %s released (%s); its recording renders now and shows in the dashboard: %s (or call recording sessionId=%s)", r.ID, r.Status, s.d.API.DashboardURL(r.ProjectID, r.ID), r.ID), nil
 		})
 
-	add(s, &sdk.Tool{Name: "live_view", Description: "Get live-view links: one that only watches and one that can also send input. Each opens a view for 15 minutes. The control link cannot take control as a person, answer passkey requests or approve held actions; for a person to do those, use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "live_view", Description: "Get live-view links: one that only watches and one that can also send input. Each opens a view for 15 minutes. The control link cannot take control as a person, answer passkey requests or approve held actions; for a person to do those, use handoff.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}, Meta: uiMeta(liveAppURI)},
 		func(ctx context.Context, k *call, in sessionIn) (result, error) {
 			r, err := k.sessionID(ctx, in.SessionID)
 			if err != nil {
 				return result{}, err
 			}
 			_, watch, control := s.d.API.Links(r)
+			if k.req != nil && appsReq(k.req) {
+				return textf("%s\nlinks for a browser, each opens a view for 15 minutes:\nwatch only: %s\nwatch and control: %s\ndashboard: %s", liveViewNote, watch, control, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
+			}
 			return textf("live view links, each opens a view for 15 minutes (call live_view again for fresh ones):\nwatch only: %s\nwatch and control: %s\ndashboard: %s", watch, control, s.d.API.DashboardURL(r.ProjectID, r.ID)), nil
 		})
 

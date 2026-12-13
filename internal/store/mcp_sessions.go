@@ -27,22 +27,24 @@ type MCPSession struct {
 	// Capture says the run records its calls for compile with their values
 	// (run_start compile:true); it resets when the run changes.
 	Capture bool
+	// Apps says the client draws MCP Apps views (set at initialize).
+	Apps bool
 	// Version increases with every change.
 	Version int64
 }
 
-const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,capture,version,started"
+const mcpSessionCols = "id,project_id,client,key_id,label,labelled,owned,current_session,run_id,screenshots,capture,version,started,apps"
 
 func scanMCPSession(row interface{ Scan(...any) error }) (MCPSession, error) {
 	var m MCPSession
-	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Capture, &m.Version, &m.Started)
+	err := row.Scan(&m.ID, &m.ProjectID, &m.Client, &m.Key, &m.Label, &m.Labelled, &m.Owned, &m.Session, &m.Run, &m.Screenshots, &m.Capture, &m.Version, &m.Started, &m.Apps)
 	return m, missing(err)
 }
 
 // CreateMCPSession stores a new MCP connection's state: m's ID, ProjectID,
-// Client, Key and Label.
+// Client, Key, Label and Apps.
 func (s *Store) CreateMCPSession(ctx context.Context, m MCPSession) (MCPSession, error) {
-	return scanMCPSession(s.db.QueryRow(ctx, "INSERT INTO mcp_sessions(id,project_id,client,key_id,label) VALUES($1,$2,$3,$4,$5) RETURNING "+mcpSessionCols, m.ID, m.ProjectID, m.Client, m.Key, m.Label))
+	return scanMCPSession(s.db.QueryRow(ctx, "INSERT INTO mcp_sessions(id,project_id,client,key_id,label,apps) VALUES($1,$2,$3,$4,$5,$6) RETURNING "+mcpSessionCols, m.ID, m.ProjectID, m.Client, m.Key, m.Label, m.Apps))
 }
 
 // LabelMCPSession settles the connection's owner label on its first tool

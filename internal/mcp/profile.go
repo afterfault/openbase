@@ -78,6 +78,10 @@ func profileOf(req sdk.Request) string {
 
 // inProfile reports whether a profile lists a tool.
 func inProfile(profile, tool string) bool {
+	if appToolNames[tool] || appsOnlyTools[tool] {
+		// The view's own tools: listed only to clients that draw views.
+		return true
+	}
 	switch profile {
 	case ProfileBrowse:
 		return BrowseTools[tool]

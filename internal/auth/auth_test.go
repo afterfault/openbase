@@ -162,3 +162,33 @@ func TestLiveAndMediaTokens(t *testing.T) {
 		t.Fatal("media token accepted for another session, epoch, expiry or time")
 	}
 }
+
+// A view grant steers only its own MCP connection, only until it expires,
+// and its expiry cannot be moved.
+func TestViewGrantScope(t *testing.T) {
+	s := NewSigner(strings.Repeat("s", 32))
+	now := time.Unix(1_800_000_000, 0)
+	exp := now.Add(time.Hour).Unix()
+	g := s.ViewGrant("conn-1", exp)
+	if !s.VerifyViewGrant("conn-1", g, now) || !s.VerifyViewGrant("conn-1", g, now.Add(time.Hour)) {
+		t.Fatal("view grant did not verify before its expiry")
+	}
+	if s.VerifyViewGrant("conn-1", g, now.Add(time.Hour+time.Second)) {
+		t.Fatal("view grant accepted after it expired")
+	}
+	_, mac, _ := strings.Cut(g, ".")
+	for _, bad := range []string{"", ".", mac, strconv.FormatInt(exp+86400, 10) + "." + mac, "x." + mac, g + "0", strings.ToUpper(g)} {
+		if s.VerifyViewGrant("conn-1", bad, now) {
+			t.Fatalf("view grant %q accepted", bad)
+		}
+	}
+	if s.VerifyViewGrant("conn-2", g, now) || s.VerifyViewGrant("", g, now) {
+		t.Fatal("view grant accepted for another connection")
+	}
+	if NewSigner(strings.Repeat("t", 32)).VerifyViewGrant("conn-1", g, now) {
+		t.Fatal("view grant accepted under another secret")
+	}
+	if mac == s.ArtifactToken("conn-1", exp) {
+		t.Fatal("view grant shares a domain with the artifact token")
+	}
+}

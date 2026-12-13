@@ -185,6 +185,23 @@ func (s Signer) ArtifactToken(id string, expires int64) string {
 	return hex.EncodeToString(s.mac("artifact:", id+"|"+strconv.FormatInt(expires, 10)))
 }
 
+// ViewGrant signs the grant an MCP Apps view of one MCP connection sends
+// with the calls that steer a session as a person (take or give back
+// control, input, pointing), valid until expires (Unix seconds). It travels
+// in result metadata, which hosts give the view and not the model.
+func (s Signer) ViewGrant(conn string, expires int64) string {
+	e := strconv.FormatInt(expires, 10)
+	return e + "." + hex.EncodeToString(s.mac("view:", conn+"|"+e))
+}
+
+// VerifyViewGrant checks a view grant for conn in constant time and refuses
+// it once now is past its expiry.
+func (s Signer) VerifyViewGrant(conn, grant string, now time.Time) bool {
+	e, _, ok := strings.Cut(grant, ".")
+	expires, err := strconv.ParseInt(e, 10, 64)
+	return ok && err == nil && conn != "" && now.Unix() <= expires && hmac.Equal([]byte(s.ViewGrant(conn, expires)), []byte(grant))
+}
+
 // VerifyArtifact checks an artifact download token in constant time and
 // refuses it once now is past its expiry.
 func (s Signer) VerifyArtifact(id, token string, expires int64, now time.Time) bool {
