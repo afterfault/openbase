@@ -223,7 +223,7 @@
     if (!p) return;
     if (e.pointerType === "touch") { touch = { x: e.clientX, y: e.clientY, p, scrolled: false }; return; }
     focusKeys(); flush();
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* a pointer the page cannot capture still clicks */ }
     send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: buttons[e.button] || "left", buttons: e.buttons, clickCount: e.detail || 1, modifiers: mods(e) });
   });
   canvas.addEventListener("pointerup", (e) => {
