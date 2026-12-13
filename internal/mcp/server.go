@@ -100,6 +100,9 @@ type Server struct {
 
 	// props are each tool's documented argument names (aliases.go); s.mu.
 	props map[string]map[string]bool
+
+	// live is the in-conversation live view's state (apps_server.go).
+	live serverLive
 }
 
 // conn is the state of one MCP connection: its current browser session and

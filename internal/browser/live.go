@@ -62,13 +62,21 @@ func (b *Browser) Still(ctx context.Context, tabID string, maxWidth int) ([]byte
 	if err != nil {
 		return nil, FrameInfo{}, err
 	}
+	return still(ctx, func(ctx context.Context, method string, params, out any) error {
+		return b.call(ctx, tab, method, params, out)
+	}, maxWidth)
+}
+
+// still takes one JPEG of a page's viewport through call, scaled down to
+// maxWidth, with the viewport's size in CSS pixels.
+func still(ctx context.Context, call func(ctx context.Context, method string, params, out any) error, maxWidth int) ([]byte, FrameInfo, error) {
 	var m struct {
 		CSSVisualViewport struct {
 			ClientWidth  float64 `json:"clientWidth"`
 			ClientHeight float64 `json:"clientHeight"`
 		} `json:"cssVisualViewport"`
 	}
-	if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
+	if err := call(ctx, "Page.getLayoutMetrics", nil, &m); err != nil {
 		return nil, FrameInfo{}, err
 	}
 	info := FrameInfo{DeviceWidth: m.CSSVisualViewport.ClientWidth, DeviceHeight: m.CSSVisualViewport.ClientHeight}
@@ -79,7 +87,7 @@ func (b *Browser) Still(ctx context.Context, tabID string, maxWidth int) ([]byte
 	var shot struct {
 		Data []byte `json:"data"`
 	}
-	if err := b.call(ctx, tab, "Page.captureScreenshot", p, &shot); err != nil {
+	if err := call(ctx, "Page.captureScreenshot", p, &shot); err != nil {
 		return nil, FrameInfo{}, err
 	}
 	return shot.Data, info, nil
