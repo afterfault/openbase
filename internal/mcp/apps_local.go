@@ -240,6 +240,13 @@ func (l *localSide) liveInput(ctx context.Context, req *sdk.CallToolRequest, in 
 // viewPerson names the person in the in-conversation view, by the client
 // they use.
 func viewPerson(req *sdk.CallToolRequest) string {
+	// Over HTTP (stateless) the connection's stored owner label names the
+	// client; over stdio its initialize parameters do.
+	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
+		if m, ok := req.Extra.TokenInfo.Extra["mcp"].(*store.MCPSession); ok && m != nil && m.Label != "" {
+			return "person (live view in " + m.Label + ")"
+		}
+	}
 	if req != nil && req.Session != nil {
 		if ip := req.Session.InitializeParams(); ip != nil && ip.ClientInfo != nil {
 			if name := clientLabel(ip.ClientInfo.Name); name != "" {
