@@ -327,10 +327,12 @@ func (s *Server) listTools(next sdk.MethodHandler) sdk.MethodHandler {
 		if len(hidden) == 0 && profile != ProfileBrowse && profile != ProfileCore {
 			return res, nil
 		}
+		ss, _ := req.GetSession().(*sdk.ServerSession)
+		apps := appsClient(ss)
 		out := *list
 		out.Tools = make([]*sdk.Tool, 0, len(list.Tools))
 		for _, t := range list.Tools {
-			if !hidden[t.Name] && inProfile(profile, t.Name) {
+			if !hidden[t.Name] && (inProfile(profile, t.Name) || (apps && appsProfileTools[t.Name])) {
 				out.Tools = append(out.Tools, listed(profile, t))
 			}
 		}

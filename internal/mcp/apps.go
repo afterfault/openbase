@@ -98,6 +98,16 @@ func appOnlyMeta(uri string) sdk.Meta {
 // views: without one, sessions_list covers them.
 var appsOnlyTools = map[string]bool{"live_wall": true}
 
+// appsProfileTools are listed to a client that draws views in every tool
+// profile: the agent calls live_view to put the screen in front of the
+// person, even in the core profile, which leaves it out for other clients.
+var appsProfileTools = map[string]bool{"live_view": true}
+
+// appsExtraKey marks a tool listed only because the client draws views
+// (appsProfileTools outside the profile); forClient drops it for other
+// clients and never passes the mark on.
+const appsExtraKey = "openbase/appsExtra"
+
 // appTool reports whether t is only for the view.
 func appTool(t *sdk.Tool) bool {
 	ui, _ := t.Meta["ui"].(map[string]any)
@@ -126,18 +136,20 @@ func appTool(t *sdk.Tool) bool {
 // draws views; else without the app tools, the apps-only tools and the
 // views' metadata.
 func forClient(apps bool, tools []*sdk.Tool) []*sdk.Tool {
-	if apps {
-		return tools
-	}
 	out := make([]*sdk.Tool, 0, len(tools))
 	for _, t := range tools {
-		if appTool(t) || appsOnlyTools[t.Name] {
+		_, extra := t.Meta[appsExtraKey]
+		if !apps && (appTool(t) || appsOnlyTools[t.Name] || extra) {
 			continue
 		}
-		if _, ok := t.Meta["ui"]; ok {
+		_, ui := t.Meta["ui"]
+		if extra || (ui && !apps) {
 			tt := *t
 			tt.Meta = maps.Clone(t.Meta)
-			delete(tt.Meta, "ui")
+			delete(tt.Meta, appsExtraKey)
+			if !apps {
+				delete(tt.Meta, "ui")
+			}
 			if len(tt.Meta) == 0 {
 				tt.Meta = nil
 			}
@@ -193,7 +205,7 @@ func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 
 // appsInstructions tell an agent on a client that draws views what the
 // person sees.
-const appsInstructions = "This client shows OpenBase's live view inside the conversation: session_create and live_view put the session's screen in front of the person, who can watch, take control (your driving tools then return human_in_control until they give it back; wait_for_human waits for that), point at elements (annotations lists them) and write to you. live_wall shows every running session at once."
+const appsInstructions = "This client shows OpenBase's live view inside the conversation: call live_view once when you start browser work (session_create shows it too) so the person sees the session's screen live; they can take control (your driving tools then return human_in_control until they give it back; wait_for_human waits for that), point at elements (annotations lists them) and write to you. live_wall shows every running session at once."
 
 // addApps registers the views on srv. Every server that answers MCP
 // clients (the server's, the bridge's and local mode's) serves them from

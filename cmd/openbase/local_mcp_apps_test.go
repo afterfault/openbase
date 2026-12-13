@@ -88,8 +88,10 @@ func TestLocalMCPApps(t *testing.T) {
 	t.Cleanup(site.Close)
 
 	plain, _ := e.start()
-	if tools := appTools(t, plain); tools["live_poll"] != nil || tools["live_wall"] != nil || tools["session_create"].Meta["ui"] != nil {
-		t.Fatal("a client that draws no views lists the view's tools or metadata")
+	for name, tool := range appTools(t, plain) {
+		if strings.HasPrefix(name, "live_") || tool.Meta["ui"] != nil || tool.Meta["openbase/appsExtra"] != nil {
+			t.Fatalf("a client that draws no views lists %s with %v", name, tool.Meta)
+		}
 	}
 	if text, res := plain.call("live_poll", nil); !res.IsError || !strings.Contains(text, "does not draw views") {
 		t.Fatalf("live_poll from a client without views: %v %s", res.IsError, text)

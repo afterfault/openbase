@@ -306,7 +306,8 @@ func newLocal(o LocalOptions) (*localSide, error) {
 	for _, name := range l.order {
 		t := l.tools[name]
 		serves := localTools[name] || localOwn[name] || l.remote != nil
-		if !serves || !inProfile(o.ToolProfile, name) {
+		extra := !inProfile(o.ToolProfile, name) && appsProfileTools[name]
+		if !serves || (!inProfile(o.ToolProfile, name) && !extra) {
 			continue
 		}
 		if name == "session_create" {
@@ -322,6 +323,14 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			tt := *t.t
 			tt.Description = "Get a link where a person on this machine watches the session's active tab live (watch only; it follows tab switches). Use it when the person wants to see what the agent does in the headless browser. For them to take over, use handoff. On a server session it returns the server's live-view links."
 			t.t = &tt
+		}
+		if extra {
+			// Listed only to clients that draw views (forClient).
+			tt := *t.t
+			tt.Meta = maps.Clone(tt.Meta)
+			tt.Meta[appsExtraKey] = true
+			l.srv.AddTool(&tt, l.handler(name))
+			continue
 		}
 		l.listed[name] = true
 		l.srv.AddTool(listed(o.ToolProfile, t.t), l.handler(name))
@@ -831,7 +840,7 @@ func (l *localSide) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
 			return next(ctx, method, req)
 		}
 		cr, ok := req.(*sdk.CallToolRequest)
-		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || appToolNames[cr.Params.Name] || appsOnlyTools[cr.Params.Name] {
+		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || appToolNames[cr.Params.Name] || appsOnlyTools[cr.Params.Name] || appsProfileTools[cr.Params.Name] {
 			return next(ctx, method, req)
 		}
 		name := cr.Params.Name
