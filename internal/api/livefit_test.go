@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"testing"
 )
 
@@ -69,6 +70,12 @@ func TestFitParams(t *testing.T) {
 		if _, err := fitParams(json.RawMessage(bad)); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
+	}
+}
+
+func TestServerAckIDsFitChromiumsInt32(t *testing.T) {
+	if serverAckID+serverAckIDs > math.MaxInt32 {
+		t.Fatal("Chromium refuses a message id above 2^31-1")
 	}
 }
 

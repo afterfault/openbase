@@ -504,8 +504,9 @@ func binaryFrame(data []byte) (out []byte, session int64, ok bool) {
 
 // serverAckID numbers the frame acks the server sends for a binary viewer,
 // far above the ids a viewer counts from 1, so their replies match nothing
-// of the viewer's.
-const serverAckID = int64(1) << 50
+// of the viewer's. Chromium reads a message id as a 32-bit integer and
+// refuses larger ones, so the numbers wrap below that.
+const serverAckID, serverAckIDs = int64(1_500_000_000), int64(600_000_000)
 
 // watchMethods are the live-view methods a watch-only handoff link may send.
 var watchMethods = map[string]bool{"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true}
@@ -653,7 +654,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 					if client.Write(ctx, websocket.MessageBinary, frame) != nil {
 						return
 					}
-					acks++
+					acks = (acks + 1) % serverAckIDs
 					ack, _ := json.Marshal(map[string]any{"id": serverAckID + acks, "method": "Page.screencastFrameAck", "params": map[string]any{"sessionId": session}})
 					if up.Write(ctx, websocket.MessageText, ack) != nil {
 						return

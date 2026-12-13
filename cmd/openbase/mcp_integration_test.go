@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/smtp"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -635,12 +636,16 @@ func TestMCP(t *testing.T) {
 		if dw, dh, w, h := frame(person); dw != 900 || dh != 640 || w != 900 || h != 640 {
 			t.Fatalf("fitted frame: page %vx%v, JPEG %dx%d; want 900x640 shown 1:1", dw, dh, w, h)
 		}
-		// A second frame comes with no ack from the viewer.
-		if msg := call(person, "Page.reload", map[string]any{}); msg != "" {
-			t.Fatalf("reload: %s", msg)
+		// Frames keep coming with no ack from the viewer: the server sends
+		// them. (Chromium stops after a frame or two that nobody acks.) The
+		// page animates while the loop reads.
+		if msg := call(person, "Page.navigate", map[string]any{"url": "data:text/html," + url.PathEscape(`<body style="margin:0"><div id="d" style="width:100vw;height:100vh"></div><script>let n=0;(function f(){d.style.background="hsl("+(n++%360)+",70%,50%)";requestAnimationFrame(f)})()</script>`)}); msg != "" {
+			t.Fatalf("navigate: %s", msg)
 		}
-		if dw, _, _, _ := frame(person); dw != 900 {
-			t.Fatalf("second frame: page width %v", dw)
+		for i := range 12 {
+			if dw, _, _, _ := frame(person); dw != 900 {
+				t.Fatalf("frame %d: page width %v", i, dw)
+			}
 		}
 		_ = person.Close(websocket.StatusNormalClosure, "")
 
