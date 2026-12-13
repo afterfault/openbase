@@ -221,14 +221,39 @@ func appsListing(next sdk.MethodHandler) sdk.MethodHandler {
 			out.Resources = slices.DeleteFunc(slices.Clone(r.Resources), func(x *sdk.Resource) bool { return strings.HasPrefix(x.URI, "ui://") })
 			return &out, nil
 		case *sdk.InitializeResult:
-			if r != nil && apps {
+			// During initialize the session has not stored the client's
+			// parameters yet: read them from the request.
+			if ir, ok := req.(*sdk.InitializeRequest); ok && ir.Params != nil {
+				apps = apps || appsCaps(ir.Params.Capabilities)
+			}
+			if r != nil {
 				out := *r
-				out.Instructions = strings.TrimSpace(out.Instructions + " " + appsInstructions)
+				out.Instructions = withAppsInstructions(out.Instructions, apps)
+				return &out, nil
+			}
+		case *sdk.DiscoverResult:
+			// The sessionless protocol's discover: the client's
+			// capabilities come with the request, and the session has them
+			// once the handler ran.
+			if r != nil {
+				out := *r
+				out.Instructions = withAppsInstructions(out.Instructions, apps || appsReq(req))
 				return &out, nil
 			}
 		}
 		return res, nil
 	}
+}
+
+// withAppsInstructions adds the view's sentence to instructions for a
+// client that draws views, once, and takes it out for one that does not
+// (the stdio bridge relays the server's, which has it: the bridge draws).
+func withAppsInstructions(s string, apps bool) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, appsInstructions, ""))
+	if apps {
+		s = strings.TrimSpace(s + " " + appsInstructions)
+	}
+	return s
 }
 
 // appsInstructions tell an agent on a client that draws views what the

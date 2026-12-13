@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
@@ -119,6 +120,18 @@ func TestGranting(t *testing.T) {
 	}
 	if out := call("live_view", true, &sdk.CallToolResult{IsError: true}); out.Meta != nil {
 		t.Fatalf("an error got a grant: %v", out.Meta)
+	}
+}
+
+// The view's sentence is in the instructions once for a client that draws
+// views and never for one that does not, also when relayed.
+func TestWithAppsInstructions(t *testing.T) {
+	relayed := "Use the browser. " + appsInstructions
+	if got := withAppsInstructions(relayed, false); got != "Use the browser." {
+		t.Fatalf("for a client without views: %q", got)
+	}
+	if got := withAppsInstructions(relayed, true); strings.Count(got, appsInstructions) != 1 {
+		t.Fatalf("for a client with views: %q", got)
 	}
 }
 

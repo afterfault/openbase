@@ -80,6 +80,9 @@ func TestMCPApps(t *testing.T) {
 	}
 
 	a := connectApps(t, f, f.key)
+	if ins := a.cs.InitializeResult().Instructions; !strings.Contains(ins, "live view inside the conversation") {
+		t.Fatalf("the instructions do not mention the view: %s", ins)
+	}
 	tools := appsTools(t, a)
 	for _, name := range []string{"live_poll", "live_input", "live_control", "live_annotate", "live_sessions", "live_wall"} {
 		if tools[name] == nil {
