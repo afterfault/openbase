@@ -13,12 +13,11 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/afterfault/openbase/internal/safeexec"
+	"github.com/afterfault/openbase/internal/desktop"
 
 	"github.com/afterfault/openbase/internal/config"
 	"github.com/afterfault/openbase/internal/cookies"
@@ -136,22 +135,7 @@ func apiClient() (*login.Client, error) {
 
 // openBrowser shows a URL in the user's default browser.
 func openBrowser(ctx context.Context, u string) error {
-	name, args := "xdg-open", []string{u}
-	switch runtime.GOOS {
-	case "darwin":
-		name = "open"
-	case "windows":
-		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", u}
-	default:
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return errors.New("no display")
-		}
-	}
-	opener, err := safeexec.Fixed(name)
-	if err != nil {
-		return err
-	}
-	return opener.Command(ctx, args...).Start() // the URL is one argument, no shell
+	return desktop.Open(ctx, u)
 }
 
 func loginCommand(ctx context.Context, args []string, out io.Writer, in io.Reader) error {

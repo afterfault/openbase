@@ -8,10 +8,13 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -438,7 +441,72 @@ var liveMethods = map[string]bool{
 	"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true,
 	"Input.dispatchMouseEvent": true, "Input.dispatchKeyEvent": true, "Input.insertText": true, "Input.dispatchTouchEvent": true,
 	"Page.navigate": true, "Page.reload": true, "Page.getNavigationHistory": true, "Page.navigateToHistoryEntry": true,
+	"Emulation.setDeviceMetricsOverride": true, "Emulation.clearDeviceMetricsOverride": true,
 }
+
+// fitParams rebuilds a viewer's Emulation.setDeviceMetricsOverride from the
+// fields a viewer may set: the page's size in CSS pixels, so the page fills
+// the person's window and its frames are shown 1:1 rather than stretched,
+// and a scale factor (0 keeps the browser's own). An emulated scale factor
+// changes the page's devicePixelRatio but not the screencast, which copies
+// the browser's surface at its own scale. Anything else the message carried
+// (screen size, position, a display feature) is dropped; values out of range
+// are refused.
+func fitParams(raw json.RawMessage) (json.RawMessage, error) {
+	var v struct {
+		Width             int     `json:"width"`
+		Height            int     `json:"height"`
+		DeviceScaleFactor float64 `json:"deviceScaleFactor"`
+		Mobile            bool    `json:"mobile"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, errors.New("width, height and deviceScaleFactor are required")
+	}
+	if v.Width < 200 || v.Width > 3840 || v.Height < 200 || v.Height > 2160 {
+		return nil, errors.New("width must be 200-3840 and height 200-2160 CSS pixels")
+	}
+	if v.DeviceScaleFactor != 0 && (v.DeviceScaleFactor < 1 || v.DeviceScaleFactor > 2 || math.IsNaN(v.DeviceScaleFactor)) {
+		return nil, errors.New("deviceScaleFactor must be 0 (the browser's own) or 1-2")
+	}
+	return json.Marshal(map[string]any{"width": v.Width, "height": v.Height, "deviceScaleFactor": v.DeviceScaleFactor, "mobile": v.Mobile})
+}
+
+// binaryFrame turns a CDP Page.screencastFrame message into the binary form
+// a viewer that asked for it (frames=bin) reads: a 4-byte big-endian length,
+// a JSON header with the frame's sessionId and metadata, then the JPEG
+// itself, so the viewer decodes no base64 and parses no megabyte of JSON.
+// ok is false for any other message.
+func binaryFrame(data []byte) (out []byte, session int64, ok bool) {
+	if !bytes.Contains(data, []byte(`"Page.screencastFrame"`)) {
+		return nil, 0, false
+	}
+	var m struct {
+		Method string `json:"method"`
+		Params struct {
+			Data      string          `json:"data"`
+			Metadata  json.RawMessage `json:"metadata"`
+			SessionID int64           `json:"sessionId"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(data, &m) != nil || m.Method != "Page.screencastFrame" {
+		return nil, 0, false
+	}
+	img, err := base64.StdEncoding.DecodeString(m.Params.Data)
+	if err != nil {
+		return nil, 0, false
+	}
+	head, _ := json.Marshal(map[string]any{"sessionId": m.Params.SessionID, "metadata": m.Params.Metadata})
+	out = make([]byte, 4, 4+len(head)+len(img))
+	binary.BigEndian.PutUint32(out, uint32(len(head))) //nolint:gosec // a header is a few hundred bytes
+	out = append(append(out, head...), img...)
+	return out, m.Params.SessionID, true
+}
+
+// serverAckID numbers the frame acks the server sends for a binary viewer,
+// far above the ids a viewer counts from 1, so their replies match nothing
+// of the viewer's. Chromium reads a message id as a 32-bit integer and
+// refuses larger ones, so the numbers wrap below that.
+const serverAckID, serverAckIDs = int64(1_500_000_000), int64(600_000_000)
 
 // watchMethods are the live-view methods a watch-only handoff link may send.
 var watchMethods = map[string]bool{"Page.startScreencast": true, "Page.stopScreencast": true, "Page.screencastFrameAck": true}
@@ -523,6 +591,12 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	input := access.input
 	target := r.URL.Query().Get("pageId")
+	// A viewer that reads binary frames gets each one as soon as the page
+	// sends it and the server acknowledges it once written to the viewer's
+	// socket: the next frame is on its way while this one crosses the
+	// network, instead of a round trip to the viewer per frame. A slow
+	// viewer still slows the page's frames, since the write blocks.
+	bin := r.URL.Query().Get("frames") == "bin"
 	owned := &humanInput{a: a, rec: record, page: target, agent: access.agentSide()}
 	if !wsrelay.TargetID(target) {
 		fail(w, bad("pageId is required"))
@@ -566,6 +640,7 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Go(func() {
 		defer cancel()
+		var acks int64
 		for {
 			_, data, err := up.Read(ctx)
 			if err != nil {
@@ -573,6 +648,19 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			if owned.agent && bytes.Contains(data, []byte("Page.screencastFrame")) && owned.hidden(ctx) != "" {
 				continue // a tab made private while the agent watched
+			}
+			if bin {
+				if frame, session, ok := binaryFrame(data); ok {
+					if client.Write(ctx, websocket.MessageBinary, frame) != nil {
+						return
+					}
+					acks = (acks + 1) % serverAckIDs
+					ack, _ := json.Marshal(map[string]any{"id": serverAckID + acks, "method": "Page.screencastFrameAck", "params": map[string]any{"sessionId": session}})
+					if up.Write(ctx, websocket.MessageText, ack) != nil {
+						return
+					}
+					continue
+				}
 			}
 			if client.Write(ctx, websocket.MessageText, data) != nil {
 				return
@@ -621,6 +709,20 @@ func (a *API) liveSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+		}
+		if bin && msg.Method == "Page.screencastFrameAck" {
+			continue // the server acknowledges a binary viewer's frames itself
+		}
+		if msg.Method == "Emulation.setDeviceMetricsOverride" {
+			p, err := fitParams(msg.Params)
+			if err != nil {
+				reply, _ := json.Marshal(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32602, "message": err.Error()}})
+				if client.Write(ctx, websocket.MessageText, reply) != nil {
+					break
+				}
+				continue
+			}
+			msg.Params = p
 		}
 		if len(msg.Params) == 0 {
 			msg.Params = json.RawMessage("{}")

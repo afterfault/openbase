@@ -583,6 +583,7 @@ audit trail or isolation from your network.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OPENBASE_MODE` | `auto` | `auto`, `local` or `remote`, as above. |
+| `OPENBASE_OPEN_LINKS` | on | `off`: a server session's `handoff` link is not opened in this machine's default browser (it is only on a machine with a screen). |
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_LOGIN` | none | MCP: the [saved login](#saved-logins) every session starts from and writes back to; `session_create login` overrides it per session. |

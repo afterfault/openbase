@@ -787,6 +787,7 @@ func (l *localSide) forward(ctx context.Context, req *sdk.CallToolRequest, name 
 		msg += fmt.Sprintf(", and the one at %s did not answer: %v. Start it (openbase up), or the tunnel or VPN that reaches it, or fix OPENBASE_URL; this machine's browser keeps serving the page tools meanwhile.", l.o.Remote.BaseURL, err)
 		return stamp(toolText(true, msg), ModeRemote, l.remoteLine())
 	}
+	personLink(ctx, l.o.Remote.BaseURL, name, res)
 	return stamp(res, ModeRemote, l.remoteLine())
 }
 

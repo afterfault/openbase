@@ -8,13 +8,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/smtp"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +30,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afterfault/openbase/internal/auth"
@@ -532,6 +537,136 @@ func TestMCP(t *testing.T) {
 			if got := open(origin); got != want {
 				t.Errorf("live socket from Origin %q: HTTP %d, want %d", origin, got, want)
 			}
+		}
+	})
+
+	t.Run("a person's live view lays the page out at its window, in binary frames", func(t *testing.T) {
+		// What a viewer opened through the link does: fit=1 lays the page
+		// out at the window's size; frames=bin gets frames as binary
+		// messages the server acknowledges.
+		link := func(input bool) string {
+			token := "fit-handoff-token-" + uuid.NewString()
+			h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: sid, Message: "fit", AllowInput: input,
+				ExpiresAt: time.Now().Add(2 * time.Minute)}, auth.Digest(token))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return "/live/" + sid + "?handoff=" + h.ID + "&token=" + token + "&frames=bin"
+		}
+		// call sends a command and returns its reply's error message ("" for none),
+		// skipping frames and events.
+		var seq int64
+		call := func(c *websocket.Conn, method string, params any) string {
+			seq++
+			id := seq
+			if err := wsjson.Write(t.Context(), c, map[string]any{"id": id, "method": method, "params": params}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			for {
+				typ, data, err := c.Read(ctx)
+				if err != nil {
+					t.Fatalf("%s: no reply: %v", method, err)
+				}
+				var m struct {
+					ID    int64
+					Error *struct{ Message string }
+				}
+				if typ == websocket.MessageText && json.Unmarshal(data, &m) == nil && m.ID == id {
+					if m.Error != nil {
+						return m.Error.Message
+					}
+					return ""
+				}
+			}
+		}
+		// frame reads the next binary frame: its metadata and JPEG size. The
+		// viewer never acknowledges: the server does.
+		frame := func(c *websocket.Conn) (deviceWidth, deviceHeight float64, w, h int) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			for {
+				typ, data, err := c.Read(ctx)
+				if err != nil {
+					t.Fatalf("no binary frame: %v", err)
+				}
+				if typ == websocket.MessageText && bytes.Contains(data, []byte("Page.screencastFrame")) {
+					t.Fatal("a frames=bin viewer got a JSON frame")
+				}
+				if typ != websocket.MessageBinary {
+					continue
+				}
+				n := binary.BigEndian.Uint32(data)
+				var head struct {
+					Metadata struct{ DeviceWidth, DeviceHeight float64 }
+				}
+				if err := json.Unmarshal(data[4:4+n], &head); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := jpeg.DecodeConfig(bytes.NewReader(data[4+n:]))
+				if err != nil {
+					t.Fatalf("frame is not a JPEG: %v", err)
+				}
+				return head.Metadata.DeviceWidth, head.Metadata.DeviceHeight, cfg.Width, cfg.Height
+			}
+		}
+		cast := map[string]any{"format": "jpeg", "quality": 80, "maxWidth": 1800, "maxHeight": 1280, "everyNthFrame": 1}
+
+		watch := openLive(t, f, link(false))
+		if msg := call(watch, "Page.startScreencast", cast); msg != "" {
+			t.Fatalf("watch-only screencast: %s", msg)
+		}
+		agentW, agentH, _, _ := frame(watch)
+		if msg := call(watch, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 640, "deviceScaleFactor": 2}); msg == "" {
+			t.Fatal("a watch-only link laid out the agent's page")
+		}
+		_ = watch.Close(websocket.StatusNormalClosure, "")
+
+		person := openLive(t, f, link(true))
+		for _, bad := range []map[string]any{{"width": 100, "height": 640, "deviceScaleFactor": 1}, {"width": 900, "height": 640, "deviceScaleFactor": 4}} {
+			if msg := call(person, "Emulation.setDeviceMetricsOverride", bad); msg == "" {
+				t.Fatalf("fit %v accepted", bad)
+			}
+		}
+		if msg := call(person, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 640, "deviceScaleFactor": 0, "screenWidth": 1}); msg != "" {
+			t.Fatalf("fit: %s", msg)
+		}
+		if msg := call(person, "Page.startScreencast", cast); msg != "" {
+			t.Fatalf("screencast: %s", msg)
+		}
+		if dw, dh, w, h := frame(person); dw != 900 || dh != 640 || w != 900 || h != 640 {
+			t.Fatalf("fitted frame: page %vx%v, JPEG %dx%d; want 900x640 shown 1:1", dw, dh, w, h)
+		}
+		// Frames keep coming with no ack from the viewer: the server sends
+		// them. (Chromium stops after a frame or two that nobody acks.) The
+		// page animates while the loop reads.
+		if msg := call(person, "Page.navigate", map[string]any{"url": "data:text/html," + url.PathEscape(`<body style="margin:0"><div id="d" style="width:100vw;height:100vh"></div><script>let n=0;(function f(){d.style.background="hsl("+(n++%360)+",70%,50%)";requestAnimationFrame(f)})()</script>`)}); msg != "" {
+			t.Fatalf("navigate: %s", msg)
+		}
+		for i := range 12 {
+			if dw, _, _, _ := frame(person); dw != 900 {
+				t.Fatalf("frame %d: page width %v", i, dw)
+			}
+		}
+		_ = person.Close(websocket.StatusNormalClosure, "")
+
+		// The page goes back to the agent's layout when the person's view closes.
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			again := openLive(t, f, link(false))
+			if msg := call(again, "Page.startScreencast", cast); msg != "" {
+				t.Fatalf("screencast after: %s", msg)
+			}
+			dw, dh, _, _ := frame(again)
+			_ = again.Close(websocket.StatusNormalClosure, "")
+			if dw == agentW && dh == agentH {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("after the person left the page is %vx%v, want the agent's %vx%v", dw, dh, agentW, agentH)
+			}
+			time.Sleep(500 * time.Millisecond)
 		}
 	})
 

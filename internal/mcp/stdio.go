@@ -603,6 +603,7 @@ func (br *bridge) remoteCall(ctx context.Context, req *sdk.CallToolRequest, name
 		return br.serveLocal(ctx, req, name, args)
 	}
 	br.observe(name, args, res)
+	personLink(ctx, br.o.BaseURL, name, res)
 	return br.stampRemote(res)
 }
 
