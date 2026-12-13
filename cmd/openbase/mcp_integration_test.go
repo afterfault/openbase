@@ -635,14 +635,27 @@ func TestMCP(t *testing.T) {
 		if msg := call(person, "Page.startScreencast", cast); msg != "" {
 			t.Fatalf("screencast: %s", msg)
 		}
-		if dw, dh, w, h := frame(person); dw != 900 || dh != 640 || w != 900 || h != 640 {
-			t.Fatalf("fitted frame: page %vx%v, JPEG %dx%d; want 900x640 shown 1:1", dw, dh, w, h)
-		}
 		// Frames keep coming with no ack from the viewer: the server sends
 		// them. (Chromium stops after a frame or two that nobody acks.) The
-		// page animates while the loop reads.
+		// page animates while the loops read.
 		if msg := call(person, "Page.navigate", map[string]any{"url": "data:text/html," + url.PathEscape(`<body style="margin:0"><div id="d" style="width:100vw;height:100vh"></div><script>let n=0;(function f(){d.style.background="hsl("+(n++%360)+",70%,50%)";requestAnimationFrame(f)})()</script>`)}); msg != "" {
 			t.Fatalf("navigate: %s", msg)
+		}
+		// Chromium reports the fitted size in a frame's metadata one frame
+		// before its surface is resized, so the first frames after a fit can
+		// still hold the old surface scaled to the new width. The next ones
+		// are shown 1:1.
+		fitted := ""
+		for range 20 {
+			dw, dh, w, h := frame(person)
+			if dw == 900 && dh == 640 && w == 900 && h == 640 {
+				fitted = ""
+				break
+			}
+			fitted = fmt.Sprintf("page %vx%v, JPEG %dx%d", dw, dh, w, h)
+		}
+		if fitted != "" {
+			t.Fatalf("fitted frames: last was %s; want 900x640 shown 1:1", fitted)
 		}
 		for i := range 12 {
 			if dw, _, _, _ := frame(person); dw != 900 {
