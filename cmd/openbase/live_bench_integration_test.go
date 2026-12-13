@@ -129,7 +129,7 @@ func TestLiveViewBench(t *testing.T) {
 	}
 	f := newStack(t)
 	a := connectHTTP(t, f, f.key)
-	created, _ := a.call("session_create", map[string]any{"viewport": map[string]any{"width": 1280, "height": 800}})
+	created, _ := a.call("session_create", map[string]any{"viewport": "1280x800"})
 	m := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`).FindString(created)
 	if m == "" {
 		t.Fatalf("session_create: %s", created)
