@@ -182,23 +182,22 @@ func liveWait(ms int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-func (l *localSide) livePoll(ctx context.Context, req *sdk.CallToolRequest, in livePollIn) (liveState, string, error) {
+func (l *localSide) livePoll(ctx context.Context, _ *sdk.CallToolRequest, in livePollIn) (liveState, string, error) {
 	if err := localSession(in.SessionID); err != nil {
 		return liveState{}, "", err
 	}
 	wait := liveWait(in.WaitMs)
-	st, b := l.liveState(in.PageID)
-	if b == nil {
+	if _, b := l.liveState(in.PageID); b == nil {
 		// Nothing to show until the agent opens a page: come back later.
 		select {
 		case <-ctx.Done():
 		case <-time.After(min(wait, 2*time.Second)):
 		}
-		st, _ = l.liveState(in.PageID)
+		st, _ := l.liveState(in.PageID)
 		return st, "no browser yet", nil
 	}
 	f, page := l.liveHub().poll(ctx, in.PageID, in.After, wait)
-	st, _ = l.liveState(page)
+	st, _ := l.liveState(page)
 	st.Frame = f
 	return st, fmt.Sprintf("live view of session %s; %s", localSessionID, holderText(st.Holder)), nil
 }
@@ -206,7 +205,7 @@ func (l *localSide) livePoll(ctx context.Context, req *sdk.CallToolRequest, in l
 // liveMaxEvents bounds one live_input call.
 const liveMaxEvents = 200
 
-func (l *localSide) liveInput(ctx context.Context, req *sdk.CallToolRequest, in liveInputIn) (liveState, string, error) {
+func (l *localSide) liveInput(ctx context.Context, _ *sdk.CallToolRequest, in liveInputIn) (liveState, string, error) {
 	if err := localSession(in.SessionID); err != nil {
 		return liveState{}, "", err
 	}
@@ -257,7 +256,7 @@ func viewPerson(req *sdk.CallToolRequest) string {
 	return "person (live view)"
 }
 
-func (l *localSide) liveControl(ctx context.Context, req *sdk.CallToolRequest, in liveControlIn) (liveState, string, error) {
+func (l *localSide) liveControl(_ context.Context, req *sdk.CallToolRequest, in liveControlIn) (liveState, string, error) {
 	if err := localSession(in.SessionID); err != nil {
 		return liveState{}, "", err
 	}
@@ -274,7 +273,7 @@ func (l *localSide) liveControl(ctx context.Context, req *sdk.CallToolRequest, i
 	return st, holderText(c.Holder), nil
 }
 
-func (l *localSide) liveAnnotate(ctx context.Context, req *sdk.CallToolRequest, in liveAnnotateIn) (liveAnnotation, string, error) {
+func (l *localSide) liveAnnotate(ctx context.Context, _ *sdk.CallToolRequest, in liveAnnotateIn) (liveAnnotation, string, error) {
 	if err := localSession(in.SessionID); err != nil {
 		return liveAnnotation{}, "", err
 	}
