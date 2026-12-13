@@ -312,8 +312,8 @@ func (s *Server) embedTools() {
 				return result{}, err
 			}
 			k.session = info.SessionID
-			return textf("sign-in %s started for %s\nsend this link to the person: %s\nthey sign in and press Done; then call account_wait with connectId %s\nthe login is saved into context %s",
-				info.ID, info.URL, info.HandoffURL, info.ID, info.ContextID), nil
+			return textf("%s\n\nShow the person the link above in your reply, as a clickable link on its own line: they sign in to %s there and press Done. Then call account_wait with connectId %s (sign-in %s). The login is saved into context %s.",
+				info.HandoffURL, info.URL, info.ID, info.ID, info.ContextID), nil
 		})
 	add(s, &sdk.Tool{Name: "account_wait", Description: "Wait until a sign-in from account_connect is saved, fails or is cancelled."},
 		func(ctx context.Context, k *call, in connectWaitIn) (result, error) {

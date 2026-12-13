@@ -5,36 +5,43 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>OpenBase handoff</title>
 <style>
-  :root { --bg:#111214; --panel:#1a1b1e; --raise:#24262a; --text:#e6e6e3; --muted:#8b8d93; --accent:#3d6df2; --accent-on:#5580f5; }
+  :root { --bg:#111214; --panel:#1a1b1e; --raise:#24262a; --raise-on:#2c2f34; --text:#e6e6e3; --muted:#8b8d93; --accent:#3d6df2; --accent-on:#5580f5; }
   * { box-sizing:border-box; margin:0; }
   [hidden] { display:none !important; }
-  html,body { height:100%; background:var(--bg); color:var(--text); font:14px/1.45 Geist,"Geist Sans",system-ui,-apple-system,"Segoe UI",sans-serif; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font:13px/1.4 Geist,"Geist Sans",system-ui,-apple-system,"Segoe UI",sans-serif; }
   body { display:flex; flex-direction:column; }
-  header { display:flex; align-items:flex-start; gap:16px; padding:14px 18px; background:var(--panel); }
-  #intro { flex:1; min-width:0; }
-  #intro h1 { font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.02em; }
-  #message { margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
-  #meta { margin-top:6px; color:var(--muted); font-size:12px; }
-  form { display:flex; gap:8px; align-items:flex-start; }
-  textarea { all:unset; box-sizing:border-box; width:260px; min-height:38px; max-height:120px; padding:9px 10px; border-radius:6px; background:var(--raise); color:var(--text); font:inherit; white-space:pre-wrap; overflow:auto; }
-  textarea::placeholder { color:var(--muted); }
-  textarea:focus { background:#2c2f34; }
-  button { all:unset; cursor:pointer; padding:9px 16px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; }
-  button:hover, button:focus-visible { background:var(--accent-on); }
+  /* One thin bar: what to do, how long the link lasts, Done. The browser gets the rest of the window. */
+  header { position:relative; display:flex; align-items:center; gap:10px; padding:6px 8px 6px 14px; background:var(--panel); min-height:44px; }
+  #message { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:default; }
+  #message.open { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #meta { color:var(--muted); white-space:nowrap; font-size:12px; }
+  button { all:unset; cursor:pointer; padding:7px 14px; border-radius:6px; font-weight:600; white-space:nowrap; }
+  #noteBtn { background:var(--raise); color:var(--text); font-weight:500; }
+  #noteBtn:hover, #noteBtn:focus-visible { background:var(--raise-on); }
+  #finish { background:var(--accent); color:#fff; }
+  #finish:hover, #finish:focus-visible { background:var(--accent-on); }
   button[disabled] { cursor:default; background:var(--raise); color:var(--muted); }
-  iframe { flex:1; width:100%; border:0; background:var(--bg); }
-  #gone { flex:1; display:flex; align-items:center; justify-content:center; color:var(--muted); }
+  #notePane { position:absolute; top:100%; right:8px; z-index:2; width:min(340px, calc(100vw - 16px)); padding:10px; border-radius:8px; background:var(--raise); }
+  textarea { all:unset; box-sizing:border-box; display:block; width:100%; min-height:72px; max-height:200px; padding:9px 10px; border-radius:6px; background:var(--panel); color:var(--text); font:inherit; white-space:pre-wrap; overflow:auto; }
+  textarea::placeholder { color:var(--muted); }
+  textarea:focus { background:#16171a; }
+  iframe { flex:1; width:100%; min-height:0; border:0; background:var(--bg); }
+  #gone { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; color:var(--muted); }
+  @media (max-width: 640px) { #meta { display:none; } header { padding-left:10px; gap:6px; } }
 </style>
 </head>
 <body>
 <header>
-  <div id="intro"><h1>An agent handed this browser to you</h1><p id="message">Loading</p><p id="meta"></p></div>
-  <form id="done"><textarea id="note" maxlength="2000" placeholder="Optional note for the agent"></textarea><button id="finish" type="submit">Done</button></form>
+  <p id="message" title="Show the whole message">Loading</p>
+  <span id="meta"></span>
+  <button id="noteBtn" type="button" aria-expanded="false" aria-controls="notePane">Note</button>
+  <button id="finish" type="button">Done</button>
+  <div id="notePane" hidden><textarea id="note" maxlength="2000" placeholder="Optional note for the agent"></textarea></div>
 </header>
-<iframe id="view" title="Live browser" hidden></iframe>
+<iframe id="view" title="Live browser" allow="clipboard-read; clipboard-write; publickey-credentials-get *" hidden></iframe>
 <p id="gone" hidden></p>
 <script>
 (() => {
@@ -42,22 +49,41 @@
   const token = new URLSearchParams(location.search).get("token") || "";
   const q = "?token=" + encodeURIComponent(token);
   const el = (x) => document.getElementById(x);
+  let expires = 0, control = false, timer = 0;
+  const left = () => {
+    const min = Math.round((expires - Date.now()) / 60000);
+    el("meta").textContent = (control ? "You have control" : "Watch only") + " · " + (min > 1 ? "link expires in " + min + " min" : min === 1 ? "link expires in 1 min" : "link expiring");
+  };
   const finished = () => {
-    el("finish").disabled = true; el("note").disabled = true; el("finish").textContent = "Done";
+    clearInterval(timer);
+    el("finish").disabled = true; el("note").disabled = true; el("noteBtn").hidden = true; el("notePane").hidden = true;
     el("view").hidden = true; el("view").removeAttribute("src");
     el("gone").hidden = false; el("gone").textContent = "Handed back to the agent. You can close this tab.";
+    el("meta").textContent = "Done";
   };
-  const gone = (text) => { el("message").textContent = text; el("done").hidden = true; el("gone").hidden = false; el("gone").textContent = text; };
+  const gone = (text) => { clearInterval(timer); el("message").textContent = text; el("finish").hidden = true; el("noteBtn").hidden = true; el("meta").textContent = ""; el("gone").hidden = false; el("gone").textContent = text; };
+  el("message").addEventListener("click", () => el("message").classList.toggle("open"));
+  el("noteBtn").addEventListener("click", () => {
+    const open = el("notePane").hidden;
+    el("notePane").hidden = !open; el("noteBtn").setAttribute("aria-expanded", String(open));
+    if (open) el("note").focus();
+  });
   fetch("/handoff/" + id + "/state" + q).then(async (res) => {
     const v = await res.json().catch(() => ({}));
     if (!res.ok) { gone(v.message || "This handoff link is not valid."); return; }
     el("message").textContent = v.message || "Finish the step the agent could not do, then press Done.";
-    el("meta").textContent = (v.allowInput ? "You can control the browser." : "Watch only.") + " Link expires " + new Date(v.expiresAt).toLocaleTimeString() + ".";
+    el("message").title = el("message").textContent;
+    document.title = "Handoff: " + el("message").textContent.slice(0, 60);
+    expires = new Date(v.expiresAt).getTime(); control = Boolean(v.allowInput);
+    left(); timer = setInterval(left, 15000);
     if (v.done) { finished(); return; }
-    el("view").src = v.liveUrl; el("view").hidden = false;
+    // fit=1: with control, the page is laid out at this window's size and
+    // the screen's pixel ratio for as long as the view is open.
+    el("view").src = v.liveUrl + (control ? "&fit=1" : "");
+    el("view").hidden = false;
+    el("view").addEventListener("load", () => { try { el("view").contentWindow.focus(); } catch { /* another origin */ } });
   }).catch(() => gone("Could not reach OpenBase."));
-  el("done").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  el("finish").addEventListener("click", async () => {
     el("finish").disabled = true;
     const res = await fetch("/handoff/" + id + "/done" + q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note: el("note").value }) }).catch(() => null);
     if (res && res.ok) { finished(); return; }

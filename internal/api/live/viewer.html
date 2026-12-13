@@ -19,10 +19,17 @@
   #tabs button[aria-selected=true] { background:var(--tab-on); color:var(--text); }
   #tabs button:hover { color:var(--text); }
   #status { color:var(--muted); padding:0 6px; white-space:nowrap; }
-  main { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; outline:none; } /* slop-ok: focus is shown by the fill change below */
-  main:focus-visible { background:#16171a; }
-  #screen { max-width:100%; max-height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; background:var(--bar); }
+  header.solo { display:none; }
+  main { flex:1; position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; min-width:0; }
+  /* The canvas is sized in CSS pixels from the frame's metadata (see place()), so a frame drawn at the screen's pixel ratio maps 1:1 to its pixels. */
+  #screen { display:block; user-select:none; -webkit-user-select:none; touch-action:none; background:var(--bar); cursor:default; }
   #empty { color:var(--muted); }
+  #pill { position:absolute; top:8px; right:8px; padding:4px 10px; border-radius:999px; background:var(--tab-on); color:var(--text); font-size:12px; pointer-events:none; }
+  #pill[hidden] { display:none; }
+  /* Keyboard input goes through this off-screen field so IME, paste and phone keyboards work. */
+  #kbd { position:absolute; left:0; bottom:0; width:1px; height:1px; opacity:0; border:0; padding:0; resize:none; font-size:16px; }
+  #kb { position:absolute; bottom:12px; right:12px; padding:8px 14px; border-radius:999px; background:var(--tab-on); color:var(--text); font:inherit; border:0; cursor:pointer; }
+  #kb[hidden] { display:none; }
   #row { flex:1; display:flex; min-height:0; }
   /* Safe-action panel (docs/safe-actions.md): flat fills, no borders, rings or shadows; focus is a fill change. */
   #acts { width:340px; flex:none; overflow-y:auto; background:var(--bar); padding:12px; display:flex; flex-direction:column; gap:10px; }
@@ -57,22 +64,32 @@
 </head>
 <body>
 <header id="bar"><div id="tabs" role="tablist"></div><span id="status">Connecting</span></header>
-<div id="row"><main id="stage" tabindex="0"><img id="screen" alt="" hidden><p id="empty">Waiting for the browser</p></main><aside id="acts" aria-label="Held actions" hidden></aside><aside id="keys" aria-label="Passkey requests" hidden></aside></div>
+<div id="row"><main id="stage"><canvas id="screen" hidden></canvas><p id="empty">Waiting for the browser</p><p id="pill" hidden></p><textarea id="kbd" aria-label="Type into the page" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><button id="kb" type="button" hidden>Keyboard</button></main><aside id="acts" aria-label="Held actions" hidden></aside><aside id="keys" aria-label="Passkey requests" hidden></aside></div>
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
   const id = location.pathname.split("/")[2];
   let pageId = q.get("pageId") || "";
-  if (q.get("navbar") === "false") document.getElementById("bar").classList.add("hidden");
-  const img = document.getElementById("screen"), stage = document.getElementById("stage");
-  const status = document.getElementById("status"), empty = document.getElementById("empty"), tabs = document.getElementById("tabs");
-  let ws = null, seq = 0, meta = null, ended = false;
+  const bar = document.getElementById("bar");
+  const forceBar = q.get("navbar") === "true", noBar = q.get("navbar") === "false";
+  if (noBar) bar.classList.add("hidden");
+  // fit=1 (a person's handoff or control link): the page is laid out at the
+  // size of this window and the screen's pixel ratio while this viewer is
+  // open, so it fills the window and is as sharp as the screen. The server
+  // takes the override away again when the viewer's connection closes.
+  const fit = q.get("fit") === "1";
+  const canvas = document.getElementById("screen"), stage = document.getElementById("stage"), kbd = document.getElementById("kbd"), kb = document.getElementById("kb");
+  const paint = canvas.getContext("2d", { alpha: false });
+  const status = document.getElementById("status"), empty = document.getElementById("empty"), tabs = document.getElementById("tabs"), pill = document.getElementById("pill");
+  let ws = null, seq = 0, meta = null, ended = false, pageCount = 0;
   let auth = q.has("handoff")
     ? "handoff=" + encodeURIComponent(q.get("handoff")) + "&token=" + encodeURIComponent(q.get("token") || "")
     : q.has("live") ? "live=" + encodeURIComponent(q.get("live"))
     : "signingKey=" + encodeURIComponent(q.get("signingKey") || "");
   const send = (method, params) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ id: ++seq, method, params: params || {} }));
-  const say = (t) => { status.textContent = t; };
+  const say = (t) => { status.textContent = t; pill.textContent = t; pill.hidden = t === "Live"; };
+  const ratio = () => Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
   async function refresh() {
     if (ended) return;
@@ -81,7 +98,10 @@
     const renewed = res.headers.get("X-OpenBase-Live");
     if (renewed) auth = "live=" + encodeURIComponent(renewed);
     const pages = await res.json();
+    pageCount = pages.length;
     if (!pageId && pages.length) connect(pages[0].id);
+    // One tab needs no tab strip: the page gets the room.
+    if (!noBar) bar.classList.toggle("solo", !forceBar && pages.length <= 1);
     tabs.replaceChildren(...pages.map((p) => {
       const b = document.createElement("button");
       b.role = "tab"; b.textContent = p.title || p.url || "New tab"; b.title = p.url;
@@ -91,50 +111,185 @@
     }));
   }
   function end(why) { ended = true; say(why || "Session ended"); if (ws) ws.close(); }
+
+  // Frames: the newest one wins. A frame that arrives while the last is
+  // still decoding replaces any frame waiting, so a burst never queues up
+  // behind the screen.
+  let waiting = null, drawing = false;
+  function show(blob, m) { waiting = { blob, m }; if (!drawing) draw(); }
+  async function draw() {
+    drawing = true;
+    while (waiting) {
+      const { blob, m } = waiting; waiting = null;
+      try {
+        const bmp = await createImageBitmap(blob);
+        if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
+        paint.drawImage(bmp, 0, 0);
+        bmp.close();
+        meta = m;
+        place();
+        canvas.hidden = false; empty.hidden = true;
+      } catch { /* a frame that does not decode is skipped */ }
+    }
+    drawing = false;
+  }
+  // place sizes the canvas in CSS pixels to fit the window. With fit the
+  // page is laid out at the window's size, so this is 1:1 with the frame's
+  // pixels; a watch-only view scales the agent's page to the window.
+  function place() {
+    if (!meta) return;
+    const r = stage.getBoundingClientRect();
+    const scale = Math.min(r.width / meta.deviceWidth, r.height / meta.deviceHeight);
+    canvas.style.width = Math.floor(meta.deviceWidth * scale) + "px";
+    canvas.style.height = Math.floor(meta.deviceHeight * scale) + "px";
+  }
+  const b64 = (s) => { const bin = atob(s), out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; };
+
+  // Sizing: the screencast is asked for at the window's size in device
+  // pixels; with fit, the page is first laid out at that size.
+  let lastFit = "", fitTimer = 0;
+  function cast() {
+    const r = stage.getBoundingClientRect(), d = ratio();
+    send("Page.stopScreencast");
+    send("Page.startScreencast", { format: "jpeg", quality: 82, maxWidth: Math.max(320, Math.round(r.width * d)), maxHeight: Math.max(240, Math.round(r.height * d)), everyNthFrame: 1 });
+  }
+  function resize(force) {
+    if (!ws || ws.readyState !== 1) return;
+    const r = stage.getBoundingClientRect(), d = ratio();
+    const w = Math.max(200, Math.min(3840, Math.floor(r.width))), h = Math.max(200, Math.min(2160, Math.floor(r.height)));
+    const key = w + "x" + h + "@" + d;
+    if (key === lastFit && !force) { place(); return; }
+    lastFit = key;
+    if (fit) send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: Math.round(d * 100) / 100, mobile: false });
+    cast();
+    place();
+  }
+  new ResizeObserver(() => { clearTimeout(fitTimer); fitTimer = setTimeout(() => resize(false), 150); }).observe(stage);
+
   function connect(target) {
     if (ws) { ws.onclose = null; ws.close(); }
-    pageId = target; meta = null;
+    pageId = target; meta = null; lastFit = "";
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/live/" + id + "/ws?" + auth + "&pageId=" + encodeURIComponent(target));
+    ws = new WebSocket(proto + "//" + location.host + "/live/" + id + "/ws?" + auth + "&frames=bin&pageId=" + encodeURIComponent(target));
+    ws.binaryType = "arraybuffer";
     say("Connecting");
-    ws.onopen = () => { say("Live"); send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }); refresh(); };
+    ws.onopen = () => { say("Live"); resize(true); refresh(); };
     ws.onclose = (e) => { if (e.code === 4001) { end("This link has ended"); return; } if (!ended) { say("Reconnecting"); setTimeout(() => !ended && connect(pageId), 1500); } };
     ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        // [4-byte header length][JSON header][JPEG]; the server acknowledges.
+        const n = new DataView(e.data).getUint32(0);
+        const head = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, n)));
+        show(new Blob([new Uint8Array(e.data, 4 + n)], { type: "image/jpeg" }), head.metadata);
+        return;
+      }
       const m = JSON.parse(e.data);
       if (m.method === "Page.screencastFrame") {
-        meta = m.params.metadata;
-        img.src = "data:image/jpeg;base64," + m.params.data;
-        img.hidden = false; empty.hidden = true;
+        // A server without binary frames: ack first, so the next frame is
+        // already on its way while this one decodes.
         send("Page.screencastFrameAck", { sessionId: m.params.sessionId });
+        show(new Blob([b64(m.params.data)], { type: "image/jpeg" }), m.params.metadata);
       }
     };
   }
+
+  // Input. Coordinates are the page's CSS pixels.
   function point(e) {
-    const r = img.getBoundingClientRect();
     if (!meta) return null;
-    const scale = Math.min(r.width / meta.deviceWidth, r.height / meta.deviceHeight);
-    const w = meta.deviceWidth * scale, h = meta.deviceHeight * scale;
-    const x = (e.clientX - r.left - (r.width - w) / 2) / scale, y = (e.clientY - r.top - (r.height - h) / 2) / scale;
-    return { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
+    const r = canvas.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width * meta.deviceWidth, y = (e.clientY - r.top) / r.height * meta.deviceHeight;
+    return { x: Math.max(0, Math.min(meta.deviceWidth - 1, Math.round(x))), y: Math.max(0, Math.min(meta.deviceHeight - 1, Math.round(y))) };
   }
   const buttons = ["left", "middle", "right"];
-  const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-  img.addEventListener("mousedown", (e) => { e.preventDefault(); stage.focus(); const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: buttons[e.button] || "left", clickCount: e.detail || 1, modifiers: mods(e) }); });
-  img.addEventListener("mouseup", (e) => { const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p, button: buttons[e.button] || "left", clickCount: e.detail || 1, modifiers: mods(e) }); });
-  let last = 0;
-  img.addEventListener("mousemove", (e) => { const now = Date.now(); if (now - last < 40) return; last = now; const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p, modifiers: mods(e) }); });
-  img.addEventListener("wheel", (e) => { e.preventDefault(); const p = point(e); p && send("Input.dispatchMouseEvent", { type: "mouseWheel", ...p, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: mods(e) }); }, { passive: false });
-  img.addEventListener("contextmenu", (e) => e.preventDefault());
-  stage.addEventListener("keydown", (e) => {
-    if (!ws) return;
+  // Cmd on a Mac is Ctrl on the session's Linux browser (select all, copy, undo).
+  const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey || (mac && e.metaKey) ? 2 : 0) | (e.metaKey && !mac ? 4 : 0) | (e.shiftKey ? 8 : 0);
+  const held = (b) => (b & 1 ? "left" : b & 4 ? "middle" : b & 2 ? "right" : "none");
+  const focusKeys = () => kbd.focus({ preventScroll: true });
+  // Mouse moves and wheel turns are sent once per frame, the latest move and
+  // the summed turns, with the buttons held, so drags select text.
+  let move = null, wheel = null, tick = 0;
+  const flush = () => {
+    tick = 0;
+    if (move) { send("Input.dispatchMouseEvent", move); move = null; }
+    if (wheel) { send("Input.dispatchMouseEvent", wheel); wheel = null; }
+  };
+  const soon = () => { if (!tick) tick = requestAnimationFrame(flush); };
+  let touch = null;
+  canvas.addEventListener("pointerdown", (e) => {
     e.preventDefault();
-    const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
-    const base = { modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode };
-    send("Input.dispatchKeyEvent", printable ? { type: "keyDown", text: e.key, ...base } : { type: "rawKeyDown", ...base });
-    if (e.key === "Enter") send("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
+    const p = point(e);
+    if (!p) return;
+    if (e.pointerType === "touch") { touch = { x: e.clientX, y: e.clientY, p, scrolled: false }; return; }
+    focusKeys(); flush();
+    canvas.setPointerCapture(e.pointerId);
+    send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: buttons[e.button] || "left", buttons: e.buttons, clickCount: e.detail || 1, modifiers: mods(e) });
   });
-  stage.addEventListener("keyup", (e) => { if (ws) send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode }); });
-  stage.addEventListener("paste", (e) => { const t = e.clipboardData.getData("text"); if (t) send("Input.insertText", { text: t }); });
+  canvas.addEventListener("pointerup", (e) => {
+    const p = point(e);
+    if (!p) return;
+    if (e.pointerType === "touch") {
+      // A tap is a click; a drag was a scroll.
+      if (touch && !touch.scrolled) {
+        focusKeys();
+        send("Input.dispatchMouseEvent", { type: "mousePressed", ...touch.p, button: "left", buttons: 1, clickCount: 1 });
+        send("Input.dispatchMouseEvent", { type: "mouseReleased", ...touch.p, button: "left", buttons: 0, clickCount: 1 });
+      }
+      touch = null; return;
+    }
+    flush();
+    send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p, button: buttons[e.button] || "left", buttons: e.buttons, clickCount: e.detail || 1, modifiers: mods(e) });
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") {
+      if (!touch || !meta) return;
+      const dx = touch.x - e.clientX, dy = touch.y - e.clientY;
+      if (!touch.scrolled && Math.hypot(dx, dy) < 8) return;
+      touch.scrolled = true; touch.x = e.clientX; touch.y = e.clientY;
+      const s = meta.deviceWidth / canvas.getBoundingClientRect().width;
+      wheel = wheel ? { ...wheel, deltaX: wheel.deltaX + dx * s, deltaY: wheel.deltaY + dy * s } : { type: "mouseWheel", ...touch.p, deltaX: dx * s, deltaY: dy * s };
+      soon(); return;
+    }
+    const p = point(e);
+    if (!p) return;
+    move = { type: "mouseMoved", ...p, button: held(e.buttons), buttons: e.buttons, modifiers: mods(e) };
+    soon();
+  });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const p = point(e);
+    if (!p) return;
+    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+    wheel = wheel ? { ...wheel, ...p, deltaX: wheel.deltaX + e.deltaX * k, deltaY: wheel.deltaY + e.deltaY * k } : { type: "mouseWheel", ...p, deltaX: e.deltaX * k, deltaY: e.deltaY * k, modifiers: mods(e) };
+    soon();
+  }, { passive: false });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  addEventListener("resize", place);
+
+  // Keyboard: keys go through the off-screen field. Printable keys are sent
+  // as key presses (pages that watch keydown see them); text an IME composes,
+  // a phone keyboard types or the clipboard pastes is inserted as text.
+  const keyBase = (e) => ({ modifiers: mods(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode });
+  kbd.addEventListener("keydown", (e) => {
+    if (!ws || e.isComposing || e.key === "Unidentified" || e.key === "Process") return;
+    const ctrl = e.ctrlKey || (mac && e.metaKey);
+    if (ctrl && (e.key === "v" || e.key === "V")) return; // the paste event sends the text
+    e.preventDefault();
+    flush();
+    const printable = e.key.length === 1 && !ctrl && !e.altKey;
+    send("Input.dispatchKeyEvent", printable ? { type: "keyDown", text: e.key, ...keyBase(e) } : { type: "rawKeyDown", ...keyBase(e) });
+    if (e.key === "Enter") send("Input.dispatchKeyEvent", { type: "char", text: "\r", ...keyBase(e) });
+  });
+  kbd.addEventListener("keyup", (e) => { if (ws && !e.isComposing && e.key !== "Unidentified" && e.key !== "Process") send("Input.dispatchKeyEvent", { type: "keyUp", ...keyBase(e) }); });
+  kbd.addEventListener("compositionend", (e) => { if (e.data) send("Input.insertText", { text: e.data }); kbd.value = ""; });
+  kbd.addEventListener("input", (e) => {
+    // Text that came without a key press we sent: a phone keyboard or an
+    // IME outside composition. Composed text is sent at compositionend.
+    if (!e.isComposing && e.inputType === "insertText" && e.data) send("Input.insertText", { text: e.data });
+    if (!e.isComposing) kbd.value = "";
+  });
+  kbd.addEventListener("paste", (e) => { e.preventDefault(); const t = e.clipboardData.getData("text"); if (t) send("Input.insertText", { text: t }); });
+  // Touch screens get a button that raises their keyboard.
+  if (matchMedia("(pointer: coarse)").matches) { kb.hidden = false; kb.onclick = focusKeys; }
   // Safe-action panel: long-polls the held actions; hidden when the session
   // does not use safe-action mode (the endpoint answers 404).
   const acts = document.getElementById("acts");
