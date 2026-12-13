@@ -136,6 +136,8 @@ func TestLiveViewBench(t *testing.T) {
 	}
 	text := strings.Repeat("<p>The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. 0123456789 &mdash; How vexingly quick daft zebras jump!</p>", 40)
 	a.call("navigate", map[string]any{"url": "data:text/html," + url.PathEscape(strings.Replace(benchLivePage, "TEXT", text, 1))})
+	snap, _ := a.call("snapshot", map[string]any{"compact": true})
+	t.Logf("page: %.300s", snap)
 	token := "bench-" + uuid.NewString()
 	h, err := f.db.CreateHandoff(t.Context(), store.Handoff{ProjectID: f.project, SessionID: m, Message: "bench", AllowInput: true, ExpiresAt: time.Now().Add(10 * time.Minute)}, auth.Digest(token))
 	if err != nil {
@@ -177,6 +179,9 @@ func TestLiveViewBench(t *testing.T) {
 				case typ == websocket.MessageBinary:
 					n := binary.BigEndian.Uint32(data)
 					img = data[4+n:]
+				case typ == websocket.MessageText && bytes.Contains(data, []byte(`"error"`)):
+					t.Logf("reply: %.300s", data)
+					continue
 				case bytes.Contains(data, []byte("Page.screencastFrame")):
 					var fr struct {
 						Params struct {
@@ -220,6 +225,8 @@ func TestLiveViewBench(t *testing.T) {
 				}
 			}
 		}
+		first := <-frames
+		t.Logf("first frame: %d bytes, sampled red %d green %d", first.size, first.red, first.grn)
 		drain(2 * time.Second)
 		// Latency: a key turns the block red or green; the time until a
 		// frame shows it.
