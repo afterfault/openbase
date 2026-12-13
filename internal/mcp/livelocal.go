@@ -393,16 +393,16 @@ func (l *localSide) liveView(ctx context.Context, apps bool) (string, error) {
 	if _, _, err := l.browser(ctx, ""); err != nil {
 		return "", err
 	}
+	if apps {
+		// The view reads frames through live_poll: no page on loopback.
+		return "The session's screen is shown live in this conversation: the person can watch, take control (your driving tools then return human_in_control until they give it back), point at elements (annotations lists them) and write to you.", nil
+	}
 	u, err := l.liveURL()
 	if err != nil {
 		return "", errors.Join(errors.New("the live view could not start"), err)
 	}
-	text := "live view (watch only) of this session's active tab, on this machine: " + u +
-		"\nOpen it in a browser on this machine; it follows the agent between tabs and lasts until this MCP connection ends. Anyone on this machine with the link can watch. For a person to take over the page, use handoff."
-	if apps {
-		text = "The session's screen is shown live in this conversation: the person can watch, take control (your driving tools then return human_in_control until they give it back), point at elements (annotations lists them) and write to you.\n" + text
-	}
-	return text, nil
+	return "live view (watch only) of this session's active tab, on this machine: " + u +
+		"\nOpen it in a browser on this machine; it follows the agent between tabs and lasts until this MCP connection ends. Anyone on this machine with the link can watch. For a person to take over the page, use handoff.", nil
 }
 
 // livePage is the view: the frames, the active tab's address and the

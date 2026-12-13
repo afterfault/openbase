@@ -73,10 +73,10 @@ select{font:inherit;color:inherit;background:var(--color-background-tertiary);bo
 .toast{font-size:var(--font-text-xs-size);color:var(--color-text-secondary)}
 .err{color:var(--color-text-danger)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
-.tile{display:flex;flex-direction:column;gap:4px;padding:0;background:none;text-align:left;border-radius:var(--border-radius-md);cursor:pointer}
+.tile{display:flex;flex-direction:column;gap:4px;width:100%;padding:0;background:none;text-align:left;border-radius:var(--border-radius-md);cursor:pointer}
 .tile:hover .shot,.tile:focus-visible .shot{background:var(--color-background-tertiary)}
-.tile .shot{aspect-ratio:16/10;background:var(--color-background-secondary);border-radius:var(--border-radius-md);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:var(--font-text-xs-size)}
-.tile .shot img{width:100%;height:100%;object-fit:cover;object-position:top}
+.tile .shot{position:relative;width:100%;aspect-ratio:16/10;background:var(--color-background-secondary);border-radius:var(--border-radius-md);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:var(--font-text-xs-size)}
+.tile .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top}
 .tile .meta{display:flex;align-items:center;gap:6px;padding:0 2px;min-width:0}
 .tile .meta .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tile .meta .w{color:var(--color-text-tertiary);font-size:var(--font-text-xs-size)}
@@ -201,8 +201,11 @@ function toast(text, err) {
 }
 
 function short(u) {
-  try { const x = new URL(u); return x.host + (x.pathname === "/" ? "" : x.pathname); } catch { return u || ""; }
+  let s = u || "";
+  try { const x = new URL(u); if (x.host) s = x.host + (x.pathname === "/" ? "" : x.pathname); else s = x.protocol + x.pathname; } catch {}
+  return s.length > 80 ? s.slice(0, 79) + "…" : s;
 }
+function clip(s, n) { s = s || ""; return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 
 function render(st) {
   state = st;
@@ -301,7 +304,7 @@ async function setHolder(holder) {
       const tab = state && ((state.tabs || []).find((t) => t.active));
       const secs = Math.round((Date.now() - tookAt) / 1000);
       tookAt = 0;
-      updateContext("The person used the browser of OpenBase session " + (state ? state.sessionId : "") + " for " + secs + " s and gave control back" + (tab ? "; the page is now " + JSON.stringify(tab.title) + " " + tab.url : "") + ". Take a snapshot before you continue.");
+      updateContext("The person used the browser of OpenBase session " + (state ? state.sessionId : "") + " for " + secs + " s and gave control back" + (tab ? "; the page is now " + JSON.stringify(clip(tab.title, 120)) + " " + clip(tab.url, 300) : "") + ". Take a snapshot before you continue.");
     }
   } catch (e) { toast(String(e.message || e), true); }
 }
