@@ -31,8 +31,23 @@ func TestFirecrackerSettings(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 	t.Setenv("OPENBASE_FIRECRACKER_MEMORY", "uffd")
-	if c, err = Load(); err != nil || !c.Firecracker.Uffd {
-		t.Fatalf("uffd: %v", err)
+	if c, err = Load(); err != nil || !c.Firecracker.Uffd || c.Firecracker.Memory != "uffd" {
+		t.Fatalf("uffd: %v %+v", err, c.Firecracker)
+	}
+	t.Setenv("OPENBASE_FIRECRACKER_MEMORY", "file")
+	if c, err = Load(); err != nil || c.Firecracker.Uffd || c.Firecracker.Memory != "file" {
+		t.Fatalf("file: %v %+v", err, c.Firecracker)
+	}
+	t.Setenv("OPENBASE_FIRECRACKER_MEMORY", "")
+	t.Setenv("OPENBASE_FIRECRACKER_PREWARM", "0")
+	if c, err = Load(); err != nil || c.Firecracker.Memory != "auto" || c.Firecracker.Prewarm != 0 {
+		t.Fatalf("auto/prewarm=0: %v %+v", err, c.Firecracker)
+	}
+	for _, bad := range []string{"-1", "65", "many"} {
+		t.Setenv("OPENBASE_FIRECRACKER_PREWARM", bad)
+		if _, err = Load(); err == nil {
+			t.Errorf("OPENBASE_FIRECRACKER_PREWARM=%q accepted", bad)
+		}
 	}
 }
 
