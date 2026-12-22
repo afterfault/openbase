@@ -47,6 +47,7 @@ install it; see [kubernetes.md](kubernetes.md).
 | `internal/config` | Configuration from environment variables (`OPENBASE_*`). No config files are required. |
 | `internal/store` | Postgres access through pgx and embedded SQL migrations. The only package that writes SQL. |
 | `internal/auth` | Projects and API keys. Keys are stored as SHA-256 hashes; the plaintext is shown once at creation. |
+| `internal/oauth` | The assistant sign-in: an OAuth authorization server for `/mcp`, its consent page and `/v1/x/assistants`. Off unless `OPENBASE_OAUTH=on`. |
 | `internal/api` | HTTP handlers for `/v1/*` (Browserbase-compatible) and `/v1/x/*` (OpenBase extras). Request validation and response shapes live here. |
 | `internal/session` | The session state machine, timeouts, keep-alive, concurrency limits, reconciliation after restarts. |
 | `internal/runtime` | The `Runtime` interface and its drivers: Docker, Kubernetes ([kubernetes.md](kubernetes.md)) and Modal ([runtimes/modal.md](runtimes/modal.md)). The optional `Checkpointer` interface (memory snapshots) is Modal only. Later: Firecracker. |

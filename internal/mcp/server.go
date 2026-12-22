@@ -33,6 +33,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/afterfault/openbase/internal/api"
+	"github.com/afterfault/openbase/internal/auth"
 	"github.com/afterfault/openbase/internal/blob"
 	"github.com/afterfault/openbase/internal/browser"
 	"github.com/afterfault/openbase/internal/compile"
@@ -65,7 +66,18 @@ type Deps struct {
 	// Driver, when set, is the browser driver to share (compile uses the
 	// same connections).
 	Driver *browser.Driver
-	Logger *slog.Logger
+	// Assistants authenticates the access tokens of the assistant sign-in;
+	// nil accepts API keys only.
+	Assistants Assistants
+	Logger     *slog.Logger
+}
+
+// Assistants is the sign-in hosted assistants connect with (oauth.Server).
+type Assistants interface {
+	// Authenticate returns the project and grant of an access token.
+	Authenticate(ctx context.Context, token string) (store.Project, string, error)
+	// Challenge is the WWW-Authenticate value that starts a sign-in.
+	Challenge(r *http.Request) string
 }
 
 // Server is the OpenBase MCP server.
@@ -475,8 +487,11 @@ func (s *Server) Handler() http.Handler {
 	}
 	guarded := sdkauth.RequireBearerToken(verify, nil)(h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, err := s.d.API.Authenticate(r)
+		p, key, assistant, err := s.authenticate(r)
 		if err != nil {
+			if s.d.Assistants != nil && errors.Is(err, contract.ErrUnauthorized) {
+				w.Header().Set("WWW-Authenticate", s.d.Assistants.Challenge(r))
+			}
 			problem(w, err)
 			return
 		}
@@ -490,10 +505,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), projectKey{}, p)
 		ctx = context.WithValue(ctx, profileKey{}, profile)
-		ctx = context.WithValue(ctx, keyIDKey{}, api.KeyID(r))
+		ctx = context.WithValue(ctx, keyIDKey{}, key)
 		// The admin key acting as a project (X-OpenBase-Project) is not
-		// handed on: it would let a check act as every project.
-		if r.Header.Get("X-OpenBase-Project") == "" {
+		// handed on: it would let a check act as every project. An assistant's
+		// token opens nothing but /mcp, so it is no key either.
+		if !assistant && r.Header.Get("X-OpenBase-Project") == "" {
 			if raw := api.PresentedKey(r); raw != "" {
 				ctx = context.WithValue(ctx, rawKeyKey{}, secret.New(raw))
 			}
@@ -529,7 +545,7 @@ func (s *Server) Handler() http.Handler {
 				// The owner label, unless the client sends one (ClientHeader)
 				// by its first tool call: its name and the MCP session id.
 				label := clientLabel(cmp.Or(clientLabel(name), "mcp") + " #" + id[:8])
-				m, err := s.d.DB.CreateMCPSession(ctx, store.MCPSession{ID: id, ProjectID: p.ID, Client: client, Key: api.KeyID(r), Label: label, Apps: apps})
+				m, err := s.d.DB.CreateMCPSession(ctx, store.MCPSession{ID: id, ProjectID: p.ID, Client: client, Key: key, Label: label, Apps: apps})
 				if err != nil {
 					problem(w, err)
 					return
@@ -544,6 +560,27 @@ func (s *Server) Handler() http.Handler {
 		}
 		guarded.ServeHTTP(w, r)
 	})
+}
+
+// authenticate resolves a request's project and the id its connection is
+// known by: the API key's, or the grant's when an assistant signed in.
+func (s *Server) authenticate(r *http.Request) (p store.Project, key string, assistant bool, err error) {
+	if token := api.PresentedKey(r); s.d.Assistants != nil && strings.HasPrefix(token, auth.OAuthAccessPrefix) {
+		p, grant, err := s.d.Assistants.Authenticate(r.Context(), token)
+		return p, store.OAuthMCPKey(grant), true, err
+	}
+	p, err = s.d.API.Authenticate(r)
+	return p, api.KeyID(r), false, err
+}
+
+// EndConnections ends MCP connections whose rows are already gone (a
+// revoked assistant's): their runs and the browsers they started.
+func (s *Server) EndConnections(ended []store.MCPSession) {
+	for _, m := range ended {
+		s.forget(m.ID)
+		s.endRun(m)
+		go s.releaseStarted(context.Background(), m)
+	}
 }
 
 // maxBody caps an MCP request body.

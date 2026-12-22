@@ -10,6 +10,7 @@ from it.
 | [Use OpenBase with T3 Code](t3-code.md) | You run coding agents in T3 Code and want them to test the app they change |
 | [Claude Code, Codex, Cursor and other coding agents](coding-agents.md) | You want one command that gives your coding agent a browser |
 | [Give your personal agent a browser](personal-agent.md) | You wrote your own assistant (a script, a bot, a Claude or OpenAI tool loop) and want it to use websites |
+| [Connect Claude or another hosted assistant](assistants.md) | You use Claude on the web, desktop or phone and want it to use your own server's browsers, signed in to your sites |
 | [Build OpenBase into your agent product or ADE](agent-product.md) | You ship an app that runs agents for other people and need a browser per agent, live view and take control |
 | [AgentRun's `openbase` browser provider](agentrun.md) | You run [AgentRun](https://github.com/Parcha-ai/agentrun) and want its `browser` tool on your own machines |
 | [Run OpenBase for a team](self-hosting.md) | Several people or many agents share one browser server |

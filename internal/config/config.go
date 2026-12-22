@@ -81,6 +81,11 @@ type Config struct {
 	// WebMCP runs every non-stealth session's Chromium with its WebMCP
 	// feature, so every page can declare tools (docs/webmcp.md).
 	WebMCP bool
+	// OAuth serves the sign-in hosted assistants connect to /mcp with
+	// (docs/guides/assistants.md); OAuthRedirects are the https redirect
+	// URIs it accepts besides the built-in ones.
+	OAuth          bool
+	OAuthRedirects []string
 	// SandboxDebug logs the system calls sandboxes are refused, where the
 	// runtime can (docs/sandbox-debugging.md).
 	SandboxDebug bool
@@ -425,6 +430,9 @@ func Load() (Config, error) {
 	if c.WebMCP, err = strconv.ParseBool(setting("BROWSER_WEBMCP", "false")); err != nil {
 		return c, errors.New("OPENBASE_BROWSER_WEBMCP must be true or false")
 	}
+	if err = oauthSettings(&c); err != nil {
+		return c, err
+	}
 	if c.SandboxDebug, err = strconv.ParseBool(setting("SANDBOX_DEBUG", "false")); err != nil {
 		return c, errors.New("OPENBASE_SANDBOX_DEBUG must be true or false")
 	}
@@ -686,6 +694,41 @@ func egressSettings(c *Config) error {
 		c.SessionFirewallOff = true
 	default:
 		return errors.New("OPENBASE_SESSION_FIREWALL must be on or off")
+	}
+	return nil
+}
+
+// oauthSettings reads the assistant sign-in's settings. Codes and tokens
+// travel over the public URL, so it has to be https unless it is loopback,
+// and at the root of its host, where clients look for /.well-known.
+func oauthSettings(c *Config) error {
+	switch setting("OAUTH", "off") {
+	case "on":
+		c.OAuth = true
+	case "off":
+		return nil
+	default:
+		return errors.New("OPENBASE_OAUTH must be on or off")
+	}
+	u, err := url.Parse(c.PublicURL)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" && !loopbackHost(u.Hostname()) {
+		return errors.New("OPENBASE_OAUTH=on needs an https OPENBASE_PUBLIC_URL: tokens would cross the network in the clear")
+	}
+	if u.Path != "" {
+		return errors.New("OPENBASE_OAUTH=on needs an OPENBASE_PUBLIC_URL without a path")
+	}
+	for raw := range strings.SplitSeq(setting("OAUTH_REDIRECTS", ""), ",") {
+		if raw = strings.TrimSpace(raw); raw == "" {
+			continue
+		}
+		r, err := url.Parse(raw)
+		if err != nil || r.Scheme != "https" || r.Hostname() == "" || r.User != nil || r.Fragment != "" || strings.ContainsAny(raw, "*; '\"") {
+			return fmt.Errorf("OPENBASE_OAUTH_REDIRECTS: %q is not an exact https URL", raw)
+		}
+		c.OAuthRedirects = append(c.OAuthRedirects, raw)
 	}
 	return nil
 }

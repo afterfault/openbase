@@ -50,6 +50,10 @@ services:
       OPENBASE_DATABASE_MIGRATE_URL: postgres:///openbase?user=openbase&host=/var/run/postgresql
       OPENBASE_PUBLIC_URL: ${OPENBASE_PUBLIC_URL:-http://127.0.0.1:${OPENBASE_PORT:-8080}}
       OPENBASE_CONNECT_URL: ${OPENBASE_CONNECT_URL:-}
+      # The sign-in hosted assistants connect to /mcp with
+      # (docs/guides/assistants.md); needs an https public URL.
+      OPENBASE_OAUTH: ${OPENBASE_OAUTH:-off}
+      OPENBASE_OAUTH_REDIRECTS: ${OPENBASE_OAUTH_REDIRECTS:-}
       OPENBASE_LIVE_ALLOWED_ORIGINS: ${OPENBASE_LIVE_ALLOWED_ORIGINS:-}
       OPENBASE_SECRET_KEY: ${OPENBASE_SECRET_KEY:-}
       OPENBASE_BOOTSTRAP_API_KEY: ${OPENBASE_BOOTSTRAP_API_KEY:-}
