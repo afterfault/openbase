@@ -221,6 +221,13 @@ func TestAssistantKeepsLogin(t *testing.T) {
 	first.call("navigate", map[string]any{"url": site + "/login"})
 	first.call("session_release", nil)
 	_ = first.cs.Close()
+	// The release answers before the login is saved, and the context stays
+	// in use until it is.
+	rows := f.contexts(t, f.key, "?name=portal")
+	if len(rows) != 1 {
+		t.Fatalf("contexts: %+v", rows)
+	}
+	waitUnlocked(t, f, rows[0].ID)
 
 	next := connect()
 	next.call("session_create", saved)

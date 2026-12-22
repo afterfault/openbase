@@ -139,7 +139,8 @@ Put this in the project instructions, or say it in the chat:
 With `persistContext`, what changes in the login is saved when the session
 ends. One session at a time can save to a context: a second conversation that
 asks for it meanwhile is told it is in use, and can open it without
-`persistContext`.
+`persistContext`. Saving takes a moment after the release, so a conversation
+started straight after another may have to ask again.
 
 If a site signs you out because the server is in another country, send the
 session through your own connection with a [home exit](../home-exit.md) and
