@@ -167,3 +167,21 @@ func TestChooseMode(t *testing.T) {
 	// The probe is only made where it can matter: never on a desktop.
 	ChooseMode(ModeInput{GOOS: "windows", Desktop: true, RemoteURL: "http://127.0.0.1:8080", Answers: func(string) bool { t.Error("probed on a desktop"); return true }})
 }
+
+// Local files are refused unless LocalOptions.Files allows them.
+func TestLocalFileRefused(t *testing.T) {
+	l, err := newLocal(LocalOptions{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.fileRefused("view-source:file:///etc/passwd"); !errors.Is(err, errLocalFile) {
+		t.Fatalf("got %v", err)
+	}
+	if err := l.fileRefused("https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	l.o.Files = true
+	if err := l.fileRefused("file:///etc/passwd"); err != nil {
+		t.Fatalf("with Files: %v", err)
+	}
+}

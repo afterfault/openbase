@@ -28,6 +28,7 @@ import (
 	"github.com/afterfault/openbase/internal/contract"
 	"github.com/afterfault/openbase/internal/local"
 	"github.com/afterfault/openbase/internal/logins"
+	"github.com/afterfault/openbase/internal/navpolicy"
 	"github.com/afterfault/openbase/internal/onscreen"
 	"github.com/afterfault/openbase/internal/safefile"
 	"github.com/afterfault/openbase/internal/store"
@@ -180,6 +181,8 @@ type LocalOptions struct {
 	// Login is the saved login (OPENBASE_LOCAL_LOGIN) each session of the
 	// connection starts from and writes back to; "" starts sessions empty.
 	Login string
+	// Files lets the tools open local files (OPENBASE_LOCAL_FILES).
+	Files bool
 	// Dir is local mode's state directory (default local.Dir()).
 	Dir string
 	// ToolProfile is the tool profile: core, browse or full ("" is full).
@@ -391,9 +394,29 @@ func withLocalHandoff(s *jsonschema.Schema) *jsonschema.Schema {
 	return &c
 }
 
+// errLocalFile refuses a local file.
+var errLocalFile = errors.New("local files (file: URLs) are not opened, because a page could steer the agent into reading private files: serve the folder over http://localhost and open that, or the person can set OPENBASE_LOCAL_FILES=true in this MCP server's env")
+
+// fileRefused refuses a URL that reads a local file, unless the person
+// allowed them. A page that steers the agent could otherwise have it read
+// anything the person can, saved logins included. Web pages cannot open
+// local files themselves (Chrome blocks their links, redirects and scripts),
+// so checking the URLs the tools are given is enough.
+func (l *localSide) fileRefused(raw string) error {
+	if !l.o.Files && navpolicy.LocalFile(raw) {
+		return errLocalFile
+	}
+	return nil
+}
+
 // handoff gives the local session to the person in a window on this
 // machine's screen and takes it back, with their cookies and storage.
 func (l *localSide) handoff(ctx context.Context, in map[string]any) (string, error) {
+	if u, _ := in["url"].(string); u != "" {
+		if err := l.fileRefused(u); err != nil {
+			return "", err
+		}
+	}
 	b, notes, err := l.browser(ctx, "")
 	if err != nil {
 		return "", err
@@ -443,7 +466,7 @@ func (l *localSide) handoff(ctx context.Context, in map[string]any) (string, err
 		return "", fmt.Errorf("take back the window's storage: %w", err)
 	}
 	back := res.URL
-	if back == "" || strings.HasPrefix(back, "about:") {
+	if back == "" || strings.HasPrefix(back, "about:") || l.fileRefused(back) != nil {
 		back = target
 	}
 	if _, err := b.Navigate(ctx, active, back, 30*time.Second); err != nil {

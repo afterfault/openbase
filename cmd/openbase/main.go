@@ -375,10 +375,14 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		if herr != nil {
 			return herr
 		}
+		files, herr := localFilesSetting()
+		if herr != nil {
+			return herr
+		}
 		if *port > 0 {
 			logger.Warn("--tunnel is for a server's browser; the local browser reaches localhost directly", "port", *port)
 		}
-		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
+		o := mcp.LocalOptions{Mode: mcp.ModeAuto, Why: why, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Files: files, Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 		if os.Getenv("OPENBASE_MODE") == mcp.ModeLocal {
 			o.Mode = mcp.ModeLocal
 		} else if remote != nil {
@@ -412,9 +416,26 @@ func mcpBridge(ctx context.Context, args []string, usage string) error {
 		if herr != nil {
 			return herr
 		}
-		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
+		files, herr := localFilesSetting()
+		if herr != nil {
+			return herr
+		}
+		o.Fallback = &mcp.LocalOptions{Mode: mcp.ModeLocal, Profile: os.Getenv("OPENBASE_LOCAL_PROFILE"), Login: os.Getenv("OPENBASE_LOCAL_LOGIN"), Files: files, Headed: display != localdisplay.Headless, Offscreen: display == localdisplay.Offscreen, ToolProfile: *profile, Logger: logger}
 	}
 	return mcp.Bridge(ctx, o)
+}
+
+// localFilesSetting reads OPENBASE_LOCAL_FILES: whether local mode's MCP
+// tools may open local files. They may not by default.
+func localFilesSetting() (bool, error) {
+	switch v := os.Getenv("OPENBASE_LOCAL_FILES"); v {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("OPENBASE_LOCAL_FILES must be true or false, not %q", v)
+	}
 }
 
 // fallbackSetting reads OPENBASE_FALLBACK: whether the bridge serves the

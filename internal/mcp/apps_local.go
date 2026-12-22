@@ -226,6 +226,12 @@ func (l *localSide) liveInput(ctx context.Context, _ *sdk.CallToolRequest, in li
 		if !liveInputMethods[e.Method] {
 			return st, "", fmt.Errorf("%s is not live-view input", e.Method)
 		}
+		if u, _ := e.Params["url"].(string); u != "" {
+			// The agent reads the page once it has control again.
+			if err := l.fileRefused(u); err != nil {
+				return st, "", err
+			}
+		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_, err := b.LiveInput(cctx, st.PageID, e.Method, e.Params)
 		cancel()
