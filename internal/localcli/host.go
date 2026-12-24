@@ -485,7 +485,7 @@ func (s *session) run(ctx context.Context, r *local.RunRequest) (result, error) 
 // errorWords put the browse commands in place of the MCP tools that the
 // browser package's messages name.
 var errorWords = strings.NewReplacer(
-	" (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)", "",
+	browser.TunnelHint, "",
 	"open one with tabs action=open", "open one with `openbase b newtab [url]` or `openbase b goto <url>`",
 	"list tabs with the tabs tool", "list them with `openbase b tabs`",
 	"take a new snapshot", "run `openbase b snapshot` again",
