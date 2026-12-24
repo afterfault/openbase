@@ -154,6 +154,7 @@ type axNode struct {
 	ChildIDs []string `json:"childIds"`
 	Backend  int64    `json:"backendDOMNodeId"`
 	FrameID  string   `json:"frameId"`
+	sealed   bool     // an iframe whose content could not be read
 }
 
 // SnapshotOptions shape a snapshot.
@@ -275,7 +276,6 @@ type renderer struct {
 	truncated   bool
 	interactive bool
 	issues      []AXIssue
-	frames      int
 	compact     bool
 	// text holds adjacent text in compact mode until an element line or a
 	// block boundary flushes it; textRef is the nearest node with a ref.
@@ -465,7 +465,11 @@ func (r *renderer) walk(t *axTree, n *axNode, depth int, parentName string) {
 			return
 		}
 	case "Iframe":
-		r.iframe(t, n, depth)
+		r.line(depth, "- iframe [ref="+Ref(n.Backend)+"]")
+		if n.sealed {
+			r.line(depth+1, "- (cross-origin frame: content not inspected)")
+		}
+		children(depth+1, "")
 		return
 	}
 	if structuralRoles[role] && name == "" {
@@ -546,36 +550,6 @@ func (r *renderer) audit(n *axNode, role, name string) {
 	r.issues = append(r.issues, AXIssue{Ref: Ref(n.Backend), Role: role, Problem: problem})
 }
 
-// iframe inlines a frame's tree: a same-process frame's, or, with frames
-// on, an out-of-process frame's from its own session. Other cross-origin
-// frames are listed without content.
-func (r *renderer) iframe(t *axTree, n *axNode, depth int) {
-	r.line(depth, "- iframe [ref="+Ref(n.Backend)+"]")
-	r.frames++
-	if r.frames > 10 || n.Backend == 0 {
-		return
-	}
-	var d struct {
-		Node struct {
-			FrameID string `json:"frameId"`
-		} `json:"node"`
-	}
-	if err := r.b.call(r.ctx, r.tab, "DOM.describeNode", map[string]any{"backendNodeId": n.Backend}, &d); err != nil || d.Node.FrameID == "" {
-		return
-	}
-	sub, err := r.b.subTree(r.ctx, r.tab, t, d.Node.FrameID)
-	if err != nil {
-		r.line(depth+1, "- (cross-origin frame: content not inspected)")
-		return
-	}
-	// The frame's elements get refs like the page's, so remember them too:
-	// otherwise a ref here whose id an earlier page used reads as stale.
-	r.b.remember(r.tab, treeRefs(sub))
-	for _, id := range sub.root.ChildIDs {
-		r.walk(sub, sub.nodes[id], depth+1, "")
-	}
-}
-
 // Snapshot renders the active tab's accessibility tree as compact lines with
 // element refs, for example: - button "Sign up" [ref=e42].
 func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions) (string, []AXIssue, error) {
@@ -588,7 +562,7 @@ func (b *Browser) Snapshot(ctx context.Context, tabID string, o SnapshotOptions)
 }
 
 func (b *Browser) snapshot(ctx context.Context, t *Tab, o SnapshotOptions) (string, []AXIssue, error) {
-	tree, err := b.axTree(ctx, t, "")
+	tree, err := b.pageTree(ctx, t)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1037,7 +1011,13 @@ func (r *renderer) compactWalk(t *axTree, n *axNode, parentName string, nearest 
 		}
 	case "Iframe":
 		r.flush()
-		r.line(0, "["+Ref(n.Backend)+"] iframe")
+		line := "[" + Ref(n.Backend) + "] iframe"
+		if n.sealed {
+			line += " (cross-origin: content not shown)"
+		}
+		r.line(0, line)
+		children("")
+		r.flush()
 		return
 	case "heading":
 		r.flush()

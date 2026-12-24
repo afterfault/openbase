@@ -535,7 +535,7 @@ func (b *Browser) frameTree(ctx context.Context, t *Tab, f *oopFrame, frame stri
 func (b *Browser) refTree(ctx context.Context, t *Tab, id int64) (*axTree, error) {
 	seq, _ := splitRef(id)
 	if seq == 0 {
-		return b.axTree(ctx, t, "")
+		return b.pageTree(ctx, t)
 	}
 	f := b.frameBySeq(t, seq)
 	if f == nil {
