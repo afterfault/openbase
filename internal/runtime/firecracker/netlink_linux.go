@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -33,7 +34,14 @@ const (
 var nlSeq atomic.Uint32
 
 // createTap creates a persistent tap device named name via /dev/net/tun.
+//
+// No process may start while the descriptor is open: a child inherits it, and
+// the kernel can wake the parent before it closes the child's close-on-exec
+// descriptors. On a busy host that child held the tap long enough for the
+// Firecracker it was made for to be refused with "Resource busy".
 func createTap(name string) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open /dev/net/tun: %w", err)
