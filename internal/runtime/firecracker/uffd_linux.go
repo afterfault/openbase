@@ -26,6 +26,10 @@ import (
 // map the shared zero page instead (UFFDIO_ZEROPAGE) until written.
 type PageServer struct {
 	mem []byte
+
+	mu       sync.Mutex
+	sessions int
+	closed   bool
 }
 
 // NewPageServer maps the snapshot memory file read-only.
@@ -46,8 +50,39 @@ func NewPageServer(memPath string) (*PageServer, error) {
 	return &PageServer{mem: mem}, nil
 }
 
-// Close unmaps the memory file; no session may still be serving.
-func (p *PageServer) Close() error { return unix.Munmap(p.mem) }
+// Close refuses new sessions and unmaps the memory file once the last one
+// serving ends: a microVM that is still running may fault a page in from it.
+func (p *PageServer) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	if p.sessions > 0 {
+		return nil
+	}
+	return unix.Munmap(p.mem)
+}
+
+func (p *PageServer) acquire() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("firecracker: the page server is closed")
+	}
+	p.sessions++
+	return nil
+}
+
+func (p *PageServer) releaseSession() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sessions--
+	if p.closed && p.sessions == 0 {
+		_ = unix.Munmap(p.mem)
+	}
+}
 
 // uffdRegion is Firecracker's GuestRegionUffdMapping.
 type uffdRegion struct {
@@ -59,8 +94,12 @@ type uffdRegion struct {
 
 // UffdSession serves one microVM.
 type UffdSession struct {
-	p       *PageServer
-	ln      *net.UnixListener
+	p  *PageServer
+	ln *net.UnixListener
+	// uffd is written by run only. Prefetching, which runs beside it, holds
+	// uffdMu for each copy, so run never closes the descriptor under a copy
+	// that would then act on whatever took its number (another microVM's).
+	uffdMu  sync.RWMutex
 	uffd    int
 	wakefd  int
 	regions []uffdRegion
@@ -91,6 +130,11 @@ func (p *PageServer) Listen(sock string, record bool) (*UffdSession, error) {
 	}
 	s := &UffdSession{p: p, ln: ln, uffd: -1, wakefd: wfd, recording: record, ready: make(chan struct{}),
 		stop: make(chan struct{}), done: make(chan struct{})}
+	if err := p.acquire(); err != nil {
+		_ = ln.Close()
+		_ = unix.Close(wfd)
+		return nil, err
+	}
 	go s.run()
 	return s, nil
 }
@@ -131,9 +175,13 @@ func (s *UffdSession) Recorded() []uint64 {
 
 func (s *UffdSession) run() {
 	defer close(s.done)
+	defer s.p.releaseSession()
 	defer func() {
+		s.uffdMu.Lock()
+		defer s.uffdMu.Unlock()
 		if s.uffd >= 0 {
 			_ = unix.Close(s.uffd)
+			s.uffd = -1
 		}
 	}()
 	c, err := s.ln.AcceptUnix()
@@ -369,7 +417,7 @@ func (p *PageServer) CompilePrefetch(offsets []uint64, pageSize uint64, window i
 	seen := make(map[uint64]struct{}, len(offsets))
 	uniq := make([]uint64, 0, len(offsets))
 	for _, off := range offsets {
-		if off+pageSize > memLen {
+		if memLen < pageSize || off > memLen-pageSize {
 			continue
 		}
 		if _, ok := seen[off]; ok {
@@ -422,7 +470,7 @@ func (s *UffdSession) Prefetch(offsets []uint64, pageSize uint64) {
 
 // PrefetchPlan installs every run in plan into the microVM's guest memory.
 // When dontWake is true (before the vCPUs are resumed), UFFDIO_COPY_MODE_DONTWAKE
-// skips kernel waitqueue wakeups.
+// skips kernel waitqueue wakeups. It returns early once the session ends.
 func (s *UffdSession) PrefetchPlan(plan *PrefetchPlan, dontWake bool) {
 	if plan == nil || len(plan.runs) == 0 {
 		return
@@ -439,7 +487,17 @@ func (s *UffdSession) PrefetchPlan(plan *PrefetchPlan, dontWake bool) {
 		}
 		for _, r := range s.regions {
 			if run.off >= r.Offset && run.off+run.length <= r.Offset+r.Size {
-				for !s.copyMode(r.Base+(run.off-r.Offset), run.off, run.length, run.isZero, mode, false) {
+				for {
+					s.uffdMu.RLock()
+					if s.uffd < 0 { // the microVM is gone
+						s.uffdMu.RUnlock()
+						return
+					}
+					copied := s.copyMode(r.Base+(run.off-r.Offset), run.off, run.length, run.isZero, mode, false)
+					s.uffdMu.RUnlock()
+					if copied {
+						break
+					}
 					select {
 					case <-s.stop:
 						return

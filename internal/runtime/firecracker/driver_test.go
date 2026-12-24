@@ -158,6 +158,12 @@ func TestNew(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(snap, "mem.snap"), make([]byte, 8192), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(snap, "ws.json"), []byte("[0,"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("a damaged ws.json was ignored")
+	}
 	if err := os.WriteFile(filepath.Join(snap, "ws.json"), []byte("[0,4096]"), 0o600); err != nil {
 		t.Fatal(err)
 	}

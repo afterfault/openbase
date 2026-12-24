@@ -135,7 +135,10 @@ func New(cfg Config) (*Driver, error) {
 
 	var offsets []uint64
 	if ws, err := os.ReadFile(filepath.Join(cfg.Snapshot, "ws.json")); err == nil {
-		_ = json.Unmarshal(ws, &offsets)
+		if err := json.Unmarshal(ws, &offsets); err != nil {
+			stopCancel()
+			return nil, fmt.Errorf("firecracker: ws.json: %w", err)
+		}
 	}
 	useUffd := cfg.Uffd
 	switch cfg.Memory {
@@ -175,8 +178,9 @@ func New(cfg Config) (*Driver, error) {
 }
 
 // Close stops any pre-warmed Firecracker processes, deletes their taps and
-// unmaps the page server's snapshot file. It leaves directories of already-
-// running sessions under pre/ intact and removes pre/ only once empty.
+// unmaps the page server's snapshot file once no microVM reads it. It leaves
+// directories of already-running sessions under pre/ intact and removes pre/
+// only once empty.
 func (d *Driver) Close() {
 	d.closeOnce.Do(func() {
 		if d.stopCancel != nil {
