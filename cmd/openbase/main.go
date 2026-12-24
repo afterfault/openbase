@@ -602,7 +602,7 @@ func listen(ctx context.Context, cfg config.Config, publicHandler, internalHandl
 func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Logger) (runtime.Runtime, func(), error) {
 	f := cfg.Firecracker
 	d, err := firecracker.New(firecracker.Config{Dir: f.Dir, Binary: f.Binary, Snapshot: f.Snapshot, Bridge: f.Bridge,
-		Subnet: f.Subnet, Uffd: f.Uffd, CheckpointTTL: f.CheckpointTTL})
+		Subnet: f.Subnet, Memory: f.Memory, Uffd: f.Uffd, Prewarm: f.Prewarm, CheckpointTTL: f.CheckpointTTL})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -613,11 +613,18 @@ func openFirecracker(start context.Context, cfg *config.Config, logger *slog.Log
 		s.Sweep()
 	}
 	if err := rt.Ping(start); err != nil {
+		if cl, ok := rt.(interface{ Close() }); ok {
+			cl.Close()
+		}
 		return nil, nil, err
 	}
 	logger.Warn("using the experimental firecracker runtime: no jailer, Firecracker runs as root; do not serve untrusted users with it",
-		"snapshot", f.Snapshot, "subnet", f.Subnet.String(), "uffd", f.Uffd)
-	return rt, func() {}, nil
+		"snapshot", f.Snapshot, "subnet", f.Subnet.String(), "memory", f.Memory, "prewarm", f.Prewarm)
+	cleanup := func() {}
+	if cl, ok := rt.(interface{ Close() }); ok {
+		cleanup = cl.Close
+	}
+	return rt, cleanup, nil
 }
 
 // openModal connects to Modal and checks the token, environment and image.
