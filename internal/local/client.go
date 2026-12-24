@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -101,14 +102,14 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		}
 		wait = min(wait*2, 100*time.Millisecond)
 	}
-	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, lastLog(o.Dir))
 }
 
 // started greets a daemon that has just started.
 func (c *Client) started(ctx context.Context, o ClientOptions, sockets []string) (*Client, error) {
 	got, err := c.greet(ctx, o, sockets, false)
 	if got == nil && err == nil {
-		err = errors.New("the local browser daemon that just started went away again; its log is " + filepath.Join(o.Dir, "daemon.log"))
+		err = errors.New("the local browser daemon that just started went away again; its log is " + lastLog(o.Dir))
 	}
 	return got, err
 }
@@ -148,9 +149,7 @@ func SpawnDaemon(dir string) error {
 		return err
 	}
 	logPath := filepath.Join(dir, "daemon.log")
-	// Each daemon writes a new log; the one before is kept as .old.
-	_ = os.Rename(logPath, logPath+".old")
-	log, err := safefile.CreateFile(logPath, 0o600)
+	log, err := daemonLog(logPath)
 	if err != nil {
 		return err
 	}
@@ -179,6 +178,39 @@ func SpawnDaemon(dir string) error {
 	return nil
 }
 
+// daemonLog creates a new daemon's log; the one before is kept as .old.
+// Windows cannot rename a file that is still open, and a browser helper that
+// outlived the last daemon keeps its log open: the new daemon then logs to a
+// file named after the time, rather than not start.
+func daemonLog(path string) (*os.File, error) {
+	base := strings.TrimSuffix(path, ".log")
+	// Such logs from before go once nothing holds them.
+	if old, err := filepath.Glob(base + "-*.log"); err == nil {
+		for _, p := range old {
+			_ = os.Remove(p)
+		}
+	}
+	_ = os.Rename(path, path+".old")
+	f, err := safefile.CreateFile(path, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return safefile.CreateFile(base+time.Now().UTC().Format("-20060102-150405.000")+".log", 0o600)
+	}
+	return f, err
+}
+
+// lastLog is the log of the daemon that started last (daemonLog).
+func lastLog(dir string) string {
+	path := filepath.Join(dir, "daemon.log")
+	newest, _ := os.Stat(path)
+	others, _ := filepath.Glob(filepath.Join(dir, "daemon-*.log"))
+	for _, p := range others {
+		if st, err := os.Stat(p); err == nil && (newest == nil || st.ModTime().After(newest.ModTime())) {
+			path, newest = p, st
+		}
+	}
+	return path
+}
+
 // do sends one request and reads its reply.
 func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
 	c.mu.Lock()
@@ -188,7 +220,7 @@ func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(startWait + 15*time.Second)
+		deadline = time.Now().Add(2*leaseAnswerWait + startWait + 15*time.Second)
 	}
 	conn := c.conn // lost clears c.conn
 	_ = conn.SetDeadline(deadline)
