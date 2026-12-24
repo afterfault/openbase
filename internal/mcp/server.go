@@ -764,8 +764,9 @@ type call struct {
 	warn    string   // a line appended to the result, such as a near end
 	kept    bool     // the call's session was extended already
 	b       *browser.Browser
-	page    string   // target of the tab the call acts on (on)
-	notes   []string // crash notes to put at the top of the response
+	page    string    // target of the tab the call acts on (on)
+	began   time.Time // when the call had its browser (on)
+	notes   []string  // crash notes to put at the top of the response
 	// halt stops a driving call, with a *humanInControl cause, when a
 	// person takes control while it runs, or a *tabOwned one when its tab is
 	// given to someone else.

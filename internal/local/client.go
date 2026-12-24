@@ -102,14 +102,14 @@ func Dial(ctx context.Context, o ClientOptions) (*Client, error) {
 		}
 		wait = min(wait*2, 100*time.Millisecond)
 	}
-	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, filepath.Join(o.Dir, "daemon.log"))
+	return nil, fmt.Errorf("the local browser daemon did not answer on %s within %s (%w); its log is %s", sockets[0], spawnWait, last, lastLog(o.Dir))
 }
 
 // started greets a daemon that has just started.
 func (c *Client) started(ctx context.Context, o ClientOptions, sockets []string) (*Client, error) {
 	got, err := c.greet(ctx, o, sockets, false)
 	if got == nil && err == nil {
-		err = errors.New("the local browser daemon that just started went away again; its log is " + filepath.Join(o.Dir, "daemon.log"))
+		err = errors.New("the local browser daemon that just started went away again; its log is " + lastLog(o.Dir))
 	}
 	return got, err
 }
@@ -198,6 +198,19 @@ func daemonLog(path string) (*os.File, error) {
 	return f, err
 }
 
+// lastLog is the log of the daemon that started last (daemonLog).
+func lastLog(dir string) string {
+	path := filepath.Join(dir, "daemon.log")
+	newest, _ := os.Stat(path)
+	others, _ := filepath.Glob(filepath.Join(dir, "daemon-*.log"))
+	for _, p := range others {
+		if st, err := os.Stat(p); err == nil && (newest == nil || st.ModTime().After(newest.ModTime())) {
+			path, newest = p, st
+		}
+	}
+	return path
+}
+
 // do sends one request and reads its reply.
 func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
 	c.mu.Lock()
@@ -207,7 +220,7 @@ func (c *Client) do(ctx context.Context, req Request) (Reply, error) {
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(leaseAnswerWait + startWait + 15*time.Second)
+		deadline = time.Now().Add(2*leaseAnswerWait + startWait + 15*time.Second)
 	}
 	conn := c.conn // lost clears c.conn
 	_ = conn.SetDeadline(deadline)

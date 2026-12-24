@@ -323,7 +323,7 @@ func (b *Browser) scratchTab(ctx context.Context) (*Tab, string, func(), error) 
 	var bc struct {
 		BrowserContextID string `json:"browserContextId"`
 	}
-	if err := b.c.call(ctx, "", "Target.createBrowserContext", map[string]any{}, &bc); err != nil {
+	if err := b.c.call(ctx, "", "Target.createBrowserContext", map[string]any{"disposeOnDetach": true}, &bc); err != nil {
 		return nil, "", nil, err
 	}
 	disposeContext := func() {

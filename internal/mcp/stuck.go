@@ -123,7 +123,7 @@ func (k *call) stuck(run context.Context, err error) error {
 	if k.b != nil && k.page != "" {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(run), 8*browser.PingWait)
 		defer cancel()
-		out.page = k.b.Unstick(ctx, k.page, k.mayStop)
+		out.page = k.b.Unstick(ctx, k.page, k.began, k.mayStop)
 	}
 	if k.s != nil && k.s.log != nil {
 		k.s.log.Warn("a page gave a tool no answer in time", "tool", k.tool, "session", k.session, "after", ps.after.String(), "page", pageStates[out.page])
@@ -134,7 +134,7 @@ func (k *call) stuck(run context.Context, err error) error {
 // on notes the browser a call acts on and its tab. The tab is fixed here: the
 // active one can be another by the time a deadline passes.
 func (k *call) on(b *browser.Browser) {
-	k.b = b
+	k.b, k.began = b, time.Now()
 	if k.req != nil && k.req.Params != nil {
 		tab, _ := k.callTab()
 		k.page, _ = b.TargetOf(tab)
@@ -164,8 +164,18 @@ func (k *call) mayStop(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	mine := k.mayDrive(owners, k.b)
-	return mine == nil || mine(k.page)
+	if len(owners) == 0 {
+		return true
+	}
+	tabs, _ := k.b.Tabs()
+	return stopAllowed(owners, tabs, k.page, k.principal())
+}
+
+// stopAllowed is the check of a driving call, linked tabs included: a tab can
+// script the page that opened it.
+func stopAllowed(owners []store.TabOwner, tabs []browser.Tab, page, me string) bool {
+	refused, err := tabRefusal(owners, tabs, page, me, true)
+	return err == nil && refused == nil
 }
 
 // noteStopped puts a warning on every result from a page whose script was
@@ -175,6 +185,7 @@ func (k *call) noteStopped(err error) {
 	if err != nil || k.b == nil || k.page == "" || k.tool == "tabs" {
 		return
 	}
+	k.b.Answered(k.page)
 	if n := k.b.StoppedNote(k.page); n != "" {
 		k.notes = append(k.notes, n)
 	}

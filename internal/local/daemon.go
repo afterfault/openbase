@@ -438,7 +438,26 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 	connMu.Lock()
 	closed = true
 	connMu.Unlock()
-	wg.Wait()
+	served := make(chan struct{})
+	go func() { wg.Wait(); close(served) }()
+	select {
+	case <-served:
+	case <-time.After(serveEndWait):
+		// A connection still writes to a browser that reads nothing any
+		// more: only the browser's end frees it.
+		d.mu.Lock()
+		var stuck []*Chrome
+		for _, in := range d.browsers {
+			if in.chrome != nil {
+				stuck = append(stuck, in.chrome)
+			}
+		}
+		d.mu.Unlock()
+		for _, c := range stuck {
+			c.kill()
+		}
+		<-served
+	}
 	d.mu.Lock()
 	all := d.browsers
 	d.browsers = map[string]*instance{}
@@ -650,7 +669,23 @@ var (
 	leaseAnswerWait = 15 * time.Second
 	watchEvery      = 20 * time.Second
 	watchAnswerWait = 15 * time.Second
+	// serveEndWait is how long a stopping daemon gives its connections to
+	// end before it kills the browsers they may be waiting on.
+	serveEndWait = 10 * time.Second
 )
+
+// usable asks a running browser whether it answers before a new session gets
+// it. One that others use must be silent twice, as for watch: they lose their
+// tabs. The on-screen browser is not judged while a person may be using it.
+func (d *daemon) usable(ctx context.Context, in *instance, c *Chrome, counted bool) bool {
+	d.mu.Lock()
+	others := in.cdp > 0 || in.leases > 1 || in.leases == 1 && !counted
+	d.mu.Unlock()
+	if others && strings.HasSuffix(in.profile, windowSuffix) {
+		return true
+	}
+	return c.responds(ctx, leaseAnswerWait) || others && c.responds(ctx, leaseAnswerWait)
+}
 
 // watch kills browsers that stop answering while sessions use them, until ctx
 // ends. Their clients' connections close, so a call that waits on one fails
@@ -713,7 +748,7 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 	d.mu.Lock()
 	c := in.chrome
 	d.mu.Unlock()
-	if c != nil && c.answers() && !c.responds(ctx, leaseAnswerWait) {
+	if c != nil && c.answers() && !d.usable(ctx, in, c, count) {
 		d.o.Logger.Warn("local browser stopped answering; killing it", "profile", req.Profile, "pid", c.Pid)
 		c.kill()
 	}

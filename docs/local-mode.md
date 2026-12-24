@@ -107,10 +107,13 @@ client leaves, and exits a minute after that.
 A browser can stop answering while its process still runs, for example after
 the display driver restarts. The daemon asks the browsers in use every 20
 seconds whether they still answer, and closes one that says nothing for 30
-seconds; a new session does not wait for that and gets a new browser if the
-running one is silent for 15 seconds. Calls that were waiting on it fail at
+seconds. A new session does not wait for that: it gets a new browser if the
+running one is silent for 15 seconds, or 30 when others use it. A browser on
+the screen is left alone while it is in use. Calls that were waiting on it fail at
 once, and the next call starts a new browser, without the earlier tabs. Each
-time is a line in `daemon.log` in the local directory.
+time is a line in the daemon's log, `daemon.log` in the local directory
+(`daemon-<time>.log` when a helper of the last browser still has the old one
+open, on Windows).
 
 A socket path is limited to about 100 bytes. When the one in your local
 directory would be longer (a long home directory in CI, a container or a

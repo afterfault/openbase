@@ -153,11 +153,12 @@ type Tab struct {
 	loading bool
 	// unanswered is when a call last ran into its deadline with the page
 	// still giving no answer (Unstick).
-	unanswered time.Time
-	// stopped says Unstick stopped a script of the document that navs was
-	// stoppedNavs for (StoppedNote).
-	stopped     bool
-	stoppedNavs int
+	unanswered    time.Time
+	unansweredDoc int // docs then
+	// stopped says Unstick stopped a script of the document that docs was
+	// stoppedDoc for (StoppedNote).
+	stopped    bool
+	stoppedDoc int
 	// actedAt is when Settle last saw an action end, for quiet's grace.
 	actedAt time.Time
 	// handler is set by an action that usually runs a page handler (a

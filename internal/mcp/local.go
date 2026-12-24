@@ -495,6 +495,8 @@ func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 
 // close ends the connection's browser context and its lease on the browser.
 func (l *localSide) close() {
+	l.opening <- struct{}{} // a call that opens the browser ends first
+	defer func() { <-l.opening }()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.live != nil {
@@ -667,7 +669,11 @@ func (l *localSide) describe(err error) string {
 	case errors.Is(err, browser.ErrClosed):
 		return "the local browser closed during the call (it exited, crashed or stopped answering); the next call starts it again, without the earlier tabs"
 	}
-	return strings.Replace(describe(err), browser.TunnelHint, " (this browser runs on this machine, so nothing is listening there: start the server, or check the port)", 1)
+	msg, hint := describe(err), ""
+	if strings.Contains(msg, "ERR_CONNECTION_REFUSED") {
+		hint = " (nothing is listening there on this machine: start the server, or check the port)"
+	}
+	return strings.Replace(msg, browser.TunnelHint, hint, 1)
 }
 
 // browser returns the connection's browser, starting the daemon, the
@@ -704,17 +710,22 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 // frozen browser and start another.
 var openWait = 90 * time.Second
 
-// openBrowser is browser's work, for one call at a time.
+// openBrowser is browser's work, for one call at a time (opening is held).
+// It does not hold mu while it waits for the daemon and the browser: other
+// calls, and what they need mu for, would hang with it. Only the holder of
+// opening replaces b and client.
 func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.b != nil && l.b.Alive() {
+		defer l.mu.Unlock()
 		return l.b, nil, nil
 	}
+	old, client, hold, safe, login := l.b, l.client, l.hold, l.safe, l.login
+	l.b, l.hold, l.eff, l.sync = nil, "", nil, nil
+	l.mu.Unlock()
 	var notes []string
-	if l.b != nil {
-		l.b.Close()
-		l.b = nil
+	if old != nil {
+		old.Close()
 		notes = append(notes, "The local browser had closed (it exited or crashed) and started again in a fresh browser context: the earlier tabs, cookies and storage are gone.")
 	}
 	found, err := local.Find()
@@ -723,20 +734,23 @@ func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string
 	}
 	var rep local.Reply
 	for attempt := 0; ; attempt++ {
-		if l.client == nil || !l.client.Alive() {
+		if client == nil || !client.Alive() {
 			c, err := local.Dial(ctx, local.ClientOptions{Dir: l.o.Dir, Spawn: l.o.Spawn, Progress: func(msg string) { l.o.Logger.Info(msg) }})
 			if err != nil {
 				return nil, nil, err
 			}
+			client = c
+			l.mu.Lock()
 			l.client = c
+			l.mu.Unlock()
 		}
-		rep, err = l.client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
+		rep, err = client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
 		if err == nil {
 			break
 		}
 		// A daemon that went away (it was idle, or killed) is started
 		// again once.
-		if l.client.Alive() || attempt > 0 {
+		if client.Alive() || attempt > 0 {
 			return nil, nil, err
 		}
 	}
@@ -744,39 +758,44 @@ func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}
-	l.dropHold(ctx)
+	if hold != "" && client.Alive() {
+		_, _ = client.Safe(ctx, &local.SafeRequest{Do: "disable", Hold: hold})
+	}
 	// The daemon holds every browser context as the person's policy says;
 	// the session claims its own, made stricter by its safeActions, before
 	// the first page call.
-	sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
+	sr, err := client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: safe})
 	if err != nil {
 		b.Close()
-		l.releaseLease(ctx)
+		_ = client.Release(ctx, l.o.Profile)
 		return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
 	}
-	l.hold, l.eff, l.safeNotes = sr.Hold, sr.Settings, sr.Notes
-	l.sync = nil
-	if l.login != "" {
-		ls := &logins.Sync{Dir: l.o.Dir, Name: l.login}
+	var ls *logins.Sync
+	if login != "" {
+		ls = &logins.Sync{Dir: l.o.Dir, Name: login}
 		note, err := ls.Restore(ctx, b)
 		if err != nil {
-			l.dropHold(ctx)
+			_, _ = client.Safe(ctx, &local.SafeRequest{Do: "disable", Hold: sr.Hold})
 			b.Close()
-			l.releaseLease(ctx)
+			_ = client.Release(ctx, l.o.Profile)
 			return nil, nil, err
 		}
-		l.sync = ls
 		notes = append(notes, note)
 	}
 	if rep.Note != "" {
 		notes = append(notes, rep.Note)
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hold, l.eff, l.safeNotes, l.sync = sr.Hold, sr.Settings, sr.Notes, ls
 	l.b, l.lease, l.found = b, rep, found
 	return b, notes, nil
 }
 
 // endLocal closes the connection's browser context and releases its lease.
 func (l *localSide) endLocal(ctx context.Context) bool {
+	l.opening <- struct{}{} // not while a call opens the browser
+	defer func() { <-l.opening }()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	had := l.b != nil

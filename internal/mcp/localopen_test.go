@@ -5,12 +5,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // When the local browser cannot start, the calls that waited for it fail
@@ -32,13 +35,22 @@ func TestCallsWaitingForTheLocalBrowserFailTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
+	// As a client calls: the handler must not queue them before they wait.
+	extract := l.handler("extract")
 	var wg sync.WaitGroup
 	for range 40 {
 		wg.Go(func() {
-			if _, _, err := l.browser(t.Context(), ""); err == nil {
-				t.Error("a browser came out of a daemon that does not start")
+			res, err := extract(t.Context(), &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{Name: "extract", Arguments: json.RawMessage("{}")}})
+			if err != nil || !res.IsError {
+				t.Errorf("a browser came out of a daemon that does not start: %+v, %v", res, err)
 			}
 		})
+	}
+	time.Sleep(100 * time.Millisecond) // the first call is opening now
+	asked := time.Now()
+	l.control()
+	if took := time.Since(asked); took > 100*time.Millisecond {
+		t.Errorf("reading who has control waited %s for the browser to open", took)
 	}
 	wg.Wait()
 	if n := spawns.Load(); n > 3 {

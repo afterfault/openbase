@@ -46,44 +46,47 @@ const stopTries = 3
 // keeps every later call waiting too. Chromium takes
 // Runtime.terminateExecution without waiting for the page's main thread, so
 // the script can be stopped and the page kept, with its state and logins.
-// That happens only when a second call within stopAgain went unanswered, and
-// never on a page that answers, nor when mayStop says no: a script stopped
+// That happens only when a call before this one, on the same document and
+// within stopAgain, went unanswered too, with no answer in between (Answered)
+// and before this call began: two calls made at once are one hang. It never
+// happens on a page that answers, nor when mayStop says no: a script stopped
 // under a person at work, or in someone else's tab, is their loss. It does
 // not wait for the tab's other calls.
-func (b *Browser) Unstick(ctx context.Context, tabID string, mayStop func(context.Context) bool) PageState {
+func (b *Browser) Unstick(ctx context.Context, tabID string, began time.Time, mayStop func(context.Context) bool) PageState {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return PageHung
 	}
 	if b.ping(ctx, tab) {
-		b.mu.Lock()
-		tab.unanswered = time.Time{}
-		b.mu.Unlock()
+		b.Answered(tabID)
 		return PageAnswers
 	}
 	b.mu.Lock()
-	again := !tab.unanswered.IsZero() && time.Since(tab.unanswered) < stopAgain
-	tab.unanswered = time.Now()
+	last := tab.unanswered
+	again := !last.IsZero() && tab.unansweredDoc == tab.docs && time.Since(last) < stopAgain && !last.After(began)
+	tab.unanswered, tab.unansweredDoc = time.Now(), tab.docs
 	b.mu.Unlock()
 	if !again {
 		return PageBusy
 	}
-	if !mayStop(ctx) {
-		return PageKept
-	}
 	// One stop ends one task. A page that queued many (a chat page rendering
 	// an answer faster than it can draw it) goes on with the next, so stop a
-	// few.
+	// few, asking each time: a person can take control in between.
 	for range stopTries {
+		if !mayStop(ctx) {
+			return PageKept
+		}
+		// The page counts as stopped from here, answered or not: a stop that
+		// got no reply in time can still reach the page later.
+		b.mu.Lock()
+		tab.stopped, tab.stoppedDoc = true, tab.docs
+		b.mu.Unlock()
 		cctx, cancel := context.WithTimeout(ctx, PingWait)
 		err = b.call(cctx, tab, "Runtime.terminateExecution", nil, nil)
 		cancel()
 		if err != nil {
 			break
 		}
-		b.mu.Lock()
-		tab.stopped, tab.stoppedNavs = true, tab.navs
-		b.mu.Unlock()
 		if b.ping(ctx, tab) {
 			return PageFreed
 		}
@@ -101,11 +104,23 @@ func (b *Browser) StoppedNote(tabID string) string {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !tab.stopped || tab.stoppedNavs != tab.navs {
+	if !tab.stopped || tab.stoppedDoc != tab.docs {
 		return ""
 	}
 	return fmt.Sprintf("page may be incomplete: OpenBase stopped a script on the page in tab %s that kept it from answering, so text that was still arriving can be cut off. "+
 		"Do not treat it as the full page: load it again (navigate reload), or repeat what you asked it, first", tab.ID)
+}
+
+// Answered notes that the page in a tab answered a call, so a later one that
+// gets no answer is the first again.
+func (b *Browser) Answered(tabID string) {
+	tab, err := b.tab(tabID)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	tab.unanswered = time.Time{}
+	b.mu.Unlock()
 }
 
 // ping reports whether the page answers within PingWait.
