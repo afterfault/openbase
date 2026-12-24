@@ -1292,6 +1292,11 @@ var fieldValue = regexp.MustCompile(`(?m)(\bvalue=)("(?:[^"\\\n]|\\.)*"|'[^'\n]*
 // quoted text there.
 var changedField = regexp.MustCompile(`(?m)^([ \t]*~ ([a-z]+)\b[^\n]*?\[ref=[^\]\s]+\])(?:: ("(?:[^"\\\n]|\\.)*"))? \(was ((?:[^"\n]|"(?:[^"\\\n]|\\.)*")*)\)[ \t]*$`)
 
+// newText matches the page text a change report shows after an action
+// (`+ text "3 results for lamp"`, `text gone: "Loading"`). Pages repeat what
+// was typed there, in a field that does not say so.
+var newText = regexp.MustCompile(`(?m)^([ \t]*\+ text |text gone: )("(?:[^"\\\n]|\\.)*")[ \t]*$`)
+
 // treeField matches a form field with a value in the tree view
 // (`- textbox "Name" [ref=e3]: "Ada"`), and treeText a text line; Chromium
 // shows a field's value again as the field's child text.
@@ -1349,8 +1354,8 @@ func charsOf(q string) string {
 }
 
 // scrub removes from text kept in a step what a page's fields hold and
-// credentials: field values (kept as their length), secret query values in
-// links, and the given typed secrets.
+// credentials: field values and a change report's new text (kept as their
+// length), secret query values in links, and the given typed secrets.
 func scrub(s string, secrets []string) string {
 	s = fieldChildText(s)
 	s = changedField.ReplaceAllStringFunc(s, func(m string) string {
@@ -1379,6 +1384,10 @@ func scrub(s string, secrets []string) string {
 			}
 		}
 		return m
+	})
+	s = newText.ReplaceAllStringFunc(s, func(m string) string {
+		g := newText.FindStringSubmatch(m)
+		return g[1] + charsOf(g[2])
 	})
 	s = selectedOptions.ReplaceAllStringFunc(s, func(m string) string {
 		g := selectedOptions.FindStringSubmatch(m)

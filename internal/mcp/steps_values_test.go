@@ -68,6 +68,8 @@ func TestStepsKeepNoChangedFieldValues(t *testing.T) {
 		"main:\n  ~ textbox \"Address\" [ref=e6]: \"" + typed + "\" (was \"" + old + "\")",
 		"  ~ textbox \"Address\" [ref=e6]: \"" + typed + "\" (was \"Street\" \"" + old + "\")",
 		"~ combobox \"Country\" [ref=e7] (was \"" + old + "\")",
+		"in main [ref=e9]:\n  + text \"3 results for \\\"" + typed + "\\\"\"\n  + link \"Next\" [ref=e10]",
+		"text gone: \"Searching for " + typed + "\"\nin main [ref=e9]:",
 	} {
 		out := scrub(report, nil)
 		if strings.Contains(out, typed) || strings.Contains(out, "Main Street") {
