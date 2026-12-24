@@ -369,7 +369,7 @@ func (s *Server) act(ctx context.Context, k *call, sessionID, tab, observe strin
 }
 
 // changesBudget bounds the change report an action returns.
-const changesBudget = 1500
+const changesBudget = 3000
 
 func checkObserve(observe string) error {
 	switch observe {

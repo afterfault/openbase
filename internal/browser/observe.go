@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // pageState is a tab's page as the agent last saw it, from its last
@@ -21,6 +22,14 @@ type pageState struct {
 	nodes      map[int64]seenNode
 	order      []int64 // node refs in document order
 	texts      []seenText
+	lines      []seenLine // the page's other text, in document order
+}
+
+// seenLine is a piece of page text a change report shows when it is new: a
+// price, a result row, an error next to a field.
+type seenLine struct {
+	before      int // how many of order come before it
+	where, text string
 }
 
 // seenNode is an element as change reports compare it.
@@ -135,8 +144,10 @@ func textOf(t *axTree, n *axNode) string {
 func see(t *axTree) *pageState {
 	capHint := max(len(t.order)/2, 16)
 	s := &pageState{nodes: make(map[int64]seenNode, capHint), order: make([]int64, 0, capHint)}
-	var visit func(n *axNode, where, parent string, live bool)
-	visit = func(n *axNode, where, parent string, live bool) {
+	// shown is the name and value of the element around n that a report
+	// lists: text that repeats them is left out.
+	var visit func(n *axNode, where, parent, shown string, live bool)
+	visit = func(n *axNode, where, parent, shown string, live bool) {
 		if n == nil {
 			return
 		}
@@ -148,6 +159,8 @@ func see(t *axTree) *pageState {
 			case "StaticText":
 				if !live && name != "" && len(name) <= 160 && !strings.Contains(parent, name) && countText.MatchString(name) {
 					s.texts = append(s.texts, seenText{where: where, text: name})
+				} else if !live && strings.ContainsFunc(name, wordRune) && !strings.Contains(shown, name) {
+					s.lines = append(s.lines, seenLine{before: len(s.order), where: where, text: name})
 				}
 				return
 			}
@@ -159,6 +172,9 @@ func see(t *axTree) *pageState {
 					}
 					s.nodes[n.Backend] = seenNode{role: role, name: name, props: nodeProps(n), value: value, where: where}
 					s.order = append(s.order, n.Backend)
+				}
+				if v := n.Value.str(); name != "" || v != "" {
+					shown = name + " " + v
 				}
 			}
 			if !live && n.Backend > 0 && (liveRoles[role] || liveProp(n)) {
@@ -177,11 +193,42 @@ func see(t *axTree) *pageState {
 			}
 		}
 		for _, id := range n.ChildIDs {
-			visit(t.nodes[id], where, parent, live)
+			visit(t.nodes[id], where, parent, shown, live)
 		}
 	}
-	visit(t.root, "", "", false)
+	visit(t.root, "", "", "", false)
 	return s
+}
+
+// wordRune tells text from decoration: bullets, arrows and separators say
+// nothing on their own.
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Sc, r)
+}
+
+// newLines are the lines of now whose text old did not have, or had fewer
+// times. Pieces that follow each other with no element between them ("$",
+// "18", "with code") are joined.
+func (now *pageState) newLines(old *pageState) []seenLine {
+	had := make(map[string]int, len(old.lines))
+	for _, l := range old.lines {
+		had[l.text]++
+	}
+	var out []seenLine
+	last := -2 // the index in now.lines of the last new line
+	for i, l := range now.lines {
+		if had[l.text] > 0 {
+			had[l.text]--
+			continue
+		}
+		if n := len(out) - 1; last == i-1 && n >= 0 && out[n].before == l.before && out[n].where == l.where && len(out[n].text)+len(l.text) < 200 {
+			out[n].text += " " + l.text
+		} else {
+			out = append(out, l)
+		}
+		last = i
+	}
+	return out
 }
 
 // line prints an element as a change report lists it: like a snapshot line.
@@ -199,7 +246,7 @@ func (n seenNode) line(ref int64) string {
 
 // changes reports what differs between old and now in at most limit bytes:
 // the URL and title, dialogs, live region and result count text, and the
-// elements added, removed or changed, grouped by landmark.
+// elements added, removed or changed and the new text, grouped by landmark.
 func (now *pageState) changes(old *pageState, limit int) string {
 	var head []string
 	if now.url != old.url {
@@ -259,7 +306,16 @@ func (now *pageState) changes(old *pageState, limit int) string {
 			break
 		}
 	}
-	for _, id := range now.order {
+	lines := now.newLines(old)
+	text := func(upTo int) {
+		for len(lines) > 0 && lines[0].before <= upTo {
+			g := get(lines[0].where)
+			g.lines = append(g.lines, "+ text "+quote(lines[0].text, 200))
+			lines = lines[1:]
+		}
+	}
+	for i, id := range now.order {
+		text(i)
 		n := now.nodes[id]
 		if o, ok := old.nodes[id]; picked && ok && n.role == "option" && o.name == n.name && o.value == n.value {
 			continue
@@ -292,6 +348,7 @@ func (now *pageState) changes(old *pageState, limit int) string {
 		}
 		get(n.where).lines = append(get(n.where).lines, line)
 	}
+	text(len(now.order))
 	for _, id := range old.order {
 		if _, ok := now.nodes[id]; ok || rerendered[id] {
 			continue
@@ -407,6 +464,9 @@ func (now *pageState) changes(old *pageState, limit int) string {
 		}
 	}
 	if sb.Len() == len("changes:\n") && left == 0 {
+		if gone := old.newLines(now); len(gone) > 0 {
+			return "changes:\ntext gone: " + quote(gone[0].text, 200)
+		}
 		return "no change on the page"
 	}
 	if left > 0 {
