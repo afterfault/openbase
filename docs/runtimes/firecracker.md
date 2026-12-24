@@ -56,7 +56,7 @@ for; read [the numbers](#measurements) with that in mind.
   - `auto`: `uffd` with prefetch when the snapshot directory contains a
     `ws.json`, and `file` otherwise.
 
-  `uffd` answers the first CDP command sooner, but everything the recorded
+  `uffd` can answer the first CDP command a little sooner, but everything the recorded
   working set doesn't cover is then faulted in one page at a time. A session
   that goes on to load a page is slower for it ([First page](#first-page)), and
   a full checkpoint of a `uffd` source takes several times as long.
@@ -140,7 +140,7 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_DIR` | `/var/lib/openbase/firecracker` | per-VM sockets and logs, checkpoints |
 | `OPENBASE_FIRECRACKER_BRIDGE` | `obfc0` | bridge the taps join |
 | `OPENBASE_FIRECRACKER_SUBNET` | `10.210.0.0/16` | IPv4, /29 or wider; first host is the bridge |
-| `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file`, `uffd`, or `auto` (`uffd` with prefetch when `ws.json` exists, else `file`). `uffd` answers the first CDP command sooner but loads the first page more slowly and shares no memory between clones |
+| `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file`, `uffd`, or `auto` (`uffd` with prefetch when `ws.json` exists, else `file`). `uffd` can answer the first CDP command a little sooner but loads the first page more slowly and shares no memory between clones |
 | `OPENBASE_FIRECRACKER_PREWARM` | `2` | pre-spawned Firecracker processes and taps ready for restore (`0`-`64`; `0` disables) |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` | `OPENBASE_FIRECRACKER_DIR/checkpoints` | where checkpoints are written; each takes as much room as guest memory. A tmpfs directory also works |
@@ -419,30 +419,41 @@ first `Browser.getVersion` CDP reply at **198.6 ms**.
 ### First page
 
 The first CDP reply is not the whole start: a restored browser still has to
-fault in the memory it needs to load a page. This run times one session at a
-time through the control plane, from the create request: the first CDP reply, a
-small page without network loaded, and a screenshot after a click and typing.
-The arms were interleaved on a busy 8-vCPU host with nested virtualisation, at
-a load of 37 to 71. Medians:
+fault in the memory it needs to load a page. These runs go through the control
+plane, one session at a time, and time from the create request: the first CDP
+reply, a small page without network loaded, and a screenshot after a click and
+typing. Arms were interleaved on a shared 8-vCPU host with nested
+virtualisation. Medians of 10 sessions each at a load of 21 to 53:
 
-| Start | Sessions | First CDP reply | Page loaded | Screenshot |
-| --- | --- | --- | --- | --- |
-| Docker, warm pool of 2 | 20 | 0.44 s | 0.90 s | 2.2 s |
-| Firecracker, `file` | 10 | 1.29 s | 4.6 s | 6.3 s |
-| Docker, cold | 20 | 7.7 s | 8.7 s | 11.2 s |
-| Firecracker, `uffd` + prefetch | 10 | 1.60 s | 11.1 s | 15.7 s |
+| Start | First CDP reply | Page loaded | Screenshot |
+| --- | --- | --- | --- |
+| Docker, warm pool of 2 | 0.21 s | 0.45 s | 0.96 s |
+| Firecracker, `file` | 0.68 s | 2.4 s | 3.1 s |
+| Docker, cold | 2.5 s | 2.8 s | 3.5 s |
 
-Alternating only the two memory modes, 18 sessions each, gave 1.23 s to the
-first CDP reply and 5.8 s to the screenshot with `file`, and 1.13 s and 10.7 s
-with `uffd` + prefetch. The recorded working set covers the restore, not a page
-load, so `uffd` serves the rest page by page. That is why `file` is the default.
+So for one session a restore answers sooner than a cold container, but gets to
+its first screenshot only a little sooner. At a load of 37 to 71 the medians to
+the screenshot were 2.2 s, 6.3 s and 11.2 s, and 15.7 s for `uffd` + prefetch.
+Alternating only the two memory modes, 18 sessions each, gave 5.8 s with
+`file` and 10.7 s with `uffd` + prefetch, with the first CDP reply about the
+same (1.23 s and 1.13 s). The recorded working set covers the restore, not a
+page load, so `uffd` serves the rest page by page. That is why `file` is the
+default.
 
-A Docker warm pool that has a ready browser beats a restore. A restore helps
-when the pool is empty: with ten creates at once, the first CDP reply came at a
-median of 7.0 s from Firecracker (`uffd` + prefetch; `file` was no slower in a
-run of its own), 18.4 s with a warm pool of 2 and 21.3 s from Docker without a
-pool (30 to 60 sessions each, load 59 to 98). A pool of 10 answered in 0.67 s
-and keeps ten browsers running for it.
+Ten creates at once, time to the first CDP reply, four bursts each at a load
+of 36 to 57:
+
+| Start | p50 | p95 |
+| --- | --- | --- |
+| Docker, warm pool of 10 | 0.39 s | 0.65 s |
+| Firecracker, `file` | 2.2 s | 3.4 s |
+| Docker, warm pool of 2 | 7.5 s | 10.7 s |
+| Docker, cold | 8.6 s | 15.3 s |
+
+A warm pool that has a ready browser beats a restore, and keeps those browsers
+running for it. A restore helps when more sessions start than the pool holds,
+and in memory: an idle session took 57-75 MiB (PSS) here, against 199 MiB on
+Docker.
 
 ### Optimisations tried
 
