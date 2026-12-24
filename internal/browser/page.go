@@ -49,7 +49,12 @@ const markdownJS = `function(asText, main) {
     let s = "";
     for (const n of el.childNodes) {
       if (n.nodeType === 3) s += n.textContent.replace(/\s+/g, " ");
-      else if (n.nodeType === 1) s += node(n, true);
+      else if (n.nodeType === 1) {
+        // A block in a cell, heading, link or list item is part of it: take
+        // back what it wrote, so the text stays where it is on the page.
+        const at = out.length, x = node(n, true), blocks = out.splice(at);
+        s += blocks.length ? "\n" + blocks.join("\n") + "\n" + x : x;
+      }
     }
     return s;
   };
@@ -58,15 +63,15 @@ const markdownJS = `function(asText, main) {
     if (skip.has(el.tagName) || hidden(el)) return "";
     if (main && el !== root && chrome(el)) return "";
     const t = el.tagName;
-    if (/^H[1-6]$/.test(t)) { out.push("\n" + "#".repeat(+t[1]) + " " + inline(el).trim() + "\n"); return ""; }
-    if (t === "A") { const txt = inline(el).trim(); const h = el.getAttribute("href"); return h && txt ? "[" + txt + "](" + el.href + ")" : txt; }
+    if (/^H[1-6]$/.test(t)) { const x = inline(el).trim().replace(/\s+/g, " "); if (x) out.push("\n" + "#".repeat(+t[1]) + " " + x + "\n"); return ""; }
+    if (t === "A") { const txt = inline(el).trim().replace(/^#+ /, "").replace(/\s+/g, " "); const h = el.getAttribute("href"); return h && txt ? "[" + txt + "](" + el.href + ")" : txt; }
     if (t === "IMG") { const a = el.getAttribute("alt"); return a ? "![" + a + "]" : ""; }
     if (t === "BR") return "\n";
     if (t === "STRONG" || t === "B") { const x = inline(el).trim(); return x ? "**" + x + "**" : ""; }
     if (t === "EM" || t === "I") { const x = inline(el).trim(); return x ? "_" + x + "_" : ""; }
     if (t === "CODE" && inl) return "\x60" + el.textContent + "\x60";
     if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { const l = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || el.type; return "[" + (el.type || t.toLowerCase()) + ": " + l + (el.value ? " = " + (el.type === "password" ? "[hidden]" : el.value) : "") + "]"; }
-    if (t === "BUTTON") return "[button: " + inline(el).trim() + "]";
+    if (t === "BUTTON") return "[button: " + inline(el).trim().replace(/\s+/g, " ") + "]";
     if (inl && getComputedStyle(el).display.startsWith("inline")) return inline(el);
     if (t === "PRE") { out.push("\n\x60\x60\x60\n" + el.innerText + "\n\x60\x60\x60\n"); return ""; }
     if (t === "LI") { out.push("- " + inline(el).trim()); return ""; }
@@ -93,7 +98,8 @@ const markdownJS = `function(asText, main) {
     }
     return "";
   };
-  node(root, false);
+  const own = node(root, false); // a link or button as the root is returned, not written
+  if (own && own.trim()) out.push(own.trim());
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }`
 
