@@ -754,7 +754,7 @@ func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string
 			return nil, nil, err
 		}
 	}
-	b, err := browser.ConnectContext(ctx, localSessionID, rep.Endpoint, l.o.Logger)
+	b, err := browser.ConnectContext(ctx, localSessionID, rep.Endpoint, l.o.Logger, browser.WithFrames)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}
