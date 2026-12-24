@@ -37,9 +37,9 @@ after it is set.
 ## Limits
 
 - Selectors (`selector:`) still search the page's own document, not frames.
-- Change reports after an action describe the page's tree, not a frame's: take a snapshot (or
-  `find=`) to read what changed inside a frame. When the page itself did not change and frames are
-  attached, the report says that changes inside cross-site frames are not reported, rather than "no change".
+- Change reports after an action cover the frames a snapshot reads, but wait only for the page's own
+  requests: a frame's change can come after the report. When nothing changed and frames are attached, the
+  report says that a change inside them can be missed, rather than "no change".
 - An iframe a snapshot waited for and that never attached (past the 64-frame cap, or a browser that does not
   auto-attach) is listed without content from then on, without waiting again.
 - Frame offsets follow the iframe element's box; CSS transforms on the iframe element are not applied.
