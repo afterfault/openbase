@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/afterfault/openbase/internal/browser"
 )
 
 func TestStuckLimit(t *testing.T) {
@@ -27,6 +29,8 @@ func TestStuckLimit(t *testing.T) {
 		{"navigate", `{"url":"https://a.example/","timeoutMs":999999}`, 210 * time.Second},
 		{"wait_for", `{"timeMs":5000,"timeoutMs":20000}`, 85 * time.Second},
 		{"wait_for", `{"timeMs":-5}`, time.Minute},
+		{"evaluate", `{"expression":"1"}`, 2 * time.Minute},
+		{"check_page", `{}`, 4 * time.Minute},
 		{"session_create", `{}`, 0},
 		{"wait_for_human", `{}`, 0},
 	} {
@@ -58,7 +62,7 @@ func TestStuckPageEndsTheCall(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a call on a page that never answers did not end")
 	}
-	err := stuck(run, run.Err())
+	err := k.stuck(run, nil, run.Err())
 	var ps *pageStuck
 	if !errors.As(err, &ps) {
 		t.Fatalf("error %v is not the page deadline", err)
@@ -71,19 +75,54 @@ func TestStuckPageEndsTheCall(t *testing.T) {
 	}
 }
 
+// What the error tells the agent depends on how the page was left: only a
+// page nothing could help is worth a new session.
+func TestStuckSaysWhatToDo(t *testing.T) {
+	for page, want := range map[browser.PageState]string{
+		browser.PageAnswers: "call it again",
+		browser.PageBusy:    "wait a little, then call extract again",
+		browser.PageFreed:   "may be incomplete",
+		browser.PageHung:    "tabs action=open",
+	} {
+		msg := (&pageStuck{tool: "extract", after: time.Minute, page: page}).Error()
+		if !strings.Contains(msg, want) {
+			t.Errorf("%s: %q lacks %q", pageStates[page], msg, want)
+		}
+		if page != browser.PageHung && strings.Contains(msg, "session_create") {
+			t.Errorf("%s: %q gives up a session that still works", pageStates[page], msg)
+		}
+	}
+}
+
+// Every tool that acts on a page has a deadline: one without it (evaluate,
+// before v0.3.8) can hold its tab for good.
+func TestEveryLocalPageToolHasADeadline(t *testing.T) {
+	exempt := map[string]bool{
+		// They act on no page, or wait for a person.
+		"session_create": true, "session_release": true, "permissions_grant": true,
+		"console_logs": true, "network_requests": true, "list_pending_actions": true, "approve_action": true, "reject_action": true, "decide_action": true,
+		"site_tools": true, "site_tool_call": true,
+	}
+	for tool := range localTools {
+		if !exempt[tool] && stuckAfter[tool] == 0 {
+			t.Errorf("%s has no page deadline", tool)
+		}
+	}
+}
+
 func TestStuckKeepsOtherErrors(t *testing.T) {
 	k := &call{tool: "click"}
 	run, done := k.watch(t.Context(), json.RawMessage(`{}`))
 	k.armWatch()
 	other := errors.New("element e5 is not visible")
-	if got := stuck(run, other); !errors.Is(got, other) {
+	if got := k.stuck(run, nil, other); !errors.Is(got, other) {
 		t.Fatalf("stuck(%v) = %v", other, got)
 	}
 	done()
-	if got := stuck(run, other); !errors.Is(got, other) {
+	if got := k.stuck(run, nil, other); !errors.Is(got, other) {
 		t.Fatalf("after done, stuck(%v) = %v", other, got)
 	}
-	if got := stuck(run, nil); got != nil {
+	if got := k.stuck(run, nil, nil); got != nil {
 		t.Fatalf("stuck(nil) = %v", got)
 	}
 	// A tool with no deadline keeps its context.

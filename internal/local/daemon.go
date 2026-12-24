@@ -411,6 +411,7 @@ func RunDaemon(ctx context.Context, o DaemonOptions) error {
 		connMu sync.Mutex
 		closed bool
 	)
+	wg.Go(func() { d.watch(ctx) })
 	accepting := make(chan struct{})
 	go func() {
 		defer close(accepting)
@@ -640,6 +641,50 @@ func (d *daemon) handle(ctx context.Context, req Request, leased map[string]bool
 	return Reply{Error: "unknown op " + req.Op}
 }
 
+// leaseAnswerWait is how long a running browser has to answer before a new
+// session gets a fresh one instead. watchEvery is how often the daemon asks
+// the browsers in use whether they still answer, and watchAnswerWait how long
+// each has; one that says nothing twice in a row is killed. Variables for
+// tests.
+var (
+	leaseAnswerWait = 15 * time.Second
+	watchEvery      = 20 * time.Second
+	watchAnswerWait = 15 * time.Second
+)
+
+// watch kills browsers that stop answering while sessions use them, until ctx
+// ends. Their clients' connections close, so a call that waits on one fails
+// at once instead of hanging, and the next call starts a new browser. The
+// on-screen browser is left alone: a person is using it.
+func (d *daemon) watch(ctx context.Context) {
+	t := time.NewTicker(watchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		var wg sync.WaitGroup
+		d.mu.Lock()
+		for name, in := range d.browsers {
+			c := in.chrome
+			if c == nil || in.leases == 0 && in.cdp == 0 || strings.HasSuffix(name, windowSuffix) {
+				continue
+			}
+			wg.Go(func() {
+				if !c.answers() || c.responds(ctx, watchAnswerWait) || c.responds(ctx, watchAnswerWait) || ctx.Err() != nil {
+					return
+				}
+				d.o.Logger.Warn("local browser stopped answering; killing it", "profile", name, "pid", c.Pid)
+				c.kill()
+			})
+		}
+		d.mu.Unlock()
+		wg.Wait()
+	}
+}
+
 // lease returns the profile's browser, starting it when it is not running
 // (first use, or it exited or crashed). count adds a lease: false when the
 // client holds one already and asks again after its connection to the
@@ -668,6 +713,10 @@ func (d *daemon) lease(ctx context.Context, req Request, count bool) (Reply, err
 	d.mu.Lock()
 	c := in.chrome
 	d.mu.Unlock()
+	if c != nil && c.answers() && !c.responds(ctx, leaseAnswerWait) {
+		d.o.Logger.Warn("local browser stopped answering; killing it", "profile", req.Profile, "pid", c.Pid)
+		c.kill()
+	}
 	started := false
 	if c == nil || !c.answers() {
 		if req.Browser == "" {

@@ -846,7 +846,8 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 			run, done := k.watch(ctx, raw)
 			defer done()
 			res, err := h(run, k, in)
-			return res, stuck(run, err)
+			k.noteStopped(raw, err)
+			return res, k.stuck(run, raw, err)
 		})
 		return
 	}
@@ -878,7 +879,8 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		} else if err != nil && errors.As(cause, &owned) {
 			err = owned
 		}
-		err = stuck(run, err)
+		k.noteStopped(req.Params.Arguments, err)
+		err = k.stuck(run, req.Params.Arguments, err)
 		if res.verdict.has {
 			k.verdict = res.verdict
 		}
