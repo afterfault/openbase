@@ -280,6 +280,7 @@ func TestLocalMCPEveryToolAnswers(t *testing.T) {
 		"control_state":        {},
 		"annotations":          {},
 		"list_pending_actions": {},
+		"check_page":           {"url": site.URL + "/form"},
 		// These have nothing to act on here: an error that says so is an answer.
 		"select_option":  {"selector": "#name", "values": []string{"x"}},
 		"handle_dialog":  {"accept": true},
