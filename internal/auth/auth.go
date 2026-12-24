@@ -19,7 +19,20 @@ import (
 )
 
 // NewAPIKey generates 32 unbiased random base62 characters.
-func NewAPIKey() (string, error) {
+func NewAPIKey() (string, error) { return newToken("ob_live_") }
+
+// Prefixes of the credentials the assistant sign-in issues. An access token
+// works at /mcp only.
+const (
+	OAuthCodePrefix    = "ob_code_"
+	OAuthAccessPrefix  = "ob_access_"
+	OAuthRefreshPrefix = "ob_refresh_"
+)
+
+// NewOAuthToken generates a credential with one of the OAuth prefixes.
+func NewOAuthToken(prefix string) (string, error) { return newToken(prefix) }
+
+func newToken(prefix string) (string, error) {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	result := make([]byte, 0, 32)
 	var buf [40]byte
@@ -36,7 +49,7 @@ func NewAPIKey() (string, error) {
 			}
 		}
 	}
-	return "ob_live_" + string(result), nil
+	return prefix + string(result), nil
 }
 
 // Digest hashes a plaintext API key for lookup.
@@ -79,6 +92,28 @@ func (s Signer) AgentToken(id string) string { return hex.EncodeToString(s.mac("
 // VerifyAgent checks a bearer credential in constant time.
 func (s Signer) VerifyAgent(id, token string) bool {
 	return hmac.Equal([]byte(s.AgentToken(id)), []byte(token))
+}
+
+// OAuthClientID signs a client registration (its JSON), which travels in
+// the client_id instead of being stored.
+func (s Signer) OAuthClientID(registration []byte) string {
+	b64 := base64.RawURLEncoding
+	p := b64.EncodeToString(registration)
+	return p + "." + b64.EncodeToString(s.mac("oauth-client:", p))
+}
+
+// VerifyOAuthClientID returns the registration in a client_id this server
+// signed.
+func (s Signer) VerifyOAuthClientID(id string) ([]byte, bool) {
+	p, _, ok := strings.Cut(id, ".")
+	if !ok {
+		return nil, false
+	}
+	registration, err := base64.RawURLEncoding.DecodeString(p)
+	if err != nil || !hmac.Equal([]byte(s.OAuthClientID(registration)), []byte(id)) {
+		return nil, false
+	}
+	return registration, true
 }
 
 // LiveScope is what a live-view token allows. It is signed into the token,

@@ -84,6 +84,32 @@ what each tool reported; the firewall is never loaded in part or left out.
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
 | Handoff links | Let a person finish one step | At most one hour | Same |
 
+### Assistants that signed in
+
+With `OPENBASE_OAUTH=on` (off by default) a hosted assistant can connect to
+`/mcp` without holding an API key ([guide](guides/assistants.md)). It is an
+OAuth 2.1 authorization code flow with PKCE (S256 only):
+
+- A person approves on a page of this server by entering a project API key.
+  The page sets no cookie, runs no script and cannot be framed, so another
+  site cannot submit it or trick a click out of a signed-in person. The key
+  is checked and not kept, and the app never receives it.
+- Access is sent only to Claude's redirect address, a loopback address or
+  one the operator listed in `OPENBASE_OAUTH_REDIRECTS`. Anyone may register
+  an app, but one with any other address is refused. Registrations are
+  signed into the client ID and not stored.
+- Codes last one minute and work once. Access tokens last an hour. Refresh
+  tokens last 30 days and are replaced at each use; using a replaced one
+  more than a minute later, or a code twice, ends the grant. Only SHA-256
+  digests are stored.
+- An access token opens `/mcp` for the project of the key that approved it.
+  The REST API, the CDP gateway and the admin API refuse it.
+- `openbase assistants revoke`, or deleting the approving key, ends the
+  access. Revoking also releases the browsers the assistant started.
+
+Within `/mcp` the assistant can do what a client with the project's key can,
+including using every saved context in the project. Give it its own project.
+
 ### The live view in an MCP client
 
 A client that draws MCP Apps views shows the session inside the

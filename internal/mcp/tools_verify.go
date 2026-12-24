@@ -59,7 +59,7 @@ func (s *Server) verifyTools() {
 		func(ctx context.Context, k *call, in verifyRunIn) (result, error) {
 			key := k.rawKey()
 			if key.IsZero() {
-				return result{}, errors.New("verify_run needs a project API key; the admin key acting as a project can't run it")
+				return result{}, errors.New("verify_run needs a project API key; an assistant's sign-in, or the admin key acting as a project, can't run it")
 			}
 			if len(in.Check) > verify.MaxCheckBytes {
 				return result{}, fmt.Errorf("check is over %d bytes", verify.MaxCheckBytes)

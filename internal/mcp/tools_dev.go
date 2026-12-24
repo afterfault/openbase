@@ -412,6 +412,9 @@ func (s *Server) devTools() {
 			if in.TimeoutSeconds > 0 {
 				timeout = time.Duration(min(in.TimeoutSeconds, 3600)) * time.Second
 			}
+			if strings.HasPrefix(k.keyID(), store.OAuthMCPKey("")) {
+				timeout = min(timeout, assistantWait)
+			}
 			if in.HandoffID == "" {
 				return s.waitControl(ctx, k, in.SessionID, timeout)
 			}
@@ -963,6 +966,11 @@ func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab 
 	}
 	return fmt.Errorf("unknown action %q", st.Action)
 }
+
+// assistantWait is the longest wait_for_human waits for a hosted assistant,
+// which gives up on a tool call after a few minutes (Claude: 240 seconds)
+// and would never see a later answer. The result says to call it again.
+const assistantWait = 200 * time.Second
 
 // handoffNext is what a handoff result says after the link, which comes
 // first on a line of its own: people often see only the agent's reply, not

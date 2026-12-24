@@ -2,7 +2,7 @@
 
 OpenBase serves the [Model Context Protocol](https://modelcontextprotocol.io) so coding agents (Claude Code, Claude Desktop, Cursor, Codex and any other MCP client) can open real Chromium sessions to see, test and prove the web UIs they build.
 
-- **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API.
+- **Streamable HTTP** at `/mcp` on the public listener, authenticated with a project API key (`Authorization: Bearer <key>` or `X-BB-API-Key`), exactly like the REST API. A hosted assistant such as Claude, which cannot be given a key, signs in instead when the operator sets `OPENBASE_OAUTH=on` ([connect an assistant](guides/assistants.md)).
 - **stdio** through `openbase mcp`. On a developer machine it drives a Chrome on that machine by default, with no server at all ([local mode](local-mode.md)); with a server configured, it also forwards the server-only tools to the server's `/mcp`, and `OPENBASE_MODE=remote` makes it a plain bridge to the server.
 
 [![A coding agent checks a local dev server through OpenBase MCP](media/demos/mcp-coding-agent.png)](media/demos/mcp-coding-agent.mp4)
