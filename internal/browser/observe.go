@@ -619,7 +619,7 @@ func (b *Browser) Baseline(ctx context.Context, tabID string) {
 	if ok {
 		return
 	}
-	if tree, err := b.axTree(ctx, t, ""); err == nil {
+	if tree, err := b.pageTree(ctx, t); err == nil {
 		b.keep(t, tree)
 	}
 }
@@ -717,7 +717,7 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 			return "", err
 		}
 	}
-	tree, err := b.axTree(ctx, t, "")
+	tree, err := b.pageTree(ctx, t)
 	if err != nil {
 		return "", err
 	}
@@ -734,8 +734,9 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 	frames := t.oop != nil && len(t.oop.frames) > 0
 	b.mu.Unlock()
 	if frames && report == "no change on the page" {
-		// The report reads the page's tree; cross-site frames have their own.
-		report = "no change on the page outside its cross-site frames (changes inside them are not reported; take a snapshot to see them)"
+		// The action's fetches and rendering are watched in the page, not
+		// in a frame of another process, whose change can come later.
+		report = "no change seen on the page; one inside its cross-site frames can be missed (take a snapshot to see them)"
 	}
 	return report, nil
 }

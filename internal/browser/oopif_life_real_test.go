@@ -152,7 +152,7 @@ func TestRealOOPIFDetachDuringCall(t *testing.T) {
 }
 
 // After an action in a cross-site frame, the change report must not claim
-// that nothing changed: it reads the page's tree only.
+// that nothing changed: it does not wait for the frame's own changes.
 func TestRealOOPIFChangesAfterFrameAction(t *testing.T) {
 	t.Setenv(oopifEnv, "1")
 	b, base := realBrowserArgs(t, oopifLifePages, oopifFlags...)
