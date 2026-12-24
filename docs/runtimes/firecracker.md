@@ -143,7 +143,7 @@ export FCSPIKE_LAUNCH='{"viewport":{"width":1280,"height":800},"egress":{},
 | `OPENBASE_FIRECRACKER_MEMORY` | `file` | `file`, `uffd`, or `auto` (`uffd` with prefetch when `ws.json` exists, else `file`). `uffd` can answer the first CDP command a little sooner but loads the first page more slowly and shares no memory between clones |
 | `OPENBASE_FIRECRACKER_PREWARM` | `2` | pre-spawned Firecracker processes and taps ready for restore (`0`-`64`; `0` disables) |
 | `OPENBASE_FIRECRACKER_CHECKPOINT_TTL` | `1h` | how long a checkpoint is kept |
-| `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` | `OPENBASE_FIRECRACKER_DIR/checkpoints` | where checkpoints are written; each takes as much room as guest memory. A tmpfs directory also works |
+| `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` | `OPENBASE_FIRECRACKER_DIR/checkpoints` | where checkpoints are written; each takes as much room as guest memory. A tmpfs directory also works. Expired checkpoints are deleted there; other files are left alone |
 | `OPENBASE_FIRECRACKER_CHECKPOINTS` | `diff` | `diff`: write only the pages the guest changed while the source is paused. `full`: write all guest memory then, with no dirty page tracking |
 
 The driver test against a real snapshot (start, claim, pause, resume,

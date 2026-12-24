@@ -372,6 +372,11 @@ func (d *Driver) makeWarm(ctx context.Context) (_ *warmVM, err error) {
 			d.dropWarm(w)
 		}
 	}()
+	// A slot past the subnet has no address: a start that took it would fail
+	// while a freed address waits.
+	if _, _, _, err = identity(d.cfg.Subnet, w.slot); err != nil {
+		return nil, err
+	}
 	w.tap = tapName(w.slot)
 	w.dir = filepath.Join(d.cfg.Dir, "pre", w.id)
 	if err = os.MkdirAll(w.dir, 0o700); err != nil {
@@ -1008,6 +1013,11 @@ func (d *Driver) Maintain(context.Context, func(runtime.Event)) error {
 		return nil //nolint:nilerr // none yet
 	}
 	for _, e := range entries {
+		// OPENBASE_FIRECRACKER_CHECKPOINT_DIR can name a directory that
+		// holds other things (/dev/shm): touch only what a checkpoint is.
+		if !e.IsDir() || !validSnapshot(e.Name()) {
+			continue
+		}
 		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > d.cfg.CheckpointTTL {
 			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
