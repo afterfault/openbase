@@ -27,7 +27,7 @@
     "@types/node": "22.19.15",
     "@types/ws": "8.18.1",
     "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "yaml": "2.9.1"
