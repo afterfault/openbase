@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +77,8 @@ type api struct {
 type warmCDPConn struct {
 	endpoint string
 	conn     *websocket.Conn
+	// raw is the socket under conn, to check it is still open (idleAlive).
+	raw net.Conn
 }
 
 func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
@@ -401,6 +405,8 @@ func (s *api) primeWarmCDP(ctx context.Context, endpoint string) {
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	var raw net.Conn
+	dialCtx = httptrace.WithClientTrace(dialCtx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { raw = i.Conn }})
 	conn, err := wsrelay.Dial(dialCtx, endpoint, "", nil)
 	if err != nil {
 		return
@@ -412,28 +418,37 @@ func (s *api) primeWarmCDP(ctx context.Context, endpoint string) {
 		_ = conn.CloseNow()
 		return
 	}
-	s.warmCDP = &warmCDPConn{endpoint: endpoint, conn: conn}
+	s.warmCDP = &warmCDPConn{endpoint: endpoint, conn: conn, raw: raw}
 	s.warmCDPMu.Unlock()
 	if old != nil {
 		_ = old.conn.CloseNow()
 	}
 }
 
+// takeWarmCDP returns the pre-dialed connection to endpoint, or nil when there
+// is none or it has died, so the caller dials a fresh one.
 func (s *api) takeWarmCDP(endpoint string) *websocket.Conn {
 	s.warmCDPMu.Lock()
-	var conn *websocket.Conn
+	var warm *warmCDPConn
 	if s.warmCDP != nil && s.warmCDP.endpoint == endpoint {
-		conn = s.warmCDP.conn
+		warm = s.warmCDP
 		s.warmCDP = nil
 	}
 	s.warmCDPMu.Unlock()
-	if conn != nil && s.warmCDPReq != nil {
+	if warm == nil {
+		return nil
+	}
+	if s.warmCDPReq != nil {
 		select {
 		case s.warmCDPReq <- endpoint:
 		default:
 		}
 	}
-	return conn
+	if !idleAlive(warm.raw) {
+		_ = warm.conn.CloseNow()
+		return nil
+	}
+	return warm.conn
 }
 
 func (s *api) dialUpstream(ctx context.Context, endpoint string) (*websocket.Conn, error) {

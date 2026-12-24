@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,4 +110,72 @@ func TestWarmCDPReusesPreDialedUpstream(t *testing.T) {
 	}
 	_ = c2.CloseNow()
 	cancel()
+}
+
+// The pre-dialed connection can die while Chromium lives on. The client that
+// would have got it must get a working connection instead.
+func TestWarmCDPDeadConnectionIsReplaced(t *testing.T) {
+	for name, kill := range map[string]func(*websocket.Conn){
+		"dropped": func(c *websocket.Conn) { _ = c.CloseNow() },
+		// A closing handshake: the close frame arrives, and the socket stays open for the reply.
+		"closing": func(c *websocket.Conn) { go func() { _ = c.Close(websocket.StatusGoingAway, "") }() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var conns []*websocket.Conn
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = c.CloseNow() }()
+				mu.Lock()
+				conns = append(conns, c)
+				first := len(conns) == 1
+				mu.Unlock()
+				if first { // the test ends this one
+					<-t.Context().Done()
+					return
+				}
+				for {
+					typ, data, err := c.Read(r.Context())
+					if err != nil || c.Write(r.Context(), typ, data) != nil {
+						return
+					}
+				}
+			}))
+			defer upstream.CloseClientConnections()
+			endpoint := "ws" + strings.TrimPrefix(upstream.URL, "http")
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			a := &api{id: "warm-1", auth: sha256.Sum256([]byte("Bearer tok")), started: make(chan struct{})}
+			a.primeWarmCDP(ctx, endpoint)
+			a.markReady(&browserVersion{Endpoint: endpoint})
+			var warm *websocket.Conn
+			for warm == nil && ctx.Err() == nil { // the handler records it after the dial returns
+				mu.Lock()
+				if len(conns) > 0 {
+					warm = conns[0]
+				}
+				mu.Unlock()
+			}
+			kill(warm)
+			time.Sleep(200 * time.Millisecond)
+
+			srv := httptest.NewServer(a)
+			defer srv.Close()
+			c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+contract.AgentPathBrowserCDP, //nolint:bodyclose // websocket.Dial closes the handshake response body
+				&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer tok"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.CloseNow() }()
+			if err := c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Browser.getVersion"}`)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, msg, err := c.Read(ctx); err != nil || !strings.Contains(string(msg), "Browser.getVersion") {
+				t.Fatalf("the client's connection failed: %q %v", msg, err)
+			}
+		})
+	}
 }
