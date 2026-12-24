@@ -16,10 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fakeVM connects to a page server session the way Firecracker does, handing
+// handshake connects to a page server session the way Firecracker does, handing
 // over a pipe's read end in place of a userfaultfd: closing the returned
 // writer is the microVM's end, as serve sees it (POLLHUP).
-func fakeVM(t *testing.T, ps *PageServer) (*UffdSession, *os.File) {
+func handshake(t *testing.T, ps *PageServer) (*UffdSession, *os.File) {
 	t.Helper()
 	sock := filepath.Join(stateDir(t), "uffd.sock")
 	s, err := ps.Listen(sock, false)
@@ -74,7 +74,7 @@ func TestPrefetchStopsWhenTheVMDies(t *testing.T) {
 	}
 	plan := ps.CompilePrefetch(offs, 4096, 1)
 	for range 20 {
-		s, vm := fakeVM(t, ps)
+		s, vm := handshake(t, ps)
 		prefetched := make(chan struct{})
 		go func() { defer close(prefetched); s.PrefetchPlan(plan, false) }()
 		_ = vm.Close()
@@ -94,7 +94,7 @@ func TestPrefetchStopsWhenTheVMDies(t *testing.T) {
 // until that microVM ends, and refuses new ones.
 func TestPageServerCloseWaitsForSessions(t *testing.T) {
 	ps := testPages(t, 4)
-	s, vm := fakeVM(t, ps)
+	s, vm := handshake(t, ps)
 	if err := ps.Close(); err != nil {
 		t.Fatal(err)
 	}
