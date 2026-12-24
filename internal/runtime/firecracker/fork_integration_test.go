@@ -254,6 +254,13 @@ func forkOne(ctx context.Context, d *Driver, snap, srcToken string) (runtime.Ins
 	if err := AgentPost(ctx, f.AgentURL, srcToken, contract.AgentPathRebind, contract.RebindRequest{SessionID: f.SessionID, Token: tok}); err != nil {
 		return f, "", fmt.Errorf("rebind: %w", err)
 	}
+	// Nor does the session layer hand out a fork before its browser answers.
+	for healthyOnce(ctx, f.AgentURL, tok) != nil {
+		if ctx.Err() != nil {
+			return f, "", ctx.Err()
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return f, tok, nil
 }
 

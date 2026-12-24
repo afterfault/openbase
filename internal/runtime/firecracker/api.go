@@ -210,15 +210,18 @@ type Restore struct {
 	UffdSocket    string
 	Tap, Vsock    string
 	ClockRealtime bool
+	// NoResume leaves the vCPUs paused after loading the snapshot so the
+	// caller can prefetch pages before calling Machine.Resume.
+	NoResume bool
 }
 
-// Restore loads a snapshot and resumes the guest.
+// Restore loads a snapshot and resumes the guest (unless NoResume is set).
 func (m *Machine) Restore(ctx context.Context, r Restore) error {
 	backend := map[string]any{"backend_type": "File", "backend_path": r.Mem}
 	if r.UffdSocket != "" {
 		backend = map[string]any{"backend_type": "Uffd", "backend_path": r.UffdSocket}
 	}
-	body := map[string]any{"snapshot_path": r.State, "mem_backend": backend, "resume_vm": true,
+	body := map[string]any{"snapshot_path": r.State, "mem_backend": backend, "resume_vm": !r.NoResume,
 		"clock_realtime": r.ClockRealtime}
 	if r.Tap != "" {
 		body["network_overrides"] = []map[string]string{{"iface_id": "eth0", "host_dev_name": r.Tap}}
