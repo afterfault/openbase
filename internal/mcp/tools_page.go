@@ -665,6 +665,9 @@ func (s *Server) pageTools() {
 				}
 			}
 			res := result{images: []image{{shown, mime}}}
+			if from, to := browser.ImageWidth(img), browser.ImageWidth(shown); from > to {
+				res.text = fmt.Sprintf("scaled from %d to %d px wide; dx and dy of drag and scroll count page pixels, not this image's", from, to)
+			}
 			// The caller gets the page as it is; a stored copy has its form
 			// fields painted over, and the strict setting stores none.
 			strict := k.strict(ctx)
@@ -684,13 +687,13 @@ func (s *Server) pageTools() {
 				if err != nil {
 					return result{}, err
 				}
-				res.text = "saved: " + p
+				res.text = strings.TrimSpace(res.text + "\n" + "saved: " + p)
 			} else if in.Save {
 				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
 				}
-				res.text = "saved: " + s.d.API.ArtifactURL(a.ID)
+				res.text = strings.TrimSpace(res.text + "\n" + "saved: " + s.d.API.ArtifactURL(a.ID))
 			}
 			return res, nil
 		})

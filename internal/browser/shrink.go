@@ -46,6 +46,15 @@ func Shrink(img []byte, width, quality int) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// ImageWidth is the width in pixels of a JPEG or PNG image, 0 for anything else.
+func ImageWidth(img []byte) int {
+	c, _, err := image.DecodeConfig(bytes.NewReader(img))
+	if err != nil {
+		return 0
+	}
+	return c.Width
+}
+
 // span is the source pixels one output pixel covers along an axis: from
 // first on, each with its share. The shares add up to 1.
 type span struct {
