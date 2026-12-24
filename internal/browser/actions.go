@@ -1284,7 +1284,7 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		if r.ErrorText != "" {
 			hint := ""
 			if strings.Contains(url, "localhost") || strings.Contains(url, "127.0.0.1") {
-				hint = " (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)"
+				hint = TunnelHint
 			}
 			return "", fmt.Errorf("navigation to %s failed: %s%s", url, r.ErrorText, hint)
 		}
@@ -1292,6 +1292,11 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 	time.Sleep(50 * time.Millisecond)
 	return b.waitLoad(ctx, tab, timeout)
 }
+
+// TunnelHint follows a failed load of a localhost URL. It is true of a
+// server's browser only: one on this machine reaches its localhost, so local
+// mode and openbase b take the hint out.
+const TunnelHint = " (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)"
 
 // httpAnswered are the navigation errors Chromium reports for an HTTP
 // response it would not render: the server answered, so the load has a
@@ -1752,7 +1757,11 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 			return nil, staleError(o.Target, err)
 		}
 		if n > 0 {
-			defer func() { _ = b.eval(context.WithoutCancel(ctx), tab, restoreOverlaysJS, nil) }()
+			defer func() {
+				cctx, cancel := cleanup(ctx)
+				defer cancel()
+				_ = b.eval(cctx, tab, restoreOverlaysJS, nil)
+			}()
 		}
 	case o.FullPage:
 		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {
