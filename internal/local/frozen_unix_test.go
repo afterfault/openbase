@@ -23,7 +23,7 @@ func shorten(t *testing.T, v *time.Duration, d time.Duration) {
 
 // frozenBrowser leases a real browser from a new daemon, connects to it and
 // freezes it (SIGSTOP: alive, pipe open, no answers).
-func frozenBrowser(t *testing.T, ctx context.Context) (dir, chrome string, rep Reply, b *browser.Browser) {
+func frozenBrowser(ctx context.Context, t *testing.T) (dir, chrome string, rep Reply, b *browser.Browser) {
 	t.Helper()
 	chrome = testChrome(t)
 	dir, _ = startDaemon(t, DaemonOptions{Grace: 200 * time.Millisecond, Idle: time.Minute})
@@ -51,7 +51,7 @@ func TestLeaseReplacesAFrozenBrowser(t *testing.T) {
 	shorten(t, &leaseAnswerWait, 500*time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	dir, chrome, old, _ := frozenBrowser(t, ctx)
+	dir, chrome, old, _ := frozenBrowser(ctx, t)
 	c, err := Dial(ctx, ClientOptions{Dir: dir, Spawn: noSpawn})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestWatchEndsCallsOnAFrozenBrowser(t *testing.T) {
 	shorten(t, &watchAnswerWait, 700*time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	_, _, _, b := frozenBrowser(t, ctx)
+	_, _, _, b := frozenBrowser(ctx, t)
 	start := time.Now()
 	_, err := b.Navigate(ctx, "", "data:text/html,<h1>ok</h1>", 50*time.Second)
 	if err == nil {

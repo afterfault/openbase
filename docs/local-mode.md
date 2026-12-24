@@ -231,7 +231,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `screenshot` | yes | `save: true` writes the file under `~/.openbase/local/screenshots` and returns its path |
 | `extract` | yes | same arguments and output as server mode |
 | `query` | yes | same arguments and output as server mode |
-| `check_page` | yes | same arguments and output as server mode |
+| `check_page` | yes | same arguments and output as server mode; with [safe actions](#safe-actions) on, only `inTab=true`, since a throwaway browser context is not held |
 | `evaluate` | yes | always on: it is your own browser (a server project turns it on per project) |
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |

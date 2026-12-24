@@ -13,18 +13,21 @@ import (
 type PageState int
 
 const (
-	// PageHung: the page answers nothing, and stopping its script did not
+	// PageHung is a page that answers nothing, and stopping its script did not
 	// help. Another tab of the same browser still works.
 	PageHung PageState = iota
-	// PageBusy: the page answers nothing yet. Its script was left running:
+	// PageBusy is a page that answers nothing yet. Its script was left running:
 	// a heavy page can be busy for a minute and then recover, and stopping
 	// it could cut off what it was doing.
 	PageBusy
-	// PageAnswers: the page answers. It was busy when the call ran, or the
+	// PageKept is PageBusy on a second call, but the caller may not stop
+	// the page's script.
+	PageKept
+	// PageAnswers is a page that answers. It was busy when the call ran, or the
 	// call waited on something that never came.
 	PageAnswers
-	// PageFreed: a script held the page without a pause; it was stopped,
-	// and the page answers again.
+	// PageFreed is a page that answers again: a script held it without a
+	// pause, and was stopped.
 	PageFreed
 )
 
@@ -44,8 +47,10 @@ const stopTries = 3
 // Runtime.terminateExecution without waiting for the page's main thread, so
 // the script can be stopped and the page kept, with its state and logins.
 // That happens only when a second call within stopAgain went unanswered, and
-// never on a page that answers. It does not wait for the tab's other calls.
-func (b *Browser) Unstick(ctx context.Context, tabID string) PageState {
+// never on a page that answers, nor when mayStop says no: a script stopped
+// under a person at work, or in someone else's tab, is their loss. It does
+// not wait for the tab's other calls.
+func (b *Browser) Unstick(ctx context.Context, tabID string, mayStop func(context.Context) bool) PageState {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return PageHung
@@ -62,6 +67,9 @@ func (b *Browser) Unstick(ctx context.Context, tabID string) PageState {
 	b.mu.Unlock()
 	if !again {
 		return PageBusy
+	}
+	if !mayStop(ctx) {
+		return PageKept
 	}
 	// One stop ends one task. A page that queued many (a chat page rendering
 	// an answer faster than it can draw it) goes on with the next, so stop a

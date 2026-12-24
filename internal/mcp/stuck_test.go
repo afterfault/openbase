@@ -14,6 +14,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/afterfault/openbase/internal/browser"
+	"github.com/afterfault/openbase/internal/store"
 )
 
 func TestStuckLimit(t *testing.T) {
@@ -62,7 +63,7 @@ func TestStuckPageEndsTheCall(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a call on a page that never answers did not end")
 	}
-	err := k.stuck(run, nil, run.Err())
+	err := k.stuck(run, run.Err())
 	var ps *pageStuck
 	if !errors.As(err, &ps) {
 		t.Fatalf("error %v is not the page deadline", err)
@@ -81,6 +82,7 @@ func TestStuckSaysWhatToDo(t *testing.T) {
 	for page, want := range map[browser.PageState]string{
 		browser.PageAnswers: "call it again",
 		browser.PageBusy:    "wait a little, then call extract again",
+		browser.PageKept:    "It was left running",
 		browser.PageFreed:   "may be incomplete",
 		browser.PageHung:    "tabs action=open",
 	} {
@@ -91,6 +93,31 @@ func TestStuckSaysWhatToDo(t *testing.T) {
 		if page != browser.PageHung && strings.Contains(msg, "session_create") {
 			t.Errorf("%s: %q gives up a session that still works", pageStates[page], msg)
 		}
+	}
+}
+
+// Stopping a page's script is driving, even for a call that only read the
+// page: not while a person has control.
+func TestAPersonsPageIsNotStopped(t *testing.T) {
+	l, err := newLocal(LocalOptions{Dir: t.TempDir(), Mode: ModeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &call{s: l.s, tool: "extract"}
+	if !k.mayStop(t.Context()) {
+		t.Fatal("an agent that has control may not free its page")
+	}
+	l.setControl(store.HolderHuman, "a person")
+	if k.mayStop(t.Context()) {
+		t.Fatal("a reading call may stop the page a person is using")
+	}
+	l.setControl(store.HolderAgent, "")
+	if (&call{s: l.s, tool: "check_page"}).mayStop(t.Context()) {
+		t.Fatal("check_page may stop the agent's own tab for a page in a throwaway one")
+	}
+	// Without a way to tell who has control, no.
+	if (&call{s: &Server{}, tool: "extract"}).mayStop(t.Context()) {
+		t.Fatal("a page may be stopped though control is unknown")
 	}
 }
 
@@ -115,14 +142,14 @@ func TestStuckKeepsOtherErrors(t *testing.T) {
 	run, done := k.watch(t.Context(), json.RawMessage(`{}`))
 	k.armWatch()
 	other := errors.New("element e5 is not visible")
-	if got := k.stuck(run, nil, other); !errors.Is(got, other) {
+	if got := k.stuck(run, other); !errors.Is(got, other) {
 		t.Fatalf("stuck(%v) = %v", other, got)
 	}
 	done()
-	if got := k.stuck(run, nil, other); !errors.Is(got, other) {
+	if got := k.stuck(run, other); !errors.Is(got, other) {
 		t.Fatalf("after done, stuck(%v) = %v", other, got)
 	}
-	if got := k.stuck(run, nil, nil); got != nil {
+	if got := k.stuck(run, nil); got != nil {
 		t.Fatalf("stuck(nil) = %v", got)
 	}
 	// A tool with no deadline keeps its context.

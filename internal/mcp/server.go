@@ -764,6 +764,7 @@ type call struct {
 	warn    string   // a line appended to the result, such as a near end
 	kept    bool     // the call's session was extended already
 	b       *browser.Browser
+	page    string   // target of the tab the call acts on (on)
 	notes   []string // crash notes to put at the top of the response
 	// halt stops a driving call, with a *humanInControl cause, when a
 	// person takes control while it runs, or a *tabOwned one when its tab is
@@ -846,8 +847,8 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 			run, done := k.watch(ctx, raw)
 			defer done()
 			res, err := h(run, k, in)
-			k.noteStopped(raw, err)
-			return res, k.stuck(run, raw, err)
+			k.noteStopped(err)
+			return res, k.stuck(run, err)
 		})
 		return
 	}
@@ -879,8 +880,8 @@ func add[In any](s *Server, t *sdk.Tool, h func(ctx context.Context, k *call, in
 		} else if err != nil && errors.As(cause, &owned) {
 			err = owned
 		}
-		k.noteStopped(req.Params.Arguments, err)
-		err = k.stuck(run, req.Params.Arguments, err)
+		k.noteStopped(err)
+		err = k.stuck(run, err)
 		if res.verdict.has {
 			k.verdict = res.verdict
 		}

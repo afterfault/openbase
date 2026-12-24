@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+func yes(context.Context) bool { return true }
+
 // A page whose script never pauses answers no call. One unanswered call
 // leaves the script alone (a heavy page may recover); a second one stops it,
 // and the tab works again. Runtime.terminateExecution is answered even then.
@@ -35,21 +37,25 @@ func TestUnstickStopsAScriptOnTheSecondCall(t *testing.T) {
 		}
 		return nil, ""
 	})
-	if got := b.Unstick(t.Context(), ""); got != PageBusy || stops.Load() != 0 {
+	if got := b.Unstick(t.Context(), "", yes); got != PageBusy || stops.Load() != 0 {
 		t.Fatalf("first unanswered call: %v, %d scripts stopped; want PageBusy and none", got, stops.Load())
 	}
 	if n := b.StoppedNote(""); n != "" {
 		t.Fatalf("a warning though nothing was stopped: %q", n)
 	}
-	if got := b.Unstick(t.Context(), ""); got != PageFreed || stops.Load() != 1 {
+	no := func(context.Context) bool { return false }
+	if got := b.Unstick(t.Context(), "", no); got != PageKept || stops.Load() != 0 {
+		t.Fatalf("a script the caller may not stop: %v, %d scripts stopped; want PageKept and none", got, stops.Load())
+	}
+	if got := b.Unstick(t.Context(), "", yes); got != PageFreed || stops.Load() != 1 {
 		t.Fatalf("second unanswered call: %v, %d scripts stopped; want PageFreed and one", got, stops.Load())
 	}
-	if got := b.Unstick(t.Context(), ""); got != PageAnswers || stops.Load() != 1 {
+	if got := b.Unstick(t.Context(), "", yes); got != PageAnswers || stops.Load() != 1 {
 		t.Fatalf("a page that answers: %v, %d scripts stopped; want PageAnswers and no more", got, stops.Load())
 	}
 	// It answered in between, so the next hang starts over.
 	looping.Store(true)
-	if got := b.Unstick(t.Context(), ""); got != PageBusy {
+	if got := b.Unstick(t.Context(), "", yes); got != PageBusy {
 		t.Fatalf("a new hang: %v, want PageBusy", got)
 	}
 }
@@ -64,11 +70,11 @@ func TestUnstickReportsAPageNothingHelps(t *testing.T) {
 		}
 		return nil, ""
 	})
-	b.Unstick(t.Context(), "")
-	if got := b.Unstick(t.Context(), ""); got != PageHung {
+	b.Unstick(t.Context(), "", yes)
+	if got := b.Unstick(t.Context(), "", yes); got != PageHung {
 		t.Fatalf("a dead page: %v, want PageHung", got)
 	}
-	if got := b.Unstick(t.Context(), "t99"); got != PageHung {
+	if got := b.Unstick(t.Context(), "t99", yes); got != PageHung {
 		t.Fatalf("a tab that is gone: %v, want PageHung", got)
 	}
 }
@@ -101,10 +107,10 @@ func TestRealUnstickEndlessLoop(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if got := b.Unstick(ctx, ""); got != PageBusy {
+	if got := b.Unstick(ctx, "", yes); got != PageBusy {
 		t.Fatalf("first: %v, want PageBusy", got)
 	}
-	if got := b.Unstick(ctx, ""); got != PageFreed {
+	if got := b.Unstick(ctx, "", yes); got != PageFreed {
 		t.Fatalf("second: %v, want PageFreed", got)
 	}
 	text, _, err := b.Extract(ctx, "", Target{}, true, false, 0)
