@@ -151,6 +151,14 @@ type Tab struct {
 	// loading is set while the main frame navigates: from the request or
 	// start of a navigation until it stops loading.
 	loading bool
+	// unanswered is when a call last ran into its deadline with the page
+	// still giving no answer (Unstick).
+	unanswered    time.Time
+	unansweredDoc int // docs then
+	// stopped says Unstick stopped a script of the document that docs was
+	// stoppedDoc for (StoppedNote).
+	stopped    bool
+	stoppedDoc int
 	// actedAt is when Settle last saw an action end, for quiet's grace.
 	actedAt time.Time
 	// handler is set by an action that usually runs a page handler (a
