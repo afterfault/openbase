@@ -14,6 +14,7 @@ func firecrackerEnv(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPENBASE_RUNTIME": "firecracker", "OPENBASE_FIRECRACKER_EXPERIMENTAL": "true", "OPENBASE_FIRECRACKER_SNAPSHOT": "/srv/fc/base",
 		"OPENBASE_FIRECRACKER_SUBNET": "", "OPENBASE_FIRECRACKER_MEMORY": "", "OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "", "OPENBASE_WARM_POOLS": "",
+		"OPENBASE_FIRECRACKER_CHECKPOINT_DIR": "", "OPENBASE_FIRECRACKER_CHECKPOINTS": "",
 		"OPENBASE_EGRESS_ALLOW": "", "OPENBASE_FIRECRACKER_BRIDGE": "", "OPENBASE_WARM_POOL_SIZE": "",
 	} {
 		t.Setenv(k, v)
@@ -48,6 +49,15 @@ func TestFirecrackerSettings(t *testing.T) {
 		if _, err = Load(); err == nil {
 			t.Errorf("OPENBASE_FIRECRACKER_PREWARM=%q accepted", bad)
 		}
+	}
+	t.Setenv("OPENBASE_FIRECRACKER_PREWARM", "")
+	if f.CheckpointDir != "" || f.FullCheckpoints {
+		t.Fatalf("checkpoint defaults: %+v", f)
+	}
+	t.Setenv("OPENBASE_FIRECRACKER_CHECKPOINT_DIR", "/dev/shm/openbase")
+	t.Setenv("OPENBASE_FIRECRACKER_CHECKPOINTS", "full")
+	if c, err = Load(); err != nil || c.Firecracker.CheckpointDir != "/dev/shm/openbase" || !c.Firecracker.FullCheckpoints {
+		t.Fatalf("checkpoint settings: %+v %v", c.Firecracker, err)
 	}
 }
 
@@ -121,7 +131,7 @@ func TestFirecrackerRefusesEgressAllowlists(t *testing.T) {
 func TestFirecrackerRefusesBadSettings(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPENBASE_FIRECRACKER_SNAPSHOT": "", "OPENBASE_FIRECRACKER_SUBNET": "fd00::/64", "OPENBASE_FIRECRACKER_MEMORY": "huge",
-		"OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "-1m",
+		"OPENBASE_FIRECRACKER_CHECKPOINT_TTL": "-1m", "OPENBASE_FIRECRACKER_CHECKPOINTS": "incremental",
 	} {
 		firecrackerEnv(t)
 		t.Setenv(k, v)

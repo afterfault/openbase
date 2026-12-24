@@ -43,6 +43,9 @@ type Driver struct {
 	pages  *PageServer
 	plan   *PrefetchPlan
 	events chan runtime.Event
+	// diff is true when checkpoints are diff snapshots
+	// (Config.FullCheckpoints off): microVMs load with dirty page tracking.
+	diff bool
 
 	mu        sync.Mutex
 	vms       map[string]*vm
@@ -84,6 +87,14 @@ type vm struct {
 	// op orders pause, resume and checkpoint, which all change the vCPUs'
 	// state.
 	op sync.Mutex
+	// image is the memory file the guest's memory equals but for the pages
+	// written since (the dirty page log): the file it was restored from,
+	// then its last checkpoint's. Open, it outlives a deleted checkpoint.
+	// Nil when unknown, as after a failed snapshot: the next checkpoint is
+	// then full. Guarded by op.
+	image *os.File
+	// last describes the last checkpoint (tests read it). Guarded by op.
+	last checkpointStats
 	// release frees the host resources the microVM held (its tap and page
 	// server) exactly once, whether it was removed or crashed. Its slot is
 	// freed only after, so a tap of the same name is never another VM's.
@@ -174,6 +185,17 @@ func New(cfg Config) (*Driver, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.Dir, "vms"), 0o700); err != nil {
 		d.Close()
 		return nil, err
+	}
+	if err := os.MkdirAll(cfg.checkpoints(), 0o700); err != nil {
+		d.Close()
+		return nil, err
+	}
+	if !cfg.FullCheckpoints {
+		if err := exactHoles(cfg.checkpoints()); err != nil {
+			d.Close()
+			return nil, err
+		}
+		d.diff = true
 	}
 	return d, nil
 }
@@ -350,6 +372,11 @@ func (d *Driver) makeWarm(ctx context.Context) (_ *warmVM, err error) {
 			d.dropWarm(w)
 		}
 	}()
+	// A slot past the subnet has no address: a start that took it would fail
+	// while a freed address waits.
+	if _, _, _, err = identity(d.cfg.Subnet, w.slot); err != nil {
+		return nil, err
+	}
 	w.tap = tapName(w.slot)
 	w.dir = filepath.Join(d.cfg.Dir, "pre", w.id)
 	if err = os.MkdirAll(w.dir, 0o700); err != nil {
@@ -491,10 +518,13 @@ func (d *Driver) Start(ctx context.Context, l runtime.Launch) (runtime.Instance,
 		return runtime.Instance{}, err
 	}
 	claim := contract.ClaimRequest{SessionID: l.SessionID, Token: l.Token, Config: l.Config}
+	image := d.openImage(d.cfg.Snapshot)
 	v, err := d.restore(ctx, d.cfg.Snapshot, l.SessionID, &claim)
 	if err != nil {
+		closeImage(image)
 		return runtime.Instance{}, err
 	}
+	d.setImage(v, image)
 	return d.instance(v), nil
 }
 
@@ -557,7 +587,8 @@ func (d *Driver) restore(ctx context.Context, snap, session string, claim *contr
 			return nil, err
 		}
 	}
-	r := Restore{State: filepath.Join(snap, "vm.snap"), Mem: filepath.Join(snap, "mem.snap"), Tap: v.tap, Vsock: filepath.Join(v.dir, "v.sock")}
+	r := Restore{State: filepath.Join(snap, "vm.snap"), Mem: filepath.Join(snap, "mem.snap"), Tap: v.tap, Vsock: filepath.Join(v.dir, "v.sock"),
+		TrackDirtyPages: d.diff}
 	if base && d.pages != nil {
 		r.UffdSocket = filepath.Join(v.dir, "uffd.sock")
 		if v.us, err = d.pages.Listen(r.UffdSocket, false); err != nil {
@@ -666,6 +697,7 @@ func (d *Driver) drop(v *vm) {
 	if v.m != nil {
 		v.m.Kill()
 	}
+	d.setImage(v, nil)
 	d.release(v)
 	if v.console != nil {
 		_ = v.console.Close()
@@ -792,32 +824,62 @@ func (d *Driver) setPaused(ctx context.Context, id string, paused bool) error {
 	return err
 }
 
-// Checkpoint writes a full snapshot of a microVM, which keeps running: its
-// vCPUs stop only while Firecracker writes the snapshot, then go on where
-// they were, with the same session, address and connections. A microVM that
-// was paused stays paused.
+// Checkpoint writes a snapshot of a microVM, which keeps running: its vCPUs
+// stop only while Firecracker writes the snapshot, then go on where they
+// were, with the same session, address and connections. A microVM that was
+// paused stays paused.
+//
+// With diff checkpoints the vCPUs stop only while Firecracker writes the
+// pages the guest wrote since its last snapshot or restore. Every other page
+// equals the microVM's image, which nothing writes, so it is copied from
+// there once the vCPUs run again, and the checkpoint is still the guest as it
+// was when they stopped. A failed snapshot or copy forgets the image, since
+// Firecracker may have marked pages clean that it did not write; the next
+// checkpoint is then full.
+//
+// The files are not synced to disk: a checkpoint serves forks on this host
+// while it runs, and Restore refuses one written before the host restarted.
 func (d *Driver) Checkpoint(ctx context.Context, id string) (string, error) {
 	v, err := d.get(id)
 	if err != nil {
 		return "", err
 	}
+	info, err := os.Stat(filepath.Join(d.cfg.Snapshot, "mem.snap"))
+	if err != nil {
+		return "", err
+	}
+	root := d.cfg.checkpoints()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	// Guest memory, and room for the device state.
+	if err := hasRoom(root, info.Size()+1<<20); err != nil {
+		return "", err
+	}
 	snap := randHex(12)
-	dir := filepath.Join(d.cfg.Dir, "checkpoints", snap)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir := filepath.Join(root, snap)
+	mem := filepath.Join(dir, "mem.snap")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := writeBoot(dir); err != nil {
+		_ = os.RemoveAll(dir)
 		return "", err
 	}
 	v.op.Lock()
 	defer v.op.Unlock()
+	diff := d.diff && v.image != nil
 	d.mu.Lock()
 	paused := v.paused
 	d.mu.Unlock()
+	t0 := time.Now()
 	if !paused {
 		if err := v.m.Pause(ctx); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
 	}
-	err = v.m.Snapshot(ctx, filepath.Join(dir, "vm.snap"), filepath.Join(dir, "mem.snap"))
+	err = v.m.CreateSnapshot(ctx, SnapshotRequest{State: filepath.Join(dir, "vm.snap"), Mem: mem, Diff: diff, Sync: d.cfg.syncCheckpoints})
 	if !paused {
 		// The source resumes whether or not the snapshot was written, even
 		// when the caller has gone.
@@ -828,11 +890,72 @@ func (d *Driver) Checkpoint(ctx context.Context, id string) (string, error) {
 			err = fmt.Errorf("firecracker: resume after the snapshot: %w", rerr)
 		}
 	}
+	st := checkpointStats{pause: time.Since(t0), diff: diff, written: info.Size()}
+	if err == nil && diff {
+		t1 := time.Now()
+		st.written, err = fillHoles(mem, v.image)
+		st.fill = time.Since(t1)
+	}
 	if err != nil {
+		d.setImageLocked(v, nil)
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
+	v.last = st
+	d.setImageLocked(v, d.openFile(mem))
 	return snap, nil
+}
+
+// checkpointStats describes a checkpoint: how long the vCPUs stopped, whether
+// it was a diff, the bytes Firecracker wrote and how long the copy took.
+type checkpointStats struct {
+	pause, fill time.Duration
+	diff        bool
+	written     int64
+}
+
+// openImage opens the memory file of snapshot directory snap, which a
+// microVM about to be restored from it will equal: the image its first diff
+// checkpoint is completed from. It is nil without diff checkpoints, or on an
+// error, after which that first checkpoint is full.
+func (d *Driver) openImage(snap string) *os.File {
+	return d.openFile(filepath.Join(snap, "mem.snap"))
+}
+
+func (d *Driver) openFile(mem string) *os.File {
+	if !d.diff {
+		return nil
+	}
+	f, err := os.Open(mem) // #nosec G304 -- a snapshot file this driver names
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+func closeImage(f *os.File) {
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+// setImage replaces a microVM's image; a removed microVM keeps none.
+func (d *Driver) setImage(v *vm, f *os.File) {
+	v.op.Lock()
+	defer v.op.Unlock()
+	d.mu.Lock()
+	removed := v.removed
+	d.mu.Unlock()
+	if removed {
+		closeImage(f)
+		f = nil
+	}
+	d.setImageLocked(v, f)
+}
+
+func (d *Driver) setImageLocked(v *vm, f *os.File) {
+	closeImage(v.image)
+	v.image = f
 }
 
 // LiveCheckpoints is true: Checkpoint leaves the microVM running.
@@ -847,7 +970,7 @@ func (d *Driver) DeleteSnapshot(_ context.Context, snapshot string) error {
 	if !validSnapshot(snapshot) {
 		return nil
 	}
-	return os.RemoveAll(filepath.Join(d.cfg.Dir, "checkpoints", snapshot))
+	return os.RemoveAll(filepath.Join(d.cfg.checkpoints(), snapshot))
 }
 
 // validSnapshot reports whether snapshot is a checkpoint name Checkpoint
@@ -862,14 +985,20 @@ func (d *Driver) Restore(ctx context.Context, snapshot, session string) (runtime
 	if !validSnapshot(snapshot) {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
-	dir := filepath.Join(d.cfg.Dir, "checkpoints", snapshot)
+	dir := filepath.Join(d.cfg.checkpoints(), snapshot)
 	if _, err := os.Stat(filepath.Join(dir, "vm.snap")); err != nil {
 		return runtime.Instance{}, contract.ErrNotFound
 	}
+	if !sameBoot(dir) {
+		return runtime.Instance{}, fmt.Errorf("%w: checkpoint %s was written before the host restarted", contract.ErrNotFound, snapshot)
+	}
+	image := d.openImage(dir)
 	v, err := d.restore(ctx, dir, session, nil)
 	if err != nil {
+		closeImage(image)
 		return runtime.Instance{}, err
 	}
+	d.setImage(v, image)
 	return d.instance(v), nil
 }
 
@@ -878,12 +1007,17 @@ func (d *Driver) Policy() string { return d.policy }
 
 // Maintain deletes checkpoints older than CheckpointTTL.
 func (d *Driver) Maintain(context.Context, func(runtime.Event)) error {
-	dir := filepath.Join(d.cfg.Dir, "checkpoints")
+	dir := d.cfg.checkpoints()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil //nolint:nilerr // none yet
 	}
 	for _, e := range entries {
+		// OPENBASE_FIRECRACKER_CHECKPOINT_DIR can name a directory that
+		// holds other things (/dev/shm): touch only what a checkpoint is.
+		if !e.IsDir() || !validSnapshot(e.Name()) {
+			continue
+		}
 		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > d.cfg.CheckpointTTL {
 			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
