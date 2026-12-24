@@ -40,7 +40,8 @@ const DefaultStdioProfile = ProfileCore
 // CoreTools are the tools the core profile lists.
 var CoreTools = map[string]bool{
 	"navigate": true, "snapshot": true, "click": true, "fill": true, "type": true, "press": true,
-	"select_option": true, "query": true, "screenshot": true, "wait_for": true, "tabs": true, "handoff": true,
+	"select_option": true, "scroll": true, "query": true, "screenshot": true, "wait_for": true, "tabs": true,
+	"handoff": true,
 	// Page tools start a session by themselves, so session_create (a large
 	// schema) answers by name; ending one frees a server's browser.
 	"session_release": true,

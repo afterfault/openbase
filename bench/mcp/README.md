@@ -49,7 +49,7 @@ node compare.mjs --runs 5 --openbase "$(command -v openbase)"
 2026-12-06, Linux container (4 vCPU), headless Chromium 1243, 5 runs each,
 OpenBase core profile, Playwright MCP 0.0.86, Chrome DevTools MCP 1.15.0, T3
 Code `dc6ce654`. "Before" is the core profile without the repeated-landmark
-and duplicate-text changes (`internal/mcp-speed`). The core profile lists 13 tools since `session_release` joined it.
+and duplicate-text changes (`internal/mcp-speed`). The core profile lists 14 tools since `session_release` and `scroll` joined it.
 
 shop:
 
