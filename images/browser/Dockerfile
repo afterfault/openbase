@@ -25,14 +25,14 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # "Updating Chromium"; scripts/chromium-bump.sh does it);
 # scripts/chromium-freshness.sh fails when CHROMIUM is more than one major
 # behind Chrome stable.
-ARG SNAPSHOT=20261128T060000Z
-ARG CHROMIUM=156.0.8078.114-1~deb13u1
+ARG SNAPSHOT=20261209T000000Z
+ARG CHROMIUM=156.0.8078.129-1~deb13u1
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
  && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}/ trixie-security main" >> /etc/apt/sources.list \
  && apt-get -o Acquire::Retries=3 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-      chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables \
+      chromium="${CHROMIUM}" chromium-common="${CHROMIUM}" ca-certificates libnss3-tools tzdata xvfb tini iptables nftables \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
       pulseaudio pulseaudio-utils \
  && cd /tmp && apt-get -o Acquire::Retries=3 download fonts-crosextra-carlito fonts-crosextra-caladea \

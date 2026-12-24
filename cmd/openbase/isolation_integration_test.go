@@ -303,6 +303,44 @@ func hostileNeighbour(t *testing.T, f *stack, project string) {
 		}
 	})
 
+	t.Run("dns", func(t *testing.T) {
+		const udpQ = `\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01`
+		const tcpQ = `\x00\x1d` + udpQ
+		dnsProbe := func(user string, resolvers []string) map[string]bool {
+			var b strings.Builder
+			for _, ip := range resolvers {
+				fmt.Fprintf(&b, `if timeout 3 bash -c 'exec 3<>/dev/udp/%s/53 && printf "%s" >&3 && got=$(dd bs=512 count=1 <&3 2>/dev/null | head -c 2 | od -An -tx1 | tr -d " \n") && [ "$got" = "1234" ]' 2>/dev/null; then echo 'open udp/%s'; else echo 'closed udp/%s'; fi`+"\n", ip, udpQ, ip, ip)
+				fmt.Fprintf(&b, `if timeout 3 bash -c 'exec 3<>/dev/tcp/%s/53 && printf "%s" >&3 && got=$(head -c 4 <&3 2>/dev/null | od -An -tx1 | tr -d " \n") && [ "${got:4:4}" = "1234" ]' 2>/dev/null; then echo 'open tcp/%s'; else echo 'closed tcp/%s'; fi`+"\n", ip, tcpQ, ip, ip)
+			}
+			out, err := exec.CommandContext(t.Context(), "docker", "exec", "-u", user, sa.name, "bash", "-c", b.String()).CombinedOutput()
+			if err != nil {
+				t.Fatalf("dns probe as %s in %s: %v: %s", user, sa.name, err, out)
+			}
+			got := map[string]bool{}
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				state, target, _ := strings.Cut(line, " ")
+				got[target] = state == "open"
+			}
+			return got
+		}
+		// Prove the probe can fail: check that a public resolver answers root
+		// on UDP and TCP 53 from this host.
+		rootGot := dnsProbe("0:0", []string{"1.1.1.1"})
+		if !rootGot["udp/1.1.1.1"] || !rootGot["tcp/1.1.1.1"] {
+			t.Logf("public DNS not reachable as root from this host (%v); skipping public resolver refusal check", rootGot)
+			return
+		}
+		browserGot := dnsProbe("10001:10001", []string{"1.1.1.1", "8.8.8.8"})
+		for _, target := range []string{"udp/1.1.1.1", "tcp/1.1.1.1", "udp/8.8.8.8", "tcp/8.8.8.8"} {
+			if browserGot[target] {
+				t.Errorf("A's browser user sent DNS directly to %s", target)
+			}
+		}
+		if out := inside(t, sa, "timeout 5 getent hosts example.com || true"); out == "" {
+			t.Error("A's browser user cannot resolve example.com through Docker's resolver")
+		}
+	})
+
 	t.Run("control plane", func(t *testing.T) {
 		own, other := internalStatus(t, sa, a.ID), internalStatus(t, sa, b.ID)
 		if !strings.Contains(own, " 200") && !strings.Contains(own, " 204") {
@@ -451,4 +489,96 @@ func hostileNeighbour(t *testing.T, f *stack, project string) {
 			}
 		}
 	})
+}
+
+// TestFirewallSessionDNS checks a real session with the session firewall on:
+// a page loads by public name through Docker's resolver, and navigating to a
+// name that does not exist reports the same error to the CDP client under both
+// OPENBASE_EGRESS_PROXY=on (default) and OPENBASE_EGRESS_PROXY=off (where
+// Chromium probes public resolvers on port 53 after a DNS failure).
+func TestFirewallSessionDNS(t *testing.T) {
+	// Skip the public-name load if the host has no internet access.
+	internet := false
+	if c, err := net.DialTimeout("tcp", "1.1.1.1:443", 3*time.Second); err == nil {
+		_ = c.Close()
+		internet = true
+	}
+	for _, proxy := range []string{"on", "off"} {
+		t.Run("egress_proxy="+proxy, func(t *testing.T) {
+			t.Setenv("OPENBASE_EGRESS_PROXY", proxy)
+			f := newStack(t)
+			b := f.create(t, f.key, `{"keepAlive":true}`)
+			defer f.release(t, f.key, b.ID)
+			c := dial(t, b.ConnectURL)
+			s := openPage(t, c)
+			id := 10
+			if internet {
+				id++
+				raw, msg := cdpTry(t, c, id, "Page.navigate", map[string]any{"url": "https://example.com/"}, s)
+				var nav struct{ ErrorText string }
+				_ = json.Unmarshal(raw, &nav)
+				if msg != "" || nav.ErrorText != "" {
+					t.Fatalf("navigate https://example.com/: cdp=%q nav=%q", msg, nav.ErrorText)
+				}
+				body, state, ok := pageAfter(t, c, &id, s, "https://example.com/")
+				if !ok || strings.TrimSpace(body) == "" {
+					t.Fatalf("https://example.com/ did not load: ok=%v body=%q state=%s", ok, body, state)
+				}
+				id++
+				if title := evaluate(t, c, id, s, "document.title"); title != "Example Domain" {
+					t.Fatalf("https://example.com/ title = %q, want Example Domain", title)
+				}
+			}
+			for _, tc := range []struct {
+				url      string
+				wantErr  string
+				wantBody string
+			}{
+				{
+					url:      "http://no-such-host.invalid/",
+					wantErr:  map[string]string{"on": "", "off": "net::ERR_NAME_NOT_RESOLVED"}[proxy],
+					wantBody: map[string]string{"on": "Destination unreachable", "off": "DNS_PROBE_FINISHED_NXDOMAIN"}[proxy],
+				},
+				{
+					url:     "https://no-such-host.invalid/",
+					wantErr: map[string]string{"on": "net::ERR_TUNNEL_CONNECTION_FAILED", "off": "net::ERR_NAME_NOT_RESOLVED"}[proxy],
+				},
+			} {
+				id++
+				start := time.Now()
+				raw, msg := cdpTry(t, c, id, "Page.navigate", map[string]any{"url": tc.url}, s)
+				elapsed := time.Since(start)
+				var nav struct{ ErrorText string }
+				_ = json.Unmarshal(raw, &nav)
+				if msg != "" || nav.ErrorText != tc.wantErr {
+					t.Errorf("proxy=%s %s: cdp=%q navErr=%q, want %q", proxy, tc.url, msg, nav.ErrorText, tc.wantErr)
+				}
+				if tc.wantBody != "" {
+					deadline := time.Now().Add(5 * time.Second)
+					var got string
+					for {
+						id++
+						evalRaw, evalMsg := cdpTry(t, c, id, "Runtime.evaluate", map[string]any{
+							"expression":    "document.body ? document.body.innerText : ''",
+							"returnByValue": true,
+						}, s)
+						var r struct{ Result struct{ Value string } }
+						_ = json.Unmarshal(evalRaw, &r)
+						got = strings.TrimSpace(r.Result.Value)
+						if evalMsg == "" && strings.Contains(got, tc.wantBody) {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Errorf("proxy=%s %s: page text %q does not contain %q (dur=%s)", proxy, tc.url, got, tc.wantBody, elapsed.Round(time.Millisecond))
+							break
+						}
+						time.Sleep(100 * time.Millisecond)
+					}
+					t.Logf("proxy=%s %s: dur=%s navErr=%q body=%q", proxy, tc.url, elapsed.Round(time.Millisecond), nav.ErrorText, got)
+				} else {
+					t.Logf("proxy=%s %s: dur=%s navErr=%q", proxy, tc.url, elapsed.Round(time.Millisecond), nav.ErrorText)
+				}
+			}
+		})
+	}
 }

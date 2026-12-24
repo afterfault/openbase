@@ -198,12 +198,17 @@ func (d *Driver) prepareNetwork(ctx context.Context, name, control string) error
 	if self != "" && ip.IsValid() {
 		return fmt.Errorf("OPENBASE_INTERNAL_URL must name the control plane by DNS name (it is %s) when the control plane runs in a container with per-session networks; or set OPENBASE_SESSION_NETWORKS=shared", host)
 	}
-	_, err = d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{
-		Driver: "bridge", EnableIPv6: new(false),
-		Labels: map[string]string{managed: "true", networkLabel: d.cfg.SessionNetwork},
+	// Right after a burst of sessions ends, their networks may still be
+	// going: wait for those before giving up on the address pools.
+	err = d.createWaitingForDrops(ctx, func() error {
+		_, err := d.c.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+			Driver: "bridge", EnableIPv6: new(false),
+			Labels: map[string]string{managed: "true", networkLabel: d.cfg.SessionNetwork},
+		})
+		return err
 	})
 	if err != nil && !errdefs.IsConflict(err) {
-		if strings.Contains(err.Error(), "non-overlapping") || strings.Contains(err.Error(), "address pool") {
+		if poolsExhausted(err) {
 			return fmt.Errorf("create session network: %w (the Docker daemon has no address pool left; raise default-address-pools in daemon.json, or set OPENBASE_SESSION_NETWORKS=shared)", err)
 		}
 		return fmt.Errorf("create session network: %w", err)
@@ -343,30 +348,64 @@ type firewall struct {
 	host []netip.Addr
 	// allow are the operator's OPENBASE_EGRESS_ALLOW ranges and proxy pool.
 	allow []netip.Prefix
+	// dns are non-loopback IPv4 resolvers from the sandbox's /etc/resolv.conf
+	// when its network has no Docker embedded resolver (the default bridge).
+	dns []netip.Addr
 }
 
-// rules renders iptables-restore and ip6tables-restore input. Sandboxes use
-// IPv4 only, so IPv6 admits nothing but loopback.
-func (f firewall) rules() (v4, v6 string) {
-	var b strings.Builder
-	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+// verdict is what a firewall rule does with the packets it matches.
+type verdict int
+
+const (
+	accept verdict = iota
+	// reset refuses a TCP connection with a reset.
+	reset
+	// prohibit refuses with ICMP "administratively prohibited".
+	prohibit
+)
+
+// rule is one rule of the firewall. Both forms of the firewall, the
+// iptables-restore input (rules) and the nftables ruleset (nftables), are
+// rendered from the same list, so they cannot hold different policies.
+type rule struct {
+	output bool // the OUTPUT chain; INPUT otherwise
+	lo     bool // the loopback interface only
+	// tracked matches packets of established or related connections only.
+	tracked  bool
+	src, dst netip.Prefix
+	proto    string // "tcp", "udp" or "" (any)
+	dport    uint16
+	// root matches packets of sockets owned by uid 0 only: the iptables owner
+	// match, or nftables' meta skuid.
+	root    bool
+	verdict verdict
+}
+
+// table is one address family's filter table. Its INPUT and FORWARD chains
+// drop what no rule accepts; OUTPUT does too unless outputAccept is set.
+type table struct {
+	outputAccept bool
+	rules        []rule
+}
+
+// tables is the policy, for IPv4 and IPv6. Sandboxes use IPv4 only, so IPv6
+// admits nothing but loopback.
+func (f firewall) tables() (v4, v6 table) {
+	add := func(r rule) { v4.rules = append(v4.rules, r) }
 	refuse := func(p netip.Prefix) {
-		w("-A OUTPUT -d %s -p tcp -j REJECT --reject-with tcp-reset", p)
-		w("-A OUTPUT -d %s -j REJECT --reject-with icmp-admin-prohibited", p)
+		add(rule{output: true, dst: p, proto: "tcp", verdict: reset})
+		add(rule{output: true, dst: p, verdict: prohibit})
 	}
-	w("*filter")
-	w(":INPUT DROP [0:0]")
-	w(":FORWARD DROP [0:0]")
-	w(":OUTPUT ACCEPT [0:0]")
-	w("-A INPUT -i lo -j ACCEPT")
-	w("-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+	v4.outputAccept = true
+	add(rule{lo: true})
+	add(rule{tracked: true})
 	for _, p := range f.agentFrom {
 		if p.Addr().Is4() {
-			w("-A INPUT -s %s -p tcp --dport %d -j ACCEPT", p, contract.AgentPort)
+			add(rule{src: p, proto: "tcp", dport: contract.AgentPort})
 		}
 	}
-	w("-A OUTPUT -o lo -j ACCEPT")
-	w("-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+	add(rule{output: true, lo: true})
+	add(rule{output: true, tracked: true})
 	for _, a := range f.refuseFirst {
 		if a.Is4() {
 			refuse(netip.PrefixFrom(a, 32))
@@ -374,20 +413,35 @@ func (f firewall) rules() (v4, v6 string) {
 	}
 	for _, p := range f.controlTo {
 		if p.Addr().Is4() {
-			w("-A OUTPUT -d %s -p tcp --dport %d -j ACCEPT", p, f.controlPort)
+			add(rule{output: true, dst: p, proto: "tcp", dport: f.controlPort})
 		}
 	}
 	// Docker's embedded DNS server forwards the sandbox's queries from inside
 	// this namespace as root; nothing in the sandbox runs as root.
-	w("-A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT")
-	w("-A OUTPUT -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT")
+	add(rule{output: true, proto: "udp", dport: 53, root: true})
+	add(rule{output: true, proto: "tcp", dport: 53, root: true})
 	// What the operator opened (OPENBASE_EGRESS_ALLOW, the proxy pool) wins
 	// over the host's addresses: a service on the host is opened on purpose.
 	for _, p := range f.allow {
 		if p.Addr().Is4() {
-			w("-A OUTPUT -d %s -j ACCEPT", p)
+			add(rule{output: true, dst: p})
 		}
 	}
+	// On a network without Docker's embedded resolver (the default bridge),
+	// the sandbox's own processes query /etc/resolv.conf's nameservers
+	// directly on port 53; keep those resolvers reachable on port 53.
+	for _, a := range f.dns {
+		if a.Is4() && !a.IsLoopback() && !a.IsUnspecified() {
+			p := netip.PrefixFrom(a, 32)
+			add(rule{output: true, dst: p, proto: "udp", dport: 53})
+			add(rule{output: true, dst: p, proto: "tcp", dport: 53})
+		}
+	}
+	// Refuse every other query on port 53 so the session's processes resolve
+	// through Docker's embedded resolver (or an allowed range) rather than a
+	// public resolver of their choice.
+	add(rule{output: true, proto: "udp", dport: 53, verdict: prohibit})
+	add(rule{output: true, proto: "tcp", dport: 53, verdict: reset})
 	for _, a := range f.host {
 		if a.Is4() {
 			refuse(netip.PrefixFrom(a, 32))
@@ -398,16 +452,146 @@ func (f firewall) rules() (v4, v6 string) {
 			refuse(p)
 		}
 	}
-	w("COMMIT")
-	v4 = b.String()
-	v6 = "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A OUTPUT -o lo -j ACCEPT\nCOMMIT\n"
+	v6.rules = []rule{{lo: true}, {output: true, lo: true}}
 	return v4, v6
+}
+
+// rules renders iptables-restore and ip6tables-restore input.
+func (f firewall) rules() (v4, v6 string) {
+	t4, t6 := f.tables()
+	return t4.iptables(false), t6.iptables(true)
+}
+
+// nftables renders the same policy as one nftables ruleset, for nft -f. It
+// needs no xtables extension: the owner match becomes meta skuid, which
+// kernels without the iptables owner match
+// (CONFIG_NETFILTER_XT_MATCH_OWNER) still have. nft loads the whole file in
+// one transaction, both families or nothing.
+func (f firewall) nftables() string {
+	t4, t6 := f.tables()
+	return t4.nft("ip") + t6.nft("ip6")
+}
+
+func (t table) iptables(ipv6 bool) string {
+	var b strings.Builder
+	policy := "DROP"
+	if t.outputAccept {
+		policy = "ACCEPT"
+	}
+	fmt.Fprintf(&b, "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT %s [0:0]\n", policy)
+	for _, r := range t.rules {
+		chain, dir := "INPUT", "-i"
+		if r.output {
+			chain, dir = "OUTPUT", "-o"
+		}
+		b.WriteString("-A " + chain)
+		if r.lo {
+			b.WriteString(" " + dir + " lo")
+		}
+		if r.tracked {
+			b.WriteString(" -m conntrack --ctstate ESTABLISHED,RELATED")
+		}
+		if r.src.IsValid() {
+			b.WriteString(" -s " + r.src.String())
+		}
+		if r.dst.IsValid() {
+			b.WriteString(" -d " + r.dst.String())
+		}
+		if r.proto != "" {
+			b.WriteString(" -p " + r.proto)
+		}
+		if r.dport != 0 {
+			fmt.Fprintf(&b, " --dport %d", r.dport)
+		}
+		if r.root {
+			b.WriteString(" -m owner --uid-owner 0")
+		}
+		switch r.verdict {
+		case accept:
+			b.WriteString(" -j ACCEPT\n")
+		case reset:
+			b.WriteString(" -j REJECT --reject-with tcp-reset\n")
+		case prohibit:
+			if ipv6 {
+				b.WriteString(" -j REJECT --reject-with icmp6-adm-prohibited\n")
+			} else {
+				b.WriteString(" -j REJECT --reject-with icmp-admin-prohibited\n")
+			}
+		}
+	}
+	b.WriteString("COMMIT\n")
+	return b.String()
+}
+
+// nft renders a table for family ip or ip6. The table is created, deleted
+// and created again, so loading it replaces an earlier copy as
+// iptables-restore replaces the filter table.
+func (t table) nft(family string) string {
+	var b strings.Builder
+	addr, icmp := "ip", "icmp"
+	if family == "ip6" {
+		addr, icmp = "ip6", "icmpv6"
+	}
+	policy := "drop"
+	if t.outputAccept {
+		policy = "accept"
+	}
+	fmt.Fprintf(&b, "table %s openbase {}\ndelete table %s openbase\ntable %s openbase {\n", family, family, family)
+	for _, c := range []struct {
+		name, policy string
+		output       bool
+	}{{"input", "drop", false}, {"forward", "drop", false}, {"output", policy, true}} {
+		fmt.Fprintf(&b, "\tchain %s {\n\t\ttype filter hook %s priority filter; policy %s;\n", c.name, c.name, c.policy)
+		for _, r := range t.rules {
+			if c.name == "forward" || r.output != c.output {
+				continue
+			}
+			var m []string
+			if r.lo {
+				if r.output {
+					m = append(m, `oifname "lo"`)
+				} else {
+					m = append(m, `iifname "lo"`)
+				}
+			}
+			if r.tracked {
+				m = append(m, "ct state established,related")
+			}
+			if r.src.IsValid() {
+				m = append(m, addr+" saddr "+r.src.String())
+			}
+			if r.dst.IsValid() {
+				m = append(m, addr+" daddr "+r.dst.String())
+			}
+			switch {
+			case r.proto != "" && r.dport != 0:
+				m = append(m, fmt.Sprintf("%s dport %d", r.proto, r.dport))
+			case r.proto != "":
+				m = append(m, "meta l4proto "+r.proto)
+			}
+			if r.root {
+				m = append(m, "meta skuid 0")
+			}
+			switch r.verdict {
+			case accept:
+				m = append(m, "accept")
+			case reset:
+				m = append(m, "reject with tcp reset")
+			case prohibit:
+				m = append(m, "reject with "+icmp+" admin-prohibited")
+			}
+			b.WriteString("\t\t" + strings.Join(m, " ") + "\n")
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("}\n")
+	return b.String()
 }
 
 // firewallFor works out a sandbox's firewall from its network. onInstallation
 // says the sandbox is attached to the installation network too
 // (joinInstallation).
-func (d *Driver) firewallFor(ctx context.Context, name, control string, onInstallation bool) (firewall, error) {
+func (d *Driver) firewallFor(ctx context.Context, containerID, name, control string, onInstallation bool) (firewall, error) {
 	self, err := d.locate(ctx)
 	if err != nil {
 		return firewall{}, err
@@ -477,7 +661,86 @@ func (d *Driver) firewallFor(ctx context.Context, name, control string, onInstal
 	if f.allow, err = d.allowed(ctx); err != nil {
 		return firewall{}, err
 	}
+	if isDefaultBridge(n.Network) {
+		if f.dns, err = d.containerResolvers(ctx, containerID); err != nil {
+			return firewall{}, err
+		}
+	}
 	return f, nil
+}
+
+// isDefaultBridge reports whether n is Docker's built-in default bridge
+// network, which does not run Docker's embedded DNS server (127.0.0.11).
+func isDefaultBridge(n network.Inspect) bool {
+	return n.Options["com.docker.network.bridge.default_bridge"] == "true"
+}
+
+// maxResolvers is how many nameservers of a resolv.conf the C library reads
+// (MAXNS); later ones are never queried, so they get no rule.
+const maxResolvers = 3
+
+// parseResolvConf extracts the first maxResolvers unique non-loopback IPv4
+// nameserver addresses from a resolv.conf file.
+func parseResolvConf(text string) []netip.Addr {
+	var out []netip.Addr
+	for _, line := range strings.Split(text, "\n") {
+		if i := strings.IndexAny(line, "#;"); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		a, err := netip.ParseAddr(fields[1])
+		if err != nil || !a.Is4() || a.IsLoopback() || a.IsUnspecified() {
+			continue
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+		if len(out) == maxResolvers {
+			break
+		}
+	}
+	return out
+}
+
+// containerResolvers reads /etc/resolv.conf from a started sandbox and
+// returns its non-loopback IPv4 nameserver addresses.
+func (d *Driver) containerResolvers(ctx context.Context, id string) ([]netip.Addr, error) {
+	ex, err := d.c.ExecCreate(ctx, id, client.ExecCreateOptions{
+		AttachStdout: true, AttachStderr: true,
+		Cmd: []string{"/bin/cat", "/etc/resolv.conf"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+	}
+	att, err := d.c.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+	}
+	stop := context.AfterFunc(ctx, att.Close)
+	defer stop()
+	var out, errOut bytes.Buffer
+	_, _ = stdcopy.StdCopy(&out, &errOut, bufio.NewReader(att.Reader))
+	att.Close()
+	for {
+		r, err := d.c.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read sandbox resolv.conf: %w", err)
+		}
+		if !r.Running {
+			if r.ExitCode != 0 {
+				return nil, fmt.Errorf("read sandbox resolv.conf: exit %d: %s", r.ExitCode, strings.TrimSpace(errOut.String()))
+			}
+			return parseResolvConf(out.String()), nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // allowed is what the operator opened to sandboxes: OPENBASE_EGRESS_ALLOW
@@ -689,7 +952,7 @@ func (d *Driver) applyFirewall(ctx context.Context, id string, f firewall) error
 	v4, v6 := f.rules()
 	ex, err := d.c.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0:0", Privileged: true, AttachStdout: true, AttachStderr: true,
-		Env: []string{contract.EnvFirewallV4 + "=" + v4, contract.EnvFirewallV6 + "=" + v6},
+		Env: []string{contract.EnvFirewallV4 + "=" + v4, contract.EnvFirewallV6 + "=" + v6, contract.EnvFirewallNft + "=" + f.nftables()},
 		Cmd: []string{"/usr/local/bin/openbase-agent", "firewall"},
 	})
 	if err != nil {

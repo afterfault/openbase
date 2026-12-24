@@ -174,7 +174,7 @@ type Tab struct {
 	bodies bool
 	frames *frameSink
 	// live gets each screencast frame while the tab is watched (Watch).
-	live func(jpeg []byte)
+	live func(jpeg []byte, info FrameInfo)
 	// refs holds what snapshots showed for each ref, to find an element
 	// again after the page re-renders it.
 	refs map[int64]refMeta
@@ -806,7 +806,7 @@ func (b *Browser) handle(e event) {
 				tab.frames.add(p.Data, p.Metadata, false)
 			}
 			if tab.live != nil {
-				tab.live(p.Data) // under b.mu: it only keeps the frame
+				tab.live(p.Data, FrameInfo{DeviceWidth: p.Metadata.DeviceWidth, DeviceHeight: p.Metadata.DeviceHeight}) // under b.mu: it only keeps the frame
 			}
 		}
 	case e.method == "Page.frameStartedLoading" || e.method == "Page.frameRequestedNavigation":

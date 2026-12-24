@@ -21,38 +21,77 @@ import (
 	"github.com/afterfault/openbase/internal/browser"
 )
 
-// localLive is a local session's live view: a page on this machine's
-// loopback address that shows the session's active tab as it changes, for
-// a person to watch what the agent does in a headless browser. It only
-// shows: a person takes over with handoff. It runs in the openbase mcp
-// process, from the first live_view call until the connection ends, and
-// streams frames only while a page is open on it.
+// localLive is a local session's live view: the screencast of the tab a
+// person watches, shared by the page live_view serves on this machine's
+// loopback address (watch only) and the in-conversation view of MCP Apps
+// clients (live_poll, which can also take control). It runs in the
+// openbase mcp process until the connection ends, and streams frames only
+// while someone watches: an open page, or a poll in the last liveIdle.
 type localLive struct {
-	l     *localSide
-	token string
-	ln    net.Listener
-	srv   *http.Server
+	l *localSide
 
 	mu      sync.Mutex
 	frame   []byte
-	seq     uint64
-	changed chan struct{} // closed and replaced on each frame
-	viewers int
+	info    browser.FrameInfo
+	page    string // the tab frame shows
+	seq     int64
+	changed chan struct{}    // closed and replaced on each frame
+	viewers int              // open streams of the loopback page
+	polled  time.Time        // the in-conversation view's last poll
+	pin     string           // the tab that poll asked for ("" the active tab)
 	b       *browser.Browser // the browser and tab being watched
 	tab     string
 	stop    func()
+	kick    chan struct{} // wakes follow early
 	done    chan struct{}
+
+	// The loopback page, once live_view has started it.
+	token string
+	ln    net.Listener
+	srv   *http.Server
 }
 
 // liveMaxWidth is the widest frame the view streams.
 const liveMaxWidth = 1280
 
-// liveURL starts the view when it does not run yet and returns its address.
+// liveIdle is how long the screencast runs on after the in-conversation
+// view's last poll.
+const liveIdle = 15 * time.Second
+
+// liveStillAfter is how long a poll waits for the screencast's first frame
+// of a tab before it captures the tab's look itself: a still page sends
+// none.
+var liveStillAfter = 700 * time.Millisecond
+
+// liveHub returns the connection's live view, starting it if need be.
+func (l *localSide) liveHub() *localLive {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.liveHubLocked()
+}
+
+func (l *localSide) liveHubLocked() *localLive {
+	if l.live == nil {
+		v := &localLive{l: l, changed: make(chan struct{}), kick: make(chan struct{}, 1), done: make(chan struct{})}
+		go v.follow()
+		l.live = v
+	}
+	return l.live
+}
+
+// liveURL starts the loopback page when it does not run yet and returns
+// its address.
 func (l *localSide) liveURL() (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.live != nil {
-		return l.live.url(), nil
+	return l.liveHubLocked().serve()
+}
+
+func (v *localLive) serve() (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.srv != nil {
+		return v.url(), nil
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -63,11 +102,10 @@ func (l *localSide) liveURL() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("live view: %w", err)
 	}
-	v := &localLive{l: l, token: hex.EncodeToString(raw[:]), ln: ln, changed: make(chan struct{}), done: make(chan struct{})}
+	v.token, v.ln = hex.EncodeToString(raw[:]), ln
 	v.srv = &http.Server{Handler: v, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = v.srv.Serve(ln) }()
-	go v.follow()
-	l.live = v
+	srv := v.srv
+	go func() { _ = srv.Serve(ln) }()
 	return v.url(), nil
 }
 
@@ -85,21 +123,24 @@ func (v *localLive) close() {
 	default:
 	}
 	close(v.done)
-	stop := v.stop
+	stop, srv := v.stop, v.srv
 	v.stop, v.b, v.tab = nil, nil, ""
 	v.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_ = v.srv.Shutdown(ctx)
-	_ = v.srv.Close()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		_ = srv.Close()
+	}
 }
 
-// follow keeps the screencast on the session's active tab while someone
-// watches: it moves with the agent between tabs and across a browser that
-// started again, and stops when no page is open on the view.
+// follow keeps the screencast on the tab being watched (the one the view
+// asked for, else the session's active tab) while someone watches: it
+// moves with the agent between tabs and across a browser that started
+// again, and stops when no one watches.
 func (v *localLive) follow() {
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
@@ -108,17 +149,27 @@ func (v *localLive) follow() {
 		case <-v.done:
 			return
 		case <-t.C:
+		case <-v.kick:
 		}
 		v.l.mu.Lock()
 		b := v.l.b
 		v.l.mu.Unlock()
+		var list []browser.Tab
 		active := ""
 		if b != nil && b.Alive() {
-			_, active = b.Tabs()
+			list, active = b.Tabs()
 		}
 		v.mu.Lock()
-		want := v.viewers > 0 && active != ""
-		same := v.b == b && v.tab == active
+		polling := time.Since(v.polled) < liveIdle
+		if !polling {
+			v.pin = ""
+		}
+		target := active
+		if v.pin != "" && hasTab(list, v.pin) {
+			target = v.pin
+		}
+		want := (v.viewers > 0 || polling) && target != ""
+		same := v.b == b && v.tab == target
 		if want && same {
 			v.mu.Unlock()
 			continue
@@ -133,26 +184,89 @@ func (v *localLive) follow() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		stop, err := b.Watch(ctx, active, liveMaxWidth, v.put)
+		stop, err := b.Watch(ctx, target, liveMaxWidth, func(jpeg []byte, info browser.FrameInfo) { v.put(target, jpeg, info) })
 		cancel()
 		if err != nil {
 			continue // a tab that is loading or closing; the next tick tries again
 		}
 		v.mu.Lock()
-		v.stop, v.b, v.tab = stop, b, active
+		v.stop, v.b, v.tab = stop, b, target
 		v.mu.Unlock()
 	}
 }
 
-// put keeps a frame and wakes the streams. It runs on the browser's event
-// loop, so it only swaps a slice and a channel.
-func (v *localLive) put(jpeg []byte) {
+func hasTab(list []browser.Tab, id string) bool {
+	for _, t := range list {
+		if t.ID == id || t.TargetID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// put keeps a frame and wakes the streams and polls. It runs on the
+// browser's event loop, so it only swaps slices and a channel.
+func (v *localLive) put(page string, jpeg []byte, info browser.FrameInfo) {
 	v.mu.Lock()
-	v.frame = jpeg
+	v.frame, v.info, v.page = jpeg, info, page
 	v.seq++
 	close(v.changed)
 	v.changed = make(chan struct{})
 	v.mu.Unlock()
+}
+
+// poll waits up to wait for a frame of tab page ("" the active tab) newer
+// than after, and returns it with the tab it shows; the frame is nil when
+// none came. The first poll of a tab gets one at once even on a still page.
+func (v *localLive) poll(ctx context.Context, page string, after int64, wait time.Duration) (*liveFrame, string) {
+	v.mu.Lock()
+	v.polled = time.Now()
+	v.pin = page
+	v.mu.Unlock()
+	select {
+	case v.kick <- struct{}{}:
+	default:
+	}
+	start := time.Now()
+	deadline := start.Add(wait)
+	stilled := false
+	for {
+		v.l.mu.Lock()
+		b := v.l.b
+		v.l.mu.Unlock()
+		target := page
+		if target == "" && b != nil && b.Alive() {
+			_, target = b.Tabs()
+		}
+		v.mu.Lock()
+		f, info, fp, seq, changed := v.frame, v.info, v.page, v.seq, v.changed
+		v.mu.Unlock()
+		if target != "" && f != nil && fp == target && seq > after {
+			return &liveFrame{Seq: seq, JPEG: f, DeviceWidth: info.DeviceWidth, DeviceHeight: info.DeviceHeight}, target
+		}
+		if target != "" && b != nil && !stilled && (f == nil || fp != target) && time.Since(start) >= liveStillAfter {
+			stilled = true
+			sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			jpeg, info, err := b.Still(sctx, target, liveMaxWidth)
+			cancel()
+			if err == nil {
+				v.put(target, jpeg, info)
+				continue
+			}
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, target
+		}
+		select {
+		case <-changed:
+		case <-time.After(min(left, 250*time.Millisecond)):
+		case <-ctx.Done():
+			return nil, target
+		case <-v.done:
+			return nil, target
+		}
+	}
 }
 
 func (v *localLive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +334,7 @@ func (v *localLive) stream(w http.ResponseWriter, r *http.Request) {
 	if _, err := fmt.Fprintf(w, "--%s\r\n", boundary); err != nil {
 		return
 	}
-	var sent uint64
+	var sent int64
 	for {
 		v.mu.Lock()
 		frame, seq, changed := v.frame, v.seq, v.changed
@@ -273,10 +387,15 @@ func (v *localLive) state(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// liveView serves live_view for a local session.
-func (l *localSide) liveView(ctx context.Context) (string, error) {
+// liveView serves live_view for a local session. apps: the client shows
+// the in-conversation view too.
+func (l *localSide) liveView(ctx context.Context, apps bool) (string, error) {
 	if _, _, err := l.browser(ctx, ""); err != nil {
 		return "", err
+	}
+	if apps {
+		// The view reads frames through live_poll: no page on loopback.
+		return "The session's screen is shown live in this conversation: the person can watch, take control (your driving tools then return human_in_control until they give it back), point at elements (annotations lists them) and write to you.", nil
 	}
 	u, err := l.liveURL()
 	if err != nil {

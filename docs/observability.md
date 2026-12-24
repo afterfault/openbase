@@ -8,7 +8,10 @@ OpenBase records what happens in each session's browser and keeps it for `OPENBA
 
 ## Live view
 
-`GET /v1/sessions/{id}/debug` returns `debuggerUrl`, `debuggerFullscreenUrl` and per-page `debuggerUrl` links. Each opens `/live/{id}` on the public URL with a signed `live` token in the query string, never the session's signing key. The page shows the browser as a stream of screenshots and forwards mouse, wheel, keyboard and paste input. It has tabs for open pages; `navbar=false` hides them, which suits an embedded `<iframe>`.
+`GET /v1/sessions/{id}/debug` returns `debuggerUrl`, `debuggerFullscreenUrl` and per-page `debuggerUrl` links. Each opens `/live/{id}` on the public URL with a signed `live` token in the query string, never the session's signing key. The page shows the browser as a stream of screenshots and forwards mouse, wheel, keyboard and paste input. It has tabs for open pages, shown when there is more than one (`navbar=true` always shows them, `navbar=false` never), which suits an embedded `<iframe>`.
+
+- The viewer asks for frames as binary WebSocket messages (`frames=bin`): a 4-byte big-endian length, a JSON header with the frame's `sessionId` and `metadata`, then the JPEG. The server acknowledges each such frame to the browser once it has written it to the viewer, so the next frame is on its way while this one crosses the network. Clients that leave `frames` out get Chromium's JSON `Page.screencastFrame` messages and acknowledge them themselves, as before.
+- `fit=1` (the handoff page sets it when the person may send input) lets the viewer send `Emulation.setDeviceMetricsOverride` with the window's size in CSS pixels, 200 to 3840 wide and 200 to 2160 high (`deviceScaleFactor` 0 keeps the browser's own; other fields are dropped). The page is laid out at that size until the viewer's connection closes. A watch-only link cannot send it.
 
 - The viewer connects to the control plane, not the CDP gateway, so a person watching never counts as a session client and never keeps a session alive.
 - It can only send screencast, input and navigation commands. `Runtime.evaluate`, cookies, storage, downloads and target control are refused.

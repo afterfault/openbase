@@ -374,7 +374,7 @@ func (s *Server) devTools() {
 			return res, nil
 		})
 
-	add(s, &sdk.Tool{Name: "handoff", Description: "Create a time-limited link a person can open to watch the session and take over (log in, solve a CAPTCHA, approve something). Then call wait_for_human."},
+	add(s, &sdk.Tool{Name: "handoff", Description: "Create a time-limited link a person can open to watch the session and take over (log in, solve a CAPTCHA, approve something). Show the person the link in your reply, then call wait_for_human."},
 		func(ctx context.Context, k *call, in handoffIn) (result, error) {
 			if strings.TrimSpace(in.Message) == "" || len(in.Message) > 2000 {
 				return result{}, errors.New("message must be 1-2000 characters")
@@ -391,8 +391,7 @@ func (s *Server) devTools() {
 			if err != nil {
 				return result{}, err
 			}
-			return textf("handoff %s: send this link to the person (anyone with it can %s until %s):\n%s\nthen call wait_for_human handoffId=%s",
-				h.ID, map[bool]string{true: "control the browser", false: "watch the browser"}[h.AllowInput], h.ExpiresAt.UTC().Format(time.RFC3339), link, h.ID), nil
+			return textf("%s\n\n%s", link, handoffNext(h.ID, h.AllowInput, h.ExpiresAt)), nil
 		})
 
 	add(s, &sdk.Tool{Name: "wait_for_human", Description: "Wait until the person presses Done on a handoff link, or the timeout passes. Returns their note. Without handoffId, waits until a person who took control of the browser gives it back."},
@@ -951,4 +950,13 @@ func (s *Server) flowStep(ctx context.Context, k *call, b *browser.Browser, tab 
 		return nil
 	}
 	return fmt.Errorf("unknown action %q", st.Action)
+}
+
+// handoffNext is what a handoff result says after the link, which comes
+// first on a line of its own: people often see only the agent's reply, not
+// its tool results, so the agent is told to put the link there.
+func handoffNext(id string, input bool, expires time.Time) string {
+	can := map[bool]string{true: "control the browser", false: "watch the browser"}[input]
+	return fmt.Sprintf("Show the person the link above in your reply, as a clickable link on its own line, with one sentence on what to do there: they reach the browser only through it. Anyone with the link can %s until %s.\nThen call wait_for_human handoffId=%s (handoff %s).",
+		can, expires.UTC().Format(time.RFC3339), id, id)
 }

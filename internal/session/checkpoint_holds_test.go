@@ -96,7 +96,7 @@ func TestLiveForkKeepsTheSourcesHeldRequests(t *testing.T) {
 	}
 
 	pending, rel := hold(agent.book)
-	_, err := s.ForkLive(context.Background(), "p1", "src", 2, store.CreateParams{ProjectID: "p1"})
+	_, err := s.ForkLive(context.Background(), "p1", "src", 2, store.CreateParams{ProjectID: "p1"}, ForkOptions{})
 	if !errors.Is(err, ErrCheckpointBusy) || !errors.Is(err, ErrHoldsPending) || !strings.Contains(err.Error(), pending.ID) {
 		t.Fatalf("live fork of a source with a held request: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestLiveForkKeepsTheSourcesHeldRequests(t *testing.T) {
 		t.Fatalf("decide after the refused fork: %v", err)
 	}
 
-	started, err := s.ForkLive(context.Background(), "p1", "src", 2, store.CreateParams{ProjectID: "p1"})
+	started, err := s.ForkLive(context.Background(), "p1", "src", 2, store.CreateParams{ProjectID: "p1"}, ForkOptions{})
 	if err != nil || len(started) != 2 || cp.snaps.Load() != 1 {
 		t.Fatalf("live fork of an idle source: %d started, %d snapshots, %v", len(started), cp.snaps.Load(), err)
 	}
@@ -123,7 +123,7 @@ func TestLiveForkKeepsTheSourcesHeldRequests(t *testing.T) {
 	// An agent that ignores IfIdle would reject the pending request: it is
 	// refused before any seal.
 	agent.caps = []string{contract.AgentCapabilityExit}
-	_, err = s.ForkLive(context.Background(), "p1", "src", 1, store.CreateParams{ProjectID: "p1"})
+	_, err = s.ForkLive(context.Background(), "p1", "src", 1, store.CreateParams{ProjectID: "p1"}, ForkOptions{})
 	if !errors.Is(err, runtime.ErrUnsupported) || cp.snaps.Load() != 1 {
 		t.Fatalf("live fork on an agent without %s: %v (snapshots %d)", contract.AgentCapabilitySealIfIdle, err, cp.snaps.Load())
 	}

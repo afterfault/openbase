@@ -61,8 +61,10 @@ Show that it works in a browser; do not infer it from the diff.
 
 - Never ask for, type or store a password, a one-time code or a cookie value.
 - `handoff` gives the person a link to the live browser (to sign in, solve a
-  CAPTCHA or confirm a payment). `wait_for_human` waits until they press Done.
-  Take a new snapshot afterwards: the page has changed.
+  CAPTCHA or confirm a payment). Put the link in your reply, on its own line,
+  with one sentence on what to do: the person may not see tool results.
+  `wait_for_human` waits until they press Done. Take a new snapshot
+  afterwards: the page has changed.
 - A saved login starts a session signed in: `session_create contextId=<id>`.
 - In a real account (orders, email, settings), create the session with
   `safeActions: {"mode": "hold"}`. Requests that change something are then

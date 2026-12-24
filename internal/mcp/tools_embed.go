@@ -157,6 +157,7 @@ func (k *call) started() {
 		args = k.req.Params.Arguments
 	}
 	k.s.d.API.Publish(k.session, api.EventStepStarted, map[string]any{"stepId": k.step, "tool": k.tool, "args": summary(args, nil, true)})
+	k.s.noteStep(k.session, k.step, k.tool, nil)
 }
 
 func newStepID() string {
@@ -188,6 +189,8 @@ func (s *Server) finished(_ context.Context, k *call, args json.RawMessage, err 
 		data["page"] = v
 	}
 	s.d.API.Publish(k.session, api.EventStepFinished, data)
+	ok := err == nil
+	s.noteStep(k.session, k.step, k.tool, &ok)
 }
 
 // meta is the result's _meta: the session it acted on, a view-scope embed
@@ -309,8 +312,8 @@ func (s *Server) embedTools() {
 				return result{}, err
 			}
 			k.session = info.SessionID
-			return textf("sign-in %s started for %s\nsend this link to the person: %s\nthey sign in and press Done; then call account_wait with connectId %s\nthe login is saved into context %s",
-				info.ID, info.URL, info.HandoffURL, info.ID, info.ContextID), nil
+			return textf("%s\n\nShow the person the link above in your reply, as a clickable link on its own line: they sign in to %s there and press Done. Then call account_wait with connectId %s (sign-in %s). The login is saved into context %s.",
+				info.HandoffURL, info.URL, info.ID, info.ID, info.ContextID), nil
 		})
 	add(s, &sdk.Tool{Name: "account_wait", Description: "Wait until a sign-in from account_connect is saved, fails or is cancelled."},
 		func(ctx context.Context, k *call, in connectWaitIn) (result, error) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/afterfault/openbase/internal/config"
+	"github.com/afterfault/openbase/internal/desktop"
 	"github.com/afterfault/openbase/internal/local"
 	"github.com/afterfault/openbase/internal/localcli"
 	"github.com/afterfault/openbase/internal/localsafe"
@@ -146,7 +147,7 @@ func mcpMode(remote *config.Client) (mode, why string, err error) {
 	if !slices.Contains(mcp.Modes, setting) {
 		return "", "", fmt.Errorf("OPENBASE_MODE must be auto, local or remote, not %q", setting)
 	}
-	in := mcp.ModeInput{Setting: setting, GOOS: runtime.GOOS, Desktop: desktop(), Answers: answers}
+	in := mcp.ModeInput{Setting: setting, GOOS: runtime.GOOS, Desktop: desktop.Present(), Answers: answers}
 	if remote != nil {
 		in.RemoteURL = remote.URL
 	}
@@ -155,16 +156,6 @@ func mcpMode(remote *config.Client) (mode, why string, err error) {
 	}
 	mode, why = mcp.ChooseMode(in)
 	return mode, why, nil
-}
-
-// desktop reports a desktop session: Windows and macOS always, Linux and
-// the BSDs with a display.
-func desktop() bool {
-	switch runtime.GOOS {
-	case "windows", "darwin":
-		return true
-	}
-	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
 }
 
 // answers reports whether an OpenBase server answers at base within a

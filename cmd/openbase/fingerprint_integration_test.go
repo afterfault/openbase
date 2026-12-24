@@ -165,40 +165,22 @@ func captureServer(t *testing.T, host string, cert tls.Certificate, path string)
 	}
 }
 
-// sameUrgency drops the request's urgency from a preface identity when the
-// HEADERS weight is the one Chromium derives from it. Chromium raises an
-// image from u=2 to u=1 once layout puts it in the viewport, so the same
-// image goes out at either urgency depending on timing; what must match is
-// that the weight follows the urgency the way Chromium's does
-// (int(255.9/7*(7-u))+1), and everything else.
-func sameUrgency(t *testing.T, lines []string) []string {
-	t.Helper()
-	var urgency, wi, hi = -1, -1, -1
-	weight := 0
-	for i, l := range lines {
-		if rest, ok := strings.CutPrefix(l, "header priority: u="); ok && rest != "" && rest[0] >= '0' && rest[0] <= '7' {
-			urgency, hi = int(rest[0]-'0'), i
-		}
-		if strings.HasPrefix(l, "priority ") {
-			if _, err := fmt.Sscanf(l[strings.LastIndex(l, "weight="):], "weight=%d", &weight); err == nil {
-				wi = i
-			}
-		}
-	}
-	if urgency < 0 || wi < 0 || weight != int(255.9/7*float32(7-urgency))+1 {
-		return lines
-	}
-	out := slices.Clone(lines)
-	out[hi] = "header priority: u=*" + lines[hi][len("header priority: u=")+1:]
-	out[wi] = lines[wi][:strings.LastIndex(lines[wi], "weight=")] + "weight=(urgency's)"
-	return out
-}
-
 // TestFingerprintMatchesChromium checks that an origin the diet
 // intercepts sees the handshake of the Chromium in the image: the full
 // ClientHello (JA4 included) and the HTTP/2 SETTINGS, window, priority and
 // header order are compared with what the same Chromium sends with no
 // diet, and any identifying difference fails.
+//
+// Both sessions must send the same request. Chromium writes a request's
+// priority header when it hands the request to its HTTP/2 stream and the
+// HEADERS weight when the frame goes out, from the request's priority at
+// each moment. An image starts at u=2 and Blink raises it to u=1 once layout
+// puts it in the viewport, so depending on timing it goes out as u=2 with
+// u=2's weight, u=1 with u=1's, or u=2 with u=1's weight (raised in
+// between). The diet sends whichever pair the browser sent it
+// (TestH2RewriterCopiesSplitPriority), but two sessions need not get the
+// same one. fetchpriority=high gives the image its final priority when it
+// is created, so the preface is compared exactly.
 func TestFingerprintMatchesChromium(t *testing.T) {
 	network := "openbase-fp-it-" + uuid.NewString()[:8]
 	command(t, "network", "create", "--driver", "bridge", "--label", "openbase.test=fingerprint", network)
@@ -211,7 +193,7 @@ func TestFingerprintMatchesChromium(t *testing.T) {
 	// The page is first-party and goes direct; the image is on another
 	// host, so the diet intercepts it.
 	capture, captures := captureServer(t, gw2, cert, "/p.gif")
-	page := pageServer(t, gw, cert, `<!doctype html><title>fp</title><img id="i" src="`+capture+`/p.gif">`)
+	page := pageServer(t, gw, cert, `<!doctype html><title>fp</title><img id="i" fetchpriority="high" src="`+capture+`/p.gif">`)
 	t.Setenv("OPENBASE_EGRESS_ALLOW", gw+"/32,"+gw2+"/32")
 	f := newStackOn(t, network)
 	caID := f.uploadCA(t, caPEM)
@@ -268,7 +250,7 @@ func TestFingerprintMatchesChromium(t *testing.T) {
 	t.Logf("chromium: %s %s", off.hello.JA4(), off.preface.Akamai())
 	t.Logf("diet:     %s %s", agent.hello.JA4(), agent.preface.Akamai())
 	report("ClientHello", off.hello.Identity(), agent.hello.Identity())
-	report("HTTP/2 preface", sameUrgency(t, off.preface.Identity()), sameUrgency(t, agent.preface.Identity()))
+	report("HTTP/2 preface", off.preface.Identity(), agent.preface.Identity())
 	if out := os.Getenv("OPENBASE_FINGERPRINT_OUT"); out != "" {
 		b, _ := json.MarshalIndent(map[string]any{"chromium": map[string]any{"hello": off.hello.Identity(), "h2": off.preface.Identity()},
 			"diet": map[string]any{"hello": agent.hello.Identity(), "h2": agent.preface.Identity()}}, "", "  ")

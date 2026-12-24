@@ -97,13 +97,13 @@ func TestLiveForkForksACheckpointAndDeletesIt(t *testing.T) {
 		mu.Unlock()
 		return store.Session{ID: p.ID, Status: store.Running}, nil
 	}
-	if _, err := s.ForkLive(context.Background(), "p1", "src", MaxForks+1, store.CreateParams{ProjectID: "p1"}); !errors.Is(err, ErrForkCount) {
+	if _, err := s.ForkLive(context.Background(), "p1", "src", MaxForks+1, store.CreateParams{ProjectID: "p1"}, ForkOptions{}); !errors.Is(err, ErrForkCount) {
 		t.Fatalf("too many forks: %v", err)
 	}
 	if len(db.saved) != 0 {
 		t.Fatal("a refused fork took a checkpoint")
 	}
-	started, err := s.ForkLive(context.Background(), "p1", "src", 5, store.CreateParams{ProjectID: "p1"})
+	started, err := s.ForkLive(context.Background(), "p1", "src", 5, store.CreateParams{ProjectID: "p1"}, ForkOptions{})
 	if err != nil || len(started) != 5 {
 		t.Fatalf("started %d: %v", len(started), err)
 	}

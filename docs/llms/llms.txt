@@ -2,7 +2,7 @@
 
 > Open-source browser infrastructure for AI agents and the apps built on them: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
 
-OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.5 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
+OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.7 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
 
 Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, `openbase demo`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
 
@@ -25,6 +25,7 @@ Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase
 ## Optional
 
 - [API coverage](https://github.com/afterfault/openbase/blob/main/spec/COVERAGE.md): endpoint by endpoint
+- [Live fork](https://github.com/afterfault/openbase/blob/main/docs/live-fork.md): copy a running session into new ones (cookies, tabs, storage, IndexedDB, typed form fields, scroll), forks that wait for start slots, the streamed answer and what a fork does not carry
 - [Examples](https://github.com/afterfault/openbase/blob/main/examples/README.md): LangGraph, CrewAI, OpenAI Agents SDK, Anthropic, browser-use, Stagehand, Playwright, Puppeteer, raw CDP, MCP
 - [WebMCP site tools](https://github.com/afterfault/openbase/blob/main/docs/webmcp.md): tools a page declares through document.modelContext, listed and called by agents
 - [Stealth](https://github.com/afterfault/openbase/blob/main/docs/stealth.md): personal sessions, your own proxy, CAPTCHA and bot-challenge detection with a handoff to a person
