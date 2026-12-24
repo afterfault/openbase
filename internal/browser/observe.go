@@ -686,6 +686,23 @@ const quietGrace = 60 * time.Millisecond
 // fixed waits before gave such a search about 350 ms to start.
 const searchGrace = 400 * time.Millisecond
 
+// emptyPageWait is how long the report on a new page waits for a page with
+// nothing on it to draw something.
+const emptyPageWait = 3 * time.Second
+
+// emptyTree reports a page that shows no element and no text yet.
+func emptyTree(t *axTree) bool {
+	for _, n := range t.order {
+		if n.Ignored || n == t.root {
+			continue
+		}
+		if role := n.Role.str(); interactiveRoles[role] || role == "Iframe" || role == "StaticText" || role == "image" || role == "img" {
+			return false
+		}
+	}
+	return true
+}
+
 // Changes reports, in at most limit bytes, what changed on a tab since its
 // last snapshot or change report, after waiting for the fetches started
 // after request seq (from Seq). The refs it shows work like a snapshot's.
@@ -720,6 +737,21 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 	tree, err := b.pageTree(ctx, t)
 	if err != nil {
 		return "", err
+	}
+	b.mu.Lock()
+	fresh := t.seen == nil || t.seen.doc != t.docs
+	web := strings.HasPrefix(t.URL, "http")
+	b.mu.Unlock()
+	if fresh && web {
+		// An app's page is empty until its scripts have drawn it.
+		for until := time.Now().Add(emptyPageWait); emptyTree(tree) && time.Now().Before(until) && ctx.Err() == nil; {
+			time.Sleep(100 * time.Millisecond)
+			next, err := b.pageTree(ctx, t)
+			if err != nil {
+				break
+			}
+			tree = next
+		}
 	}
 	b.remember(t, treeRefs(tree))
 	old, now := b.keep(t, tree)
