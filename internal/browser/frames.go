@@ -33,6 +33,7 @@ type frameMeta struct {
 	OffsetTop       float64 `json:"offsetTop"`
 	PageScaleFactor float64 `json:"pageScaleFactor"`
 	DeviceWidth     float64 `json:"deviceWidth"`
+	DeviceHeight    float64 `json:"deviceHeight"`
 }
 
 type frameSink struct {

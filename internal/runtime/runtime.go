@@ -133,12 +133,32 @@ type Runtime interface {
 type Host struct {
 	CPUs   int
 	Memory int64
+	// Daemon is the address the runtime reaches the host's daemon at, such
+	// as unix:///var/run/docker.sock; "" when it does not say.
+	Daemon string
 }
 
 // HostReporter is a Runtime that runs its sessions on one host it can
 // describe; admission derives its default caps from that host.
 type HostReporter interface {
 	Host(context.Context) (Host, error)
+}
+
+// Networks is how many sandboxes can each get a network of their own.
+type Networks struct {
+	// Free is how many more networks the host can create for sandboxes,
+	// counting the ones this installation's sandboxes hold now; negative
+	// when sandboxes do not get a network each.
+	Free int
+	// Assumed: the host did not report its address pools, so Free is
+	// worked out from the runtime's documented defaults.
+	Assumed bool
+}
+
+// NetworkReporter is a Runtime whose sandboxes each take a network from a
+// limited supply; admission bounds its default caps by it.
+type NetworkReporter interface {
+	SessionNetworks(context.Context) (Networks, error)
 }
 
 // ErrUnsupported marks a session setting the runtime cannot enforce or

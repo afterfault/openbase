@@ -22,49 +22,79 @@ import (
 
 // Firewall is "openbase-agent firewall": the Docker runtime runs it as root
 // in a new sandbox (docker exec --privileged) to load the netfilter rules it
-// passes in contract.EnvFirewallV4 and EnvFirewallV6, then writes
-// contract.FirewallMarker. The session's own processes have no capabilities,
-// so they cannot change the rules afterwards.
+// passes in contract.EnvFirewallV4 and EnvFirewallV6 (or EnvFirewallNft),
+// then writes contract.FirewallMarker. The session's own processes have no
+// capabilities, so they cannot change the rules afterwards.
 func Firewall(stderr io.Writer) int {
-	for _, t := range []struct {
-		env  string
-		bins []string
-	}{
-		{contract.EnvFirewallV4, []string{"iptables-nft-restore", "iptables-restore"}},
-		{contract.EnvFirewallV6, []string{"ip6tables-nft-restore", "ip6tables-restore"}},
-	} {
-		rules := os.Getenv(t.env)
-		if strings.TrimSpace(rules) == "" {
-			_, _ = fmt.Fprintf(stderr, "%s is empty\n", t.env)
-			return 1
-		}
-		var prog safeexec.Program
-		for _, b := range t.bins {
-			// Only the system folders are searched, never PATH.
-			if p, err := safeexec.Fixed(b); err == nil {
-				prog = p
-				break
-			}
-		}
-		if prog.IsZero() {
-			_, _ = fmt.Fprintf(stderr, "%s is not installed in the browser image\n", t.bins[0])
-			return 1
-		}
-		bin := prog.Path()
-		cmd := prog.Command(context.Background())
-		cmd.Stdin = strings.NewReader(rules)
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
-		if err := cmd.Run(); err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s: %v: %s\n", bin, err, strings.TrimSpace(out.String()))
-			return 1
-		}
+	if err := loadFirewall(os.Getenv, runFirewallTool); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
 	}
 	if err := safefile.WriteAtomic(contract.FirewallMarker, []byte("loaded\n"), 0o644); err != nil {
 		_, _ = fmt.Fprintf(stderr, "write firewall marker: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// firewallKernelNeeds names what a kernel needs for either form of the
+// firewall, for the error when neither loads.
+const firewallKernelNeeds = "the sandbox firewall needs a kernel with nf_tables (CONFIG_NF_TABLES) and either " +
+	"the iptables owner match (CONFIG_NFT_COMPAT, CONFIG_NETFILTER_XT_MATCH_OWNER) or native nftables with " +
+	"connection tracking and reject (CONFIG_NF_TABLES_IPV4, CONFIG_NF_TABLES_IPV6, CONFIG_NFT_CT, CONFIG_NFT_REJECT), " +
+	"and a browser image with iptables and nft"
+
+// loadFirewall loads the IPv4 and IPv6 iptables input as before. When the
+// IPv4 input does not load (iptables-restore commits a table whole or not at
+// all, so nothing of it is in place), it loads the same policy from the
+// nftables ruleset instead, in one transaction. A kernel without the iptables
+// owner match takes this path: nftables matches the socket's owner without
+// that extension. If neither loads, the error says why each failed; nothing
+// is weakened to make it load.
+func loadFirewall(getenv func(string) string, run func(bins, args []string, input string) error) error {
+	v4, v6 := getenv(contract.EnvFirewallV4), getenv(contract.EnvFirewallV6)
+	for _, e := range []struct{ name, value string }{{contract.EnvFirewallV4, v4}, {contract.EnvFirewallV6, v6}} {
+		if strings.TrimSpace(e.value) == "" {
+			return fmt.Errorf("%s is empty", e.name)
+		}
+	}
+	err := run([]string{"iptables-nft-restore", "iptables-restore"}, nil, v4)
+	if err == nil {
+		return run([]string{"ip6tables-nft-restore", "ip6tables-restore"}, nil, v6)
+	}
+	native := getenv(contract.EnvFirewallNft)
+	if strings.TrimSpace(native) == "" {
+		return err
+	}
+	nerr := run([]string{"nft"}, []string{"-f", "-"}, native)
+	if nerr == nil {
+		return nil
+	}
+	return fmt.Errorf("%s; %w; %w", firewallKernelNeeds, err, nerr)
+}
+
+// runFirewallTool runs the first of bins that is installed, with args and
+// input on stdin.
+func runFirewallTool(bins, args []string, input string) error {
+	var prog safeexec.Program
+	for _, b := range bins {
+		// Only the system folders are searched, never PATH.
+		if p, err := safeexec.Fixed(b); err == nil {
+			prog = p
+			break
+		}
+	}
+	if prog.IsZero() {
+		return fmt.Errorf("%s is not installed in the browser image", bins[0])
+	}
+	cmd := prog.Command(context.Background(), args...)
+	cmd.Stdin = strings.NewReader(input)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w: %s", prog.Path(), err, strings.TrimSpace(out.String()))
+	}
+	return nil
 }
 
 // HostAddresses is "openbase-agent host-addresses": run in a short-lived

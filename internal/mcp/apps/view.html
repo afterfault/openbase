@@ -1,0 +1,636 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Afterfault -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="openbase-view" content="__OPENBASE_VIEW__">
+<title>OpenBase live view</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --color-background-primary:light-dark(#ffffff,#1a1a19);
+  --color-background-secondary:light-dark(#f4f4f2,#242423);
+  --color-background-tertiary:light-dark(#ebebe8,#2e2e2c);
+  --color-background-inverse:light-dark(#1a1a19,#f4f4f2);
+  --color-text-primary:light-dark(#1a1a19,#ececea);
+  --color-text-secondary:light-dark(#5c5c58,#a8a8a3);
+  --color-text-tertiary:light-dark(#8a8a85,#7c7c77);
+  --color-text-inverse:light-dark(#ffffff,#1a1a19);
+  --color-text-danger:light-dark(#b3261e,#f2b8b5);
+  --color-text-warning:light-dark(#8a5a00,#f0c46c);
+  --color-background-warning:light-dark(#fbf1dc,#3a3020);
+  --color-border-secondary:light-dark(#e2e2de,#363634);
+  --font-sans:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Consolas,monospace;
+  --font-text-sm-size:13px;
+  --font-text-xs-size:12px;
+  --border-radius-sm:6px;
+  --border-radius-md:8px;
+  --human:light-dark(#1f6f43,#7fd3a3);
+  --human-fill:light-dark(#e4f3ea,#1d3527);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--color-background-primary);color:var(--color-text-primary);font:var(--font-text-sm-size)/1.4 var(--font-sans)}
+button,input{font:inherit;color:inherit}
+button{border:0;border-radius:var(--border-radius-sm);background:var(--color-background-tertiary);padding:5px 10px;cursor:pointer;white-space:nowrap}
+button:hover{background:var(--color-border-secondary)}
+button:focus-visible{outline:none;background:var(--color-border-secondary)}
+button.primary{background:var(--color-background-inverse);color:var(--color-text-inverse)}
+button.primary:hover,button.primary:focus-visible{opacity:.86}
+button.on{background:var(--human-fill);color:var(--human)}
+button[hidden]{display:none}
+button:disabled{opacity:.5;cursor:default}
+.app{display:flex;flex-direction:column;gap:6px;padding:6px}
+.bar{display:flex;align-items:center;gap:8px;min-height:28px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--color-text-tertiary);flex:none}
+.dot.agent{background:var(--color-text-secondary)}
+.dot.human{background:var(--human)}
+.where{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.where b{font-weight:500}
+.where span{color:var(--color-text-secondary)}
+select{font:inherit;color:inherit;background:var(--color-background-tertiary);border:0;border-radius:var(--border-radius-sm);padding:4px 6px;max-width:180px}
+.stage{position:relative;background:var(--color-background-secondary);border-radius:var(--border-radius-md);overflow:hidden;outline:none;min-height:120px;display:flex;align-items:center;justify-content:center}
+.stage img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+.fixed .stage{flex:1;min-height:0}
+.fixed .stage img{width:100%;height:100%;object-fit:contain}
+.stage.human{cursor:default}
+.stage.agent{cursor:not-allowed}
+.stage.point{cursor:crosshair}
+.empty{color:var(--color-text-secondary);padding:40px 16px;text-align:center}
+.box{position:absolute;border:1px solid var(--human);background:color-mix(in srgb,var(--human) 14%,transparent);pointer-events:none}
+.hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:var(--color-background-inverse);color:var(--color-text-inverse);padding:4px 10px;border-radius:var(--border-radius-sm);font-size:var(--font-text-xs-size);pointer-events:none}
+.status{font-size:var(--font-text-xs-size);color:var(--color-text-secondary);display:flex;gap:10px;flex-wrap:wrap;min-height:16px}
+.status .human{color:var(--human)}
+.steps{font-family:var(--font-mono);font-size:var(--font-text-xs-size);color:var(--color-text-tertiary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;min-width:0}
+.held{display:flex;align-items:center;gap:8px;background:var(--color-background-warning);color:var(--color-text-warning);padding:6px 10px;border-radius:var(--border-radius-sm)}
+.held span{flex:1}
+.compose{display:flex;gap:6px}
+.compose input{flex:1;min-width:0;border:0;border-radius:var(--border-radius-sm);background:var(--color-background-secondary);padding:6px 10px}
+.compose input:focus{outline:none;background:var(--color-background-tertiary)}
+.compose input::placeholder{color:var(--color-text-tertiary)}
+.pointnote{position:absolute;display:flex;gap:4px;background:var(--color-background-primary);padding:4px;border-radius:var(--border-radius-sm)}
+.pointnote input{width:220px;border:0;border-radius:var(--border-radius-sm);background:var(--color-background-secondary);padding:4px 8px}
+.pointnote input:focus{outline:none;background:var(--color-background-tertiary)}
+.toast{font-size:var(--font-text-xs-size);color:var(--color-text-secondary)}
+.err{color:var(--color-text-danger)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.tile{display:flex;flex-direction:column;gap:4px;width:100%;padding:0;background:none;text-align:left;border-radius:var(--border-radius-md);cursor:pointer}
+.tile:hover .shot,.tile:focus-visible .shot{background:var(--color-background-tertiary)}
+.tile .shot{position:relative;width:100%;aspect-ratio:16/10;background:var(--color-background-secondary);border-radius:var(--border-radius-md);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:var(--font-text-xs-size)}
+.tile .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top}
+.tile .meta{display:flex;align-items:center;gap:6px;padding:0 2px;min-width:0}
+.tile .meta .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile .meta .w{color:var(--color-text-tertiary);font-size:var(--font-text-xs-size)}
+.seg{display:flex;background:var(--color-background-tertiary);border-radius:var(--border-radius-sm);padding:2px}
+.seg button{background:none;padding:3px 9px}
+.seg button.sel{background:var(--color-background-primary)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div id="wallView" hidden>
+    <div class="bar"><b class="where">Agent wall</b><span class="toast" id="wallNote"></span>
+      <div class="seg" role="group" aria-label="Which sessions"><button id="mine" class="sel">Mine</button><button id="all">All</button></div></div>
+    <div class="grid" id="grid"></div>
+  </div>
+  <div id="liveView" hidden>
+    <div class="bar">
+      <button id="back" hidden aria-label="Back to the wall">Wall</button>
+      <span class="dot" id="dot"></span>
+      <span class="where" id="where">Starting…</span>
+      <select id="tabs" aria-label="Tab" hidden></select>
+      <button id="pip" hidden title="Keep the screen in view while you chat">Pop out</button>
+      <button id="full" hidden title="Full screen">Expand</button>
+    </div>
+    <div class="held" id="held" hidden><span id="heldText"></span><button id="decide">Decide</button></div>
+    <div class="stage agent" id="stage" tabindex="0" aria-label="The agent's browser">
+      <div class="empty" id="empty">Waiting for the agent's browser…</div>
+      <img id="screen" alt="" hidden>
+    </div>
+    <div class="status"><span id="holder"></span><span class="steps" id="steps"></span><span class="toast" id="toast"></span></div>
+    <div class="bar">
+      <button id="take" class="primary">Take control</button>
+      <button id="point" title="Point at something on the page for the agent">Point</button>
+      <form class="compose" id="compose" style="flex:1"><input id="msg" placeholder="Tell the agent…" autocomplete="off" aria-label="Message to the agent"><button type="submit">Send</button></form>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const KIND = document.querySelector('meta[name="openbase-view"]').content;
+const $ = (id) => document.getElementById(id);
+
+// --- MCP Apps: JSON-RPC over postMessage with the host ---------------------
+let nextId = 1;
+const pending = new Map();
+let host = { availableDisplayModes: [], displayMode: "inline" };
+function post(msg) { window.parent.postMessage(msg, "*"); }
+function request(method, params) {
+  const id = nextId++;
+  post({ jsonrpc: "2.0", id, method, params: params || {} });
+  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+}
+function notify(method, params) { post({ jsonrpc: "2.0", method, params: params || {} }); }
+const handlers = {};
+window.addEventListener("message", (ev) => {
+  if (ev.source !== window.parent) return;
+  const m = ev.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.id !== undefined && !m.method) {
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.reject(new Error(m.error.message || "request failed")); else p.resolve(m.result);
+    return;
+  }
+  const h = handlers[m.method];
+  Promise.resolve(h ? h(m.params || {}) : undefined).then((result) => {
+    if (m.id !== undefined) post({ jsonrpc: "2.0", id: m.id, result: result || {} });
+  }, (err) => {
+    if (m.id !== undefined) post({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: String(err && err.message || err) } });
+  });
+});
+
+async function callTool(name, args) {
+  const r = await request("tools/call", { name, arguments: args || {} });
+  if (r && r.isError) {
+    const t = (r.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+    throw new Error(t || name + " failed");
+  }
+  return r || {};
+}
+
+function applyHost(ctx) {
+  if (!ctx) return;
+  Object.assign(host, ctx);
+  const vars = ctx.styles && ctx.styles.variables;
+  if (vars) for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty(k, v);
+  if (ctx.styles && ctx.styles.css && ctx.styles.css.fonts) {
+    let s = $("hostfonts");
+    if (!s) { s = document.createElement("style"); s.id = "hostfonts"; document.head.appendChild(s); }
+    s.textContent = ctx.styles.css.fonts;
+  }
+  if (ctx.theme) document.documentElement.style.colorScheme = ctx.theme;
+  const d = ctx.containerDimensions;
+  document.body.classList.toggle("fixed", !!(d && "height" in d && d.height));
+  if (d && d.height) document.getElementById("app").style.height = d.height + "px";
+  const modes = host.availableDisplayModes || [];
+  $("pip").hidden = !modes.includes("pip") || host.displayMode === "pip";
+  $("full").hidden = !modes.includes("fullscreen");
+  $("full").textContent = host.displayMode === "fullscreen" ? "Back" : "Expand";
+}
+handlers["ui/notifications/host-context-changed"] = (p) => applyHost(p);
+handlers["ping"] = () => ({});
+
+// --- State -----------------------------------------------------------------
+let sessionId = "";      // the session in focus ("" = the connection's current one)
+let pinned = "";         // the tab the person picked ("" = follow the agent)
+let state = null;        // the last liveState
+let seq = 0;             // the last frame's seq
+let frameW = 0, frameH = 0; // the page viewport of the frame, in CSS px
+let focusGen = 0;        // bumps when the focus changes, to stop old loops
+let gone = false;        // torn down
+let tookAt = 0;          // when the person took control (ms)
+let grant = "";          // the view's grant: steering calls need it
+
+function toast(text, err) {
+  const t = $("toast");
+  t.textContent = text || "";
+  t.className = "toast" + (err ? " err" : "");
+  clearTimeout(toast.timer);
+  if (text) toast.timer = setTimeout(() => { t.textContent = ""; }, 6000);
+}
+
+function short(u) {
+  let s = u || "";
+  try { const x = new URL(u); if (x.host) s = x.host + (x.pathname === "/" ? "" : x.pathname); else s = x.protocol + x.pathname; } catch {}
+  return s.length > 80 ? s.slice(0, 79) + "…" : s;
+}
+function clip(s, n) { s = s || ""; return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+function render(st) {
+  state = st;
+  const human = st.holder === "human";
+  $("dot").className = "dot " + (st.status === "running" ? (human ? "human" : "agent") : "");
+  const tab = (st.tabs || []).find((t) => t.id === st.pageId) || (st.tabs || []).find((t) => t.active);
+  const where = $("where");
+  where.textContent = "";
+  if (st.status === "ended") where.textContent = "The session ended";
+  else if (st.status === "idle") where.textContent = "No browser yet";
+  else if (tab) {
+    const b = document.createElement("b"); b.textContent = tab.title || short(tab.url);
+    const s = document.createElement("span"); s.textContent = "  " + short(tab.url);
+    where.append(b, s);
+    where.title = tab.url;
+  }
+  const sel = $("tabs");
+  const tabs = st.tabs || [];
+  sel.hidden = tabs.length < 2;
+  if (tabs.length >= 2) {
+    const want = [["", "Follow the agent"]].concat(tabs.map((t) => [t.id, (t.title || short(t.url)).slice(0, 60) + (t.active ? "  (agent)" : "")]));
+    const now = Array.from(sel.options).map((o) => o.value + "|" + o.text).join("\n");
+    if (now !== want.map((w) => w[0] + "|" + w[1]).join("\n")) {
+      sel.textContent = "";
+      for (const [v, t] of want) { const o = document.createElement("option"); o.value = v; o.text = t; sel.appendChild(o); }
+    }
+    sel.value = pinned;
+  }
+  $("holder").textContent = st.status !== "running" ? (st.note || "") : human ? "You have control. The agent waits until you give it back." : "The agent has control.";
+  $("holder").className = human ? "human" : "";
+  const steps = (st.steps || []).map((s) => s.tool + (s.ok === undefined || s.ok === null ? " …" : s.ok ? "" : " ✕")).join("  ·  ");
+  $("steps").textContent = steps && !human ? "agent: " + steps : "";
+  const take = $("take");
+  take.hidden = st.status !== "running";
+  take.disabled = $("point").disabled = !grant;
+  take.title = $("point").title = grant ? "" : "Ask the agent to show the live view again to steer from here";
+  take.textContent = human ? "Give back to the agent" : "Take control";
+  take.className = human ? "on" : "primary";
+  $("point").hidden = st.status !== "running";
+  const stage = $("stage");
+  stage.className = "stage " + (pointing ? "point" : human ? "human" : "agent");
+  $("held").hidden = !st.heldActions;
+  if (st.heldActions) $("heldText").textContent = st.heldActions === 1 ? "An action waits for your decision." : st.heldActions + " actions wait for your decision.";
+  $("decide").hidden = !st.decideUrl;
+  if (st.frame && st.frame.jpeg) {
+    seq = st.frame.seq;
+    frameW = st.frame.deviceWidth || frameW;
+    frameH = st.frame.deviceHeight || frameH;
+    const img = $("screen");
+    img.src = "data:image/jpeg;base64," + st.frame.jpeg;
+    img.hidden = false;
+    img.alt = tab ? "The agent's browser: " + (tab.title || tab.url) : "The agent's browser";
+    $("empty").hidden = true;
+  } else if (st.status !== "running") {
+    $("empty").hidden = false;
+    $("empty").textContent = st.status === "ended" ? "The session ended." : (st.note || "Waiting for the agent's browser…");
+    if (st.status === "ended") $("screen").hidden = true;
+  }
+}
+
+// --- The poll loop -----------------------------------------------------------
+async function follow(gen) {
+  let backoff = 500;
+  while (!gone && gen === focusGen) {
+    try {
+      const args = { after: seq, waitMs: 4000, width: 1280 };
+      if (sessionId) args.sessionId = sessionId;
+      if (pinned) args.pageId = pinned;
+      const r = await callTool("live_poll", args);
+      if (gen !== focusGen || gone) return;
+      const st = r.structuredContent;
+      if (st) {
+        if (!sessionId && st.sessionId) sessionId = st.sessionId;
+        render(st);
+        if (st.status === "ended") return;
+      }
+      backoff = 500;
+    } catch (e) {
+      if (gen !== focusGen || gone) return;
+      toast(String(e.message || e), true);
+      await new Promise((r) => setTimeout(r, backoff));
+      backoff = Math.min(backoff * 2, 10000);
+    }
+  }
+}
+
+// --- Control, input, pointing, messages --------------------------------------
+let pointing = false;
+function pageId() { return pinned || (state && state.pageId) || ""; }
+function sid() { return Object.assign(sessionId ? { sessionId } : {}, grant ? { grant } : {}); }
+function noteGrant(r) { const g = r && r._meta && r._meta.openbase && r._meta.openbase.viewGrant; if (g) { grant = g; if (state) render(Object.assign({}, state, { frame: null })); } }
+
+async function setHolder(holder) {
+  try {
+    const r = await callTool("live_control", Object.assign({ holder }, sid()));
+    if (r.structuredContent) render(Object.assign({}, r.structuredContent, { frame: null }));
+    if (holder === "human") { tookAt = Date.now(); $("stage").focus(); }
+    else if (tookAt) {
+      const tab = state && ((state.tabs || []).find((t) => t.active));
+      const secs = Math.round((Date.now() - tookAt) / 1000);
+      tookAt = 0;
+      updateContext("The person used the browser of OpenBase session " + (state ? state.sessionId : "") + " for " + secs + " s and gave control back" + (tab ? "; the page is now " + JSON.stringify(clip(tab.title, 120)) + " " + clip(tab.url, 300) : "") + ". Take a snapshot before you continue.");
+    }
+  } catch (e) { toast(String(e.message || e), true); }
+}
+$("take").onclick = () => setHolder(state && state.holder === "human" ? "agent" : "human");
+
+function updateContext(text) {
+  request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
+}
+
+let queue = [], flushing = false;
+function send(method, params) {
+  if (!state || state.holder !== "human") return;
+  queue.push({ method, params });
+  flush();
+}
+async function flush() {
+  if (flushing || !queue.length) return;
+  flushing = true;
+  while (queue.length) {
+    const events = queue.splice(0, 50);
+    try { await callTool("live_input", Object.assign({ pageId: pageId(), events }, sid())); }
+    catch (e) { toast(String(e.message || e), true); queue = []; }
+  }
+  flushing = false;
+}
+
+function point(ev) {
+  const img = $("screen");
+  const r = img.getBoundingClientRect();
+  if (!frameW || !frameH || !r.width || img.hidden) return null;
+  // object-fit: contain leaves bars on one side.
+  const scale = Math.min(r.width / frameW, r.height / frameH);
+  const w = frameW * scale, h = frameH * scale;
+  const ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
+  const x = (ev.clientX - ox) / scale, y = (ev.clientY - oy) / scale;
+  if (x < 0 || y < 0 || x > frameW || y > frameH) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+const MODS = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+const BUTTONS = ["left", "middle", "right"];
+const stage = $("stage");
+let dragFrom = null, lastMove = 0, boxEl = null;
+
+stage.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 && !(state && state.holder === "human")) return;
+  const p = point(e);
+  if (!p) return;
+  e.preventDefault();
+  if (pointing) { dragFrom = { p, cx: e.clientX, cy: e.clientY }; return; }
+  if (!state || state.holder !== "human") { hint("Take control to use the page"); return; }
+  stage.focus();
+  send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: BUTTONS[e.button] || "left", clickCount: e.detail || 1, modifiers: MODS(e) });
+});
+stage.addEventListener("mousemove", (e) => {
+  if (pointing && dragFrom) {
+    const r = stage.getBoundingClientRect();
+    if (!boxEl) { boxEl = document.createElement("div"); boxEl.className = "box"; stage.appendChild(boxEl); }
+    const x = Math.min(e.clientX, dragFrom.cx) - r.left, y = Math.min(e.clientY, dragFrom.cy) - r.top;
+    Object.assign(boxEl.style, { left: x + "px", top: y + "px", width: Math.abs(e.clientX - dragFrom.cx) + "px", height: Math.abs(e.clientY - dragFrom.cy) + "px" });
+    return;
+  }
+  if (!state || state.holder !== "human") return;
+  const now = Date.now();
+  if (now - lastMove < 60) return;
+  lastMove = now;
+  const p = point(e);
+  if (p) send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: e.buttons & 1 ? "left" : "none", modifiers: MODS(e) });
+});
+stage.addEventListener("mouseup", (e) => {
+  const p = point(e);
+  if (pointing && dragFrom) {
+    const from = dragFrom.p; dragFrom = null;
+    const to = p || from;
+    const box = Math.abs(to.x - from.x) > 6 && Math.abs(to.y - from.y) > 6
+      ? { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), width: Math.abs(to.x - from.x), height: Math.abs(to.y - from.y) }
+      : { x: from.x, y: from.y };
+    askNote(box, e.clientX, e.clientY);
+    return;
+  }
+  if (!state || state.holder !== "human" || !p) return;
+  send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: BUTTONS[e.button] || "left", clickCount: e.detail || 1, modifiers: MODS(e) });
+});
+stage.addEventListener("contextmenu", (e) => { if (state && state.holder === "human") e.preventDefault(); });
+let wheel = null;
+stage.addEventListener("wheel", (e) => {
+  if (!state || state.holder !== "human") return;
+  const p = point(e);
+  if (!p) return;
+  e.preventDefault();
+  if (wheel) { wheel.deltaX += e.deltaX; wheel.deltaY += e.deltaY; return; }
+  wheel = { type: "mouseWheel", x: p.x, y: p.y, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: MODS(e) };
+  setTimeout(() => { const w = wheel; wheel = null; send("Input.dispatchMouseEvent", w); }, 50);
+}, { passive: false });
+stage.addEventListener("keydown", (e) => {
+  if (!state || state.holder !== "human") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // paste comes as text
+  e.preventDefault();
+  const base = { modifiers: MODS(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode };
+  const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+  send("Input.dispatchKeyEvent", printable ? Object.assign({ type: "keyDown", text: e.key }, base) : Object.assign({ type: "rawKeyDown" }, base));
+  if (e.key === "Enter") send("Input.dispatchKeyEvent", Object.assign({ type: "char", text: "\r" }, base));
+});
+stage.addEventListener("keyup", (e) => {
+  if (!state || state.holder !== "human") return;
+  e.preventDefault();
+  send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: MODS(e), key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, nativeVirtualKeyCode: e.keyCode });
+});
+stage.addEventListener("paste", (e) => {
+  if (!state || state.holder !== "human") return;
+  const text = e.clipboardData && e.clipboardData.getData("text/plain");
+  if (text) { e.preventDefault(); send("Input.insertText", { text }); }
+});
+
+function hint(text) {
+  let h = stage.querySelector(".hint");
+  if (!h) { h = document.createElement("div"); h.className = "hint"; stage.appendChild(h); }
+  h.textContent = text;
+  clearTimeout(hint.timer);
+  hint.timer = setTimeout(() => h.remove(), 2200);
+}
+
+$("point").onclick = () => {
+  pointing = !pointing;
+  $("point").className = pointing ? "on" : "";
+  $("point").textContent = pointing ? "Pointing: click or drag" : "Point";
+  if (state) render(Object.assign({}, state, { frame: null }));
+};
+
+function askNote(box, cx, cy) {
+  const r = stage.getBoundingClientRect();
+  const wrap = document.createElement("form");
+  wrap.className = "pointnote";
+  wrap.style.left = Math.max(4, Math.min(cx - r.left, r.width - 300)) + "px";
+  wrap.style.top = Math.max(4, Math.min(cy - r.top + 8, r.height - 40)) + "px";
+  const input = document.createElement("input");
+  input.placeholder = "What about it? (optional)";
+  const ok = document.createElement("button"); ok.type = "submit"; ok.textContent = "Send"; ok.className = "primary";
+  const no = document.createElement("button"); no.type = "button"; no.textContent = "Cancel";
+  wrap.append(input, ok, no);
+  stage.appendChild(wrap);
+  input.focus();
+  const done = () => { wrap.remove(); if (boxEl) { boxEl.remove(); boxEl = null; } };
+  no.onclick = done;
+  wrap.onsubmit = async (e) => {
+    e.preventDefault();
+    const note = input.value.trim();
+    done();
+    try {
+      const r = await callTool("live_annotate", Object.assign({ pageId: pageId(), note }, box, sid()));
+      const a = r.structuredContent || {};
+      const what = (r.content || []).map((c) => c.text).join(" ").replace(/^pointed at\s*/, "");
+      toast("Pointed at " + (what || "the element") + (note ? "; sent to the agent" : "; the agent sees it on its next step"));
+      if (note) {
+        await request("ui/message", { role: "user", content: { type: "text", text: note + "\n\n(I pointed at it in the OpenBase live view: annotation " + a.id + ".)" } });
+      } else {
+        updateContext("In the OpenBase live view the person pointed at an element (annotation " + a.id + "):\n" + (a.text || ""));
+      }
+    } catch (err) { toast(String(err.message || err), true); }
+    pointing = false; $("point").className = ""; $("point").textContent = "Point";
+  };
+}
+
+$("compose").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text) return;
+  const prefix = KIND === "wall" && state ? "[session " + state.sessionId + "] " : "";
+  try {
+    await request("ui/message", { role: "user", content: { type: "text", text: prefix + text } });
+    $("msg").value = "";
+    toast("Sent to the agent");
+  } catch (err) { toast("The message could not be sent: " + (err.message || err), true); }
+};
+
+$("tabs").onchange = () => { pinned = $("tabs").value; seq = 0; restart(); };
+$("decide").onclick = () => { if (state && state.decideUrl) request("ui/open-link", { url: state.decideUrl }).catch((e) => toast(String(e.message || e), true)); };
+$("pip").onclick = () => request("ui/request-display-mode", { mode: "pip" }).then((r) => applyHost({ displayMode: r && r.mode })).catch(() => {});
+$("full").onclick = () => {
+  const mode = host.displayMode === "fullscreen" ? "inline" : "fullscreen";
+  request("ui/request-display-mode", { mode }).then((r) => applyHost({ displayMode: r && r.mode })).catch(() => {});
+};
+
+function restart() { focusGen++; follow(focusGen); }
+
+// --- The wall ------------------------------------------------------------------
+let wallAll = false, tiles = new Map(), wallGen = 0;
+async function refreshWall() {
+  try {
+    const r = await callTool("live_sessions", { all: wallAll });
+    noteGrant(r);
+    showSessions((r.structuredContent && r.structuredContent.sessions) || []);
+    $("wallNote").textContent = "";
+  } catch (e) { $("wallNote").textContent = String(e.message || e); }
+}
+function showSessions(list) {
+  const grid = $("grid");
+  const seen = new Set();
+  for (const s of list) {
+    seen.add(s.id);
+    let t = tiles.get(s.id);
+    if (!t) {
+      const el = document.createElement("button");
+      el.className = "tile";
+      el.innerHTML = '<div class="shot">Waiting…</div><div class="meta"><span class="dot"></span><span class="t"></span><span class="w"></span></div>';
+      el.onclick = () => focusSession(s.id);
+      grid.appendChild(el);
+      t = { el, seq: 0, s };
+      tiles.set(s.id, t);
+      tileLoop(t, wallGen);
+    }
+    t.s = s;
+    el(t).querySelector(".t").textContent = s.title || short(s.url) || s.id;
+    el(t).querySelector(".w").textContent = s.where === "local" ? "this machine" : s.startedBy || "";
+    el(t).querySelector(".dot").className = "dot " + (s.holder === "human" ? "human" : "agent");
+    el(t).title = s.id + (s.url ? "  " + s.url : "");
+  }
+  for (const [id, t] of tiles) if (!seen.has(id)) { t.gone = true; t.el.remove(); tiles.delete(id); }
+  if (!list.length) grid.innerHTML = '<div class="empty">No sessions are running.</div>';
+  else { const e = grid.querySelector(".empty"); if (e) e.remove(); }
+}
+function el(t) { return t.el; }
+async function tileLoop(t, gen) {
+  while (!gone && !t.gone && gen === wallGen) {
+    if (!$("wallView").hidden) {
+      try {
+        const r = await callTool("live_poll", { sessionId: t.s.id, after: t.seq, waitMs: 5000, width: 480 });
+        const st = r.structuredContent;
+        if (st && st.frame && st.frame.jpeg) {
+          t.seq = st.frame.seq;
+          const shot = t.el.querySelector(".shot");
+          let img = shot.querySelector("img");
+          if (!img) { shot.textContent = ""; img = document.createElement("img"); img.alt = ""; shot.appendChild(img); }
+          img.src = "data:image/jpeg;base64," + st.frame.jpeg;
+        }
+        if (st && st.status === "ended") { t.el.querySelector(".shot").textContent = "Ended"; return; }
+      } catch (e) { await new Promise((r) => setTimeout(r, 3000)); }
+      await new Promise((r) => setTimeout(r, 800));
+    } else {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+function focusSession(id) {
+  sessionId = id; pinned = ""; seq = 0; state = null;
+  $("wallView").hidden = true; $("liveView").hidden = false; $("back").hidden = false;
+  $("screen").hidden = true; $("empty").hidden = false; $("empty").textContent = "Connecting…";
+  restart();
+}
+$("back").onclick = () => {
+  if (state && state.holder === "human") setHolder("agent");
+  focusGen++;
+  $("liveView").hidden = true; $("wallView").hidden = false;
+  refreshWall();
+};
+$("mine").onclick = () => { wallAll = false; $("mine").className = "sel"; $("all").className = ""; refreshWall(); };
+$("all").onclick = () => { wallAll = true; $("all").className = "sel"; $("mine").className = ""; refreshWall(); };
+
+// --- Lifecycle -------------------------------------------------------------------
+let started = false;
+function start(fromResult) {
+  if (started) return;
+  started = true;
+  if (KIND === "wall") {
+    $("wallView").hidden = false;
+    if (fromResult && fromResult.sessions) showSessions(fromResult.sessions);
+    refreshWall();
+    setInterval(() => { if (!$("wallView").hidden) refreshWall(); }, 5000);
+  } else {
+    $("liveView").hidden = false;
+    restart();
+  }
+}
+handlers["ui/notifications/tool-input"] = (p) => {
+  const a = (p && p.arguments) || {};
+  if (a.sessionId && !sessionId) sessionId = a.sessionId;
+  if (KIND === "wall" && a.all) { wallAll = true; $("all").className = "sel"; $("mine").className = ""; }
+};
+handlers["ui/notifications/tool-result"] = (p) => {
+  const meta = p && p._meta && p._meta.openbase;
+  const sc = p && p.structuredContent;
+  if (p && p.isError) {
+    $("liveView").hidden = KIND === "wall"; $("wallView").hidden = KIND !== "wall";
+    $("empty").textContent = "The session did not start."; $("where").textContent = "";
+    return;
+  }
+  noteGrant(p);
+  if (meta && meta.sessionId) sessionId = meta.sessionId;
+  else if (sc && sc.sessionId) sessionId = sc.sessionId;
+  start(sc);
+};
+handlers["ui/notifications/tool-cancelled"] = () => { $("empty").textContent = "Cancelled."; };
+handlers["ui/resource-teardown"] = async () => {
+  gone = true;
+  // A person who closes the view while holding the browser gives it back.
+  if (state && state.holder === "human") { try { await callTool("live_control", Object.assign({ holder: "agent" }, sid())); } catch {} }
+  return {};
+};
+
+new ResizeObserver(() => {
+  const r = document.documentElement.getBoundingClientRect();
+  notify("ui/notifications/size-changed", { width: Math.ceil(r.width), height: Math.ceil(r.height) });
+}).observe(document.body);
+
+(async () => {
+  try {
+    const res = await request("ui/initialize", {
+      appInfo: { name: "openbase-live-view", version: "1" },
+      appCapabilities: { availableDisplayModes: ["inline", "fullscreen", "pip"] },
+      protocolVersion: "2026-01-26",
+    });
+    applyHost(res && res.hostContext);
+    notify("ui/notifications/initialized", {});
+    // A host that sends no tool result (a view opened again later) still
+    // shows the connection's current session.
+    setTimeout(() => start(null), 4000);
+  } catch (e) {
+    document.getElementById("app").textContent = "This view needs an MCP Apps host: " + (e.message || e);
+  }
+})();
+</script>
+</body>
+</html>

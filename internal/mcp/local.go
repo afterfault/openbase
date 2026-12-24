@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/afterfault/openbase/internal/logins"
 	"github.com/afterfault/openbase/internal/onscreen"
 	"github.com/afterfault/openbase/internal/safefile"
+	"github.com/afterfault/openbase/internal/store"
 	"github.com/afterfault/openbase/internal/version"
 )
 
@@ -114,7 +116,11 @@ var localTools = map[string]bool{
 // localOwn are session tools with a local meaning of their own.
 // handoff opens the page in a window on this machine's screen.
 // live_view serves a watch-only view on this machine's loopback address.
-var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true, "handoff": true, "live_view": true}
+// wait_for_human, control_state and annotations serve the in-conversation
+// view of MCP Apps clients, where a person takes control and points at
+// elements.
+var localOwn = map[string]bool{"session_create": true, "session_release": true, "session_info": true, "sessions_list": true, "handoff": true, "live_view": true,
+	"wait_for_human": true, "control_state": true, "annotations": true}
 
 // RemoteOnly are the server-mode tools local mode cannot serve, each with
 // what it needs the server for. With a server configured they are listed
@@ -136,9 +142,6 @@ var RemoteOnly = map[string]string{
 	"check_page":           "page audits store their screenshots as server artifacts",
 	"visual_baseline_save": "visual baselines are stored by the server",
 	"visual_compare":       "visual baselines are stored by the server",
-	"wait_for_human":       "a person takes over through the server's live view",
-	"annotations":          "a person points at elements through the server's live view",
-	"control_state":        "control handoff between agent and person is tracked by the server",
 	"upload_file":          "files are copied into the session's sandbox by the server",
 	"downloads":            "downloads are collected from the session's sandbox and stored by the server",
 	"run_start":            "eval runs and their steps are stored by the server",
@@ -234,6 +237,21 @@ type localSide struct {
 	sync  *logins.Sync
 	// live is the connection's live view, nil until live_view starts it.
 	live *localLive
+	// ctl is who holds the browser: the agent, or a person who took
+	// control in the in-conversation view; ctlChanged is closed and
+	// replaced when it changes.
+	ctl        store.Control
+	ctlChanged chan struct{}
+	// anns are what people pointed at in the view, oldest first, with
+	// their crop screenshots; annSeq numbers them.
+	anns   []store.Annotation
+	crops  map[int64][]byte
+	annSeq int64
+	// steps are the agent's latest page calls, for the view.
+	steps []liveStep
+	// grant is this connection's view grant (apps.go granting);
+	// remoteGrant the server's, for steering calls relayed to it.
+	grant, remoteGrant string
 }
 
 type localTool struct {
@@ -277,7 +295,8 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			return nil, fmt.Errorf("OPENBASE_LOCAL_LOGIN: %w", err)
 		}
 	}
-	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login}
+	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login,
+		ctl: store.Control{Holder: store.HolderAgent}, ctlChanged: make(chan struct{}), grant: rand.Text()}
 	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
 	l.s.registerTools()
 	if o.Remote != nil {
@@ -285,13 +304,14 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		if l.remote.o.Logger == nil {
 			l.remote.o.Logger = o.Logger
 		}
-		l.remote.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-local", Version: version.Version}, nil)
+		l.remote.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-local", Version: version.Version}, &sdk.ClientOptions{Capabilities: appsClientCaps()})
 	}
 	l.srv = sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: localInstructions, Logger: o.Logger})
 	for _, name := range l.order {
 		t := l.tools[name]
 		serves := localTools[name] || localOwn[name] || l.remote != nil
-		if !serves || !inProfile(o.ToolProfile, name) {
+		extra := !inProfile(o.ToolProfile, name) && appsProfileTools[name]
+		if !serves || (!inProfile(o.ToolProfile, name) && !extra) {
 			continue
 		}
 		if name == "session_create" {
@@ -308,6 +328,14 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			tt.Description = "Get a link where a person on this machine watches the session's active tab live (watch only; it follows tab switches). Use it when the person wants to see what the agent does in the headless browser. For them to take over, use handoff. On a server session it returns the server's live-view links."
 			t.t = &tt
 		}
+		if extra {
+			// Listed only to clients that draw views (forClient).
+			tt := *t.t
+			tt.Meta = maps.Clone(tt.Meta)
+			tt.Meta[appsExtraKey] = true
+			l.srv.AddTool(&tt, l.handler(name))
+			continue
+		}
 		l.listed[name] = true
 		l.srv.AddTool(listed(o.ToolProfile, t.t), l.handler(name))
 	}
@@ -317,7 +345,9 @@ func newLocal(o LocalOptions) (*localSide, error) {
 		sdk.AddTool(l.srv, localStatusTool(), l.status)
 		l.listed[localStatusName] = true
 	}
-	l.srv.AddReceivingMiddleware(recovering(o.Logger), l.unlisted, aliasing(l.s.toolProps))
+	addApps(l.srv)
+	addAppTools(l.srv, l)
+	l.srv.AddReceivingMiddleware(recovering(o.Logger), appsListing, granting(func(*sdk.CallToolRequest) string { return l.grant }), l.unlisted, aliasing(l.s.toolProps))
 	return l, nil
 }
 
@@ -536,7 +566,48 @@ func (l *localSide) handler(name string) sdk.ToolHandler {
 // run serves a page tool with the server's handler on the local browser.
 func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name string, args json.RawMessage) *sdk.CallToolResult {
 	k := &call{s: l.s, c: l.conn, project: l.conn.project, req: req, tool: name, driving: drives(name, args)}
-	res, err := l.tools[name].run(ctx, k, args)
+	run := ctx
+	if k.driving {
+		// While a person holds the browser, driving calls are refused, and
+		// one that runs when they take control stops (as on the server).
+		c, changed := l.control()
+		if c.Holder == store.HolderHuman {
+			hic := &humanInControl{session: localSessionID, ctl: c}
+			out := stamp(toolText(true, hic.Error()), ModeLocal, localModeLine)
+			out.StructuredContent = hic.structured()
+			return out
+		}
+		var halt context.CancelCauseFunc
+		run, halt = context.WithCancelCause(ctx)
+		defer halt(nil)
+		go func() {
+			for {
+				select {
+				case <-run.Done():
+					return
+				case <-changed:
+				}
+				var c store.Control
+				c, changed = l.control()
+				if c.Holder == store.HolderHuman {
+					halt(&humanInControl{session: localSessionID, ctl: c})
+					return
+				}
+			}
+		}()
+	}
+	started := time.Now()
+	l.noteStep(name, nil, started)
+	res, err := l.tools[name].run(run, k, args)
+	var hic *humanInControl
+	if cause := context.Cause(run); err != nil && errors.As(cause, &hic) {
+		err = hic
+	}
+	ok := err == nil
+	l.noteStep(name, &ok, started)
+	if n := l.annotationNote(); n != "" {
+		k.notes = append(k.notes, n)
+	}
 	if k.driving || name == "evaluate" {
 		if n := l.saveLogin(); n != "" {
 			k.notes = append(k.notes, n)
@@ -549,6 +620,9 @@ func (l *localSide) run(ctx context.Context, req *sdk.CallToolRequest, name stri
 	if err != nil {
 		out.IsError = true
 		out.Content = []sdk.Content{&sdk.TextContent{Text: joinLines(notes, l.describe(err))}}
+		if errors.As(err, &hic) {
+			out.StructuredContent = hic.structured()
+		}
 	} else {
 		if t := joinLines(notes, res.text); t != "" {
 			out.Content = append(out.Content, &sdk.TextContent{Text: t})
@@ -680,6 +754,12 @@ func (l *localSide) endLocal(ctx context.Context) bool {
 		l.b = nil
 	}
 	l.releaseLease(ctx)
+	if l.ctl.Holder != store.HolderAgent {
+		// A new session starts with the agent in control.
+		l.ctl = store.Control{Holder: store.HolderAgent}
+		close(l.ctlChanged)
+		l.ctlChanged = make(chan struct{})
+	}
 	return had
 }
 
@@ -707,6 +787,7 @@ func (l *localSide) forward(ctx context.Context, req *sdk.CallToolRequest, name 
 		msg += fmt.Sprintf(", and the one at %s did not answer: %v. Start it (openbase up), or the tunnel or VPN that reaches it, or fix OPENBASE_URL; this machine's browser keeps serving the page tools meanwhile.", l.o.Remote.BaseURL, err)
 		return stamp(toolText(true, msg), ModeRemote, l.remoteLine())
 	}
+	personLink(ctx, l.o.Remote.BaseURL, name, res)
 	return stamp(res, ModeRemote, l.remoteLine())
 }
 
@@ -752,7 +833,15 @@ func (l *localSide) callRemote(ctx context.Context, req *sdk.CallToolRequest, na
 	if tok := req.Params.GetProgressToken(); tok != nil {
 		p.Meta = sdk.Meta{"progressToken": tok}
 	}
-	return br.callRemote(ctx, remote, p)
+	res, err := br.callRemote(ctx, remote, p)
+	if err == nil && res != nil {
+		if g := viewGrantOf(res.Meta); g != "" {
+			l.mu.Lock()
+			l.remoteGrant = g
+			l.mu.Unlock()
+		}
+	}
+	return res, err
 }
 
 // unlisted answers a call to a tool this connection does not list: a
@@ -764,7 +853,7 @@ func (l *localSide) unlisted(next sdk.MethodHandler) sdk.MethodHandler {
 			return next(ctx, method, req)
 		}
 		cr, ok := req.(*sdk.CallToolRequest)
-		if !ok || cr.Params == nil || l.listed[cr.Params.Name] {
+		if !ok || cr.Params == nil || l.listed[cr.Params.Name] || appToolNames[cr.Params.Name] || appsOnlyTools[cr.Params.Name] || appsProfileTools[cr.Params.Name] {
 			return next(ctx, method, req)
 		}
 		name := cr.Params.Name
@@ -934,11 +1023,28 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		if onRemote {
 			return l.forward(ctx, req, name, args)
 		}
-		text, err := l.liveView(ctx)
+		text, err := l.liveView(ctx, appsReq(req))
 		if err != nil {
 			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
 		}
 		return l.localResult(text)
+	case "wait_for_human", "control_state", "annotations":
+		if onRemote {
+			return l.forward(ctx, req, name, args)
+		}
+		switch name {
+		case "wait_for_human":
+			return l.waitForHuman(ctx, req, args)
+		case "control_state":
+			var in controlIn
+			_ = json.Unmarshal(args, &in)
+			if err := localSession(in.SessionID); err != nil {
+				return stamp(toolText(true, err.Error()), ModeLocal, localModeLine)
+			}
+			c, _ := l.control()
+			return l.localResult(controlLine(c))
+		}
+		return l.annotations(ctx, args)
 	case "session_info", "sessions_list":
 		if onRemote {
 			return l.forward(ctx, req, name, args)

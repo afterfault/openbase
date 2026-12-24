@@ -135,6 +135,10 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 		}
 		close(l.done)
 		s.mu.Unlock()
+		if !ready {
+			// A start that ended without running frees its start slot.
+			s.startEnded()
+		}
 		l.markEnded()
 	}()
 	try := s.firstStart(r)
@@ -286,6 +290,7 @@ func (s *Service) run(l *live, r store.Session, i runtime.Instance, fresh bool) 
 			close(l.ready)
 			ready = true
 			track.Ready()
+			s.startEnded()
 		}
 		if r.Status == store.Running {
 			if sleep == nil {
@@ -380,6 +385,12 @@ func (s *Service) begin(l *live, r store.Session, track *telemetry.Lifecycle, tr
 		}
 		if released {
 			s.finish(l, i.ID, ending{status: store.Completed})
+			return i, false
+		}
+		if end := (capacityEnd{}); errors.As(err, &end) {
+			// No start slot, or no memory, within startWait: the create is
+			// refused for capacity, and it is not retried.
+			s.finish(l, i.ID, ending{store.Failed, contract.FailureCapacity, end.Error(), nil})
 			return i, false
 		}
 		if err != nil && errors.Is(err, runtime.ErrUnsupported) {

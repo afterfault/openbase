@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -587,28 +586,32 @@ func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
 		fail(w, bad("a box needs both width and height"))
 		return
 	}
-	note := browser.CleanText(v.Note, 2000, true)
 	by := browser.CleanText(v.By, 64, false)
 	if by == "" {
 		by = "viewer"
 	}
-	if rec.Status != store.Running {
-		fail(w, contract.ErrNotRunning)
-		return
-	}
-	endpoint, err := url.Parse(rec.AgentURL)
-	if err != nil || endpoint.Host == "" {
-		fail(w, contract.ErrNotRunning)
-		return
-	}
-	endpoint.Scheme = "ws" + strings.TrimPrefix(endpoint.Scheme, "http")
-	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + contract.AgentPathPageCDP + v.PageID
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	insp, png, err := browser.Inspect(ctx, endpoint.String(), a.signer.AgentToken(rec.ID), browser.InspectRequest{X: v.X, Y: v.Y, W: v.Width, H: v.Height})
+	ann, err := a.Annotate(r.Context(), rec, v.PageID, browser.InspectRequest{X: v.X, Y: v.Y, W: v.Width, H: v.Height}, v.Note, by)
 	if err != nil {
-		fail(w, problem{http.StatusUnprocessableEntity, "could not inspect that point: " + err.Error()})
+		fail(w, err)
 		return
+	}
+	write(w, 201, a.AnnotationsOut([]store.Annotation{ann})[0])
+}
+
+// Annotate inspects what a person pointed at in a tab (a point, or a box
+// with W and H, in the page's CSS pixels) and keeps it, with their note,
+// for the agent: its annotations list and the note on its next call.
+func (a *API) Annotate(ctx context.Context, rec store.Session, page string, at browser.InspectRequest, note, by string) (store.Annotation, error) {
+	note = browser.CleanText(note, 2000, true)
+	endpoint, token, err := a.PageSocket(rec, page)
+	if err != nil {
+		return store.Annotation{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	insp, png, err := browser.Inspect(ctx, endpoint, token, at)
+	if err != nil {
+		return store.Annotation{}, problem{http.StatusUnprocessableEntity, "could not inspect that point: " + err.Error()}
 	}
 	data := map[string]any{"note": note, "element": insp}
 	if png != nil {
@@ -623,19 +626,18 @@ func (a *API) liveAnnotate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rawData, _ := json.Marshal(data)
-	ann, err := a.db.AddAnnotation(ctx, rec.ID, store.Annotation{PageID: v.PageID, By: by, Data: rawData})
+	ann, err := a.db.AddAnnotation(ctx, rec.ID, store.Annotation{PageID: page, By: by, Data: rawData})
 	if err != nil {
-		fail(w, err)
-		return
+		return ann, err
 	}
-	event := map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": note, "ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path}
-	if a.privateTab(ctx, rec, v.PageID) {
+	event := map[string]any{"id": ann.ID, "pageId": page, "by": by, "note": note, "ref": insp.Ref, "role": insp.Role, "name": insp.Name, "path": insp.Path}
+	if a.privateTab(ctx, rec, page) {
 		// The session's event stream is shared: what a private tab shows
 		// stays out of it (the annotations list filters it per caller).
-		event = map[string]any{"id": ann.ID, "pageId": v.PageID, "by": by, "note": "", "ref": "", "path": "", "private": true}
+		event = map[string]any{"id": ann.ID, "pageId": page, "by": by, "note": "", "ref": "", "path": "", "private": true}
 	}
 	a.Publish(rec.ID, EventAnnotation, event)
-	write(w, 201, a.AnnotationsOut([]store.Annotation{ann})[0])
+	return ann, nil
 }
 
 // keyAnnotations lists annotations after a cursor:

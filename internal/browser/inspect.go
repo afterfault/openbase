@@ -193,19 +193,34 @@ const inspectJS = `function(){
 // area (nil when it could not be taken). A point with no element is an
 // error.
 func Inspect(ctx context.Context, endpoint, token string, req InspectRequest) (Inspection, []byte, error) {
-	var out Inspection
-	for _, v := range []float64{req.X, req.Y, req.W, req.H} {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100000 {
-			return out, nil, errors.New("the point is outside the page")
-		}
+	if err := req.valid(); err != nil {
+		return Inspection{}, nil, err
 	}
 	c, err := dial(ctx, endpoint, token, nil)
 	if err != nil {
-		return out, nil, err
+		return Inspection{}, nil, err
 	}
 	defer c.close()
-	call := func(ctx context.Context, method string, params, res any) error {
+	return inspect(ctx, func(ctx context.Context, method string, params, res any) error {
 		return c.call(ctx, "", method, params, res)
+	}, req)
+}
+
+func (req InspectRequest) valid() error {
+	for _, v := range []float64{req.X, req.Y, req.W, req.H} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100000 {
+			return errors.New("the point is outside the page")
+		}
+	}
+	return nil
+}
+
+// inspect reads the element at the request's point through call, a page's
+// CDP session.
+func inspect(ctx context.Context, call func(ctx context.Context, method string, params, res any) error, req InspectRequest) (Inspection, []byte, error) {
+	var out Inspection
+	if err := req.valid(); err != nil {
+		return out, nil, err
 	}
 	var tree struct {
 		FrameTree struct {

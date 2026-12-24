@@ -115,6 +115,8 @@ func capacityMessage(err error) string {
 		}
 	case errors.Is(err, store.ErrStartCapacity) && busy != nil:
 		msg = fmt.Sprintf("capacity: %d starting", busy.Starting)
+	case errors.Is(err, store.ErrMemoryCapacity):
+		msg = "capacity: the session host is low on memory"
 	case busy != nil && busy.Limit > 0:
 		msg = fmt.Sprintf("capacity: all %d sessions in use", busy.Limit)
 	default:

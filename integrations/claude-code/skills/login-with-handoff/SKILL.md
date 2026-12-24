@@ -22,7 +22,10 @@ yourself. A person signs in; you use the session afterwards.
 2. `navigate url=<the site's sign-in page>`.
 3. `handoff message="Sign in to <site>, then press Done"`. It returns a link
    that expires (15 minutes by default).
-4. Give the user the link with one sentence on what to do. In Claude Code the
+4. Put the link in your reply, on a line of its own, with one sentence on
+   what to do. Tool results are often folded away, so a link only in the tool
+   result is easy to miss. On a machine with a screen the OpenBase MCP server
+   has also opened it in the default browser. In Claude Code the
    `/openbase view` pane shows the same browser live, and its Take control
    button lets them type into it from here.
 5. `wait_for_human handoffId=<id>`: blocks until they press Done or the

@@ -40,7 +40,7 @@ check it.
 | Another session, of any project, on the same host | No | On Docker, each session runs on a network of its own and a firewall inside each sandbox admits only the control plane to the agent port. When `OPENBASE_EGRESS_ALLOW` opens a container on the session network, sessions are also attached to that network, where the same firewall refuses every address that is not allowed, other than the control plane's internal port, and admits nothing. On every runtime, Chromium's CDP port listens on loopback inside the sandbox and the agent needs a per-session token. |
 | Another process on the host | No | Sandboxes publish no ports on the host. Reaching a sandbox from the host takes access to Docker itself, which is the operator's. |
 | Something on the internet | No | Only the control plane is exposed; it checks the signing key or the API key on every request. |
-| A page the browser opens | Only the public internet | The browser's egress proxy refuses loopback, private, link-local and metadata ranges, and DNS rebinding. On Docker, the sandbox's firewall also refuses the Docker gateway, the host's addresses, private and metadata ranges and IPv6, so other sandboxes and the database are out of reach even outside the browser. |
+| A page the browser opens | Only the public internet | The browser's egress proxy refuses loopback, private, link-local and metadata ranges, and DNS rebinding. On Docker, the sandbox's firewall also refuses the Docker gateway, the host's addresses, private and metadata ranges, IPv6, and DNS on port 53 outside Docker's resolver and `OPENBASE_EGRESS_ALLOW`, so other sandboxes and the database are out of reach even outside the browser. |
 | Someone with a leaked link | See [leaked links](#leaked-links) | |
 
 On Kubernetes the same holds through a NetworkPolicy that admits only the
@@ -53,6 +53,26 @@ Settings: `OPENBASE_SESSION_NETWORKS` (`per-session` by default) and
 [configuration](configuration.md). A session does not start if its firewall
 cannot load.
 
+The firewall is netfilter in the kernel the sandboxes run on, and both of its
+forms load through nf_tables (`CONFIG_NF_TABLES`). On a kernel with the
+iptables compatibility layer and owner match (`CONFIG_NFT_COMPAT`,
+`CONFIG_NETFILTER_XT_MATCH_OWNER`), which common distribution kernels have,
+it loads as iptables rules. A kernel built without them, as many microVM
+guest kernels are, gets the same rules as one native nftables ruleset
+instead; that needs `CONFIG_NF_TABLES_IPV4`, `CONFIG_NF_TABLES_IPV6`,
+`CONFIG_NFT_CT` and `CONFIG_NFT_REJECT`, built in or loadable. Both forms are
+made from one list of rules, so they allow and refuse the same things. In
+both, port 53 (UDP and TCP) is accepted for root (as Docker's embedded
+resolver forwards) and for destinations inside `OPENBASE_EGRESS_ALLOW`; every
+other query to port 53 is refused. On Docker's default bridge network, which
+has no embedded resolver, the sandbox's own processes query the resolvers in
+its `/etc/resolv.conf` directly, so those (the first three IPv4 ones, as the
+C library reads them) are reachable on port 53 and on no other port, a
+private one included. DNS over HTTPS, over TLS (port 853) or on another port
+is ordinary public traffic and is not refused. When neither form loads, the
+session fails to start with an error that names these kernel options and
+what each tool reported; the firewall is never loaded in part or left out.
+
 ### Leaked links
 
 | Link | What it can do | How long | How to end it |
@@ -63,6 +83,22 @@ cannot load.
 | MCP `live_view` control link | Watch and send input during the agent's turn, but never act as the person: it cannot take control as a person, answer passkey requests, finish or cancel a connected account's sign-in, or approve a held action the agent's own `decide_action` could not; while a person holds control it only watches | 15 minutes | Same |
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
 | Handoff links | Let a person finish one step | At most one hour | Same |
+
+### The live view in an MCP client
+
+A client that draws MCP Apps views shows the session inside the
+conversation ([MCP](mcp.md#live-view-in-the-conversation)). The view has
+no link and no network access: it calls app-only MCP tools through the
+client, on the MCP connection's API key. Watching gives nothing the
+connection's `screenshot` does not, and a person's private tabs are left
+out. Acting as the person (taking or giving back control, input while they
+hold it, which follows a person's [tab ownership](tab-ownership.md) rules,
+and pointing at elements) also needs the view's grant, an HMAC of the MCP
+connection's id and an expiry 24 hours ahead. It travels only in result
+metadata, which the client gives the view and not the model, so a client
+that let the model call app-only tools still could not act as the person
+with it. The view cannot approve or reject held actions or answer passkey
+requests.
 
 A link works for its own session only, and editing it (say, turning a watch
 link into a control link) makes it invalid. None of them carries the session's
@@ -182,7 +218,7 @@ These run in CI on every pull request, against a real Docker host and Chromium:
 
 | Test | What it checks |
 | --- | --- |
-| `TestHostileNeighbour` | From inside one session, as a page that broke out of Chromium's sandbox would: no port of another project's session, of the control plane beyond its own callback, of the database or of the host is reachable; no published ports; separate networks; no link or key of one session opens another. |
+| `TestHostileNeighbour` | From inside one session, as a page that broke out of Chromium's sandbox would: no port of another project's session, of the control plane beyond its own callback, of the database or of the host is reachable; no direct DNS on port 53 to public resolvers; no published ports; separate networks; no link or key of one session opens another. |
 | `TestLiveAndMediaLinks` | Links never carry the signing key, open only their own session, expire, and stop working when revoked, one session's or the whole project's; a watch link cannot send input. |
 | `TestPrivacy` | Stored frames and screenshots have form fields painted over, inside closed shadow roots too; the DOM recording and the CDP log never hold what was typed; `strict` stores no recording or screenshot. |
 | `TestMCP` | Each project sees only its own sessions; a client lists and drives only the sessions it started unless it passes `all=true` or `force=true`. |

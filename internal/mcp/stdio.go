@@ -191,6 +191,9 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		defer br.fb.close()
 	}
 	br.client = sdk.NewClient(&sdk.Implementation{Name: "openbase-mcp-bridge", Version: version.Version}, &sdk.ClientOptions{
+		// The server lists the live view's tools; appsListing passes them
+		// on only to a client that draws views.
+		Capabilities: appsClientCaps(),
 		// The server's tool list changes with the project's settings
 		// (evaluate on or off): follow it. Not in the handler itself, which
 		// runs while the session reads its messages.
@@ -238,7 +241,8 @@ func Bridge(ctx context.Context, o BridgeOptions) error {
 		instructions = localInstructions + fmt.Sprintf(" The OpenBase server at %s did not answer as this MCP server started, so this machine's browser serves the tools; the bridge goes back to the server at a session_create once it answers.", o.BaseURL)
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "openbase", Title: "OpenBase", Version: version.Version}, &sdk.ServerOptions{Instructions: instructions, Logger: o.Logger})
-	srv.AddReceivingMiddleware(recovering(o.Logger), br.unlisted)
+	srv.AddReceivingMiddleware(recovering(o.Logger), appsListing, br.unlisted)
+	addApps(srv)
 	br.mu.Lock()
 	br.srv = srv
 	br.mu.Unlock()
@@ -599,6 +603,7 @@ func (br *bridge) remoteCall(ctx context.Context, req *sdk.CallToolRequest, name
 		return br.serveLocal(ctx, req, name, args)
 	}
 	br.observe(name, args, res)
+	personLink(ctx, br.o.BaseURL, name, res)
 	return br.stampRemote(res)
 }
 

@@ -6,6 +6,178 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.7
+
+### Handoff and live view
+
+- A handoff link opens a full-window view: while a person with input rights
+  has it open, the page is laid out at the size of their window, so frames
+  show 1:1 instead of stretched. The agent's own layout comes back when the
+  viewer closes. A watch-only link cannot change the layout.
+- One thin bar (message, time left, Note, Done) sits over the page; on a
+  phone it shrinks to message, Note and Done, with a Keyboard button for
+  touch screens.
+- Live-view clients can ask for binary frames (`frames=bin`: a 4-byte
+  length, a JSON header, then the JPEG, no base64) and for the page to fit
+  their window (`fit=1`). The server acknowledges binary frames itself, so
+  the next frame is produced while this one crosses the network. Clients that
+  send neither parameter keep the old protocol.
+- Input behaves like a computer: drag selection, wheel scrolling coalesced
+  per frame, touch tap and scroll, and typing with IME composition and paste
+  (Cmd maps to Ctrl on macOS).
+- `handoff` and `account_connect` results start with the link on its own
+  line and ask the agent to put it in its reply. Through `openbase mcp`, a
+  loopback link from the server is rewritten to the address the bridge
+  reaches the server at (a tunnel's local port), and on a machine with a
+  screen the link also opens in the default browser.
+  `OPENBASE_OPEN_LINKS=off` turns the opening off.
+
+### MCP: live view in the conversation
+
+- Clients that draw MCP Apps views (`io.modelcontextprotocol/ui`) show the
+  session's screen inside the conversation: `session_create`, `session_use`
+  and `live_view` show one session live, and the new `live_wall` tool shows
+  every running session of the project. Other clients are unchanged.
+- From the view a person can take control and give it back (the agent's
+  driving tools return `human_in_control` meanwhile), click and type into the
+  page, point at elements (listed by `annotations`), and write to the agent.
+  Held actions are still decided in the dashboard.
+- Works for server sessions and for local mode, where `wait_for_human`,
+  `control_state` and `annotations` now work without a server.
+- `OPENBASE_MCP_APPS=off` turns the views off.
+
+### Session firewall
+
+- With `OPENBASE_SESSION_FIREWALL=on` (the default), the in-sandbox firewall
+  now refuses UDP and TCP port 53 from a session's own processes to a resolver
+  of their choice, in both its iptables and nftables forms. Names keep
+  resolving through Docker's embedded resolver.
+- Port 53 inside `OPENBASE_EGRESS_ALLOW` ranges stays open, so an internal
+  resolver opened there is still reachable.
+- On Docker's default bridge network, which has no embedded resolver, the
+  resolvers in the sandbox's `/etc/resolv.conf` (the first three IPv4 ones)
+  are reachable on port 53 and on no other port. A private resolver there no
+  longer needs `OPENBASE_EGRESS_ALLOW` for names to resolve.
+- DNS over HTTPS, over TLS (port 853) or on another port is ordinary public
+  traffic and is not refused.
+
+## v0.3.6
+
+### Admission and warm pools
+
+- `OPENBASE_MAX_SESSIONS=auto` on the Docker runtime sizes the host by the
+  memory a session is expected to use, `OPENBASE_SESSION_WORKING_SET` (default
+  `768m`, about a session on a heavy page, never more than
+  `OPENBASE_SESSION_MEMORY`), instead of the per-session limit: an 8 GiB, 8-CPU
+  host admits 9 sessions instead of 3. A memory guard comes with it: a create
+  is admitted only while the host's available memory, less the working set of
+  the create and of each start the host does not show yet (sessions admitted
+  and not running, warm browsers starting),
+  stays at or above `OPENBASE_HOST_MEMORY_FLOOR` (default: the larger of 10% of
+  its memory and 512 MiB); otherwise it is answered `429` with `Retry-After`.
+  Warm-pool refills obey the same rule, and a cold start does not begin while
+  the host is under the floor. The guard stops new starts when the host is
+  low; it cannot stop running sessions from growing, so a host whose sessions
+  each use more than the working set should raise
+  `OPENBASE_SESSION_WORKING_SET` or set `OPENBASE_MAX_SESSIONS`. Where the
+  control plane cannot read the session host's memory (a Docker daemon not on
+  a local socket, or on another machine), and with any other runtime, auto
+  sizes by the limit as before; with Docker the log says so at start. Explicit
+  values are unchanged.
+- With per-session networks, `auto` is also bounded by the networks the Docker
+  daemon's address pools can still allocate, less each warm pool's `size`
+  (a pool of 2 on a stock daemon beside the compose stack leaves 25). A pool
+  grows past its size only while a session network is free; a refill that
+  finds none is skipped and tried again later, logged once per pause. The start
+  log line `session admission` names the rule that bound the result (`memory`,
+  `cpu` or `networks`). A create that finds the address pools full while
+  sessions that just ended are still removing their networks waits for them,
+  up to 15 s.
+- A create a warm pool serves no longer waits for or holds a start slot
+  (`OPENBASE_MAX_STARTING`): with the slots held by cold starts, a create the
+  cap refuses is admitted for a pool whose settings match it while that pool
+  has more ready browsers than creates already admitted for it this way. Every
+  other create over the cap is refused at once, as before. If the pool's
+  browser goes to another create after all, the create waits up to 5 s for a
+  start slot and is then refused with `429` and `Retry-After`. Every cold
+  start, including the retry of a session whose warm browser failed to start,
+  holds a start slot.
+- Upgrading: drain the replicas before the new version starts. A replica of
+  an older version that adopts a session admitted for a warm pool would start
+  it without a start slot.
+- `OPENBASE_WARM_POOL_SIZE=0` is no pool: no create takes a warm browser, and
+  browsers left from an earlier configuration are removed at start, including
+  ones still starting or half claimed, which a cleanup-only pool manager
+  removes until none are left. At start
+  the control plane also removes the browsers of pools no longer listed in
+  `OPENBASE_WARM_POOLS` and those above what a pool keeps ready now, before
+  the first create. Before, they stayed claimable until the leader removed them
+  one at a time (about 11 s for 20 browsers), so a pool made smaller looked like
+  it had grown past its size after a burst.
+
+### Browser image
+
+- The browser images ship Chromium 156.0.8078.129 (Debian trixie-security),
+  up from 156.0.8078.114, with the Debian packages of the 2026-12-09 archive
+  snapshot.
+
+### Firecracker runtime
+
+- Checkpoint and fork work on the experimental Firecracker runtime. A
+  checkpoint is live: the session is paused only while its memory snapshot is
+  written, then keeps running with its clients, and the checkpoint reports
+  `sourceEnded: false`.
+- `POST /v1/sessions/{id}/fork` on Firecracker forks the whole running
+  machine: each fork keeps the source's tabs, page state, cookies and
+  storage, gets its own address and token, and the source keeps running.
+- `DELETE /v1/x/checkpoints/{id}` frees a Firecracker checkpoint's files at
+  once.
+- A session in safe-action mode cannot be live-checkpointed or live-forked
+  while it holds requests awaiting a decision: the call answers `409` naming
+  them, and they stay pending instead of being rejected.
+- Forking a Firecracker checkpoint on a server replica other than the one that
+  took it answers `409` (the checkpoint is held by another server replica).
+- The control plane refuses to start with an `OPENBASE_FIRECRACKER_DIR` too long
+  for the microVM sockets made under it (Unix socket paths are limited to 108
+  bytes), naming the directory, instead of failing each start with
+  "firecracker exited before its API socket opened".
+
+### Live fork
+
+- `POST /v1/sessions/{id}/fork` no longer fails forks that the start cap
+  (`OPENBASE_MAX_STARTING`) refuses: they wait for a start slot, up to the new
+  `waitSec` field. **New default: `waitSec` is 30**, so a call that sent only
+  `count` may now take up to 30 s plus a start instead of failing at once;
+  `0` keeps the old answer, and the most is 300. A fork of 20 under a cap of 3
+  now answers with 20 forks in one call. A fork the memory guard refuses
+  waits the same way, since the guard counts the call's own pending forks.
+  Refusals for live sessions (`OPENBASE_MAX_SESSIONS`, project concurrency)
+  still fail at once. At most 4 calls of a project and 64 on a server wait at once, and
+  a fork admitted more than 10 s after the call read the source gets a fresh
+  copy of its state.
+- `"stream": true` (or `Accept: application/x-ndjson`) answers one line per
+  fork as soon as it is running with its state, then a summary line, so forks
+  from the warm pool no longer wait for cold ones.
+- Forks now also carry each tab's top-frame IndexedDB (typed values, in place
+  before the page loads, so sign-ins kept there survive), typed form fields
+  and scroll position. The new `carry` field picks them. **New default:
+  `["indexeddb", "scroll"]`**; form fields are opt-in (`"forms"`), and fields
+  that may hold a secret are never read. `[]` carries what forks carried
+  before. Page state over a limit is left out and reported, never failing the
+  fork. Each fork reports what it carried and what it left out, and why, in a
+  `carried` object. See [docs/live-fork.md](docs/live-fork.md).
+
+### Session firewall
+
+- The in-sandbox firewall (`OPENBASE_SESSION_FIREWALL=on`, the default) now
+  loads on kernels built without the iptables owner match
+  (`CONFIG_NETFILTER_XT_MATCH_OWNER`), such as many microVM guest kernels:
+  there it loads the same rules as a native nftables ruleset. Sessions on
+  such hosts used to fail to start with "Extension owner is not supported".
+  The browser images now include `nft`.
+- When neither form of the firewall loads, the error names the kernel
+  options each one needs.
+
 ## v0.3.5
 
 ### Compiled functions
