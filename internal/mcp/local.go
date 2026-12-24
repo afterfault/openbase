@@ -106,7 +106,7 @@ var localTools = map[string]bool{
 	"navigate": true, "snapshot": true, "click": true, "drag": true, "hover": true, "type": true, "fill": true,
 	"select_option": true, "press": true, "scroll": true, "screenshot": true, "extract": true, "query": true,
 	"evaluate": true, "tabs": true, "wait_for": true, "handle_dialog": true, "console_logs": true, "network_requests": true,
-	"permissions_grant": true,
+	"permissions_grant": true, "check_page": true,
 	// Safe-action holds: the local browser daemon holds the requests
 	// (internal/localsafe), and the person decides with openbase b too.
 	"list_pending_actions": true, "approve_action": true, "reject_action": true, "decide_action": true,
@@ -139,7 +139,6 @@ var RemoteOnly = map[string]string{
 	"camera_set":           "the session camera runs in the server's session sandbox",
 	"record_flow":          "MP4 and GIF recordings are encoded and stored by the server",
 	"verify_run":           "proof bundles (video, HAR, trace, digests) are recorded and stored by the server",
-	"check_page":           "page audits store their screenshots as server artifacts",
 	"visual_baseline_save": "visual baselines are stored by the server",
 	"visual_compare":       "visual baselines are stored by the server",
 	"upload_file":          "files are copied into the session's sandbox by the server",
@@ -208,6 +207,12 @@ type localSide struct {
 	listed map[string]bool
 	conn   *conn
 	remote *bridge // nil without a server
+
+	// opening lets one call at a time open the browser (browser); startErr
+	// is why the last try failed, at startErrAt.
+	opening    chan struct{}
+	startErr   error
+	startErrAt time.Time
 
 	mu     sync.Mutex
 	client *local.Client
@@ -295,7 +300,7 @@ func newLocal(o LocalOptions) (*localSide, error) {
 			return nil, fmt.Errorf("OPENBASE_LOCAL_LOGIN: %w", err)
 		}
 	}
-	l := &localSide{o: o, tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login,
+	l := &localSide{o: o, opening: make(chan struct{}, 1), tools: map[string]*localTool{}, listed: map[string]bool{}, conn: &conn{}, login: o.Login,
 		ctl: store.Control{Holder: store.HolderAgent}, ctlChanged: make(chan struct{}), grant: rand.Text()}
 	l.s = &Server{d: Deps{Logger: o.Logger}, log: o.Logger, conns: map[string]*conn{}, local: l}
 	l.s.registerTools()
@@ -490,6 +495,8 @@ func withWhere(s *jsonschema.Schema) *jsonschema.Schema {
 
 // close ends the connection's browser context and its lease on the browser.
 func (l *localSide) close() {
+	l.opening <- struct{}{} // a call that opens the browser ends first
+	defer func() { <-l.opening }()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.live != nil {
@@ -660,9 +667,13 @@ func (l *localSide) describe(err error) string {
 	case errors.As(err, &nf):
 		return "the local browser cannot start: " + nf.Error()
 	case errors.Is(err, browser.ErrClosed):
-		return "the local browser closed during the call (it exited or crashed); the next call starts it again, without the earlier tabs"
+		return "the local browser closed during the call (it exited, crashed or stopped answering); the next call starts it again, without the earlier tabs"
 	}
-	return describe(err)
+	msg, hint := describe(err), ""
+	if strings.Contains(msg, "ERR_CONNECTION_REFUSED") {
+		hint = " (nothing is listening there on this machine: start the server, or check the port)"
+	}
+	return strings.Replace(msg, browser.TunnelHint, hint, 1)
 }
 
 // browser returns the connection's browser, starting the daemon, the
@@ -672,15 +683,49 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	if id != "" && id != localSessionID {
 		return nil, nil, fmt.Errorf("local mode has one session per connection, %q: leave out sessionId (session_create where:\"remote\" starts a session on an OpenBase server)", localSessionID)
 	}
+	asked := time.Now()
+	select {
+	case l.opening <- struct{}{}:
+		defer func() { <-l.opening }()
+	case <-ctx.Done():
+		return nil, nil, context.Cause(ctx)
+	}
+	// A try that failed while this call waited its turn answers it too. When
+	// the browser does not start, calls that each tried again would wait for
+	// all the ones before them: hundreds of calls hung for half an hour.
+	if l.startErr != nil && l.startErrAt.After(asked) {
+		return nil, nil, l.startErr
+	}
+	open, cancel := context.WithTimeout(ctx, openWait)
+	defer cancel()
+	b, notes, err := l.openBrowser(open)
+	l.startErr = nil
+	if err != nil && ctx.Err() == nil { // not a caller that gave up
+		l.startErr, l.startErrAt = err, time.Now()
+	}
+	return b, notes, err
+}
+
+// openWait bounds opening the browser: the daemon may have to replace a
+// frozen browser and start another.
+var openWait = 90 * time.Second
+
+// openBrowser is browser's work, for one call at a time (opening is held).
+// It does not hold mu while it waits for the daemon and the browser: other
+// calls, and what they need mu for, would hang with it. Only the holder of
+// opening replaces b and client.
+func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.b != nil && l.b.Alive() {
+		defer l.mu.Unlock()
 		return l.b, nil, nil
 	}
+	old, client, hold, safe, login := l.b, l.client, l.hold, l.safe, l.login
+	l.b, l.hold, l.eff, l.sync = nil, "", nil, nil
+	l.mu.Unlock()
 	var notes []string
-	if l.b != nil {
-		l.b.Close()
-		l.b = nil
+	if old != nil {
+		old.Close()
 		notes = append(notes, "The local browser had closed (it exited or crashed) and started again in a fresh browser context: the earlier tabs, cookies and storage are gone.")
 	}
 	found, err := local.Find()
@@ -689,20 +734,23 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	}
 	var rep local.Reply
 	for attempt := 0; ; attempt++ {
-		if l.client == nil || !l.client.Alive() {
+		if client == nil || !client.Alive() {
 			c, err := local.Dial(ctx, local.ClientOptions{Dir: l.o.Dir, Spawn: l.o.Spawn, Progress: func(msg string) { l.o.Logger.Info(msg) }})
 			if err != nil {
 				return nil, nil, err
 			}
+			client = c
+			l.mu.Lock()
 			l.client = c
+			l.mu.Unlock()
 		}
-		rep, err = l.client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
+		rep, err = client.LeaseOffscreen(ctx, l.o.Profile, l.o.Headed, l.o.Offscreen, found.Path)
 		if err == nil {
 			break
 		}
 		// A daemon that went away (it was idle, or killed) is started
 		// again once.
-		if l.client.Alive() || attempt > 0 {
+		if client.Alive() || attempt > 0 {
 			return nil, nil, err
 		}
 	}
@@ -710,39 +758,44 @@ func (l *localSide) browser(ctx context.Context, id string) (*browser.Browser, [
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}
-	l.dropHold(ctx)
+	if hold != "" && client.Alive() {
+		_, _ = client.Safe(ctx, &local.SafeRequest{Do: "disable", Hold: hold})
+	}
 	// The daemon holds every browser context as the person's policy says;
 	// the session claims its own, made stricter by its safeActions, before
 	// the first page call.
-	sr, err := l.client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: l.safe})
+	sr, err := client.Safe(ctx, &local.SafeRequest{Do: "enable", Profile: l.o.Profile, Context: b.BrowserContext(), Session: localSessionID, Owner: "MCP client (openbase mcp, pid " + strconv.Itoa(os.Getpid()) + ")", Settings: safe})
 	if err != nil {
 		b.Close()
-		l.releaseLease(ctx)
+		_ = client.Release(ctx, l.o.Profile)
 		return nil, nil, fmt.Errorf("safe-action mode could not start, so the session did not start: %w", err)
 	}
-	l.hold, l.eff, l.safeNotes = sr.Hold, sr.Settings, sr.Notes
-	l.sync = nil
-	if l.login != "" {
-		ls := &logins.Sync{Dir: l.o.Dir, Name: l.login}
+	var ls *logins.Sync
+	if login != "" {
+		ls = &logins.Sync{Dir: l.o.Dir, Name: login}
 		note, err := ls.Restore(ctx, b)
 		if err != nil {
-			l.dropHold(ctx)
+			_, _ = client.Safe(ctx, &local.SafeRequest{Do: "disable", Hold: sr.Hold})
 			b.Close()
-			l.releaseLease(ctx)
+			_ = client.Release(ctx, l.o.Profile)
 			return nil, nil, err
 		}
-		l.sync = ls
 		notes = append(notes, note)
 	}
 	if rep.Note != "" {
 		notes = append(notes, rep.Note)
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hold, l.eff, l.safeNotes, l.sync = sr.Hold, sr.Settings, sr.Notes, ls
 	l.b, l.lease, l.found = b, rep, found
 	return b, notes, nil
 }
 
 // endLocal closes the connection's browser context and releases its lease.
 func (l *localSide) endLocal(ctx context.Context) bool {
+	l.opening <- struct{}{} // not while a call opens the browser
+	defer func() { <-l.opening }()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	had := l.b != nil

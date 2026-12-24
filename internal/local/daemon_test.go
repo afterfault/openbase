@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,13 +59,13 @@ func startDaemon(t *testing.T, o DaemonOptions) (dir string, stop func()) {
 	case err := <-done:
 		t.Fatalf("daemon: %v", err)
 	}
-	stop = func() {
+	stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Logf("daemon: %v", err)
 		}
 		_ = os.RemoveAll(dir)
-	}
+	})
 	t.Cleanup(stop)
 	return dir, stop
 }
