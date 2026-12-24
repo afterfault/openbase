@@ -1765,7 +1765,7 @@ that a ref is stale and the command says to run `openbase b snapshot` again.
 | `text [@eN\|sel]` | The visible text of the page or an element. |
 | `html [@eN\|sel]` | The outer HTML of an element, or the whole document. |
 | `click <@eN\|sel>` | Clicks the element, as a person would (it scrolls it into view and checks nothing covers it). |
-| `fill <@eN\|sel> <text>` | Replaces the value of an input, text area or editable element. |
+| `fill <@eN\|sel> <text>` | Replaces the value of an input, text area or editable element. Sets a slider to a number. |
 | `type <text>` | Types into the focused element, key by key. |
 | `press <key>` | Presses a key or chord: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Control+A`. |
 | `select <@eN\|sel> <value>...` | Picks options of a `<select>` by value or label. |
