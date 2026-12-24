@@ -746,7 +746,7 @@ func (b *Browser) Changes(ctx context.Context, tabID string, seq int64, limit in
 		// An app's page is empty until its scripts have drawn it.
 		for until := time.Now().Add(emptyPageWait); emptyTree(tree) && time.Now().Before(until) && ctx.Err() == nil; {
 			time.Sleep(100 * time.Millisecond)
-			next, err := b.axTree(ctx, t, "")
+			next, err := b.pageTree(ctx, t)
 			if err != nil {
 				break
 			}
