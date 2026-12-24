@@ -1076,6 +1076,13 @@ func (l *localSide) own(ctx context.Context, req *sdk.CallToolRequest, name stri
 		if onRemote {
 			return l.forward(ctx, req, name, args)
 		}
+		// Before liveView, which opens the browser: asking about a session
+		// that has ended must not start one.
+		var in controlIn
+		_ = json.Unmarshal(args, &in)
+		if err := localSession(in.SessionID); err != nil {
+			return stamp(toolText(true, err.Error()), ModeLocal, localModeLine)
+		}
 		text, err := l.liveView(ctx, appsReq(req))
 		if err != nil {
 			return stamp(toolText(true, l.describe(err)), ModeLocal, localModeLine)
