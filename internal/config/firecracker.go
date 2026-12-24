@@ -26,9 +26,9 @@ type Firecracker struct {
 	// Subnet's first host.
 	Bridge string
 	Subnet netip.Prefix
-	// Memory selects how guest memory is restored: "auto" (default: uffd with
-	// working-set prefetch when Snapshot/ws.json exists, otherwise file),
-	// "file" or "uffd".
+	// Memory selects how guest memory is restored: "file" (default), "uffd",
+	// or "auto" (uffd with working-set prefetch when Snapshot/ws.json exists,
+	// otherwise file).
 	Memory string
 	// Uffd is true when Memory is explicitly "uffd".
 	Uffd bool
@@ -61,7 +61,7 @@ func firecrackerSettings(c *Config) error {
 	if f.Subnet, err = netip.ParsePrefix(setting("FIRECRACKER_SUBNET", "10.210.0.0/16")); err != nil || !f.Subnet.Addr().Is4() || f.Subnet.Bits() > 29 {
 		return errors.New("OPENBASE_FIRECRACKER_SUBNET must be an IPv4 prefix of /29 or wider")
 	}
-	f.Memory = setting("FIRECRACKER_MEMORY", "auto")
+	f.Memory = setting("FIRECRACKER_MEMORY", "file")
 	switch f.Memory {
 	case "auto", "file":
 	case "uffd":

@@ -29,9 +29,9 @@ type Config struct {
 	Bridge string
 	// Subnet is an IPv4 prefix; microVMs take addresses from its third host on.
 	Subnet netip.Prefix
-	// Memory selects how guest memory is restored: "" or "auto" uses uffd with
-	// working-set prefetch when Snapshot/ws.json exists and file otherwise;
-	// "file" always maps the snapshot copy-on-write; "uffd" always uses uffd.
+	// Memory selects how guest memory is restored: "" or "file" maps the
+	// snapshot copy-on-write; "uffd" always uses uffd; "auto" uses uffd with
+	// working-set prefetch when Snapshot/ws.json exists and file otherwise.
 	Memory string
 	// Uffd serves guest memory from a userfaultfd page server, which copies
 	// each page into the microVM's own memory as it is first touched

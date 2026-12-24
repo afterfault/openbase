@@ -41,7 +41,7 @@ func TestFirecrackerSettings(t *testing.T) {
 	}
 	t.Setenv("OPENBASE_FIRECRACKER_MEMORY", "")
 	t.Setenv("OPENBASE_FIRECRACKER_PREWARM", "0")
-	if c, err = Load(); err != nil || c.Firecracker.Memory != "auto" || c.Firecracker.Prewarm != 0 {
+	if c, err = Load(); err != nil || c.Firecracker.Memory != "file" || c.Firecracker.Prewarm != 0 {
 		t.Fatalf("auto/prewarm=0: %v %+v", err, c.Firecracker)
 	}
 	for _, bad := range []string{"-1", "65", "many"} {
