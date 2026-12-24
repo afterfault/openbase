@@ -21,6 +21,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	pages "github.com/afterfault/openbase/internal/browser"
 )
 
 // localChrome is the browser for the local mode tests.
@@ -219,8 +221,23 @@ func TestLocalMCP(t *testing.T) {
 	if shot.IsError || len(shot.Content) < 1 {
 		t.Fatalf("screenshot: %+v", shot.Content)
 	}
-	if img, ok := shot.Content[0].(*sdk.ImageContent); !ok || len(img.Data) < 1000 {
-		t.Fatalf("screenshot content: %T", shot.Content[0])
+	var img *sdk.ImageContent
+	var said string
+	for _, c := range shot.Content {
+		switch c := c.(type) {
+		case *sdk.ImageContent:
+			img = c
+		case *sdk.TextContent:
+			said += c.Text
+		}
+	}
+	if img == nil || len(img.Data) < 1000 {
+		t.Fatalf("screenshot content: %+v", shot.Content)
+	}
+	// The viewport is wider than the image: an agent that measures in the
+	// image has to know, since drag and scroll take page pixels.
+	if w := pages.ImageWidth(img.Data); w != pages.ShotWidth || !strings.Contains(said, "to 1280 px wide") {
+		t.Fatalf("a %d px wide screenshot that says %q", w, said)
 	}
 
 	// A browser crash: the next call starts it again and says so.

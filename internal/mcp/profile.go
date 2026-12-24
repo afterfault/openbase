@@ -52,6 +52,7 @@ var CoreTools = map[string]bool{
 // that passes one still gets it.
 var coreHidden = map[string]bool{
 	"sessionId": true, "timeoutMs": true, "force": true, "noRetry": true, "hrefs": true, "maxChars": true, "compact": true,
+	"fullSize": true,
 }
 
 // BrowseTools are the tools the browse profile lists.

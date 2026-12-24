@@ -177,7 +177,8 @@ type screenshotIn struct {
 	FullPage  bool   `json:"fullPage,omitempty"`
 	Format    string `json:"format,omitempty" jsonschema:"jpeg (default) or png"`
 	Quality   int    `json:"quality,omitempty" jsonschema:"JPEG quality 1-100 (default 70)"`
-	Save      bool   `json:"save,omitempty" jsonschema:"also store it and return a download link"`
+	Save      bool   `json:"save,omitempty" jsonschema:"also store it, full size, and return a download link"`
+	FullSize  bool   `json:"fullSize,omitempty" jsonschema:"return every pixel instead of scaling an image wider than 1280 px down to that"`
 	SessionID string `json:"sessionId,omitempty"`
 	Tab       string `json:"tab,omitempty"`
 }
@@ -635,7 +636,7 @@ func (s *Server) pageTools() {
 			})
 		})
 
-	add(s, &sdk.Tool{Name: "screenshot", Description: "Capture the viewport, the full page or one element as an image. An element shot leaves out fixed and sticky elements drawn over it (a sticky header, a floating button).", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+	add(s, &sdk.Tool{Name: "screenshot", Description: "Capture the viewport, the full page or one element as an image. An element shot leaves out fixed and sticky elements drawn over it (a sticky header, a floating button). An image wider than 1280 px comes back scaled down to that: capture one element to read small print.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, k *call, in screenshotIn) (result, error) {
 			b, err := k.browser(ctx, in.SessionID)
 			if err != nil {
@@ -653,14 +654,27 @@ func (s *Server) pageTools() {
 				return result{}, err
 			}
 			mime := "image/" + format
-			res := result{images: []image{{img, mime}}}
+			shown := img
+			if !in.FullSize {
+				quality := in.Quality
+				if quality <= 0 || quality > 100 {
+					quality = 75
+				}
+				if shown, err = browser.Shrink(img, browser.ShotWidth, quality); err != nil {
+					return result{}, err
+				}
+			}
+			res := result{images: []image{{shown, mime}}}
+			if from, to := browser.ImageWidth(img), browser.ImageWidth(shown); from > to {
+				res.text = fmt.Sprintf("scaled from %d to %d px wide; dx and dy of drag and scroll count page pixels, not this image's", from, to)
+			}
 			// The caller gets the page as it is; a stored copy has its form
 			// fields painted over, and the strict setting stores none.
 			strict := k.strict(ctx)
 			if in.Save && strict {
 				return result{}, errStrictShots
 			}
-			if !strict && (in.Save || format == "jpeg") {
+			if !strict && (in.Save || (format == "jpeg" && s.local == nil)) {
 				if img, err = b.Screenshot(ctx, in.Tab, browser.ScreenshotOptions{Target: browser.Target{Ref: in.Ref, Selector: in.Selector}, FullPage: in.FullPage, Format: format, Quality: in.Quality, Mask: true}); err != nil {
 					return result{}, err
 				}
@@ -673,13 +687,13 @@ func (s *Server) pageTools() {
 				if err != nil {
 					return result{}, err
 				}
-				res.text = "saved: " + p
+				res.text = strings.TrimSpace(res.text + "\n" + "saved: " + p)
 			} else if in.Save {
 				a, err := s.saveArtifact(ctx, k.project.ID, k.session, "screenshot", "screenshot."+strings.Replace(format, "jpeg", "jpg", 1), mime, bytes.NewReader(img))
 				if err != nil {
 					return result{}, err
 				}
-				res.text = "saved: " + s.d.API.ArtifactURL(a.ID)
+				res.text = strings.TrimSpace(res.text + "\n" + "saved: " + s.d.API.ArtifactURL(a.ID))
 			}
 			return res, nil
 		})
