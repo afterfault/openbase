@@ -12,16 +12,20 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -30,7 +34,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/afterfault/openbase/internal/contract"
-	"github.com/afterfault/openbase/internal/runtime/firecracker"
 	"github.com/afterfault/openbase/internal/safeexec"
 	"github.com/afterfault/openbase/internal/safefile"
 )
@@ -48,13 +51,14 @@ type initConfig struct {
 }
 
 type request struct {
-	Op        string `json:"op"`
-	MAC       string `json:"mac"`
-	IP        string `json:"ip"`
-	Prefix    int    `json:"prefix"`
-	Gateway   string `json:"gw"`
-	UnixNanos int64  `json:"unixNanos"`
-	Session   string `json:"session"`
+	Op         string `json:"op"`
+	MAC        string `json:"mac"`
+	IP         string `json:"ip"`
+	Prefix     int    `json:"prefix"`
+	Gateway    string `json:"gw"`
+	GatewayMAC string `json:"gwMac"`
+	UnixNanos  int64  `json:"unixNanos"`
+	Session    string `json:"session"`
 	// claim: the warm agent's pool token and the claim to post to it.
 	Token string          `json:"token"`
 	Claim json.RawMessage `json:"claim"`
@@ -64,6 +68,7 @@ type reply struct {
 	OK          bool   `json:"ok"`
 	Error       string `json:"error,omitempty"`
 	Ready       bool   `json:"ready"`
+	Claimed     bool   `json:"claimed,omitempty"`
 	BeforeNanos int64  `json:"beforeNanos,omitempty"`
 	AfterNanos  int64  `json:"afterNanos,omitempty"`
 	Rand        string `json:"rand,omitempty"`
@@ -78,6 +83,20 @@ var (
 	ready   atomic.Bool
 	console *os.File
 	started = time.Now()
+	// poolTok is the warm agent's initial bearer token, used to prime a
+	// keep-alive loopback TCP socket right before snapshotting.
+	poolTok string
+	// warmAgentMu guards a pre-connected loopback TCP socket to openbase-agent
+	// so the post-restore claim avoids net/http client setup and TCP handshake.
+	warmAgentMu   sync.Mutex
+	warmAgentConn net.Conn
+	agentHTTP     = &http.Client{
+		Transport: &http.Transport{
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     0,
+		},
+		Timeout: 10 * time.Second,
+	}
 )
 
 func logf(format string, a ...any) {
@@ -107,6 +126,7 @@ func main() {
 		start("app", []string{"/usr/local/bin/fcapp", "-addr", cfg.App.Addr}, nil, "")
 	}
 	if a := cfg.Agent; a != nil {
+		poolTok = a.Token
 		env := []string{"PATH=/usr/lib/chromium:/usr/local/bin:/usr/bin:/bin", "HOME=/tmp",
 			"OPENBASE_SESSION_ID=" + a.SessionID, "OPENBASE_CONTROL_URL=" + a.ControlURL,
 			"OPENBASE_SESSION_CONFIG=" + string(a.Config)}
@@ -160,20 +180,142 @@ func start(name string, argv, env []string, stdin string) {
 }
 
 func waitHealthy(url, token string) {
-	c := &http.Client{Timeout: time.Second}
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	for {
-		resp, err := c.Do(req)
+		resp, err := agentHTTP.Do(req)
 		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == 200 {
+				primeAgentConn()
 				ready.Store(true)
 				logf("CHROMIUM_READY")
 				return
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func primeAgentConn() {
+	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.Background(), "tcp", "127.0.0.1:9223")
+	if err != nil {
+		return
+	}
+	// Complete one keep-alive request so openbase-agent moves the socket from
+	// ReadHeaderTimeout (5 s) to IdleTimeout (30 s, monotonic).
+	if poolTok != "" {
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		req := "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:9223\r\nAuthorization: Bearer " + poolTok + "\r\nConnection: keep-alive\r\n\r\n"
+		var buf [512]byte
+		if _, err := c.Write([]byte(req)); err != nil {
+			_ = c.Close()
+			return
+		}
+		if n, err := c.Read(buf[:]); err != nil || !bytes.Contains(buf[:n], []byte(" 200 ")) {
+			_ = c.Close()
+			return
+		}
+		_ = c.SetDeadline(time.Time{})
+	}
+	warmAgentMu.Lock()
+	old := warmAgentConn
+	warmAgentConn = c
+	warmAgentMu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+}
+
+func takeAgentConn() net.Conn {
+	warmAgentMu.Lock()
+	c := warmAgentConn
+	warmAgentConn = nil
+	warmAgentMu.Unlock()
+	return c
+}
+
+// postClaimFast posts claim over a pre-connected raw TCP socket so a restored
+// clone skips net/http client setup and loopback TCP handshake. Returns (done,
+// err): when done is false, the caller falls back to agentHTTP retries.
+func postClaimFast(ctx context.Context, token string, claim json.RawMessage) (bool, error) {
+	c := takeAgentConn()
+	if c == nil {
+		return false, nil
+	}
+	defer c.Close() //nolint:errcheck // one-shot fast claim socket
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	var req bytes.Buffer
+	req.Grow(256 + len(claim))
+	req.WriteString("POST ")
+	req.WriteString(contract.AgentPathClaim)
+	req.WriteString(" HTTP/1.1\r\nHost: 127.0.0.1:9223\r\nAuthorization: Bearer ")
+	req.WriteString(token)
+	req.WriteString("\r\nContent-Type: application/json\r\nContent-Length: ")
+	req.WriteString(strconv.Itoa(len(claim)))
+	req.WriteString("\r\nConnection: close\r\n\r\n")
+	req.Write(claim)
+	if _, err := c.Write(req.Bytes()); err != nil {
+		return false, nil
+	}
+	var buf [512]byte
+	n, err := c.Read(buf[:])
+	if n == 0 {
+		// An idle keep-alive socket closed by the server before reading the
+		// request returns immediate EOF/ECONNRESET; safe to fall back. A
+		// deadline timeout means the server may already have processed claim.
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return true, err
+		}
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return true, err
+	}
+	line, _, _ := bytes.Cut(buf[:n], []byte("\r\n"))
+	if bytes.Contains(line, []byte(" 200 ")) {
+		return true, nil
+	}
+	if bytes.Contains(line, []byte(" 503 ")) {
+		return false, nil
+	}
+	return true, fmt.Errorf("HTTP %s", bytes.TrimSpace(line))
+}
+
+func postClaim(ctx context.Context, token string, claim json.RawMessage) error {
+	if done, err := postClaimFast(ctx, token, claim); done {
+		return err
+	}
+	var last error
+	for wait := time.Millisecond; ; wait = min(wait*2, 50*time.Millisecond) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:9223"+contract.AgentPathClaim, bytes.NewReader(claim))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := agentHTTP.Do(req)
+		if err == nil {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+			last = fmt.Errorf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				return last
+			}
+		} else {
+			last = err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w (last: %w)", ctx.Err(), last)
+		case <-time.After(wait):
+		}
 	}
 }
 
@@ -219,6 +361,10 @@ func serveVsock() {
 
 func handle(f *os.File) {
 	defer f.Close() //nolint:errcheck // one request
+	handleConn(f)
+}
+
+func handleConn(f *os.File) {
 	line, err := bufio.NewReader(f).ReadBytes('\n')
 	if err != nil {
 		return
@@ -230,12 +376,19 @@ func handle(f *os.File) {
 	} else {
 		switch req.Op {
 		case "status":
+		case "eth0down":
+			primeAgentConn()
+			if s, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0); err == nil {
+				if err := setFlags(s, "eth0", false); err != nil {
+					rep = reply{Error: err.Error()}
+				}
+				_ = unix.Close(s)
+			} else {
+				rep = reply{Error: err.Error()}
+			}
 		case "claim":
-			// The host claims the warm agent here, before the clone's tap
-			// joins the bridge: by the time any network can reach the agent,
-			// it refuses the pool token every clone shares.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			err := firecracker.AgentPost(ctx, "http://127.0.0.1:9223", req.Token, contract.AgentPathClaim, req.Claim)
+			err := postClaim(ctx, req.Token, req.Claim)
 			cancel()
 			if err != nil {
 				rep = reply{Error: err.Error()}
@@ -251,10 +404,11 @@ func handle(f *os.File) {
 		case "identity":
 			t0 := time.Now()
 			rep.BeforeNanos = t0.UnixNano()
-			if err := identity(req); err != nil {
+			if err := doIdentityAndClaim(req); err != nil {
 				rep = reply{Error: err.Error()}
 				break
 			}
+			rep.Claimed = len(req.Claim) > 0
 			rep.AfterNanos = time.Now().UnixNano()
 			rep.TookMicros = time.Since(t0).Microseconds()
 			rep.Rand = randHex()
@@ -275,17 +429,41 @@ func randHex() string {
 	return hex.EncodeToString(b)
 }
 
-// identity gives a restored clone its own clock, MAC and address.
-func identity(req request) error {
+func writeSessionFile(session string) {
+	fd, err := unix.Open("/run/openbase-session", unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_CLOEXEC, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = unix.Write(fd, []byte(session))
+	_ = unix.Close(fd)
+}
+
+func doIdentityAndClaim(req request) error {
 	if req.UnixNanos > 0 {
 		ts := unix.NsecToTimespec(req.UnixNanos)
 		if err := unix.ClockSettime(unix.CLOCK_REALTIME, &ts); err != nil {
 			return fmt.Errorf("clock: %w", err)
 		}
 	}
-	if req.Session != "" {
-		_ = safefile.WriteAtomic("/run/openbase-session", []byte(req.Session), 0o644)
+	// Claim the warm agent over loopback BEFORE bringing eth0 up: bringing eth0
+	// up emits netlink route/link events that wake Chromium's NetworkService and
+	// fault in ~1,500 extra pages if it runs while claim is in flight.
+	if len(req.Claim) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err := postClaim(ctx, req.Token, req.Claim)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("claim: %w", err)
+		}
 	}
+	if req.Session != "" {
+		writeSessionFile(req.Session)
+	}
+	return configureNet(req)
+}
+
+// configureNet gives a restored clone its own MAC, address, default route and gateway ARP.
+func configureNet(req request) error {
 	if req.IP == "" {
 		return nil
 	}
@@ -335,7 +513,32 @@ func identity(req request) error {
 	if err := ioctl(s, unix.SIOCADDRT, unsafe.Pointer(&rt)); err != nil && !errors.Is(err, unix.EEXIST) { //nolint:gosec // the ioctl takes a pointer to its request struct
 		return fmt.Errorf("route: %w", err)
 	}
+	if req.GatewayMAC != "" {
+		if gwMAC, err := net.ParseMAC(req.GatewayMAC); err == nil && len(gwMAC) == 6 {
+			var ar arpreq
+			ar.PA.Family = unix.AF_INET
+			copy(ar.PA.Addr[:], gw)
+			ar.HA.Family = unix.ARPHRD_ETHER
+			copy(ar.HA.Data[:], gwMAC)
+			ar.Flags = 0x02 // ATF_COM (completed entry)
+			copy(ar.Dev[:], "eth0")
+			_ = ioctl(s, unix.SIOCSARP, unsafe.Pointer(&ar)) //nolint:gosec // SIOCSARP takes struct arpreq pointer
+		}
+	}
 	return nil
+}
+
+type arpreq struct {
+	PA    unix.RawSockaddrInet4
+	HA    sockaddrRaw
+	Flags int32
+	Net   unix.RawSockaddrInet4
+	Dev   [16]byte
+}
+
+type sockaddrRaw struct {
+	Family uint16
+	Data   [14]byte
 }
 
 type ifreqFlags struct {
@@ -391,6 +594,9 @@ func setFlags(s int, name string, up bool) error {
 	if up {
 		r.Flags |= unix.IFF_UP | unix.IFF_RUNNING
 	} else {
+		if r.Flags&unix.IFF_UP == 0 {
+			return nil
+		}
 		r.Flags &^= unix.IFF_UP
 	}
 	return ioctl(s, unix.SIOCSIFFLAGS, unsafe.Pointer(&r)) //nolint:gosec // the ioctl takes a pointer to its request struct

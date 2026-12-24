@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +66,19 @@ type api struct {
 	camera atomic.Pointer[cameraDevice]
 	// grants holds the connection the session's permission grants live on.
 	grants grants
+	// warmCDP holds one pre-dialed idle WebSocket to Chromium's browser
+	// endpoint so the first /cdp connection (including right after a
+	// Firecracker memory-snapshot restore) skips dialing Chromium.
+	warmCDPMu  sync.Mutex
+	warmCDP    *warmCDPConn
+	warmCDPReq chan string
+}
+
+type warmCDPConn struct {
+	endpoint string
+	conn     *websocket.Conn
+	// raw is the socket under conn, to check it is still open (idleAlive).
+	raw net.Conn
 }
 
 func (s *api) touchCDP() { s.lastCDP.Store(time.Now().UnixNano()) }
@@ -258,7 +273,7 @@ func (s *api) proxy(w http.ResponseWriter, r *http.Request, endpoint string, acc
 		g.opened()
 		defer g.closed()
 	}
-	up, err := wsrelay.Dial(r.Context(), endpoint, "", nil)
+	up, err := s.dialUpstream(r.Context(), endpoint)
 	if err != nil {
 		wsrelay.HTTPError(w, 502, "Chromium target unavailable")
 		return
@@ -380,4 +395,103 @@ func (s *api) safeHold() *safeHold {
 		return nil
 	}
 	return s.state.safe.Load()
+}
+
+// primeWarmCDP opens one idle WebSocket to Chromium's browser endpoint so the
+// next /cdp client skips the local WebSocket handshake.
+func (s *api) primeWarmCDP(ctx context.Context, endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var raw net.Conn
+	dialCtx = httptrace.WithClientTrace(dialCtx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { raw = i.Conn }})
+	conn, err := wsrelay.Dial(dialCtx, endpoint, "", nil)
+	if err != nil {
+		return
+	}
+	s.warmCDPMu.Lock()
+	old := s.warmCDP
+	if ctx.Err() != nil {
+		s.warmCDPMu.Unlock()
+		_ = conn.CloseNow()
+		return
+	}
+	s.warmCDP = &warmCDPConn{endpoint: endpoint, conn: conn, raw: raw}
+	s.warmCDPMu.Unlock()
+	if old != nil {
+		_ = old.conn.CloseNow()
+	}
+}
+
+// takeWarmCDP returns the pre-dialed connection to endpoint, or nil when there
+// is none or it has died, so the caller dials a fresh one.
+func (s *api) takeWarmCDP(endpoint string) *websocket.Conn {
+	s.warmCDPMu.Lock()
+	var warm *warmCDPConn
+	if s.warmCDP != nil && s.warmCDP.endpoint == endpoint {
+		warm = s.warmCDP
+		s.warmCDP = nil
+	}
+	s.warmCDPMu.Unlock()
+	if warm == nil {
+		return nil
+	}
+	if s.warmCDPReq != nil {
+		select {
+		case s.warmCDPReq <- endpoint:
+		default:
+		}
+	}
+	if !idleAlive(warm.raw) {
+		_ = warm.conn.CloseNow()
+		return nil
+	}
+	return warm.conn
+}
+
+func (s *api) dialUpstream(ctx context.Context, endpoint string) (*websocket.Conn, error) {
+	if conn := s.takeWarmCDP(endpoint); conn != nil {
+		return conn, nil
+	}
+	return wsrelay.Dial(ctx, endpoint, "", nil)
+}
+
+func (s *api) closeWarmCDP() {
+	s.warmCDPMu.Lock()
+	old := s.warmCDP
+	s.warmCDP = nil
+	s.warmCDPMu.Unlock()
+	if old != nil {
+		_ = old.conn.CloseNow()
+	}
+}
+
+// warmCDPLoop replenishes the pre-dialed browser WebSocket after one is taken.
+// An unclaimed warm agent replenishes at once (so probes before a snapshot leave
+// a warm connection in memory); a claimed session waits so replenishment never
+// competes with the first CDP commands.
+func (s *api) warmCDPLoop(ctx context.Context) {
+	defer s.closeWarmCDP()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case endpoint := <-s.warmCDPReq:
+			if s.warm == nil || s.warm.claimed.Load() {
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			// Only replenish if the endpoint is still the active browser's.
+			if v := s.ready.Load(); v != nil && v.Endpoint == endpoint {
+				s.primeWarmCDP(ctx, endpoint)
+			}
+		}
+	}
 }
