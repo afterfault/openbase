@@ -29,13 +29,41 @@ type Config struct {
 	Bridge string
 	// Subnet is an IPv4 prefix; microVMs take addresses from its third host on.
 	Subnet netip.Prefix
+	// Memory selects how guest memory is restored: "" or "file" maps the
+	// snapshot copy-on-write; "uffd" always uses uffd; "auto" uses uffd with
+	// working-set prefetch when Snapshot/ws.json exists and file otherwise.
+	Memory string
 	// Uffd serves guest memory from a userfaultfd page server, which copies
-	// each page into the microVM's own memory as it is first touched. Off,
-	// the snapshot file is mapped copy-on-write: pages a microVM only reads
-	// stay shared with every other microVM restored from it.
+	// each page into the microVM's own memory as it is first touched
+	// (equivalent to Memory: "uffd").
 	Uffd bool
+	// Prewarm is the number of pre-spawned Firecracker processes and
+	// pre-created taps kept ready for restores (0 disables). Call Close to
+	// release pre-warmed resources on shutdown.
+	Prewarm int
 	// CheckpointTTL is how long Maintain keeps a checkpoint for forks.
 	CheckpointTTL time.Duration
+	// CheckpointDir holds checkpoints; empty means Dir/checkpoints. Each
+	// checkpoint takes as much room as guest memory, and a RAM-backed
+	// directory (tmpfs) keeps the source's pause shortest.
+	CheckpointDir string
+	// FullCheckpoints writes all of guest memory while the source is paused,
+	// at every checkpoint. Off, microVMs are loaded with dirty page tracking
+	// and a checkpoint writes only the pages the guest wrote since its last
+	// snapshot or restore while it is paused, and copies the rest from that
+	// snapshot's memory file once it runs again.
+	FullCheckpoints bool
+	// syncCheckpoints has Firecracker fsync a checkpoint before the source
+	// resumes, as checkpoints were before diff checkpoints (tests compare).
+	syncCheckpoints bool
+}
+
+// checkpoints is the directory checkpoints are written to.
+func (c Config) checkpoints() string {
+	if c.CheckpointDir != "" {
+		return c.CheckpointDir
+	}
+	return filepath.Join(c.Dir, "checkpoints")
 }
 
 // tapPrefix names the tap devices the driver makes, one per microVM:

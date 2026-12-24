@@ -194,7 +194,7 @@ type LocalOptions struct {
 	Spawn func(dir string) error
 }
 
-const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. Read a page once with snapshot: it lists elements with refs like [e42] that click, type, fill, select_option, hover, drag, press and scroll accept. Each action then reports what it changed, with refs, so snapshot again only when you need the whole page; on long pages use snapshot find=<text>. Use query for data (links, rows, prices) and extract for text. session_create starts a fresh browser context (where: "remote" uses an OpenBase server when one is configured); session_release ends it. The first result says which mode serves the tools (again after a switch, and on errors); openbase_status says why.`
+const localInstructions = `OpenBase drives a real Chrome on this machine for you (local mode): it reaches localhost and this machine's network directly. Page tools open the browser when first used. snapshot reads a page: it lists elements with refs like [e42] that click, type, fill, select_option and press accept. ` + savingCalls + ` session_release ends the browser. The first result says which mode serves the tools (again after a switch, and on errors).`
 
 // localSide is openbase mcp serving the page tools on this machine's
 // browser, with a server, when configured, for the rest.
@@ -754,7 +754,7 @@ func (l *localSide) openBrowser(ctx context.Context) (*browser.Browser, []string
 			return nil, nil, err
 		}
 	}
-	b, err := browser.ConnectContext(ctx, localSessionID, rep.Endpoint, l.o.Logger)
+	b, err := browser.ConnectContext(ctx, localSessionID, rep.Endpoint, l.o.Logger, browser.WithFrames)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to the local browser: %w", err)
 	}

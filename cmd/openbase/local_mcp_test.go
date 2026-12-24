@@ -21,6 +21,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	pages "github.com/afterfault/openbase/internal/browser"
 )
 
 // localChrome is the browser for the local mode tests.
@@ -219,8 +221,23 @@ func TestLocalMCP(t *testing.T) {
 	if shot.IsError || len(shot.Content) < 1 {
 		t.Fatalf("screenshot: %+v", shot.Content)
 	}
-	if img, ok := shot.Content[0].(*sdk.ImageContent); !ok || len(img.Data) < 1000 {
-		t.Fatalf("screenshot content: %T", shot.Content[0])
+	var img *sdk.ImageContent
+	var said string
+	for _, c := range shot.Content {
+		switch c := c.(type) {
+		case *sdk.ImageContent:
+			img = c
+		case *sdk.TextContent:
+			said += c.Text
+		}
+	}
+	if img == nil || len(img.Data) < 1000 {
+		t.Fatalf("screenshot content: %+v", shot.Content)
+	}
+	// The viewport is wider than the image: an agent that measures in the
+	// image has to know, since drag and scroll take page pixels.
+	if w := pages.ImageWidth(img.Data); w != pages.ShotWidth || !strings.Contains(said, "to 1280 px wide") {
+		t.Fatalf("a %d px wide screenshot that says %q", w, said)
 	}
 
 	// A browser crash: the next call starts it again and says so.
@@ -243,6 +260,90 @@ func TestLocalMCP(t *testing.T) {
 	if !res.IsError || !strings.Contains(out, "needs an OpenBase server") {
 		t.Fatalf("record_flow: %s", out)
 	}
+}
+
+// Every tool local mode lists answers there. The handlers are the server's,
+// and one that reaches for the server's store or sessions panics in local
+// mode: wait_for did, on every call. A tool added to local mode needs its
+// arguments here.
+func TestLocalMCPEveryToolAnswers(t *testing.T) {
+	e := newLocalEnv(t)
+	site := localFixture(t)
+	m, _ := e.start("OPENBASE_MCP_PROFILE=full")
+	calls := map[string]map[string]any{
+		"navigate":             {"url": site.URL + "/form"},
+		"snapshot":             {},
+		"query":                {"selector": "button"},
+		"extract":              {},
+		"screenshot":           {},
+		"evaluate":             {"expression": "1+1"},
+		"click":                {"selector": "button"},
+		"hover":                {"selector": "button"},
+		"drag":                 {"sourceSelector": "button", "dx": 5},
+		"type":                 {"selector": "#name", "text": "Ada"},
+		"fill":                 {"selector": "#name", "value": "Ada"},
+		"press":                {"key": "Tab"},
+		"scroll":               {"dy": 10},
+		"tabs":                 {},
+		"wait_for":             {"text": "Name"},
+		"console_logs":         {},
+		"network_requests":     {},
+		"permissions_grant":    {"origin": site.URL, "permissions": []string{"geolocation"}},
+		"site_tools":           {},
+		"openbase_status":      {},
+		"session_info":         {},
+		"sessions_list":        {},
+		"session_create":       {},
+		"control_state":        {},
+		"annotations":          {},
+		"list_pending_actions": {},
+		"check_page":           {"url": site.URL + "/form"},
+		// These have nothing to act on here: an error that says so is an answer.
+		"select_option":  {"selector": "#name", "values": []string{"x"}},
+		"handle_dialog":  {"accept": true},
+		"site_tool_call": {"name": "none"},
+		"approve_action": {"actionId": "act_none"},
+		"reject_action":  {"actionId": "act_none"},
+		"decide_action":  {"actionId": "act_none", "decision": "reject"},
+	}
+	refused := map[string]bool{"select_option": true, "handle_dialog": true, "site_tool_call": true,
+		"approve_action": true, "reject_action": true, "decide_action": true, "list_pending_actions": true}
+	// These wait for a person at the machine's screen.
+	person := map[string]bool{"handoff": true, "live_view": true, "wait_for_human": true}
+	list, err := m.cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, tool := range list.Tools {
+		listed[tool.Name] = true
+		args, known := calls[tool.Name]
+		if person[tool.Name] || tool.Name == "session_release" {
+			continue
+		}
+		if !known {
+			t.Errorf("%s is listed in local mode and not called here: add its arguments", tool.Name)
+			continue
+		}
+		m.ok("navigate", calls["navigate"])
+		text, res := m.call(tool.Name, args)
+		if strings.Contains(text, "internal error") || (res.IsError && !refused[tool.Name]) {
+			t.Errorf("%s: %s", tool.Name, text)
+		}
+	}
+	for name := range calls {
+		if !listed[name] {
+			t.Errorf("%s is called here and local mode does not list it", name)
+		}
+	}
+	m.ok("navigate", calls["navigate"])
+	if out := m.ok("wait_for", map[string]any{"timeMs": 300}); !strings.Contains(out, "waited 300ms") {
+		t.Errorf("wait_for timeMs: %s", out)
+	}
+	if out, res := m.call("wait_for", map[string]any{"text": "never there", "timeoutMs": 300}); !res.IsError || strings.Contains(out, "internal error") {
+		t.Errorf("wait_for a text that never comes: %s", out)
+	}
+	m.ok("session_release", nil)
 }
 
 // Many MCP processes share one browser, each in its own context: one that
