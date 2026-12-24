@@ -370,8 +370,8 @@ type Browser struct {
 	// (SetOverrides).
 	overrides Overrides
 
-	// oopif attaches tabs' out-of-process iframes (oopif.go); off unless
-	// OPENBASE_OOPIF is set when the connection opens.
+	// oopif attaches tabs' out-of-process iframes (oopif.go), as decided
+	// when the connection opens.
 	oopif bool
 
 	// shim is when the connection installs the WebMCP polyfill.
@@ -413,8 +413,8 @@ func connect(ctx context.Context, sessionID, endpoint, token string, logger *slo
 // and closes only that context's pages, so other connections to the same
 // browser are not affected by it, and the browser disposes of the context,
 // with its tabs, cookies and storage, when the connection closes.
-func ConnectContext(ctx context.Context, sessionID, endpoint string, logger *slog.Logger) (*Browser, error) {
-	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true, ShimOff)
+func ConnectContext(ctx context.Context, sessionID, endpoint string, logger *slog.Logger, setup ...func(*Browser)) (*Browser, error) {
+	return connectIn(ctx, sessionID, endpoint, "", logger, nil, true, ShimOff, setup...)
 }
 
 // BrowserContext is the browser context the connection created, or "" for
@@ -430,7 +430,7 @@ func connectIn(ctx context.Context, sessionID, endpoint, token string, logger *s
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(), shim: shim}
+	b := &Browser{SessionID: sessionID, logger: logger, pending: map[pendingKey]*Request{}, attached: map[string]bool{}, emit: emit, oopif: oopifFromEnv(false), shim: shim}
 	for _, fn := range setup {
 		fn(b)
 	}
