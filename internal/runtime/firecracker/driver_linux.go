@@ -142,7 +142,8 @@ func New(cfg Config) (*Driver, error) {
 	}
 	useUffd := cfg.Uffd
 	switch cfg.Memory {
-	case "", "auto":
+	case "":
+	case "auto":
 		if len(offsets) > 0 {
 			useUffd = true
 		}

@@ -150,10 +150,17 @@ func TestNew(t *testing.T) {
 	if _, err := New(long); err == nil || !strings.Contains(err.Error(), long.Dir) || !strings.Contains(err.Error(), "108 bytes") {
 		t.Fatalf("long state directory: %v", err)
 	}
-	// Memory mode "auto" (default) uses file when no ws.json exists, and
-	// activates uffd + compiled prefetch automatically once ws.json is present.
-	if d.pages != nil || d.plan != nil {
-		t.Fatalf("auto without ws.json opened uffd: pages=%v plan=%v", d.pages, d.plan)
+	auto := cfg
+	auto.Memory = "auto"
+	// Memory mode "auto" uses file when no ws.json exists, and uffd with the
+	// compiled prefetch once ws.json is present.
+	dNone, err := New(auto)
+	if err != nil {
+		t.Fatalf("auto without ws.json: %v", err)
+	}
+	defer dNone.Close()
+	if dNone.pages != nil || dNone.plan != nil {
+		t.Fatalf("auto without ws.json opened uffd: pages=%v plan=%v", dNone.pages, dNone.plan)
 	}
 	if err := os.WriteFile(filepath.Join(snap, "mem.snap"), make([]byte, 8192), 0o600); err != nil {
 		t.Fatal(err)
@@ -167,7 +174,7 @@ func TestNew(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(snap, "ws.json"), []byte("[0,4096]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dAuto, err := New(cfg)
+	dAuto, err := New(auto)
 	if err != nil {
 		t.Fatalf("auto with ws.json: %v", err)
 	}
@@ -175,15 +182,17 @@ func TestNew(t *testing.T) {
 	if dAuto.pages == nil || dAuto.plan == nil || dAuto.plan.Pages() != 2 {
 		t.Fatalf("auto with ws.json: pages=%v plan=%v", dAuto.pages, dAuto.plan)
 	}
-	fileOnly := cfg
-	fileOnly.Memory = "file"
-	dFile, err := New(fileOnly)
-	if err != nil {
-		t.Fatalf("explicit file with ws.json: %v", err)
-	}
-	defer dFile.Close()
-	if dFile.pages != nil || dFile.plan != nil {
-		t.Fatalf("explicit file opened uffd: pages=%v plan=%v", dFile.pages, dFile.plan)
+	for _, mode := range []string{"", "file"} { // the default is file
+		fileOnly := cfg
+		fileOnly.Memory = mode
+		dFile, err := New(fileOnly)
+		if err != nil {
+			t.Fatalf("memory %q with ws.json: %v", mode, err)
+		}
+		defer dFile.Close()
+		if dFile.pages != nil || dFile.plan != nil {
+			t.Fatalf("memory %q opened uffd: pages=%v plan=%v", mode, dFile.pages, dFile.plan)
+		}
 	}
 	badMem := cfg
 	badMem.Memory = "huge"
