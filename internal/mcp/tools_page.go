@@ -575,7 +575,7 @@ func (s *Server) pageTools() {
 			})
 		})
 
-	add(s, &sdk.Tool{Name: "fill", Description: "Replace the value of a text field, or of several fields at once (fields)."},
+	add(s, &sdk.Tool{Name: "fill", Description: "Replace the value of a text field or a slider, or of several fields at once (fields)."},
 		func(ctx context.Context, k *call, in fillIn) (result, error) {
 			fields := in.Fields
 			if len(fields) == 0 {
