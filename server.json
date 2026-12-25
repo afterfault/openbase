@@ -8,12 +8,12 @@
     "url": "https://github.com/afterfault/openbase",
     "source": "github"
   },
-  "version": "0.3.8",
+  "version": "0.3.9",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@afterfault/openbase",
-      "version": "0.3.8",
+      "version": "0.3.9",
       "transport": {
         "type": "stdio"
       },

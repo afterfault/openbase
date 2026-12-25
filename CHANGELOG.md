@@ -6,6 +6,81 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.9
+
+### Local mode
+
+- `wait_for` works again in local mode. Every call failed with an internal
+  error, whatever it waited for.
+- `live_view` with the id of another session, such as one that has ended on a
+  server, says that the session is not on this machine. It used to start the
+  local browser and return that browser's live view instead.
+
+### Page tools
+
+- `fill` (and `openbase b fill`) sets sliders (`<input type=range>`) to a
+  number. It refused them, so an agent had to press an arrow key once per
+  step. A value the slider does not allow is an error that names its range
+  and step.
+- The compact snapshot, which `openbase mcp` returns by default, shows the
+  content of iframes from the page's own site. It printed only
+  `[e12] iframe`, so forms and players in one were invisible. `find`,
+  outlines and the report after an action cover them too: an action in such
+  a frame was reported as "no change on the page".
+- An iframe from another site says that its content is not shown.
+- `navigate` and other actions that open a page wait up to 3 seconds for a
+  page with nothing on it yet to draw something. Pages drawn by scripts were
+  reported as "0 elements".
+- The report after an action shows the text it brought, such as prices,
+  result rows and error messages, next to the elements around it. It listed
+  only elements, live regions and result counts, so agents followed most
+  actions with a screenshot or snapshot. A report may now take 3,000
+  characters, up from 1,500.
+
+### MCP
+
+- The instructions of the core and browse profiles and of local mode name
+  only tools the core profile lists. They told agents to use `extract`,
+  `scroll` and `hover`, which `openbase mcp` does not offer by default. They
+  also say that an action's result already shows what changed, and that
+  `navigate` with `observe=snapshot` opens and reads a page in one call.
+- The core profile, which `openbase mcp` serves by default, lists `scroll`.
+  Without it an agent moved a page by pressing arrow keys, one call each.
+- In local mode, snapshots show the content of iframes from other sites, and
+  `click`, `fill` and the other tools work in them. Payment forms,
+  calculators and consent dialogs are often such frames. `OPENBASE_OOPIF=0`
+  turns it off. Servers and the `openbase b` commands keep it opt-in.
+- `screenshot` returns an image at most 1280 px wide. Local mode's 1920 px
+  viewport costs a model 2,349 tokens at full size and 1,061 at 1280 px, on
+  every turn after the screenshot. `fullSize: true` returns every pixel; the
+  copy `save` stores stays full size.
+
+### CLI
+
+- `openbase b snapshot -c` prints `@eN` refs that `click`, `fill` and the
+  other commands take. It printed `[e4549]`, and `click @e4549` then failed
+  with "not a ref on this page".
+
+### Firecracker
+
+- A live checkpoint on Firecracker pauses its source for well under a second:
+  about 0.1 s on the test host, down from about 3 s. While paused, it writes
+  only the memory the guest changed since its last snapshot or restore, and
+  it copies the rest after the source resumes. The pause no longer grows with
+  guest memory size. `OPENBASE_FIRECRACKER_CHECKPOINTS=full` brings back full
+  snapshots and turns off the dirty page tracking this needs.
+- `OPENBASE_FIRECRACKER_CHECKPOINT_DIR` sets where Firecracker checkpoints
+  are written. It defaults to `OPENBASE_FIRECRACKER_DIR/checkpoints`; a tmpfs
+  directory shortens the pause further.
+  - A checkpoint that wouldn't fit there fails before the source pauses.
+  - With diff checkpoints, the control plane refuses to start on a directory
+    whose filesystem can't keep sparse-file holes page by page, such as a
+    tmpfs with huge pages, and names the directory.
+- Firecracker checkpoints are no longer synced to disk. A fork of a
+  checkpoint written before the host restarted is refused.
+- Faster Firecracker snapshot restores: `OPENBASE_FIRECRACKER_PREWARM` (default `2`) pre-spawns Firecracker processes and tap devices ready for restore, and `OPENBASE_FIRECRACKER_MEMORY=auto` uses `uffd` with pre-compiled fault-order working-set prefetch when `ws.json` exists next to the snapshot. The default stays `file`, which loads the first page sooner.
+- Combined guest identity and claim into a single vsock round trip (falling back cleanly to two calls for older snapshots), replaced `ip` subprocesses with direct netlink tap attach and static ARP/FDB neighbor priming, and kept a pre-dialed browser CDP WebSocket warm in `openbase-agent` across snapshots. The agent does this in every runtime, and gives a client a fresh connection when the idle one has died.
+
 ## v0.3.8
 
 ### Hung pages and browsers
