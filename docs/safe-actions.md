@@ -286,7 +286,10 @@ Over 100 pending actions in one session, new ones are rejected at once
   once the site answers, with the order ID when one can be found:
   `openbase receipts list|show|verify|delete`.
 - **Handoff page**: the pending-actions panel next to the live view shows each
-  action's summary, fields and screenshot with Approve and Reject. A watch-only
+  action's summary, fields and screenshot with Approve and Reject. On a link
+  the agent made, Approve needs a project API key unless the session has
+  `mcpApprove`. So does the session's signing key where the project's
+  `evaluate` setting hands it to the agent. A watch-only
   handoff link shows the panel but cannot decide.
 
 ## How it works
@@ -493,9 +496,12 @@ Integration tests are subtests of `TestSafeActions` (`cmd/openbase/safe_actions_
 - The triggering element's label and the page are the site's own text: a
   hostile page can label a buy button "Cancel". Decide on the method, URL and
   body preview, which come from the request itself.
-- "Human-only" approval cannot be enforced: anyone with the session's API key can
-  approve through the API. Use a handoff link for the person and keep the API key
-  away from the agent if that matters.
+- "Human-only" approval cannot be enforced against an agent that has the
+  project's API key: anyone with it can approve through the API. Keep the key
+  away from the agent if that matters. A link the agent made for a person
+  (`handoff`, `account_connect`) reaches the agent too, so in a session without
+  `mcpApprove` the page asks for a project API key before it approves. A handoff
+  made over the REST API does not ask, so don't pass its link to the agent.
 
 ## Demo
 
