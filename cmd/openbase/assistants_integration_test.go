@@ -242,9 +242,13 @@ func TestAssistantKeepsLogin(t *testing.T) {
 	if out, _ := third.call("navigate", map[string]any{"url": site}); !strings.Contains(out, `saved logins: "portal"`) {
 		t.Fatalf("navigate without session_create: %s", out)
 	}
-	held := regexp.MustCompile(`call session_use with sessionId=([0-9a-f-]{36});`).FindStringSubmatch(third.fail("session_create", saved))
+	// The project runs two sessions at once, and a full project is reported
+	// before a login in use.
+	third.call("session_release", nil)
+	msg := third.fail("session_create", saved)
+	held := regexp.MustCompile(`call session_use with sessionId=([0-9a-f-]{36});`).FindStringSubmatch(msg)
 	if held == nil {
-		t.Fatal("session_create does not name the session that holds the login")
+		t.Fatalf("session_create does not name the session that holds the login: %s", msg)
 	}
 	third.call("session_use", map[string]any{"sessionId": held[1]})
 	if out, _ := third.call("snapshot", nil); !strings.Contains(out, "Welcome back") {
