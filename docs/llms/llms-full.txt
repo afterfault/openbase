@@ -1499,6 +1499,22 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   holds state-changing requests (form posts, purchases, sends, deletes)
   until you decide them: see [safe actions](#safe-actions).
 
+## Local files
+
+The MCP tools do not open local files: `navigate`, `tabs` and `handoff`
+refuse `file:` URLs (behind `view-source:` too) and Windows paths, and so does
+the live view's address input. A page that steers the agent could otherwise
+have it read any file you can, saved logins included. To work on a page saved
+on disk, serve its folder and open that:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+`OPENBASE_LOCAL_FILES=true` in the MCP server's `env` turns `file:` URLs back
+on for that connection. `openbase b` opens them either way: whoever runs shell
+commands as you can read the files without a browser.
+
 ## Safe actions
 
 Holds are off until you turn them on, as on a server. With your policy
@@ -1622,6 +1638,7 @@ audit trail or isolation from your network.
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_LOGIN` | none | MCP: the [saved login](#saved-logins) every session starts from and writes back to; `session_create login` overrides it per session. |
+| `OPENBASE_LOCAL_FILES` | `false` | MCP: `true` lets the tools open local files (`file:` URLs). See [local files](#local-files). |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
 | `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |
