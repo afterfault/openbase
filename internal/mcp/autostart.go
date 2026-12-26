@@ -189,7 +189,7 @@ func (k *call) autoStart(ctx context.Context, prev *store.Session, why string) (
 		if why == "" {
 			why = "no session was open"
 		}
-		k.notes = append(k.notes, fmt.Sprintf("Started session %s with the defaults because %s (session_create sets contextId, viewport, exit, stealth and other options)", r.ID, why))
+		k.notes = append(k.notes, fmt.Sprintf("Started session %s with the defaults because %s (session_create sets contextId, viewport, exit, stealth and other options)", r.ID, why)+k.savedLogins(ctx))
 		return r.ID, nil
 	}
 	note := fmt.Sprintf("Started session %s in place of session %s, which ended (%s)", r.ID, prev.ID, endReason(*prev, time.Now()))

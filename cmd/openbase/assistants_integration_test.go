@@ -236,6 +236,21 @@ func TestAssistantKeepsLogin(t *testing.T) {
 		t.Fatalf("the login was not kept: %s", out)
 	}
 
+	// A conversation that forgets session_create is told of the login, and
+	// one that asks for it while it is in use is told how to go on.
+	third := connect()
+	if out, _ := third.call("navigate", map[string]any{"url": site}); !strings.Contains(out, `saved logins: "portal"`) {
+		t.Fatalf("navigate without session_create: %s", out)
+	}
+	held := regexp.MustCompile(`call session_use with sessionId=([0-9a-f-]{36});`).FindStringSubmatch(third.fail("session_create", saved))
+	if held == nil {
+		t.Fatal("session_create does not name the session that holds the login")
+	}
+	third.call("session_use", map[string]any{"sessionId": held[1]})
+	if out, _ := third.call("snapshot", nil); !strings.Contains(out, "Welcome back") {
+		t.Fatalf("the session in use, continued: %s", out)
+	}
+
 	var list struct{ Data []struct{ ID string } }
 	f.call(t.Context(), "GET", "/v1/x/assistants", f.key, nil, nil).expect(t, 200, &list)
 	if len(list.Data) != 1 {

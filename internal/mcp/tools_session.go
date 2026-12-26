@@ -83,12 +83,13 @@ func (s *Server) sessionTools() {
 			if bs == nil {
 				bs = map[string]any{}
 			}
+			contextID := ""
 			if in.ContextID != "" {
-				id, err := s.contextID(ctx, k.project.ID, in.ContextID, in.PersistContext)
-				if err != nil {
+				var err error
+				if contextID, err = s.contextID(ctx, k.project.ID, in.ContextID, in.PersistContext); err != nil {
 					return result{}, err
 				}
-				bs["context"] = map[string]any{"id": id, "persist": in.PersistContext}
+				bs["context"] = map[string]any{"id": contextID, "persist": in.PersistContext}
 			}
 			if in.Viewport != "" {
 				v, err := browser.ParseViewport(in.Viewport)
@@ -141,6 +142,9 @@ func (s *Server) sessionTools() {
 			}
 			raw, _ := json.Marshal(body)
 			r, err := createRetrying(ctx, func() (store.Session, error) { return s.d.API.CreateSession(ctx, k.project, raw, k.c.key, k.c.label) })
+			if in.ContextID != "" && errors.Is(err, store.ErrContextInUse) {
+				err = k.contextHeld(ctx, in.ContextID, contextID)
+			}
 			if err != nil {
 				return result{}, err
 			}

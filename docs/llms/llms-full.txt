@@ -832,7 +832,7 @@ When a tab's page crashes (its renderer ran out of memory or died) the session k
 
 A call on a session that has ended says which session, when and why it ended, the page it was last on, and how to carry on, for example: `session 6f1c… ended at 2026-11-28T10:45:00Z (idle timeout 1800 s); last URL https://shop.example/cart; create a new one with session_create (contextId 1b2e… keeps its logins)`.
 
-`contextId` takes a context id or name. With `persistContext: true`, a name no context has yet creates that context, so `session_create contextId=shop-login persistContext=true` is enough to start keeping a login.
+`contextId` takes a context id or name. With `persistContext: true`, a name no context has yet creates that context, so `session_create contextId=shop-login persistContext=true` is enough to start keeping a login. One session at a time persists a context: while another does, `session_create` fails and says which session it is and how to continue in it. A session `navigate` starts by itself has no context; when the project has saved ones, the result names up to five.
 
 ### evaluate
 

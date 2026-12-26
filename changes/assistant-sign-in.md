@@ -10,3 +10,6 @@
   the assistant opened.
 - `wait_for_human` waits at most 200 seconds per call for an assistant that
   signed in, because hosted assistants give up on longer tool calls.
+- `session_create` for a login another session holds says which session that is
+  and how to continue in it, and a session `navigate` starts by itself names
+  the project's saved logins.

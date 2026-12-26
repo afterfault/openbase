@@ -213,6 +213,17 @@ func (s *Store) Contexts(ctx context.Context, project string, name *string, limi
 	return list, rows.Err()
 }
 
+// ContextHolder returns the session that holds a project's context for
+// persisting, which may have ended and still be saving it. No holder is
+// contract.ErrNotFound.
+func (s *Store) ContextHolder(ctx context.Context, project, id string) (Session, error) {
+	var holder string
+	if err := s.db.QueryRow(ctx, "SELECT coalesce(locked_by,'') FROM contexts WHERE id=$1 AND project_id=$2 AND NOT deleted", id, project).Scan(&holder); err != nil {
+		return Session{}, missing(err)
+	}
+	return s.Get(ctx, project, holder)
+}
+
 // ContextBlob returns the saved profile of a context that is not deleted.
 func (s *Store) ContextBlob(ctx context.Context, id string) (string, error) {
 	var blob string

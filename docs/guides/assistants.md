@@ -62,6 +62,18 @@ ingress:
   - service: http_status:404
 ```
 
+Cloudflare's bot protection can block Claude, whose requests come from
+Anthropic's servers rather than a browser. If Claude cannot connect, look for
+blocked requests in Cloudflare's security events:
+
+- **Bot Fight Mode** covers the whole domain and
+  [custom rules cannot make an exception](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/).
+  Turn it off, use a domain without it, or allow Claude's addresses with IP
+  Access rules.
+- **Block AI bots**, and any rule of your own that challenges visitors, must
+  leave this host name alone. Claude's connector requests come from the
+  [addresses Anthropic publishes](https://platform.claude.com/docs/en/api/ip-addresses).
+
 Cloudflare ends the TLS connection, so it can read what passes through. The
 assistant can use the browsers only while the laptop is awake and online.
 
@@ -138,8 +150,10 @@ Put this in the project instructions, or say it in the chat:
 
 With `persistContext`, what changes in the login is saved when the session
 ends. One session at a time can save to a context: a second conversation that
-asks for it meanwhile is told it is in use, and can open it without
-`persistContext`. Saving takes a moment after the release, so a conversation
+asks for it meanwhile is told which session has it, and can continue in that
+browser, end it, or open the login without `persistContext`. A conversation
+that stopped without releasing its session keeps the login until the session
+goes idle, 30 minutes by default. Saving takes a moment after the release, so a conversation
 started straight after another may have to ask again.
 
 If a site signs you out because the server is in another country, send the
@@ -181,7 +195,8 @@ openbase assistants revoke ID
 ```
 
 Revoking ends the access at once and closes the browsers that assistant
-opened. Deleting the key that approved it ends the access too; browsers
+opened. The same happens by itself when a token that was already used shows
+up again, which is a sign that it leaked. Deleting the key that approved it ends the access too; browsers
 already open then close when they go idle. Removing the connector in Claude
 does not tell your server, so revoke it here as well.
 
