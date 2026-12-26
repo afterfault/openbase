@@ -246,11 +246,11 @@ func TestAssistantKeepsLogin(t *testing.T) {
 	// before a login in use.
 	third.call("session_release", nil)
 	msg := third.fail("session_create", saved)
-	held := regexp.MustCompile(`call session_use with sessionId=([0-9a-f-]{36});`).FindStringSubmatch(msg)
+	held := regexp.MustCompile(`call session_use with sessionId=([0-9a-f-]{36}) and force=true;`).FindStringSubmatch(msg)
 	if held == nil {
 		t.Fatalf("session_create does not name the session that holds the login: %s", msg)
 	}
-	third.call("session_use", map[string]any{"sessionId": held[1]})
+	third.call("session_use", map[string]any{"sessionId": held[1], "force": true})
 	if out, _ := third.call("snapshot", nil); !strings.Contains(out, "Welcome back") {
 		t.Fatalf("the session in use, continued: %s", out)
 	}

@@ -17,17 +17,20 @@ func TestContextHeld(t *testing.T) {
 	live := store.Session{ID: "s1", Status: store.Running, CreatorKey: "k", CreatorClient: "claude"}
 	ended := live
 	ended.Status = store.Completed
+	assistant := live
+	assistant.CreatorKey = store.OAuthMCPKey("0123456789")
 	for name, c := range map[string]struct {
 		r        store.Session
 		err      error
 		key      string
 		has, not string
 	}{
-		"own":      {live, nil, "k", "session_use with sessionId=s1;", "force"},
-		"another":  {live, nil, "other", "session_use with sessionId=s1 and force=true", "in a few seconds"},
-		"saving":   {ended, nil, "k", "in a few seconds", "session_use"},
-		"let go":   {store.Session{}, contract.ErrNotFound, "k", "in a few seconds", "session_use"},
-		"released": {live, nil, "k", "session_release with sessionId=s1", "force"},
+		"own":       {live, nil, "k", "session_use with sessionId=s1;", "force"},
+		"another":   {live, nil, "other", "session_use with sessionId=s1 and force=true", "in a few seconds"},
+		"signed in": {assistant, nil, "other", "(started by claude (an assistant that signed in, 01234567))", "API key"},
+		"saving":    {ended, nil, "k", "in a few seconds", "session_use"},
+		"let go":    {store.Session{}, contract.ErrNotFound, "k", "in a few seconds", "session_use"},
+		"released":  {live, nil, "k", "session_release with sessionId=s1", "force"},
 	} {
 		if msg := heldBy("personal", c.r, c.err, c.key, "claude").Error(); !strings.Contains(msg, `"personal"`) || !strings.Contains(msg, c.has) || strings.Contains(msg, c.not) {
 			t.Errorf("%s: %s", name, msg)
