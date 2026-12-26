@@ -244,6 +244,11 @@ policies check it either way.
   navigation suspends the page's scripts, so values cannot be hidden before the
   capture. Set `"screenshots": false` to take none. Requests from service
   workers and closing tabs have none.
+- **Describing**: `"describing": true` while the initiator and the screenshot
+  are still being read, for up to about two and a half seconds after the hold. The record then
+  changes once more, so the live panel enables Approve, and `openbase actions
+  approve` answers, only after that. A decision over the API does not have to
+  wait unless it names the record (`shownDigest`).
 - **Summary**: one deterministic sentence built from the above. No model is called.
 - **Transaction**: in a session with [mandates](mandates.md), a payment whose
   amount was read from the request's structured data (`kind`, `source`,

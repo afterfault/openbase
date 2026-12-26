@@ -124,6 +124,8 @@ func (b *Book) Hold(rec contract.Action, verdict Verdict, owner string, r Releas
 			_, _ = b.Decide(id, d)
 		})
 	}
+	// Nothing describes an action that was refused at once.
+	e.rec.Describing = e.rec.Describing && e.rec.Status == contract.ActionPending
 	b.store(e)
 	out := e.rec
 	hold := b.sealed && b.sealBy == SealCheckpoint
@@ -175,7 +177,7 @@ func (b *Book) Describe(id, element, frameURL, pageURL string, shot []byte) {
 	}
 	e.rec.Element, e.rec.FrameURL, e.rec.PageURL = element, URL(frameURL), URL(pageURL)
 	e.rec.Summary = Summary(e.rec)
-	e.rec.HasScreenshot = shot != nil
+	e.rec.HasScreenshot, e.rec.Describing = shot != nil, false
 	e.rec.UpdatedAt = b.now().UTC()
 	rec := e.rec
 	b.notify()

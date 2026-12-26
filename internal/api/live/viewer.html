@@ -340,10 +340,12 @@
         ok.disabled = no.disabled = true;
         // An approval names the record this card shows; one that changed since is refused (409) and the panel shows it again.
         const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(verb === "approve" ? { shownDigest: a.shownDigest || "" } : {}) }).catch(() => null);
-        if (!res || (!res.ok && res.status !== 409)) { err.textContent = "Could not send the decision; try again"; ok.disabled = no.disabled = false; return; }
+        if (!res || (!res.ok && res.status !== 409)) { err.textContent = "Could not send the decision; try again"; ok.disabled = Boolean(a.describing); no.disabled = false; return; }
         seen = ""; poll(0);
       };
       ok.onclick = () => decide("approve"); no.onclick = () => decide("reject");
+      // The page's details are still coming in and will change this record: an approval of it now would be refused.
+      if (a.describing) { ok.disabled = true; ok.title = "Reading the page"; }
       if (canApprove) row.append(ok);
       row.append(no); c.append(row, err);
     }
@@ -351,12 +353,15 @@
   }
   async function poll(wait) {
     if (ended) return;
+    let describing = false;
     const res = await fetch("/live/" + id + "/actions?wait=" + wait + "&" + auth).catch(() => null);
     if (res && res.status === 404) { acts.hidden = true; return; }
     if (res && res.ok) {
       const v = await res.json();
       canDecide = v.canDecide; canApprove = v.canApprove !== false && canDecide;
-      const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status + (a.shownDigest || "")));
+      const list = v.actions || [];
+      describing = list.some((a) => a.status === "pending" && a.describing);
+      const key = JSON.stringify(list.map((a) => [a.id, a.status, a.shownDigest, a.describing, a.hasScreenshot]));
       if (key !== seen) {
         seen = key;
         const pending = list.filter((a) => a.status === "pending");
@@ -366,7 +371,8 @@
       }
       acts.hidden = false;
     }
-    setTimeout(() => poll(25), res && res.ok ? 300 : 3000);
+    // The details may land between two polls, which a waiting one would miss: ask again without waiting until they are in.
+    setTimeout(() => poll(describing ? 0 : 25), res && res.ok ? 300 : 3000);
   }
   // Passkey panel: a page in the session asks for a passkey, and the person
   // answers it with their own authenticator. Hidden for sessions without the

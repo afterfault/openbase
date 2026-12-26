@@ -229,3 +229,23 @@ func TestBookComplete(t *testing.T) {
 		t.Fatal("completed a rejected action")
 	}
 }
+
+// A held record says its page details are still to come until they are in,
+// and one refused at once never does.
+func TestBookDescribing(t *testing.T) {
+	b, reports := book(t, contract.SafeActions{Mode: "hold", TimeoutMS: 60000})
+	rec := post()
+	rec.Describing = true
+	a := b.Hold(rec, Hold, "S1", &fakeRelease{})
+	if !a.Describing {
+		t.Fatalf("held %+v", a)
+	}
+	b.Describe(a.ID, "", "", "", nil)
+	if got := b.List(contract.ActionPending); len(got) != 1 || got[0].Describing {
+		t.Fatalf("described %+v", got)
+	}
+	if blocked := b.Hold(rec, Block, "S1", &fakeRelease{}); blocked.Describing {
+		t.Fatalf("blocked %+v", blocked)
+	}
+	_ = reports
+}

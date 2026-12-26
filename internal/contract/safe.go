@@ -129,9 +129,13 @@ type Action struct {
 	Summary        string      `json:"summary"`
 	Rule           string      `json:"rule,omitempty"`
 	HasScreenshot  bool        `json:"hasScreenshot"`
-	CreatedAt      time.Time   `json:"createdAt"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
-	ExpiresAt      *time.Time  `json:"expiresAt,omitempty"`
+	// Describing says the page's part of the record (its URLs, the element,
+	// the screenshot) is still being read. The record changes once more when
+	// it is in, so a client waits for it before it offers an approval.
+	Describing bool       `json:"describing,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 	// OnTimeout is what happens to a pending action at ExpiresAt: approve
 	// (the request is sent) or reject.
 	OnTimeout string `json:"onTimeout,omitempty"`
