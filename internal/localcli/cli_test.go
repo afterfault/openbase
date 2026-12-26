@@ -331,6 +331,10 @@ func TestCommands(t *testing.T) {
 	diff := w.ok(s, "snapshot", "-D")
 	contains(t, "-D after a change", diff, "--- previous", "+++ current", "+", "changed text")
 
+	// The compact view's refs work like the others.
+	compact := w.ok(s, "snapshot", "-c")
+	contains(t, "click a ref of snapshot -c", w.ok(s, "click", ref(t, compact, "button Greet")), "Clicked @e")
+
 	// Refs: unknown, stale after navigation, and from another tab.
 	snap = w.ok(s, "snapshot", "-i")
 	link := ref(t, snap, `link "Next page"`)

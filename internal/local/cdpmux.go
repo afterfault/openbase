@@ -73,6 +73,8 @@ type cdpMux struct {
 	wmu  sync.Mutex
 	next atomic.Int64
 	done chan struct{} // closed when the pipe from the browser ends
+	// heard counts the messages from the browser (Chrome.responds).
+	heard atomic.Int64
 
 	mu       sync.Mutex
 	pending  map[int64]pending
@@ -153,6 +155,7 @@ func (m *cdpMux) read(r io.Reader) {
 		if err != nil {
 			break
 		}
+		m.heard.Add(1)
 		m.dispatch(msg)
 		if cap(scratch) > maxScratchCap {
 			scratch = nil

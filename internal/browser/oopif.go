@@ -24,18 +24,27 @@ import (
 // Commands on such a ref go to the frame's session; element boxes come back
 // in the page's viewport coordinates, so mouse input still goes to the page.
 //
-// Frames are off unless OPENBASE_OOPIF is 1 (or true, on, yes).
+// Frames are on for the local MCP tools (WithFrames) and off elsewhere;
+// OPENBASE_OOPIF decides for both when it is set.
 
-// oopifEnv turns out-of-process iframe support on for new connections.
+// oopifEnv turns out-of-process iframe support on or off for new connections.
 const oopifEnv = "OPENBASE_OOPIF"
 
-func oopifFromEnv() bool {
+// oopifFromEnv is the environment's choice, or def when it makes none.
+func oopifFromEnv(def bool) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(oopifEnv))) {
 	case "1", "true", "on", "yes":
 		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return def
 }
+
+// WithFrames makes a connection read and act on out-of-process iframes
+// unless OPENBASE_OOPIF turns them off. Its caller must take frame refs
+// (f2e42) as they are.
+func WithFrames(b *Browser) { b.oopif = oopifFromEnv(true) }
 
 // A frame-qualified ref packs the frame's sequence number above the
 // backend node ID, whose values Chromium keeps within 32 bits.
@@ -535,7 +544,7 @@ func (b *Browser) frameTree(ctx context.Context, t *Tab, f *oopFrame, frame stri
 func (b *Browser) refTree(ctx context.Context, t *Tab, id int64) (*axTree, error) {
 	seq, _ := splitRef(id)
 	if seq == 0 {
-		return b.axTree(ctx, t, "")
+		return b.pageTree(ctx, t)
 	}
 	f := b.frameBySeq(t, seq)
 	if f == nil {

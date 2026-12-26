@@ -239,7 +239,9 @@ func inspect(ctx context.Context, call func(ctx context.Context, method string, 
 		return out, nil, err
 	}
 	defer func() {
-		_ = call(context.WithoutCancel(ctx), "Runtime.releaseObjectGroup", map[string]any{"objectGroup": inspectGroup}, nil)
+		cctx, cancel := cleanup(ctx)
+		defer cancel()
+		_ = call(cctx, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": inspectGroup}, nil)
 	}()
 	q, _ := json.Marshal(map[string]float64{"x": req.X, "y": req.Y, "w": req.W, "h": req.H})
 	var picked struct {

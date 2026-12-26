@@ -185,7 +185,8 @@ func (k *call) touch(ctx context.Context) {
 // wait_for_human can last longer than the idle window, and the whole call
 // is activity. The returned func stops it.
 func (k *call) hold(ctx context.Context, id string) (stop func()) {
-	if id == "" {
+	if id == "" || k.s.local != nil {
+		// A local session has no idle timeout, and no store to extend it in.
 		return func() {}
 	}
 	r, err := k.s.d.DB.Get(ctx, k.project.ID, id)

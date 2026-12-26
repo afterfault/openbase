@@ -1,17 +1,19 @@
 # Out-of-process iframes
 
 With site isolation, Chromium runs a cross-site iframe in a renderer process of its own, with its own
-DevTools target. The page's session cannot read that frame's accessibility tree or act on its elements,
-so by default a snapshot lists such a frame without its content:
+DevTools target. The page's session cannot read that frame's accessibility tree or act on its elements.
+`openbase mcp` in local mode attaches to such frames and shows their content like the rest of the page.
+On a server, and in the `openbase b` commands, that is off by default and a snapshot lists the frame
+without its content:
 
 ```
 - iframe [ref=e12]
   - (cross-origin frame: content not inspected)
 ```
 
-Set `OPENBASE_OOPIF=1` (also `true`, `on` or `yes`) where the browser driver runs (the server, or the
-`openbase mcp` process in local mode) to read and act on these frames. It applies to connections opened
-after it is set.
+Set `OPENBASE_OOPIF=1` (also `true`, `on` or `yes`) where the browser driver runs to read and act on
+these frames, or `OPENBASE_OOPIF=0` (`false`, `off`, `no`) to leave them out in local mode. It applies to
+connections opened after it is set.
 
 ## What changes when it is on
 
@@ -37,9 +39,9 @@ after it is set.
 ## Limits
 
 - Selectors (`selector:`) still search the page's own document, not frames.
-- Change reports after an action describe the page's tree, not a frame's: take a snapshot (or
-  `find=`) to read what changed inside a frame. When the page itself did not change and frames are
-  attached, the report says that changes inside cross-site frames are not reported, rather than "no change".
+- Change reports after an action cover the frames a snapshot reads, but wait only for the page's own
+  requests: a frame's change can come after the report. When nothing changed and frames are attached, the
+  report says that a change inside them can be missed, rather than "no change".
 - An iframe a snapshot waited for and that never attached (past the 64-frame cap, or a browser that does not
   auto-attach) is listed without content from then on, without waiting again.
 - Frame offsets follow the iframe element's box; CSS transforms on the iframe element are not applied.

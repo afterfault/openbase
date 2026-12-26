@@ -104,6 +104,17 @@ daemon; it listens on a socket in `~/.openbase/local` that only you can open,
 runs one browser per profile, closes the browser 20 seconds after its last
 client leaves, and exits a minute after that.
 
+A browser can stop answering while its process still runs, for example after
+the display driver restarts. The daemon asks the browsers in use every 20
+seconds whether they still answer, and closes one that says nothing for 30
+seconds. A new session does not wait for that: it gets a new browser if the
+running one is silent for 15 seconds, or 30 when others use it. A browser on
+the screen is left alone while it is in use. Calls that were waiting on it fail at
+once, and the next call starts a new browser, without the earlier tabs. Each
+time is a line in the daemon's log, `daemon.log` in the local directory
+(`daemon-<time>.log` when a helper of the last browser still has the old one
+open, on Windows).
+
 A socket path is limited to about 100 bytes. When the one in your local
 directory would be longer (a long home directory in CI, a container or a
 sandbox), the socket goes to a short place only you can open instead:
@@ -223,6 +234,7 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `screenshot` | yes | `save: true` writes the file under `~/.openbase/local/screenshots` and returns its path |
 | `extract` | yes | same arguments and output as server mode |
 | `query` | yes | same arguments and output as server mode |
+| `check_page` | yes | same arguments and output as server mode; with [safe actions](#safe-actions) on, only `inTab=true`, since a throwaway browser context is not held |
 | `evaluate` | yes | always on: it is your own browser (a server project turns it on per project) |
 | `tabs` | yes | same arguments and output as server mode |
 | `wait_for` | yes | same arguments and output as server mode |
@@ -240,7 +252,6 @@ how to get it: set `OPENBASE_URL` and `OPENBASE_API_KEY` (or run
 | `audio_play` | server only | session audio (the virtual speaker and microphone) runs in the server's session sandbox |
 | `record_flow` | server only | MP4 and GIF recordings are encoded and stored by the server |
 | `verify_run` | server only | proof bundles (video, HAR, trace, digests) are recorded and stored by the server |
-| `check_page` | server only | page audits store their screenshots as server artifacts |
 | `compile_run` | server only | compiling reads the run's recorded steps, which the server stores |
 | `run_function` | server only | compiled functions run in server sessions |
 | `repair_step` | server only | answers a compiled-function run on the server |

@@ -65,12 +65,23 @@ func (t *refTable) cursorLabel(backend int64) string {
 
 var snapshotRef = regexp.MustCompile(`\[ref=e(\d+)\]`)
 
-// rewrite turns a snapshot's [ref=e123] marks into @eN refs at the start of
-// each line, and returns the refs it shows (backend node ID to @eN).
+// compactRef is how the compact view (snapshot -c) starts an element's line.
+// Page text never starts one: it is quoted, or follows a role or a #.
+var compactRef = regexp.MustCompile(`^\[e(\d+)\] `)
+
+// rewrite turns a snapshot's [ref=e123] marks, and the compact view's [e123],
+// into @eN refs at the start of each line, and returns the refs it shows (backend node ID to @eN).
 func (t *refTable) rewrite(text string) (string, map[int64]string) {
 	shown := map[int64]string{}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
+		if m := compactRef.FindStringSubmatch(line); m != nil {
+			backend, _ := strconv.ParseInt(m[1], 10, 64)
+			ref := t.label(backend)
+			shown[backend] = ref
+			lines[i] = ref + " " + line[len(m[0]):]
+			continue
+		}
 		m := snapshotRef.FindAllStringSubmatchIndex(line, -1)
 		if len(m) == 0 {
 			continue

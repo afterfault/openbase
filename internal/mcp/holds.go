@@ -93,7 +93,7 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 			return r, nil, nil, err
 		}
 		k.notes = append(k.notes, b.Recover(ctx, opening...)...)
-		k.b = b
+		k.on(b)
 		k.armWatch()
 		return r, b, pending, nil
 	}
@@ -124,7 +124,7 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 		keep = k.mayDrive(owners, b)
 	}
 	k.notes = append(k.notes, b.RecoverTabs(ctx, keep, opening...)...)
-	k.b = b
+	k.on(b)
 	if r.Observe.SafeActions == nil {
 		// A held action can wait for a person's decision: no page deadline.
 		k.armWatch()

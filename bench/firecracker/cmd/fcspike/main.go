@@ -25,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,12 +57,18 @@ var (
 	use          = flag.Bool("use", false, "burst: open the in-VM app in a new browser context per clone, then measure memory again")
 	hold         = flag.Duration("hold", 3*time.Second, "burst: settle time before memory is measured")
 	reps         = flag.Int("reps", 5, "hibernate: wake repetitions")
-	vcpus        = flag.Int("vcpus", 2, "boot: vCPUs")
+	vcpus        = flag.Int("vcpus", 1, "boot: vCPUs")
 	memMiB       = flag.Int("mem", 1024, "boot: guest memory MiB")
 	out          = flag.String("out", "", "results file (default WORK/results/<cmd>-<time>.json)")
 	tag          = flag.String("tag", "", "label stored with the results")
 	guestTimeout = flag.Duration("guest-timeout", 60*time.Second, "per clone: restore to CDP-ready deadline")
 	realtime     = flag.Bool("clock-realtime", false, "advance kvmclock by the time since the snapshot (needs a host whose KVM reports KVM_CLOCK_REALTIME)")
+	prespawn     = flag.Bool("prespawn", true, "burst: pre-spawn Firecracker processes with API sockets ready before timing starts")
+	netlinkFlag  = flag.Bool("netlink", true, "burst: use direct netlink + static ARP/FDB instead of ip subprocesses")
+	combined     = flag.Bool("combined", true, "burst: send identity and claim in one vsock round trip")
+	prefetchMode = flag.String("prefetch-mode", "fault-order", "uffd prefetch mode: off, concurrent, before, fault-order, window, after-load")
+	recordCDP    = flag.Bool("record-cdp", true, "uffd -record: save the working set captured at CDP-ready rather than after post-ready checks")
+	bootEth0Down = flag.Bool("eth0-down", true, "boot: bring guest eth0 down before taking snapshot to avoid RCU close on restore")
 	poolToken    = "fcspike-pool-token" //nolint:gosec // the spike's fixed warm-pool token on a private bridge
 )
 
@@ -236,7 +243,21 @@ func boot(ctx context.Context, res map[string]any) error {
 		return fmt.Errorf("CDP on the base: %w; agent log: %s", err, l.Log)
 	}
 	res["browser"] = v
-	time.Sleep(3 * time.Second) // let Chromium finish its start-up work
+	// Wait until Chromium finishes its startup background work so restored
+	// clones do not replay startup CPU and page faults.
+	time.Sleep(2 * time.Second)
+	for range 20 {
+		c1 := procCPU(m.Pid())["total"]
+		time.Sleep(500 * time.Millisecond)
+		c2 := procCPU(m.Pid())["total"]
+		if c2-c1 <= 20 {
+			break
+		}
+	}
+	if *bootEth0Down {
+		_, _ = fc.GuestCall(ctx, dir+"/v.sock", fc.GuestRequest{Op: "eth0down"})
+		time.Sleep(100 * time.Millisecond)
+	}
 	snap := *work + "/snaps/" + *snapName
 	_ = os.MkdirAll(snap, 0o750)
 	t1 := time.Now()
@@ -263,26 +284,27 @@ func boot(ctx context.Context, res map[string]any) error {
 // ---- clones ---------------------------------------------------------------
 
 type clone struct {
-	I       int                `json:"i"`
-	IP      string             `json:"ip"`
-	MAC     string             `json:"mac"`
-	Session string             `json:"session"`
-	Ms      map[string]float64 `json:"ms"`
-	Guest   fc.GuestReply      `json:"guest"`
-	SkewMs  float64            `json:"guestClockSkewMs"`
-	Err     string             `json:"error,omitempty"`
-	Faults  int64              `json:"uffdFaults,omitempty"`
-	Zero    int64              `json:"uffdZeroPages,omitempty"`
-	Pref    int64              `json:"uffdPrefetched,omitempty"`
-	CPUms   float64            `json:"firecrackerCpuMsAtReady"`
-	CPU     map[string]float64 `json:"firecrackerCpuSplitMs"`
-	token   string
-	dir     string
-	tap     string
-	m       *fc.Machine
-	us      *fc.UffdSession
-	console *os.File
-	stopped bool
+	I        int                `json:"i"`
+	IP       string             `json:"ip"`
+	MAC      string             `json:"mac"`
+	Session  string             `json:"session"`
+	Ms       map[string]float64 `json:"ms"`
+	Guest    fc.GuestReply      `json:"guest"`
+	SkewMs   float64            `json:"guestClockSkewMs"`
+	Err      string             `json:"error,omitempty"`
+	Faults   int64              `json:"uffdFaults,omitempty"`
+	Zero     int64              `json:"uffdZeroPages,omitempty"`
+	Pref     int64              `json:"uffdPrefetched,omitempty"`
+	CPUms    float64            `json:"firecrackerCpuMsAtReady"`
+	CPU      map[string]float64 `json:"firecrackerCpuSplitMs"`
+	token    string
+	dir      string
+	tap      string
+	m        *fc.Machine
+	us       *fc.UffdSession
+	console  *os.File
+	recorded []uint64
+	stopped  bool
 }
 
 func cloneID(i int) (ip, mac, tap string) {
@@ -292,11 +314,15 @@ func cloneID(i int) (ip, mac, tap string) {
 type restoreOpts struct {
 	snap       string
 	ps         *fc.PageServer
-	prefetch   []uint64
+	plan       *fc.PrefetchPlan
 	record     bool
 	claim      bool   // claim the warm agent with a new session
 	rebindFrom string // rebind a forked agent, authorized by this token
 	keepID     *clone // wake: same identity
+	preM       *fc.Machine
+	preDir     string
+	preConsole *os.File
+	gwMAC      string
 }
 
 func restore(ctx context.Context, i int, o restoreOpts) (c *clone) {
@@ -305,10 +331,16 @@ func restore(ctx context.Context, i int, o restoreOpts) (c *clone) {
 	if k := o.keepID; k != nil {
 		c.IP, c.MAC, c.tap, c.Session, c.token = k.IP, k.MAC, k.tap, k.Session, k.token
 	}
-	c.dir = fmt.Sprintf("%s/runs/c%d", *work, i)
-	_ = os.RemoveAll(c.dir)
-	_ = os.MkdirAll(c.dir, 0o700)
-	c.console, _ = logFile(c.dir + "/console.log")
+	if o.preM != nil {
+		c.dir = o.preDir
+		c.console = o.preConsole
+		c.m = o.preM
+	} else {
+		c.dir = fmt.Sprintf("%s/runs/c%d", *work, i)
+		_ = os.RemoveAll(c.dir)
+		_ = os.MkdirAll(c.dir, 0o700)
+		c.console, _ = logFile(c.dir + "/console.log")
+	}
 	fail := func(err error) *clone {
 		c.Err = err.Error()
 		return c
@@ -316,7 +348,10 @@ func restore(ctx context.Context, i int, o restoreOpts) (c *clone) {
 	t0 := time.Now()
 	mark := func(k string) { c.Ms[k] = ms(time.Since(t0)) }
 	snap := *work + "/snaps/" + o.snap
-	r := fc.Restore{State: snap + "/vm.snap", Mem: snap + "/mem.snap", Tap: c.tap, Vsock: c.dir + "/v.sock", ClockRealtime: *realtime}
+	prefetchBefore := o.ps != nil && o.plan != nil && *prefetchMode == "before"
+	prefetchAfterLoad := o.ps != nil && o.plan != nil && *prefetchMode == "after-load"
+	r := fc.Restore{State: snap + "/vm.snap", Mem: snap + "/mem.snap", Tap: c.tap, Vsock: c.dir + "/v.sock",
+		ClockRealtime: *realtime, NoResume: prefetchBefore}
 	if o.ps != nil {
 		us, err := o.ps.Listen(c.dir+"/uffd.sock", o.record)
 		if err != nil {
@@ -324,42 +359,87 @@ func restore(ctx context.Context, i int, o restoreOpts) (c *clone) {
 		}
 		c.us = us
 		r.UffdSocket = c.dir + "/uffd.sock"
-		if len(o.prefetch) > 0 {
+		if o.plan != nil && !prefetchBefore && !prefetchAfterLoad {
+			plan := o.plan
 			go func() {
 				select {
 				case <-us.Ready():
-					us.Prefetch(o.prefetch, 4096)
+					us.PrefetchPlan(plan, false)
 				case <-time.After(30 * time.Second):
 				}
 			}()
 		}
 	}
-	m, err := fc.Spawn(ctx, fc.Process{Binary: *fcBin, Dir: c.dir, ID: fmt.Sprintf("fc%d", i), Console: c.console})
-	if err != nil {
-		return fail(err)
+	if c.m == nil {
+		m, err := fc.Spawn(ctx, fc.Process{Binary: *fcBin, Dir: c.dir, ID: fmt.Sprintf("fc%d", i), Console: c.console})
+		if err != nil {
+			return fail(err)
+		}
+		c.m = m
 	}
-	c.m = m
+	m := c.m
 	mark("spawn")
 	if err := m.Restore(ctx, r); err != nil {
 		return fail(err)
+	}
+	if prefetchAfterLoad {
+		plan, us := o.plan, c.us
+		go func() {
+			select {
+			case <-us.Ready():
+				us.PrefetchPlan(plan, false)
+			case <-time.After(30 * time.Second):
+			}
+		}()
+	}
+	if prefetchBefore {
+		select {
+		case <-c.us.Ready():
+			c.us.PrefetchPlan(o.plan, true)
+		case <-ctx.Done():
+			return fail(ctx.Err())
+		}
+		mark("prefetch")
+		if err := m.Resume(ctx); err != nil {
+			return fail(err)
+		}
 	}
 	mark("loaded")
 	gctx, cancel := context.WithTimeout(ctx, *guestTimeout)
 	defer cancel()
 	sent := time.Now().UnixNano()
-	rep, err := fc.GuestCall(gctx, c.dir+"/v.sock", fc.GuestRequest{Op: "identity", MAC: c.MAC, IP: c.IP, Prefix: 16,
-		Gateway: hostIP, UnixNanos: sent, Session: c.Session})
+	req := fc.GuestRequest{Op: "identity", MAC: c.MAC, IP: c.IP, Prefix: 16,
+		Gateway: hostIP, GatewayMAC: o.gwMAC, UnixNanos: sent, Session: c.Session}
+	if o.claim && *combined {
+		claimBody, _ := json.Marshal(map[string]any{"sessionId": c.Session, "token": c.token, "config": sessionConfig()})
+		req.Token = poolToken
+		req.Claim = claimBody
+	}
+	rep, err := fc.GuestCall(gctx, c.dir+"/v.sock", req)
 	if err != nil {
 		return fail(fmt.Errorf("identity: %w", err))
 	}
 	c.Guest = rep
 	c.SkewMs = ms(time.Duration(rep.BeforeNanos - sent))
 	mark("identity")
-	if err := run("ip", "link", "set", c.tap, "master", bridge); err != nil {
-		return fail(err)
+	if *netlinkFlag {
+		if err := fc.AttachTap(c.tap, bridge, false); err != nil {
+			return fail(err)
+		}
+		if addr, err := netip.ParseAddr(c.IP); err == nil {
+			if hw, err := net.ParseMAC(c.MAC); err == nil {
+				_ = fc.PrimeNeighbor(bridge, c.tap, addr, hw)
+			}
+		}
+	} else {
+		if err := run("ip", "link", "set", c.tap, "master", bridge); err != nil {
+			return fail(err)
+		}
 	}
 	mark("net")
 	switch {
+	case o.claim && *combined && rep.Claimed:
+		mark("claim")
 	case o.claim:
 		if err := agentPost(gctx, c.IP, poolToken, "/v1/claim", map[string]any{"sessionId": c.Session, "token": c.token, "config": sessionConfig()}); err != nil {
 			return fail(fmt.Errorf("claim: %w", err))
@@ -386,6 +466,9 @@ func restore(ctx context.Context, i int, o restoreOpts) (c *clone) {
 		return fail(fmt.Errorf("cdp: %w;%s", err, diag))
 	}
 	mark("cdp")
+	if o.record && *recordCDP && c.us != nil {
+		c.recorded = c.us.Recorded()
+	}
 	c.CPU = procCPU(m.Pid())
 	c.CPUms = c.CPU["total"]
 	return c
@@ -456,7 +539,14 @@ func (c *clone) stop() {
 	if c.console != nil {
 		_ = c.console.Close()
 	}
-	_ = run("ip", "link", "set", c.tap, "nomaster")
+	if *netlinkFlag {
+		if addr, err := netip.ParseAddr(c.IP); err == nil {
+			fc.ClearNeighbor(bridge, addr)
+		}
+		_ = fc.DetachTap(c.tap, true)
+	} else {
+		_ = run("ip", "link", "set", c.tap, "nomaster")
+	}
 }
 
 func agentPost(ctx context.Context, ip, token, path string, body any) error {
@@ -543,18 +633,14 @@ func (p *cdp) call(ctx context.Context, session, method string, params any, res 
 func cdpVersion(ctx context.Context, ip, token string) (string, error) {
 	var last error
 	for wait := time.Millisecond; ctx.Err() == nil; wait = min(wait*2, 50*time.Millisecond) {
-		one, cancel := context.WithTimeout(ctx, 5*time.Second)
-		p, err := dialCDP(one, ip, token)
+		p, err := dialCDP(ctx, ip, token)
 		if err == nil {
 			var v struct{ Product string }
-			err = p.call(one, "", "Browser.getVersion", map[string]any{}, &v)
+			err = p.call(ctx, "", "Browser.getVersion", map[string]any{}, &v)
 			p.close()
-			cancel()
 			if err == nil {
 				return v.Product, nil
 			}
-		} else {
-			cancel()
 		}
 		last = err
 		time.Sleep(wait)
@@ -720,7 +806,7 @@ func pct(v []float64, p float64) float64 {
 
 func phaseStats(cs []*clone) map[string]any {
 	out := map[string]any{}
-	for _, k := range []string{"spawn", "loaded", "identity", "net", "claim", "cdp"} {
+	for _, k := range []string{"spawn", "prefetch", "loaded", "identity", "net", "claim", "cdp"} {
 		var v []float64
 		for _, c := range cs {
 			if x, ok := c.Ms[k]; ok && c.Err == "" {
@@ -756,6 +842,9 @@ func readOffsets(path string) []uint64 {
 
 func burst(ctx context.Context, res map[string]any) error {
 	o := restoreOpts{snap: *snapName, claim: true}
+	if *netlinkFlag {
+		o.gwMAC, _ = fc.BridgeMAC(bridge)
+	}
 	if *backend == "uffd" {
 		ps, err := fc.NewPageServer(*work + "/snaps/" + *snapName + "/mem.snap")
 		if err != nil {
@@ -763,10 +852,48 @@ func burst(ctx context.Context, res map[string]any) error {
 		}
 		defer ps.Close() //nolint:errcheck // end of run
 		o.ps = ps
-		if *prefetch != "" {
-			o.prefetch = readOffsets(*prefetch)
-			res["prefetchPages"] = len(o.prefetch)
+		pfPath := *prefetch
+		if pfPath == "" && *record == "" {
+			// Default to ws.json in the snapshot directory when recorded.
+			cand := *work + "/snaps/" + *snapName + "/ws.json"
+			if _, err := os.Stat(cand); err == nil {
+				pfPath = cand
+			}
 		}
+		if pfPath != "" && *prefetchMode != "off" {
+			offs := readOffsets(pfPath)
+			window := 0
+			switch *prefetchMode {
+			case "fault-order":
+				window = 1
+			case "window", "after-load":
+				window = 512
+			}
+			o.plan = ps.CompilePrefetch(offs, 4096, window)
+			res["prefetchPages"] = o.plan.Pages()
+			res["prefetchRuns"] = o.plan.Runs()
+		}
+	}
+	preMs := make([]*fc.Machine, *n)
+	preDirs := make([]string, *n)
+	preCons := make([]*os.File, *n)
+	if *prespawn {
+		var pwg sync.WaitGroup
+		for i := range *n {
+			pwg.Add(1)
+			go func() {
+				defer pwg.Done()
+				dir := fmt.Sprintf("%s/runs/c%d", *work, i)
+				_ = os.RemoveAll(dir)
+				_ = os.MkdirAll(dir, 0o700)
+				cf, _ := logFile(dir + "/console.log")
+				m, err := fc.Spawn(ctx, fc.Process{Binary: *fcBin, Dir: dir, ID: fmt.Sprintf("fc%d", i), Console: cf})
+				if err == nil {
+					preMs[i], preDirs[i], preCons[i] = m, dir, cf
+				}
+			}()
+		}
+		pwg.Wait()
 	}
 	res["memBefore"] = cgroupMem()
 	cpu0 := cpuCounters()
@@ -779,6 +906,7 @@ func burst(ctx context.Context, res map[string]any) error {
 			defer wg.Done()
 			oo := o
 			oo.record = *record != "" && i == 0
+			oo.preM, oo.preDir, oo.preConsole = preMs[i], preDirs[i], preCons[i]
 			cs[i] = restore(ctx, i, oo)
 		}()
 	}
@@ -790,7 +918,11 @@ func burst(ctx context.Context, res map[string]any) error {
 			c.stop()
 		}
 		if *record != "" && cs[0].us != nil {
-			b, _ := json.Marshal(cs[0].us.Recorded())
+			offs := cs[0].recorded
+			if len(offs) == 0 {
+				offs = cs[0].us.Recorded()
+			}
+			b, _ := json.Marshal(offs)
 			_ = safefile.WriteAtomic(*record, b, 0o644)
 		}
 		res["clones"] = cs
@@ -829,6 +961,9 @@ func burst(ctx context.Context, res map[string]any) error {
 	log.Printf("cpu: %v cpuMs/clone %v faults %v", res["cpuDuringRestore"], res["cpuMsPerClone"], res["uffdFaultsAtReady"])
 	log.Printf("burst n=%d backend=%s: %d failed; phases %v", *n, *backend, fails, res["phases"])
 	time.Sleep(*hold)
+	if *record != "" && *recordCDP && cs[0].us != nil {
+		cs[0].recorded = cs[0].us.Recorded()
+	}
 	res["memReady"] = memSummary(cs)
 	log.Printf("memory ready: %v", res["memReady"])
 	// Page-level randomness and per-clone browser contexts.
@@ -845,10 +980,11 @@ func burst(ctx context.Context, res map[string]any) error {
 			defer wg2.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 			defer cancel()
 			p, err := dialCDP(cctx, c.IP, c.token)
 			if err != nil {
+				log.Printf("clone %d: post-ready dialCDP: %v", c.I, err)
 				return
 			}
 			defer p.close()

@@ -150,6 +150,10 @@ func shotName(label string, v string) string {
 	return label + "@" + v
 }
 
+// errCheckHeld refuses a check outside the session's browser context while
+// safe actions are on in local mode.
+var errCheckHeld = errors.New("this session holds unsafe requests for approval (safeActions), and a throwaway browser context is not covered by that: pass inTab=true to check the page in the tab itself")
+
 func (s *Server) devTools() {
 	add(s, &sdk.Tool{Name: "check_page", Description: "Load a page at mobile, tablet and desktop sizes and report console errors, exceptions, failed requests, horizontal overflow, low-contrast text and accessibility problems, with a screenshot per size. Each size reports the URL the load ended on and its verdict (ok, http_error, rate_limited, challenge, login_wall), so a redirect to a sign-in page is not mistaken for the page. It runs in a throwaway browser context with a copy of the tab's cookies (and, for the same site, its local storage), so it checks the page as the tab is signed in, and the tab, its cookies and its history stay as they were."},
 		func(ctx context.Context, k *call, in checkIn) (result, error) {
@@ -164,6 +168,14 @@ func (s *Server) devTools() {
 			b, err := k.browser(ctx, in.SessionID, opening)
 			if err != nil {
 				return result{}, err
+			}
+			// The daemon holds the session's own browser context with the
+			// session's settings; a throwaway one gets the person's policy at
+			// most, and its held requests are on no list the agent can see.
+			if s.local != nil && !in.InTab {
+				if eff, _, _ := s.local.safeState(); eff != nil {
+					return result{}, errCheckHeld
+				}
 			}
 			timeout := 30 * time.Second
 			if in.TimeoutMs > 0 {

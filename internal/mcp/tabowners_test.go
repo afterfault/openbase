@@ -150,6 +150,10 @@ func TestTabRefusalLinks(t *testing.T) {
 		if got != c.code || linked != c.linked {
 			t.Errorf("%s (driving %v): %q linked %q, want %q %q", c.page, c.driving, got, linked, c.code, c.linked)
 		}
+		// Stopping a page's script is driving, whatever the call was.
+		if ok := stopAllowed(owners, tabs, c.page, "agent:a"); ok != (c.page == "SOLO") {
+			t.Errorf("%s: its script may be stopped: %v", c.page, ok)
+		}
 	}
 	if _, err := tabRefusal(owners, tabs, "OOPIF", "agent:a", true); err == nil {
 		t.Error("a frame id was taken for a tab")

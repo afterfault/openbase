@@ -951,12 +951,30 @@ func (b *Browser) Type(ctx context.Context, tabID string, t Target, text string,
 }
 
 const selectAllJS = `function() {
-  if (this.tagName === "INPUT" && ["checkbox","radio","file","submit","button","image","reset","range","color"].includes(this.type))
+  if (this.tagName === "INPUT" && ["checkbox","radio","file","submit","button","image","reset","color"].includes(this.type))
     return "fill does not work on <input type=" + this.type + ">; use " + (this.type === "file" ? "upload_file" : "click");
   if (this.tagName === "SELECT") return "fill does not work on <select>; use select_option";
   if (typeof this.select === "function") { try { this.select(); } catch (e) {} }
   else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
   return "";
+}`
+
+// setRangeJS sets a slider (<input type=range>) as dragging it would: typed
+// text does nothing there. The browser moves the value to the nearest one
+// the slider allows. It returns null for any other element.
+const setRangeJS = `function(v) {
+  if (this.tagName !== "INPUT" || this.type !== "range") return null;
+  if (this.disabled) return {error: "the slider is disabled"};
+  if (v.trim() === "" || !Number.isFinite(Number(v))) return {error: "a slider takes a number, not " + JSON.stringify(v)};
+  const was = this.value;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(this, v.trim());
+  if (this.value !== was) {
+    this.dispatchEvent(new Event("input", {bubbles: true}));
+    this.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+  if (Number(this.value) !== Number(v))
+    return {error: "the slider is at " + this.value + ", not " + v.trim() + ": it goes from " + (this.min || "0") + " to " + (this.max || "100") + " in steps of " + (this.step || "1")};
+  return {};
 }`
 
 const setValueJS = `function(v) {
@@ -970,7 +988,8 @@ const setValueJS = `function(v) {
   return this.value === v;
 }`
 
-// Fill replaces an input's value, firing the events a person's typing would.
+// Fill replaces an input's value, firing the events a person's typing would,
+// or sets a slider.
 func (b *Browser) Fill(ctx context.Context, tabID string, t Target, value string) error {
 	tab, err := b.acquire(ctx, tabID)
 	if err != nil {
@@ -985,6 +1004,18 @@ func (b *Browser) fill(ctx context.Context, tab *Tab, t Target, value string) er
 	id, err := b.focus(ctx, tab, t)
 	if err != nil {
 		return err
+	}
+	var slider *struct {
+		Error string `json:"error"`
+	}
+	if err := b.callOn(ctx, tab, id, setRangeJS, []any{value}, &slider); err != nil {
+		return staleError(t, err)
+	}
+	if slider != nil {
+		if slider.Error != "" {
+			return errors.New(slider.Error)
+		}
+		return nil
 	}
 	var refusal string
 	if err := b.callOn(ctx, tab, id, selectAllJS, nil, &refusal); err != nil {
@@ -1253,7 +1284,7 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 		if r.ErrorText != "" {
 			hint := ""
 			if strings.Contains(url, "localhost") || strings.Contains(url, "127.0.0.1") {
-				hint = " (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)"
+				hint = TunnelHint
 			}
 			return "", fmt.Errorf("navigation to %s failed: %s%s", url, r.ErrorText, hint)
 		}
@@ -1261,6 +1292,11 @@ func (b *Browser) Navigate(ctx context.Context, tabID, url string, timeout time.
 	time.Sleep(50 * time.Millisecond)
 	return b.waitLoad(ctx, tab, timeout)
 }
+
+// TunnelHint follows a failed load of a localhost URL. It is true of a
+// server's browser only: one on this machine reaches its localhost, so local
+// mode and openbase b take the hint out.
+const TunnelHint = " (localhost is the browser's own machine: run `openbase tunnel <port>` on yours and attach it with tunnel_attach)"
 
 // httpAnswered are the navigation errors Chromium reports for an HTTP
 // response it would not render: the server answered, so the load has a
@@ -1721,7 +1757,11 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 			return nil, staleError(o.Target, err)
 		}
 		if n > 0 {
-			defer func() { _ = b.eval(context.WithoutCancel(ctx), tab, restoreOverlaysJS, nil) }()
+			defer func() {
+				cctx, cancel := cleanup(ctx)
+				defer cancel()
+				_ = b.eval(cctx, tab, restoreOverlaysJS, nil)
+			}()
 		}
 	case o.FullPage:
 		if err := b.call(ctx, tab, "Page.getLayoutMetrics", nil, &m); err != nil {

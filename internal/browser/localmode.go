@@ -541,7 +541,9 @@ func (b *Browser) CursorInteractive(ctx context.Context, tabID, selector string,
 	defer b.release(tab)
 	const group = "openbase-cursor"
 	defer func() {
-		_ = b.call(context.WithoutCancel(ctx), tab, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": group}, nil)
+		cctx, cancel := cleanup(ctx)
+		defer cancel()
+		_ = b.call(cctx, tab, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": group}, nil)
 	}()
 	var r struct {
 		Result           remoteObject    `json:"result"`

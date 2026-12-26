@@ -229,6 +229,39 @@ func (c *Chrome) answers() bool {
 	}
 }
 
+// responds asks the browser a question and reports whether it says anything
+// within wait. A browser can freeze with its process alive and its pipe open
+// (seen on Windows when the display driver restarted: Chrome waits for a GPU
+// process that never comes up), and then every session on it hangs. Any
+// message counts, so a browser that is only slow is not taken for a frozen
+// one, and nor is one asked by a caller that gave up.
+func (c *Chrome) responds(ctx context.Context, wait time.Duration) bool {
+	if !c.answers() {
+		return false
+	}
+	before := c.mux.heard.Load()
+	cctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	answered := make(chan error, 1)
+	// On its own goroutine: writing to a frozen browser blocks once the pipe
+	// is full, until the browser is killed.
+	go func() {
+		_, err := c.mux.call(cctx, "Browser.getVersion", nil)
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if err == nil {
+			return true
+		}
+	case <-cctx.Done():
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	return c.answers() && c.mux.heard.Load() != before
+}
+
 // Done is closed when the process exits.
 func (c *Chrome) Done() <-chan struct{} { return c.done }
 
