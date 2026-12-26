@@ -89,26 +89,28 @@ type OAuthExchange struct {
 	Access, Refresh        []byte // the new tokens
 }
 
-// ExchangeOAuthCode uses a one-time code. A second use ends the grant.
-func (s *Store) ExchangeOAuthCode(ctx context.Context, x OAuthExchange) error {
+// ExchangeOAuthCode uses a one-time code. A second use ends the grant and
+// returns its MCP connections with ErrOAuthGrant, as RevokeOAuthGrant does.
+func (s *Store) ExchangeOAuthCode(ctx context.Context, x OAuthExchange) ([]MCPSession, error) {
 	return s.exchangeOAuth(ctx, "code", x, 0)
 }
 
 // RefreshOAuth uses a refresh token. Use after OAuthRefreshGrace of the
-// first ends the grant.
-func (s *Store) RefreshOAuth(ctx context.Context, x OAuthExchange) error {
+// first ends the grant, as a second use of a code does.
+func (s *Store) RefreshOAuth(ctx context.Context, x OAuthExchange) ([]MCPSession, error) {
 	return s.exchangeOAuth(ctx, "refresh", x, OAuthRefreshGrace)
 }
 
-func (s *Store) exchangeOAuth(ctx context.Context, kind string, x OAuthExchange, grace time.Duration) error {
+func (s *Store) exchangeOAuth(ctx context.Context, kind string, x OAuthExchange, grace time.Duration) ([]MCPSession, error) {
+	var ended []MCPSession
 	refused := false // the transaction still commits: a replay deletes the grant
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var grant, redirect, challenge string
+		var grant, project, redirect, challenge string
 		var replay bool
 		// The grant's lock serialises exchanges of its tokens.
-		err := tx.QueryRow(ctx, `SELECT g.id,g.redirect_uri FROM oauth_grants g WHERE g.client_digest=$3
+		err := tx.QueryRow(ctx, `SELECT g.id,g.project_id,g.redirect_uri FROM oauth_grants g WHERE g.client_digest=$3
 			AND g.id=(SELECT grant_id FROM oauth_tokens WHERE digest=$1 AND kind=$2) FOR UPDATE`,
-			x.Token, kind, x.ClientDigest).Scan(&grant, &redirect)
+			x.Token, kind, x.ClientDigest).Scan(&grant, &project, &redirect)
 		if err == nil {
 			err = tx.QueryRow(ctx, `SELECT challenge,coalesce(used_at < clock_timestamp()-make_interval(secs=>$3),false)
 				FROM oauth_tokens WHERE digest=$1 AND kind=$2 AND expires_at>now()`, x.Token, kind, grace.Seconds()).Scan(&challenge, &replay)
@@ -122,7 +124,7 @@ func (s *Store) exchangeOAuth(ctx context.Context, kind string, x OAuthExchange,
 		}
 		if replay {
 			refused = true
-			_, err = tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id=$1", grant)
+			ended, err = endOAuthGrant(ctx, tx, project, grant)
 			return err
 		}
 		if kind == "code" && (redirect != x.RedirectURI || challenge != x.Challenge) {
@@ -141,9 +143,9 @@ func (s *Store) exchangeOAuth(ctx context.Context, kind string, x OAuthExchange,
 		return err
 	})
 	if err == nil && refused {
-		return ErrOAuthGrant
+		err = ErrOAuthGrant
 	}
-	return err
+	return ended, err
 }
 
 // AuthenticateOAuth returns the project and grant of an access token's
@@ -188,19 +190,24 @@ func (s *Store) OAuthGrants(ctx context.Context, project string) ([]OAuthGrant, 
 func (s *Store) RevokeOAuthGrant(ctx context.Context, project, id string) ([]MCPSession, error) {
 	var ended []MCPSession
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id=$1 AND project_id=$2", id, project)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return contract.ErrNotFound
-		}
-		rows, err := tx.Query(ctx, "DELETE FROM mcp_sessions WHERE project_id=$1 AND key_id=$2 RETURNING "+mcpSessionCols, project, OAuthMCPKey(id))
-		if err != nil {
-			return err
-		}
-		ended, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MCPSession, error) { return scanMCPSession(r) })
+		var err error
+		ended, err = endOAuthGrant(ctx, tx, project, id)
 		return err
 	})
 	return ended, err
+}
+
+func endOAuthGrant(ctx context.Context, tx pgx.Tx, project, id string) ([]MCPSession, error) {
+	tag, err := tx.Exec(ctx, "DELETE FROM oauth_grants WHERE id=$1 AND project_id=$2", id, project)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, contract.ErrNotFound
+	}
+	rows, err := tx.Query(ctx, "DELETE FROM mcp_sessions WHERE project_id=$1 AND key_id=$2 RETURNING "+mcpSessionCols, project, OAuthMCPKey(id))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MCPSession, error) { return scanMCPSession(r) })
 }

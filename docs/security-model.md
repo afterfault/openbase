@@ -105,7 +105,8 @@ OAuth 2.1 authorization code flow with PKCE (S256 only):
 - An access token opens `/mcp` for the project of the key that approved it.
   The REST API, the CDP gateway and the admin API refuse it.
 - `openbase assistants revoke`, or deleting the approving key, ends the
-  access. Revoking also releases the browsers the assistant started.
+  access. Revoking also releases the browsers the assistant started, and so
+  does a replay that ends the grant.
 
 Within `/mcp` the assistant can do what a client with the project's key can,
 including using every saved context in the project. Give it its own project.

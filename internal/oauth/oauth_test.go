@@ -27,6 +27,9 @@ const (
 type fakeStore struct {
 	Store
 	approved []store.OAuthApproval
+	// connections are what a replayed refresh token ends; ended is what
+	// the server was told about.
+	connections, ended []store.MCPSession
 }
 
 func (f *fakeStore) ApproveOAuth(_ context.Context, a store.OAuthApproval) error {
@@ -37,10 +40,15 @@ func (f *fakeStore) ApproveOAuth(_ context.Context, a store.OAuthApproval) error
 	return nil
 }
 
+func (f *fakeStore) RefreshOAuth(context.Context, store.OAuthExchange) ([]store.MCPSession, error) {
+	return f.connections, store.ErrOAuthGrant
+}
+
 func newServer(extra ...string) (*fakeStore, http.Handler) {
 	f := &fakeStore{}
 	m := http.NewServeMux()
-	New(Options{Config: config.Config{PublicURL: "https://ob.example.com", SecretKey: strings.Repeat("k", 32), OAuthRedirects: extra}, Store: f}).Mount(m)
+	New(Options{Config: config.Config{PublicURL: "https://ob.example.com", SecretKey: strings.Repeat("k", 32), OAuthRedirects: extra}, Store: f,
+		Ended: func(m []store.MCPSession) { f.ended = append(f.ended, m...) }}).Mount(m)
 	return f, m
 }
 
@@ -198,5 +206,20 @@ func TestTokenRefusals(t *testing.T) {
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `"`+want+`"`) {
 			t.Errorf("%s: %d %s", want, w.Code, w.Body)
 		}
+	}
+}
+
+// A replayed token ends the grant, and with it the browsers the assistant
+// opened, as revoking does.
+func TestReplayEndsConnections(t *testing.T) {
+	f, h := newServer()
+	id := registerClient(t, h, "Claude", Redirects[0])
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {"used"}}.Encode()
+	if w := send(h, "POST", "/oauth/token", "application/x-www-form-urlencoded", refresh); w.Code != 400 || f.ended != nil {
+		t.Fatalf("an unknown token: %d, ended %v", w.Code, f.ended)
+	}
+	f.connections = []store.MCPSession{{ID: "conn"}}
+	if w := send(h, "POST", "/oauth/token", "application/x-www-form-urlencoded", refresh); w.Code != 400 || len(f.ended) != 1 {
+		t.Fatalf("a replayed token: %d, ended %v", w.Code, f.ended)
 	}
 }

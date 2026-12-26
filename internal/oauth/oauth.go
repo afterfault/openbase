@@ -51,8 +51,8 @@ var Redirects = []string{"https://claude.ai/api/mcp/auth_callback"}
 // Store is what the server keeps in Postgres (store.Store).
 type Store interface {
 	ApproveOAuth(ctx context.Context, a store.OAuthApproval) error
-	ExchangeOAuthCode(ctx context.Context, x store.OAuthExchange) error
-	RefreshOAuth(ctx context.Context, x store.OAuthExchange) error
+	ExchangeOAuthCode(ctx context.Context, x store.OAuthExchange) ([]store.MCPSession, error)
+	RefreshOAuth(ctx context.Context, x store.OAuthExchange) ([]store.MCPSession, error)
 	AuthenticateOAuth(ctx context.Context, digest []byte) (store.Project, string, error)
 	OAuthGrants(ctx context.Context, project string) ([]store.OAuthGrant, error)
 	RevokeOAuthGrant(ctx context.Context, project, id string) ([]store.MCPSession, error)
@@ -64,7 +64,8 @@ type Options struct {
 	Store  Store
 	// Authenticate resolves an API key's project, for /v1/x/assistants.
 	Authenticate func(*http.Request) (store.Project, error)
-	// Ended is told of the MCP connections a revoked assistant had.
+	// Ended is told of the MCP connections an assistant had when it was
+	// revoked or a used code or token was presented again.
 	Ended  func([]store.MCPSession)
 	Logger *slog.Logger
 }
@@ -430,19 +431,21 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	access, err := auth.NewOAuthToken(auth.OAuthAccessPrefix)
 	refresh, err2 := auth.NewOAuthToken(auth.OAuthRefreshPrefix)
 	if err = errors.Join(err, err2); err == nil {
+		var ended []store.MCPSession
 		x := store.OAuthExchange{ClientDigest: auth.Digest(id), Access: auth.Digest(access), Refresh: auth.Digest(refresh)}
 		switch v.Get("grant_type") {
 		case "authorization_code":
 			sum := sha256.Sum256([]byte(v.Get("code_verifier")))
 			x.Token, x.RedirectURI, x.Challenge = auth.Digest(v.Get("code")), v.Get("redirect_uri"), base64.RawURLEncoding.EncodeToString(sum[:])
-			err = s.o.Store.ExchangeOAuthCode(r.Context(), x)
+			ended, err = s.o.Store.ExchangeOAuthCode(r.Context(), x)
 		case "refresh_token":
 			x.Token = auth.Digest(v.Get("refresh_token"))
-			err = s.o.Store.RefreshOAuth(r.Context(), x)
+			ended, err = s.o.Store.RefreshOAuth(r.Context(), x)
 		default:
 			refuse(w, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
 			return
 		}
+		s.end(ended)
 	}
 	switch {
 	case errors.Is(err, store.ErrOAuthGrant):
@@ -494,9 +497,13 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, p store.Project)
 	if err != nil {
 		return err
 	}
-	if s.o.Ended != nil {
-		s.o.Ended(ended)
-	}
+	s.end(ended)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func (s *Server) end(ended []store.MCPSession) {
+	if s.o.Ended != nil && len(ended) > 0 {
+		s.o.Ended(ended)
+	}
 }
