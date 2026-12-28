@@ -130,6 +130,10 @@ func (a *API) artifact(w http.ResponseWriter, r *http.Request) {
 	a.serveBlob(w, r, art.ID, art.ContentType)
 }
 
+// agentHandoff starts the secret of a handoff link an MCP tool made. The
+// digest covers it, so whoever has the link cannot take it off.
+const agentHandoff = "agent_"
+
 // CreateHandoff stores a handoff for a running session and returns it with
 // its shareable page URL. The secret appears only in that URL.
 func (a *API) CreateHandoff(ctx context.Context, h store.Handoff, ttl time.Duration) (store.Handoff, string, error) {
@@ -137,12 +141,16 @@ func (a *API) CreateHandoff(ctx context.Context, h store.Handoff, ttl time.Durat
 	if _, err := rand.Read(secret); err != nil {
 		return h, "", err
 	}
-	token := hex.EncodeToString(secret)
+	token, byAgent := hex.EncodeToString(secret), h.ByAgent
+	if byAgent {
+		token = agentHandoff + token
+	}
 	h.ExpiresAt = time.Now().Add(ttl)
 	h, err := a.db.CreateHandoff(ctx, h, auth.Digest(token))
 	if err != nil {
 		return h, "", err
 	}
+	h.ByAgent = byAgent
 	return h, a.cfg.PublicURL + "/handoff/" + h.ID + "?" + url.Values{"token": {token}}.Encode(), nil
 }
 
@@ -154,6 +162,7 @@ func (a *API) openHandoff(ctx context.Context, id, token string) (store.Handoff,
 	if errors.Is(err, contract.ErrNotFound) {
 		return h, problem{http.StatusNotFound, "this handoff link has expired or is not valid"}
 	}
+	h.ByAgent = strings.HasPrefix(token, agentHandoff)
 	return h, err
 }
 

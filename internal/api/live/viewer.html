@@ -50,6 +50,8 @@
   .act button:hover, .act button:focus-visible { background:#3c8a63; }
   .act button.no:hover, .act button.no:focus-visible { background:#55393c; }
   .act button[disabled] { opacity:.5; cursor:default; }
+  .act input { all:unset; box-sizing:border-box; width:100%; padding:7px 10px; border-radius:5px; background:var(--bg); color:var(--text); font-size:12px; }
+  .act input:focus-visible { background:#1f2a26; }
   .act .err { color:#f0c9c9; font-size:12px; }
   .act .warn { color:#f0d9a0; font-size:12px; font-weight:600; }
   .act details { font-size:12px; }
@@ -296,7 +298,7 @@
   // does not use safe-action mode (the endpoint answers 404).
   const acts = document.getElementById("acts");
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-  let canDecide = false, canApprove = false, seen = "";
+  let canDecide = false, canApprove = false, needsKey = false, approveKey = "", seen = "";
   function card(a) {
     if (a.status !== "pending") {
       const d = el("div", "act done");
@@ -339,11 +341,23 @@
       const decide = async (verb) => {
         ok.disabled = no.disabled = true;
         // An approval names the record this card shows; one that changed since is refused (409) and the panel shows it again.
-        const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(verb === "approve" ? { shownDigest: a.shownDigest || "" } : {}) }).catch(() => null);
+        const headers = { "Content-Type": "application/json" };
+        if (verb === "approve" && needsKey) headers["X-BB-API-Key"] = approveKey.trim();
+        const res = await fetch("/live/" + id + "/actions/" + encodeURIComponent(a.id) + "/" + verb + "?" + auth, { method: "POST", headers, body: JSON.stringify(verb === "approve" ? { shownDigest: a.shownDigest || "" } : {}) }).catch(() => null);
+        if (res && res.status === 403 && needsKey) { err.textContent = "That is not an API key of this project"; ok.disabled = no.disabled = false; return; }
         if (!res || (!res.ok && res.status !== 409)) { err.textContent = "Could not send the decision; try again"; ok.disabled = no.disabled = false; return; }
         seen = ""; poll(0);
       };
       ok.onclick = () => decide("approve"); no.onclick = () => decide("reject");
+      if (canApprove && needsKey) {
+        // The agent has this link too, so an approval has to show that a person makes it. The key stays in this page.
+        const key = el("input");
+        key.type = "password"; key.autocomplete = "off"; key.placeholder = "Project API key"; key.value = approveKey;
+        key.setAttribute("aria-label", "Project API key, needed to approve");
+        const ready = () => { approveKey = key.value; ok.disabled = !key.value.trim(); };
+        key.oninput = ready; ready();
+        c.append(el("div", "meta", "The agent has this link too, so approving needs an API key of the project. It is not stored and the agent does not see it."), key);
+      }
       if (canApprove) row.append(ok);
       row.append(no); c.append(row, err);
     }
@@ -355,7 +369,7 @@
     if (res && res.status === 404) { acts.hidden = true; return; }
     if (res && res.ok) {
       const v = await res.json();
-      canDecide = v.canDecide; canApprove = v.canApprove !== false && canDecide;
+      canDecide = v.canDecide; canApprove = v.canApprove !== false && canDecide; needsKey = Boolean(v.approveNeedsKey);
       const list = v.actions || [], key = JSON.stringify(list.map((a) => a.id + a.status + (a.shownDigest || "")));
       if (key !== seen) {
         seen = key;

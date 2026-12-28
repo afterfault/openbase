@@ -54,6 +54,8 @@ type ConnectRequest struct {
 	URL       string `json:"url"`
 	Name      string `json:"name,omitempty"`
 	ContextID string `json:"contextId,omitempty"`
+	// ByAgent: an MCP tool asks, and the agent gets the link.
+	ByAgent bool `json:"-"`
 }
 
 // ConnectInfo is a sign-in as the API reports it. The token and links are
@@ -146,7 +148,7 @@ func (a *API) ConnectAccount(ctx context.Context, p store.Project, creatorKey, c
 	}); err != nil {
 		return ConnectInfo{}, fmt.Errorf("could not open %s in the sign-in session: %w", u.Host, err)
 	}
-	h, handURL, err := a.CreateHandoff(ctx, store.Handoff{ProjectID: p.ID, SessionID: rec.ID, AllowInput: true,
+	h, handURL, err := a.CreateHandoff(ctx, store.Handoff{ProjectID: p.ID, SessionID: rec.ID, AllowInput: true, ByAgent: in.ByAgent,
 		Message: "Sign in to " + u.Hostname() + " in this browser, then press Done. OpenBase saves the signed-in profile for your agents."}, connectWait)
 	if err != nil {
 		return ConnectInfo{}, err
