@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"html"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,9 @@ type localLive struct {
 	tab     string
 	stop    func()
 	kick    chan struct{} // wakes follow early
+	sharp   sharpener
+	sharpTo int // viewers of the loopback page whose screen shows more than liveMaxWidth
+	pollTo  int // the width the in-conversation view last asked for
 	done    chan struct{}
 
 	// The loopback page, once live_view has started it.
@@ -51,12 +56,21 @@ type localLive struct {
 	srv   *http.Server
 }
 
-// liveMaxWidth is the widest frame the view streams.
-const liveMaxWidth = 1280
+// liveMaxWidth is the widest screencast frame the view streams, and
+// liveSharpWidth the widest still a high-density screen gets (sharpener).
+const (
+	liveMaxWidth   = 1280
+	liveSharpWidth = 2560
+)
 
 // liveIdle is how long the screencast runs on after the in-conversation
 // view's last poll.
 const liveIdle = 15 * time.Second
+
+// liveRepeat is how long a frame of the loopback page's stream waits for a
+// next one before it is sent again: longer than the gap between the frames
+// of a moving page.
+const liveRepeat = 30 * time.Millisecond
 
 // liveStillAfter is how long a poll waits for the screencast's first frame
 // of a tab before it captures the tab's look itself: a still page sends
@@ -176,6 +190,7 @@ func (v *localLive) follow() {
 		}
 		stop := v.stop
 		v.stop, v.b, v.tab = nil, nil, ""
+		gen := v.sharp.reset()
 		v.mu.Unlock()
 		if stop != nil {
 			stop()
@@ -184,7 +199,7 @@ func (v *localLive) follow() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		stop, err := b.Watch(ctx, target, liveMaxWidth, func(jpeg []byte, info browser.FrameInfo) { v.put(target, jpeg, info) })
+		stop, err := b.Watch(ctx, target, liveMaxWidth, func(jpeg []byte, info browser.FrameInfo) { v.cast(b, gen, target, jpeg, info) })
 		cancel()
 		if err != nil {
 			continue // a tab that is loading or closing; the next tick tries again
@@ -208,19 +223,32 @@ func hasTab(list []browser.Tab, id string) bool {
 // browser's event loop, so it only swaps slices and a channel.
 func (v *localLive) put(page string, jpeg []byte, info browser.FrameInfo) {
 	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.putLocked(page, jpeg, info)
+}
+
+func (v *localLive) putLocked(page string, jpeg []byte, info browser.FrameInfo) {
+	if page == v.page && info == v.info && bytes.Equal(jpeg, v.frame) {
+		return // the same picture again
+	}
 	v.frame, v.info, v.page = jpeg, info, page
 	v.seq++
 	close(v.changed)
 	v.changed = make(chan struct{})
-	v.mu.Unlock()
 }
 
 // poll waits up to wait for a frame of tab page ("" the active tab) newer
 // than after, and returns it with the tab it shows; the frame is nil when
 // none came. The first poll of a tab gets one at once even on a still page.
-func (v *localLive) poll(ctx context.Context, page string, after int64, wait time.Duration) (*liveFrame, string) {
+// width is the widest frame the view can show.
+func (v *localLive) poll(ctx context.Context, page string, after int64, wait time.Duration, width int) (*liveFrame, string) {
 	v.mu.Lock()
+	wanted := v.wantSharpLocked()
 	v.polled = time.Now()
+	v.pollTo = width
+	if !wanted && v.wantSharpLocked() {
+		v.sharpenNowLocked()
+	}
 	v.pin = page
 	v.mu.Unlock()
 	select {
@@ -318,28 +346,40 @@ func (v *localLive) stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
+	sharp := 0
+	if n, err := strconv.Atoi(r.URL.Query().Get("w")); err == nil && n > liveMaxWidth {
+		sharp = 1
+	}
 	v.mu.Lock()
 	v.viewers++
+	v.sharpTo += sharp
+	if sharp > 0 {
+		v.sharpenNowLocked()
+	}
 	v.mu.Unlock()
 	defer func() {
 		v.mu.Lock()
 		v.viewers--
+		v.sharpTo -= sharp
 		v.mu.Unlock()
 	}()
 	const boundary = "openbaseframe"
 	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
-	// Each part ends with the next part's boundary: a browser shows a part
-	// once the boundary after it arrives, and a still page sends no next
-	// frame to bring one.
+	// Chromium shows a part once the next part has arrived, and a still page
+	// has no next frame: without one the view stays black, or one frame
+	// behind. So a frame that nothing follows within liveRepeat is sent
+	// again. Each part also ends with the next part's boundary, for browsers
+	// that only wait for that.
 	if _, err := fmt.Fprintf(w, "--%s\r\n", boundary); err != nil {
 		return
 	}
 	var sent int64
-	for {
+	var repeat <-chan time.Time
+	for again := false; ; {
 		v.mu.Lock()
 		frame, seq, changed := v.frame, v.seq, v.changed
 		v.mu.Unlock()
-		if seq != sent && frame != nil {
+		if (seq != sent || again) && frame != nil {
 			if _, err := fmt.Fprintf(w, "Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(frame)); err != nil {
 				return
 			}
@@ -350,10 +390,16 @@ func (v *localLive) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fl.Flush()
-			sent = seq
+			repeat = nil
+			if seq != sent {
+				repeat = time.After(liveRepeat)
+			}
+			sent, again = seq, false
 		}
 		select {
 		case <-changed:
+		case <-repeat:
+			again, repeat = true, nil
 		case <-r.Context().Done():
 			return
 		case <-v.done:
@@ -440,9 +486,12 @@ async function poll(){
   }
   setTimeout(poll,1000);
 }
-img.addEventListener("error",()=>setTimeout(()=>{img.src="stream?"+Date.now()},1000));
+// w is how many of the screen's own pixels the view spans: a high-density
+// screen gets sharper frames.
+function start(){img.src="stream?w="+Math.round(innerWidth*(devicePixelRatio||1))+"&t="+Date.now()}
+img.addEventListener("error",()=>setTimeout(start,1000));
 // The stream never finishes loading: start it after the page's load, so
 // the page does not show as loading for ever.
-addEventListener("load",()=>{img.src="stream"});
+addEventListener("load",start);
 poll();
 </script></body></html>`

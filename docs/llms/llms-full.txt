@@ -1348,6 +1348,9 @@ this machine.
 - It streams only while a page is open on it (Chromium's screencast, JPEG,
   at most 1280 pixels wide), and takes no lock on the tab, so the agent's
   calls run as before.
+- On a high-density screen it is sharp: whenever the page is not moving, the
+  view gets a picture at twice the page's scale (at most 2560 pixels wide).
+  The page does not notice: its size and `devicePixelRatio` stay the same.
 - It listens on the loopback address only, answers only to its own
   address (`127.0.0.1:PORT` or `localhost:PORT`), and needs the random
   token in its path. A web page cannot reach it through a name of its own

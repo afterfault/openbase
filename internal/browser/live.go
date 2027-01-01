@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// liveQuality is the JPEG quality of live-view frames: below about 80, small
+// text gets visible noise around it.
+const liveQuality = 80
+
 // FrameInfo is a screencast frame's geometry: the page's viewport in CSS
 // pixels, which a viewer's input coordinates are in.
 type FrameInfo struct {
@@ -41,7 +45,7 @@ func (b *Browser) Watch(ctx context.Context, tabID string, maxWidth int, fn func
 		tab.live = nil
 		b.mu.Unlock()
 	}
-	if err := b.call(ctx, tab, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 60, "maxWidth": maxWidth, "maxHeight": maxWidth, "everyNthFrame": 1}, nil); err != nil {
+	if err := b.call(ctx, tab, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": liveQuality, "maxWidth": maxWidth, "maxHeight": maxWidth, "everyNthFrame": 1}, nil); err != nil {
 		unwatch()
 		return nil, err
 	}
@@ -56,22 +60,47 @@ func (b *Browser) Watch(ctx context.Context, tabID string, maxWidth int, fn func
 // Still is the tab's look now, a JPEG at most maxWidth wide, for a viewer
 // whose screencast has sent no frame yet: Chromium sends one only when the
 // page's look changes. Like Watch it takes no tab lock, so it does not wait
-// for the agent's call on the tab.
+// for the agent's call on the tab (only for a screenshot being taken).
 func (b *Browser) Still(ctx context.Context, tabID string, maxWidth int) ([]byte, FrameInfo, error) {
+	return b.liveStill(ctx, tabID, maxWidth, 1)
+}
+
+// SharpStill is Still drawn at up to twice the page's own scale and at most
+// maxWidth wide: text a high-density screen shows crisp, where the
+// screencast copies the browser's surface as it is. The page sees nothing
+// of it: no resize, and the same devicePixelRatio. Chromium sends up to two
+// screencast frames right after it, the second the page as it was.
+func (b *Browser) SharpStill(ctx context.Context, tabID string, maxWidth int) ([]byte, FrameInfo, error) {
+	return b.liveStill(ctx, tabID, maxWidth, 2)
+}
+
+func (b *Browser) liveStill(ctx context.Context, tabID string, maxWidth int, scale float64) ([]byte, FrameInfo, error) {
 	tab, err := b.tab(tabID)
 	if err != nil {
 		return nil, FrameInfo{}, err
 	}
+	// Two captures at once can both come out at one of their scales.
+	for !tab.shot.TryLock() {
+		select {
+		case <-ctx.Done():
+			return nil, FrameInfo{}, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	defer tab.shot.Unlock()
 	return still(ctx, func(ctx context.Context, method string, params, out any) error {
 		return b.call(ctx, tab, method, params, out)
-	}, maxWidth)
+	}, maxWidth, scale)
 }
 
-// still takes one JPEG of a page's viewport through call, scaled down to
-// maxWidth, with the viewport's size in CSS pixels.
-func still(ctx context.Context, call func(ctx context.Context, method string, params, out any) error, maxWidth int) ([]byte, FrameInfo, error) {
+// still takes one JPEG of a page's viewport through call, scaled by maxScale
+// or less so that it is at most maxWidth wide, with the viewport's size in
+// CSS pixels.
+func still(ctx context.Context, call func(ctx context.Context, method string, params, out any) error, maxWidth int, maxScale float64) ([]byte, FrameInfo, error) {
 	var m struct {
 		CSSVisualViewport struct {
+			PageX        float64 `json:"pageX"`
+			PageY        float64 `json:"pageY"`
 			ClientWidth  float64 `json:"clientWidth"`
 			ClientHeight float64 `json:"clientHeight"`
 		} `json:"cssVisualViewport"`
@@ -79,10 +108,15 @@ func still(ctx context.Context, call func(ctx context.Context, method string, pa
 	if err := call(ctx, "Page.getLayoutMetrics", nil, &m); err != nil {
 		return nil, FrameInfo{}, err
 	}
-	info := FrameInfo{DeviceWidth: m.CSSVisualViewport.ClientWidth, DeviceHeight: m.CSSVisualViewport.ClientHeight}
-	p := map[string]any{"format": "jpeg", "quality": 60}
-	if w := info.DeviceWidth; w > 0 && maxWidth > 0 && w > float64(maxWidth) {
-		p["clip"] = map[string]any{"x": 0, "y": 0, "width": w, "height": info.DeviceHeight, "scale": float64(maxWidth) / w}
+	v := m.CSSVisualViewport
+	info := FrameInfo{DeviceWidth: v.ClientWidth, DeviceHeight: v.ClientHeight}
+	p := map[string]any{"format": "jpeg", "quality": liveQuality}
+	if v.ClientWidth > 0 && maxWidth > 0 {
+		if scale := min(maxScale, float64(maxWidth)/v.ClientWidth); scale != 1 {
+			// The clip is in the document's coordinates: a scrolled page
+			// starts at its scroll position.
+			p["clip"] = map[string]any{"x": v.PageX, "y": v.PageY, "width": v.ClientWidth, "height": v.ClientHeight, "scale": scale}
+		}
 	}
 	var shot struct {
 		Data []byte `json:"data"`
@@ -130,6 +164,10 @@ func (b *Browser) InspectTab(ctx context.Context, tabID string, req InspectReque
 		return Inspection{}, nil, err
 	}
 	return inspect(ctx, func(ctx context.Context, method string, params, res any) error {
+		if method == "Page.captureScreenshot" {
+			tab.shot.Lock()
+			defer tab.shot.Unlock()
+		}
 		return b.callSession(ctx, tab, tab.session, method, params, res)
 	}, req)
 }
