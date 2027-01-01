@@ -73,6 +73,11 @@ const (
 	nodeLostAfter = 30 * time.Second
 	// notReadyGrace ignores short node condition flaps.
 	notReadyGrace = 10 * time.Second
+	// clientQPS and clientBurst bound this client's API requests. client-go
+	// allows 5 a second by default, and one starting session polls its Pod
+	// 4 times a second, so two starts at once waited on each other.
+	clientQPS   = 50
+	clientBurst = 100
 )
 
 // Ranges session Pods may never reach, whatever the cluster: private,
@@ -96,7 +101,10 @@ var fatalWaiting = map[string]bool{
 
 // Driver manages session Pods in one namespace.
 type Driver struct {
-	c          clientset.Interface
+	c clientset.Interface
+	// health serves Ping alone, so a readiness probe never queues behind
+	// session work in c's rate limit.
+	health     clientset.Interface
 	cfg        config.Config
 	k          config.Kubernetes
 	seccomp    *corev1.SeccompProfile
@@ -129,8 +137,12 @@ func New(cfg config.Config) (*Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client configuration: %w", err)
 	}
-	rc.UserAgent = "openbase"
+	rc.UserAgent, rc.QPS, rc.Burst = "openbase", clientQPS, clientBurst
 	c, err := clientset.NewForConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	health, err := clientset.NewForConfig(rc) // a rate limit of its own
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +150,7 @@ func New(cfg config.Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.health = health
 	if u, err := url.Parse(rc.Host); err == nil && net.ParseIP(u.Hostname()) != nil {
 		d.apiHost = u.Hostname()
 	}
@@ -148,7 +161,7 @@ func New(cfg config.Config) (*Driver, error) {
 // Pod is created. Tests pass a fake clientset.
 func NewWithClient(cfg config.Config, c clientset.Interface) (*Driver, error) {
 	k := cfg.Kubernetes
-	d := &Driver{c: c, cfg: cfg, k: k, poll: 250 * time.Millisecond, now: time.Now}
+	d := &Driver{c: c, health: c, cfg: cfg, k: k, poll: 250 * time.Millisecond, now: time.Now}
 	for _, cidr := range k.EgressDeny {
 		if _, n, err := net.ParseCIDR(cidr); err != nil || strings.HasSuffix(n.String(), "/0") {
 			return nil, fmt.Errorf("OPENBASE_K8S_EGRESS_DENY: %q must be a CIDR narrower than /0", cidr)
@@ -239,7 +252,7 @@ func jsonConfig(c contract.SessionConfig) (string, error) {
 
 // Ping checks that the API answers and this identity may list its own Pods.
 func (d *Driver) Ping(ctx context.Context) error {
-	_, err := d.pods().List(ctx, metav1.ListOptions{LabelSelector: d.selector, Limit: 1})
+	_, err := d.health.CoreV1().Pods(d.k.Namespace).List(ctx, metav1.ListOptions{LabelSelector: d.selector, Limit: 1})
 	return err
 }
 
