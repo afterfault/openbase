@@ -7,8 +7,7 @@ bugs are the most serious class of defect we can ship. We treat them that way.
 
 Report vulnerabilities privately through GitHub's
 [private vulnerability reporting](https://github.com/afterfault/openbase/security/advisories/new)
-for this repository, or email SECURITY_CONTACT_EMAIL. Do not open a public
-issue.
+for this repository. Do not open a public issue.
 
 Please include the version or commit, your deployment shape (Docker Compose,
 Kubernetes, runtime class), steps to reproduce, and the impact you observed.
