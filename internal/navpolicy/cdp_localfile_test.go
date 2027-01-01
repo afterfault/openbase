@@ -61,3 +61,19 @@ func TestGuardsLocalFiles(t *testing.T) {
 		t.Fatal("the CDP filter does not refuse file: navigation")
 	}
 }
+
+func TestLocalFile(t *testing.T) {
+	for _, u := range []string{"file:///etc/passwd", "FILE:/etc/passwd", "file://localhost/etc/passwd", " \tfi\nle:///etc/passwd", "\x01file:///etc/passwd",
+		"view-source:file:///etc/passwd", "View-Source: view-source:file:/etc/passwd", "filesystem:file:///temporary/x", "file:C:/Users/a",
+		`C:\Users\a`, "c:/Users/a", "C|/Users/a", `view-source:C:\Users\a`, `\\host\share\a`, "//host/share/a"} {
+		if !LocalFile(u) {
+			t.Errorf("%q is not taken for a local file", u)
+		}
+	}
+	for _, u := range []string{"", "a", "back", "reload", "about:blank", "https://a.test/file:///etc/passwd", "http://localhost:3000/?u=file:///x", "localhost:3000",
+		"view-source:https://a.test/", "data:text/html,file:///x", "javascript:1", "chrome://version", "/etc/passwd", "files.test"} {
+		if LocalFile(u) {
+			t.Errorf("%q is taken for a local file", u)
+		}
+	}
+}

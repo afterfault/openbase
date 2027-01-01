@@ -6,10 +6,27 @@ All notable changes to OpenBase. Each release's notes are also in
 
 ## Unreleased
 
+## v0.3.10
+
+### Security
+
+- A handoff or sign-in link that an MCP tool made could approve the agent's own
+  held actions even where `safeActions.mcpApprove` was off, because the agent
+  gets the link too. Approving from such a link now needs a project API key,
+  and so does approving with the session's signing key in projects with
+  `evaluate` on. Rejecting, watching, typing and Done work as before, and links
+  made over the REST API do not change.
+
 ## v0.3.9
 
 ### Local mode
 
+- **Security:** in local mode the MCP tools `navigate`, `tabs` and `handoff`
+  no longer open local files (`file:` URLs, `view-source:file:` and Windows
+  paths). A page that steered the agent could have it read any file the person
+  running it can, saved logins included. To open pages from disk, serve the
+  folder over `http://localhost`, or set `OPENBASE_LOCAL_FILES=true` in the
+  MCP server's env. `openbase b` is unchanged.
 - `wait_for` works again in local mode. Every call failed with an internal
   error, whatever it waited for.
 - `live_view` with the id of another session, such as one that has ended on a

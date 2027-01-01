@@ -399,7 +399,7 @@ func (s *Server) devTools() {
 			if in.TTLSeconds > 0 {
 				ttl = time.Duration(min(max(in.TTLSeconds, 60), 3600)) * time.Second
 			}
-			h, link, err := s.d.API.CreateHandoff(ctx, store.Handoff{ProjectID: k.project.ID, SessionID: r.ID, Message: in.Message, AllowInput: in.AllowInput == nil || *in.AllowInput}, ttl)
+			h, link, err := s.d.API.CreateHandoff(ctx, store.Handoff{ProjectID: k.project.ID, SessionID: r.ID, Message: in.Message, AllowInput: in.AllowInput == nil || *in.AllowInput, ByAgent: true}, ttl)
 			if err != nil {
 				return result{}, err
 			}
