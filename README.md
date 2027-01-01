@@ -167,7 +167,7 @@ machines.
 | A small context | Page dumps the agent must re-read | Page dumps the agent must re-read | Actions report what changed; the `browse` profile serves 21 tools in half the tool-list size |
 | To survive failures | A crashed browser ends the run | Limited session recovery | A failed sandbox is replaced, an out-of-memory tab reloads without ending the session, and MCP carries on when a replica dies |
 | To be believed | The agent's own account | Session video only | Every step saved with a page snapshot, MP4 recordings, safe-action holds with signed receipts, `openbase verify` on PRs |
-| To be let in | A headless default | Data-centre IPs or paid vendor proxies | Stealth sessions present as Chrome on Windows with a desktop screen and your locale; a home exit loads 26 of 30 retail, airline, hotel and bank sites ([benchmarks](docs/benchmarks.md#real-sites)) |
+| To be let in | A headless default | Data-centre IPs or paid vendor proxies | [Stealth](docs/stealth.md) at no extra price: your own login, connection and a desktop Chrome identity; through a home exit, 26 of 30 large retail, airline, hotel and bank pages loaded clean ([benchmarks](docs/benchmarks.md#real-sites)) |
 
 ### Building an agentic development environment
 
@@ -250,10 +250,11 @@ page.
 - **Sign in once.** `openbase login URL` opens a live view; you sign in and the
   profile is saved, encrypted, for later sessions
   ([saved logins](docs/quickstart.md#3-sign-in-to-a-site-once)).
-- **Look like your own browser.** Stealth sessions present as Chrome on
-  Windows with Chrome's own brands, a desktop screen, your locale and time
-  zone, and no automation flags; a [home exit](docs/home-exit.md) routes
-  sessions through your own connection ([stealth](docs/stealth.md)).
+- **Browse as your own Chrome.** Stealth sessions carry your login, locale and
+  time zone in one consistent desktop Chrome identity, type and click with
+  real key and pointer events, and leave through your own connection with a
+  [home exit](docs/home-exit.md). When a site asks for a person, you get a
+  link ([stealth](docs/stealth.md)).
 - **Stop before anything irreversible.** Safe-action mode holds a request that
   would buy, send or delete until a person or a policy approves it, and a
   signed receipt records what was approved

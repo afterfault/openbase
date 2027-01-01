@@ -356,7 +356,7 @@ type Browser struct {
 
 	// human paces input like a person (human.go); pointer is where the
 	// last move left the mouse.
-	human      atomic.Bool
+	pace       atomic.Int32 // Pace: how MCP input is paced (human.go)
 	rand       *rand.Rand
 	pointer    point
 	pointerSet bool

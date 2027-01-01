@@ -73,8 +73,9 @@ type settings struct {
 	// "automation"; absent, a session is personal when its context is.
 	Mode string
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
-	// person's. Off by default.
-	HumanInput bool
+	// person's. Absent, a stealth session's input is paced briskly and any
+	// other's is sent at once; false sends it at once always.
+	HumanInput *bool
 	// Passkeys is an OpenBase extension: relay the pages' passkey requests
 	// to the person in control, who answers them with their own
 	// authenticator (docs/passkeys.md). Off by default.

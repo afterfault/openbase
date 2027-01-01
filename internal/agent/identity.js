@@ -14,10 +14,8 @@
 //   - navigator.platform in workers (pages get it from the browser), and
 //     navigator.hardwareConcurrency, at most the threads of a laptop CPU
 //     that pairs with that GPU;
-//   - console: an Error passed to a console method is logged as its name
-//     and message, so logging it runs no page code while a DevTools client
-//     listens (Runtime.enable reads the error's name and stack). An error
-//     inside a logged object or array is still previewed.
+//   - console: logging an error, alone or inside another object, runs the
+//     same page code whether or not a DevTools client listens.
 //
 // Every replaced function is a Proxy of the native one: it keeps the
 // native's name, length, prototype and property layout, and
@@ -368,44 +366,76 @@ function (cfg) {
     }
   }
 
-  // Console: an Error is logged as its name and message.
+  // Console. While a DevTools client listens, V8 builds a preview of each
+  // logged object, and the preview of an error formats its stack, which runs
+  // the page's Error.prepareStackTrace. Without a client nothing does, but
+  // V8 still converts an error to a string (its toString, name and message
+  // run once). So an error passed to a console method is converted here the
+  // same way and logged as that string, and the page's prepareStackTrace is
+  // set aside while V8 previews an error inside another object.
   const isError = typeof Error.isError === "function" ? Error.isError : (v) => v instanceof Error;
-  const errorNames = new Map();
-  for (const C of [Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError, G.AggregateError]) {
-    if (C) errorNames.set(C.prototype, C.name);
-  }
-  const domName = G.DOMException && getDesc(G.DOMException.prototype, "name");
-  const domMessage = G.DOMException && getDesc(G.DOMException.prototype, "message");
-  function describe(e) {
+  const toStr = String;
+  const exec = RegExp.prototype.exec;
+  function asLogged(e) {
     try {
-      return describeError(e);
+      return toStr(e);
     } catch {
       return "Error";
     }
   }
-  function describeError(e) {
-    const proto = getProto(e);
-    if (domName && proto === G.DOMException.prototype) {
-      return apply(domName.get, e, []) + ": " + apply(domMessage.get, e, []);
+  // Arguments a format string converts with %s, %d, %i or %f are converted,
+  // not previewed: they stay as they are.
+  function converted(args, from) {
+    const out = create(null);
+    if (typeof args[from] !== "string") return out;
+    const spec = /%([sdifoOc%])/g;
+    let at = from + 1;
+    for (let m = apply(exec, spec, [args[from]]); m !== null && at < args.length; m = apply(exec, spec, [args[from]])) {
+      if (m[1] === "%") continue;
+      if (m[1] !== "o" && m[1] !== "O" && m[1] !== "c") out[at] = true;
+      at++;
     }
-    const name = apply(mapGet, errorNames, [proto]) || "Error";
-    const m = getDesc(e, "message");
-    return m && typeof m.value === "string" && m.value !== "" ? name + ": " + m.value : name;
+    return out;
+  }
+  function unhooked(run) {
+    const hook = getDesc(ErrorC, "prepareStackTrace");
+    if (!hook || !hook.configurable) return run();
+    reflectDelete(ErrorC, "prepareStackTrace");
+    try {
+      return run();
+    } finally {
+      // Page code a conversion ran may have set its own.
+      if (!getDesc(ErrorC, "prepareStackTrace")) define(ErrorC, "prepareStackTrace", hook);
+    }
   }
   // Every console method that logs its arguments (the Console standard's
   // logging, grouping and timing methods), on the console and on each one
-  // console.context() returns. timeLog's first argument is its label.
+  // console.context() returns. timeLog's first argument is its label, and
+  // assert's its condition; dir, dirxml and table take no format string.
   const logging = ["assert", "debug", "dir", "dirxml", "error", "info", "log", "table", "trace", "warn", "group", "groupCollapsed", "timeLog"];
+  const first = { assert: 1, timeLog: 1 };
+  const plain = { dir: 1, dirxml: 1, table: 1, timeLog: 1 };
+  // For a listening client, console.table previews every cell, a hundred
+  // times slower than without one, and pages time it. A table is logged as
+  // console.log logs the same value.
   function patchConsole(c) {
+    const log = c.log;
     for (const key of logging) {
-      const from = key === "timeLog" ? 1 : 0;
+      const from = first[key] || 0;
       method(c, key, (native, that, args) => {
+        let objects = false;
+        const keep = plain[key] ? create(null) : converted(args, from);
         const safe = [];
         for (let i = 0; i < args.length; i++) {
-          const a = args[i];
-          define(safe, i, { value: i >= from && a !== null && typeof a === "object" && isError(a) ? describe(a) : a, writable: true, enumerable: true, configurable: true });
+          let a = args[i];
+          if (i >= from && a !== null && typeof a === "object" && !keep[i]) {
+            if (isError(a)) a = asLogged(a);
+            else objects = true;
+          }
+          define(safe, i, { value: a, writable: true, enumerable: true, configurable: true });
         }
-        return apply(native, that, safe);
+        const run = key === "table" && typeof safe[0] !== "string" ? log : native;
+        return objects ? unhooked(() => apply(run, that, safe)) : apply(run, that, safe);
       });
     }
   }

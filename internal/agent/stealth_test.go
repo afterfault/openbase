@@ -57,16 +57,15 @@ func TestStealthFlags(t *testing.T) {
 	}
 }
 
-// A stealth display is a desktop screen the whole window fits on, so
-// screen, outer window and viewport agree; an automation display is the
-// viewport.
+// The display is a desktop screen the whole window fits on, so screen,
+// outer window and viewport agree, in a stealth session and any other.
 func TestStealthDisplay(t *testing.T) {
 	cfg := stealthCfg()
 	if got := strings.Join(xvfbArgs(cfg.Browser), " "); got != ":99 -screen 0 1440x900x24 -dpi 96 -nolisten tcp -noreset" {
 		t.Fatalf("stealth display = %s", got)
 	}
 	cfg.Browser.Stealth = nil
-	if got := strings.Join(xvfbArgs(cfg.Browser), " "); got != ":99 -screen 0 1280x720x24 -dpi 96 -nolisten tcp -noreset" {
+	if got := strings.Join(xvfbArgs(cfg.Browser), " "); got != ":99 -screen 0 1440x900x24 -dpi 96 -nolisten tcp -noreset" {
 		t.Fatalf("automation display = %s", got)
 	}
 	// A screen smaller than the viewport (an older control plane) is

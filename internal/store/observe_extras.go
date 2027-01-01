@@ -34,6 +34,9 @@ type ObserveOptions struct {
 	// HumanInput paces the MCP tools' typing, clicks and scrolls like a
 	// person's (browserSettings.humanInput).
 	HumanInput bool `json:"humanInput,omitempty"`
+	// InstantInput is an explicit humanInput false: a stealth session then
+	// sends its input at once too, not briskly paced.
+	InstantInput bool `json:"instantInput,omitempty"`
 	// Passkeys runs the passkey relay (browserSettings.passkeys,
 	// docs/passkeys.md).
 	Passkeys bool `json:"passkeys,omitempty"`

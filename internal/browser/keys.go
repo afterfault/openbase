@@ -90,3 +90,44 @@ func parseKey(chord string) (keyDef, error) {
 	k.modifiers = mods
 	return k, nil
 }
+
+// shiftBit is Shift in CDP's modifiers.
+const shiftBit = 8
+
+// usKeys are the US keyboard's keys besides letters: what each types alone
+// and with Shift, its code and its Windows virtual key code.
+var usKeys = []struct {
+	plain, shifted rune
+	code           string
+	keyCode        int
+}{
+	{' ', ' ', "Space", 32},
+	{'1', '!', "Digit1", 49}, {'2', '@', "Digit2", 50}, {'3', '#', "Digit3", 51}, {'4', '$', "Digit4", 52}, {'5', '%', "Digit5", 53},
+	{'6', '^', "Digit6", 54}, {'7', '&', "Digit7", 55}, {'8', '*', "Digit8", 56}, {'9', '(', "Digit9", 57}, {'0', ')', "Digit0", 48},
+	{'-', '_', "Minus", 189}, {'=', '+', "Equal", 187}, {'[', '{', "BracketLeft", 219}, {']', '}', "BracketRight", 221},
+	{'\\', '|', "Backslash", 220}, {';', ':', "Semicolon", 186}, {'\'', '"', "Quote", 222}, {'`', '~', "Backquote", 192},
+	{',', '<', "Comma", 188}, {'.', '>', "Period", 190}, {'/', '?', "Slash", 191},
+}
+
+// keyFor is the key a US keyboard types ch with, and whether it has one.
+func keyFor(ch rune) (keyDef, bool) {
+	k := keyDef{key: string(ch), text: string(ch)}
+	switch {
+	case ch >= 'a' && ch <= 'z':
+		k.code, k.keyCode = "Key"+string(ch-'a'+'A'), int(ch-'a'+'A')
+		return k, true
+	case ch >= 'A' && ch <= 'Z':
+		k.code, k.keyCode, k.modifiers = "Key"+string(ch), int(ch), shiftBit
+		return k, true
+	}
+	for _, u := range usKeys {
+		if ch == u.plain || ch == u.shifted {
+			k.code, k.keyCode = u.code, u.keyCode
+			if ch != u.plain {
+				k.modifiers = shiftBit
+			}
+			return k, true
+		}
+	}
+	return keyDef{}, false
+}
