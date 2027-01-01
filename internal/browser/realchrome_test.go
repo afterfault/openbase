@@ -365,8 +365,12 @@ func TestRealSelectorEdgeCases(t *testing.T) {
 // navigation stopped by beforeunload leaves the tab usable.
 func TestRealDialogsDoNotBlockTheTab(t *testing.T) {
 	b, base := realBrowser(t, map[string]string{
-		"/d":     "<button id=c onclick=\"document.title=confirm('Delete this item?')?'yes':'no'\">Del</button><button id=m onmousedown=\"alert('down')\">MD</button>",
-		"/bu":    "<button id=x onclick=\"window.onbeforeunload=e=>{e.preventDefault();e.returnValue='x'}\">arm</button>",
+		"/d": "<button id=c onclick=\"document.title=confirm('Delete this item?')?'yes':'no'\">Del</button><button id=m onmousedown=\"alert('down')\">MD</button>",
+		// The handler is set while the page loads. Chrome's browser process
+		// learns of it a moment later and navigates without asking until then,
+		// so one set by the click just before the navigation could be missed.
+		// The click is the user activation that the dialog needs.
+		"/bu":    "<button id=x>edit</button><script>window.onbeforeunload=e=>{e.preventDefault();e.returnValue='x'}</script>",
 		"/other": "<h1>other</h1>",
 	})
 	ctx := t.Context()
