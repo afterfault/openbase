@@ -20,7 +20,7 @@
     "@types/node": "^22",
     "gpt-tokenizer": "^3",
     "tsx": "latest",
-    "typescript": "^5",
+    "typescript": "^7",
     "vitest": "4.1.12"
   }
 }
