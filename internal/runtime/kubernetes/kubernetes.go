@@ -514,6 +514,9 @@ func (d *Driver) Claim(ctx context.Context, id, sessionID string) (runtime.Insta
 	if errs := validation.IsValidLabelValue(sessionID); len(errs) > 0 {
 		return runtime.Instance{}, errors.New("session ID cannot label a Pod")
 	}
+	if err := d.isolated(ctx); err != nil {
+		return runtime.Instance{}, err
+	}
 	esc := func(s string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(s) }
 	patch, _ := json.Marshal([]map[string]any{
 		{"op": "test", "path": "/metadata/uid", "value": string(uid)},
@@ -536,12 +539,8 @@ func (d *Driver) Claim(ctx context.Context, id, sessionID string) (runtime.Insta
 
 func (d *Driver) start(ctx context.Context, p *corev1.Pod, sec *corev1.Secret) (runtime.Instance, error) {
 	var err error
-	// No session starts unisolated: the policy may have been deleted since
-	// the last sweep.
-	if d.k.NetworkPolicy {
-		if err := d.policyPresent(ctx); err != nil {
-			return runtime.Instance{}, fmt.Errorf("session network policy: %w", err)
-		}
+	if err := d.isolated(ctx); err != nil {
+		return runtime.Instance{}, err
 	}
 	secrets := d.c.CoreV1().Secrets(d.k.Namespace)
 	_, err = secrets.Create(ctx, sec, metav1.CreateOptions{})
@@ -788,6 +787,18 @@ func (d *Driver) DenyList() (v4, v6 []string) {
 		}
 	}
 	return compact(v4), compact(v6)
+}
+
+// isolated runs before every session, in a new Pod or a pooled one: the
+// policy may have been deleted since the last sweep.
+func (d *Driver) isolated(ctx context.Context) error {
+	if !d.k.NetworkPolicy {
+		return nil
+	}
+	if err := d.policyPresent(ctx); err != nil {
+		return fmt.Errorf("session network policy: %w", err)
+	}
+	return nil
 }
 
 // policyPresent recreates the session NetworkPolicy if it is missing. Drift
