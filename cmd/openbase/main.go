@@ -38,6 +38,7 @@ import (
 	"github.com/afterfault/openbase/internal/localcli"
 	"github.com/afterfault/openbase/internal/localdisplay"
 	"github.com/afterfault/openbase/internal/mcp"
+	"github.com/afterfault/openbase/internal/oauth"
 	"github.com/afterfault/openbase/internal/runtime"
 	"github.com/afterfault/openbase/internal/runtime/docker"
 	"github.com/afterfault/openbase/internal/runtime/firecracker"
@@ -72,7 +73,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile core|browse|full] | browser install|status|stop | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | mandates keygen|signers|create|list|show|revoke | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
+	const usage = "usage: openbase up | down | login URL | connect CLIENT | contexts list|delete | assistants list|revoke ID | serve | migrate | projects create --name NAME | keys create --project ID --name NAME | mcp [--tunnel PORT] [--exit NAME] [--profile core|browse|full] | browser install|status|stop | b COMMAND (openbase b help) | tunnel PORT [--name NAME] [--session ID] [--host HOST] [--share] | term [url] | modal image|sweep | functions deploy [--entrypoint FILE] [--dir DIR] | demo [--json] | verify CHECK_FILE [--url URL] | explain-slow SESSION_ID | resource-maps create|list|delete | botauth keys|settings | actions list|show|approve|reject | receipts list|show|verify|delete | mandates keygen|signers|create|list|show|revoke | embed token|watch|frame|status | exit create|list|pair|run|install|status | compile RUN_ID | compiled list|get|run|status|repair|runs|delete | version"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -97,6 +98,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return loginCommand(ctx, args[1:], out, os.Stdin)
 	case "contexts":
 		return contextsCommand(ctx, args[1:], out)
+	case "assistants":
+		return assistantsCommand(ctx, args[1:], out)
 	case "serve":
 		if len(args) != 1 {
 			return errors.New(usage)
@@ -316,7 +319,15 @@ func serve(ctx context.Context) error {
 	for _, route := range compile.Routes {
 		public.Handle(route, compiler.Handler(a.Authenticate))
 	}
-	m := mcp.New(mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Compile: compiler, Driver: driver, Logger: logger})
+	deps := mcp.Deps{Config: cfg, DB: db, Sessions: svc, Blobs: blobs, API: a, Tunnels: tunnels, Inbox: mail, Exits: exits, Compile: compiler, Driver: driver, Logger: logger}
+	var m *mcp.Server
+	if cfg.OAuth {
+		assistants := oauth.New(oauth.Options{Config: cfg, Store: db, Authenticate: a.Authenticate, Logger: logger,
+			Ended: func(ended []store.MCPSession) { m.EndConnections(ended) }})
+		assistants.Mount(public)
+		deps.Assistants = assistants
+	}
+	m = mcp.New(deps)
 	defer m.Close()
 	public.Handle("/mcp", m.Handler())
 	public.Handle("/llms.txt", llmsHandler(llms.Index))

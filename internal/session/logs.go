@@ -79,7 +79,7 @@ func object(b []byte) json.RawMessage {
 }
 
 // CDP bodies may include the connect URL or bootstrap header of the caller.
-var credential = regexp.MustCompile(`ob_live_[a-zA-Z0-9]{32}|[A-Za-z0-9_-]{48}\.[A-Za-z0-9_-]{43}`)
+var credential = regexp.MustCompile(`ob_(?:live|code|access|refresh)_[a-zA-Z0-9]{32}|[A-Za-z0-9_-]{48}\.[A-Za-z0-9_-]{43}`)
 
 func (s *Service) wireLog(e contract.CDPLogEntry) (json.RawMessage, error) {
 	r := wireLog{SessionID: e.SessionID, PageID: e.PageID, Method: e.Method, FrameID: e.FrameID, LoaderID: e.LoaderID}

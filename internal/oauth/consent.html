@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Afterfault -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect an assistant to OpenBase</title>
+<style>
+  :root { --bg:#111214; --panel:#1a1b1e; --raise:#24262a; --raise-on:#2c2f34; --text:#e6e6e3; --muted:#a3a5ab; --accent:#3d6df2; --accent-on:#5580f5; --bad:#ff8f87; }
+  * { box-sizing:border-box; margin:0; }
+  body { min-height:100vh; display:grid; place-items:center; padding:24px 16px; background:var(--bg); color:var(--text); font:15px/1.5 Geist,"Geist Sans",system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { width:min(460px,100%); padding:28px; border-radius:10px; background:var(--panel); }
+  h1 { font-size:20px; line-height:1.3; font-weight:600; overflow-wrap:anywhere; }
+  p, ul { margin-top:12px; }
+  ul { padding-left:20px; }
+  li + li { margin-top:4px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .host { font-weight:600; overflow-wrap:anywhere; }
+  label { display:block; margin-top:20px; font-weight:600; }
+  input[type=password] { width:100%; margin-top:6px; padding:10px 12px; border:1px solid #3a3d43; border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  input:focus-visible, button:focus-visible { outline:2px solid var(--accent-on); outline-offset:2px; }
+  .error { color:var(--bad); font-size:14px; }
+  .row { display:flex; gap:10px; margin-top:20px; }
+  button { flex:1; padding:10px 14px; border:0; border-radius:6px; background:var(--raise); color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
+  button:hover { background:var(--raise-on); }
+  button.allow { background:var(--accent); color:#fff; }
+  button.allow:hover { background:var(--accent-on); }
+</style>
+</head>
+<body>
+<main>
+{{- if .Problem}}
+  <h1>This connection can't be approved</h1>
+  <p>{{.Problem}}</p>
+{{- else}}
+  <h1>Let “{{.Client}}” use browsers on {{.Server}}?</h1>
+  <p>Access goes to <span class="host">{{.Host}}</span>. The app chose its own name, so check this address.</p>
+  {{- if .Loopback}}
+  <p>This is a program on the computer you are using now. Allow it only if you just started connecting it yourself.</p>
+  {{- end}}
+  <p>It will be able to:</p>
+  <ul>
+    <li>open and control browsers in the key's project</li>
+    <li>use every login saved in that project, and act as you on those sites</li>
+  </ul>
+  <form method="post" action="/oauth/authorize">
+    {{- range $name, $value := .Fields}}
+    <input type="hidden" name="{{$name}}" value="{{$value}}">
+    {{- end}}
+    <label for="key">Project API key</label>
+    <input id="key" name="key" type="password" autocomplete="off" spellcheck="false" required{{if .Error}} aria-invalid="true" aria-describedby="error"{{end}}>
+    {{- if .Error}}
+    <p class="error" id="error" role="alert">{{.Error}}</p>
+    {{- end}}
+    <p class="muted">The key proves the server is yours. The app never receives it.</p>
+    <div class="row">
+      <!-- First, so Enter in the key field allows. -->
+      <button class="allow" type="submit" name="decision" value="allow">Allow</button>
+      <button type="submit" name="decision" value="deny" formnovalidate>Cancel</button>
+    </div>
+  </form>
+  <p class="muted">End access at any time with <code>openbase assistants revoke</code>, or by deleting the key.</p>
+{{- end}}
+</main>
+</body>
+</html>

@@ -51,6 +51,9 @@ func owns(r store.Session, key, client string) bool {
 // ownerName says who started a session, for lists and errors. Key ids are
 // shown by their first 8 hex digits, which is enough to tell keys apart.
 func ownerName(r store.Session) string {
+	if grant := store.OAuthMCPKey(""); strings.HasPrefix(r.CreatorKey, grant) {
+		return fmt.Sprintf("%s (an assistant that signed in, %.8s)", r.CreatorClient, r.CreatorKey[len(grant):])
+	}
 	key := r.CreatorKey
 	if len(key) > 8 {
 		key = key[:8]

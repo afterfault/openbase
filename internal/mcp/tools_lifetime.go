@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,6 +127,48 @@ func (s *Server) contextID(ctx context.Context, project, ref string, persist boo
 		return s.contextID(ctx, project, ref, false)
 	}
 	return c.ID, err
+}
+
+// contextHeld is session_create's error for a context (ref as the caller
+// named it) that another session persists: what to call to go on.
+func (k *call) contextHeld(ctx context.Context, ref, id string) error {
+	r, err := k.s.d.DB.ContextHolder(ctx, k.project.ID, id)
+	return heldBy(ref, r, err, k.c.key, k.c.label)
+}
+
+func heldBy(ref string, r store.Session, err error, key, client string) error {
+	if err != nil || !r.Live() {
+		return fmt.Errorf("context %q is still being saved by the session that just ended; call session_create again in a few seconds", ref)
+	}
+	use, whose := "session_use with sessionId="+r.ID, "started by this client"
+	if !owns(r, key, client) {
+		use, whose = use+" and force=true", "started by "+ownerName(r)
+	}
+	return fmt.Errorf("context %q is in use by session %s (%s), which saves it when it ends. Another conversation may still be working in it: ask the person if you are not sure. To continue in that browser, call %s; to end it and save the login, call session_release with sessionId=%s; to open the login without saving changes, call session_create without persistContext", ref, r.ID, whose, use, r.ID)
+}
+
+// savedLogins names up to five of the project's saved contexts, for a
+// session that started without one; "" when it has none.
+func (k *call) savedLogins(ctx context.Context) string {
+	list, err := k.s.d.DB.Contexts(ctx, k.project.ID, nil, 50)
+	if err != nil {
+		return ""
+	}
+	return loginsNote(list)
+}
+
+func loginsNote(list []store.ContextSummary) string {
+	var names []string
+	for _, c := range list {
+		if c.Saved && c.Name != nil && len(names) < 5 {
+			names = append(names, strconv.Quote(*c.Name))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return ". It is not signed in to anything. This project has saved logins: " + strings.Join(names, ", ") +
+		"; to use one, call session_create with its name as contextId, and persistContext=true to keep what changes"
 }
 
 func cmpOr(a, b int) int {

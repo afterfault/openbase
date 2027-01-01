@@ -205,6 +205,8 @@ var projectPurge = []purgeStep{
 	{"stealth_settings", ofProject, ""},
 	{"project_keys", ofProject, ""},
 	{"project_key_providers", ofProject, ""},
+	{"oauth_tokens", under("oauth_grants", "grant_id"), ""},
+	{"oauth_grants", ofProject, ""},
 	{"api_keys", ofProject, ""},
 }
 

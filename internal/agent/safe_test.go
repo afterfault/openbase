@@ -16,6 +16,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -607,6 +608,9 @@ func TestSafeRecordsAndReportsCarryNoSecrets(t *testing.T) {
 	r.mu.Lock()
 	reps, _ := json.Marshal(r.reports)
 	r.mu.Unlock()
+	// The digits of a time or a random ID can spell 4242 by chance.
+	chance := regexp.MustCompile(`\d{4}-\d\d-\d\dT[\d:.]+Z|act_[0-9a-f]+`)
+	b, reps = chance.ReplaceAll(b, nil), chance.ReplaceAll(reps, nil)
 	for _, secret := range []string{"tokA1b2C3d4", "pw9x8y7z", "authZ9Y8X7", "apikeyQ1W2E3", "cookieM4N5B6", "nestedP4ss", "nestedK3y", "4242"} {
 		if strings.Contains(string(b), secret) || strings.Contains(string(reps), secret) {
 			t.Errorf("%s leaked:\nrecords %s\nreports %s", secret, b, reps)
