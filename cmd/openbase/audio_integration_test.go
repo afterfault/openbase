@@ -193,7 +193,7 @@ func audioProcesses(t *testing.T, id string) bool {
 	return strings.Contains(string(out), "pulseaudio")
 }
 
-func timedCreate(t *testing.T, f *stack, body string) (browser, time.Duration) {
+func createTimed(t *testing.T, f *stack, body string) (browser, time.Duration) {
 	t.Helper()
 	began := time.Now()
 	b := f.create(t, f.key, body)
@@ -214,7 +214,7 @@ func TestSessionAudio(t *testing.T) {
 	}
 
 	t.Run("a session without audio has no audio server and refuses audio streams", func(t *testing.T) {
-		b, took := timedCreate(t, f, body(false))
+		b, took := createTimed(t, f, body(false))
 		t.Logf("non-audio session started in %v", took)
 		if audioProcesses(t, b.ID) {
 			t.Fatal("a session without audio runs pulseaudio")
@@ -226,7 +226,7 @@ func TestSessionAudio(t *testing.T) {
 		f.release(t, f.key, b.ID)
 	})
 
-	b, took := timedCreate(t, f, body(true))
+	b, took := createTimed(t, f, body(true))
 	t.Logf("audio session started in %v", took)
 	if !audioProcesses(t, b.ID) {
 		t.Fatal("an audio session runs no pulseaudio")
@@ -345,7 +345,7 @@ func TestSessionStartTime(t *testing.T) {
 	f := newStack(t)
 	var took []time.Duration
 	for range 5 {
-		b, d := timedCreate(t, f, `{}`)
+		b, d := createTimed(t, f, `{}`)
 		if audioProcesses(t, b.ID) {
 			t.Fatal("a session without audio runs pulseaudio")
 		}

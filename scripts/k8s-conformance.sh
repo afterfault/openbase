@@ -150,7 +150,7 @@ printf 'k8s-conformance: running against %s (install: %s, runtime class: %s)\n' 
   export CONFORMANCE_TARGET=openbase CONFORMANCE_BASE_URL="$base_url" \
     CONFORMANCE_API_KEY="$bootstrap" CONFORMANCE_API_KEY_B="$second_key"
   exec setsid timeout --kill-after=30s "${OPENBASE_K8S_SUITE_TIMEOUT:-30m}" \
-    bunx vitest run --pool=forks --poolOptions.forks.maxForks=2 --poolOptions.forks.minForks=1
+    bunx vitest run --pool=forks --maxWorkers=2
 ) &
 suite_pid=$!
 suite_rc=0
