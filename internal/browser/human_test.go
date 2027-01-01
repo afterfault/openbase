@@ -194,9 +194,11 @@ func TestHumanPath(t *testing.T) {
 // Paced input reaches a real page as a keyboard's and a mouse's: a pointer
 // that arrives, a button that is held, and for each character the key, code,
 // key code and Shift a US keyboard sends. Characters it does not have are
-// composed, and a long text goes in at once.
+// composed, and a long text goes in at once. The button is high enough in the
+// window that the pointer's path to it, which starts up to 260 px below it, is
+// on the page from its first step.
 func TestRealBriskInput(t *testing.T) {
-	b, base := realBrowser(t, map[string]string{"/f": `<body style="margin:0"><button id=b style="position:absolute;left:300px;top:200px;width:120px;height:40px">Go</button><input id=i><textarea id=l></textarea><script>
+	b, base := realBrowser(t, map[string]string{"/f": `<body style="margin:0"><button id=b style="position:absolute;left:330px;top:60px;width:120px;height:40px">Go</button><input id=i><textarea id=l></textarea><script>
 window.keys=[];window.moves=0;window.held=-1;let at=0;
 addEventListener("mousemove",()=>moves++);addEventListener("mousedown",e=>at=e.timeStamp);addEventListener("mouseup",e=>held=e.timeStamp-at);
 addEventListener("keydown",e=>keys.push([e.key,e.code,e.keyCode,e.shiftKey].join("|")));</script>`})
