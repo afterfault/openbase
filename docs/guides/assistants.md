@@ -180,12 +180,46 @@ What it does not protect you from:
   you can. A web page can also contain text written to mislead it. Leave
   Claude's approval prompts on for tools that click and type, keep accounts
   you couldn't afford to lose out of the project, and consider
-  [safe actions](../safe-actions.md), which hold requests that change
-  something until you approve them.
+  [holding what it sends](#hold-what-the-assistant-sends) until you approve
+  it.
 - **The assistant's provider sees the pages it reads**, as with any
   connector.
 - **Whoever controls the server controls the logins.** Keep it updated, and
   don't run it on a machine you share.
+
+## Hold what the assistant sends
+
+With [safe actions](../safe-actions.md) you can look over what the assistant
+sends before a site gets it: hold every request that changes something in its
+project. Do it in this order, because a held project also holds sign-in
+forms:
+
+1. Sign in to your sites first, with a `contextId` and `persistContext` true,
+   and let the assistant release the session so the logins are saved.
+2. Turn the hold on for the project, with the admin key:
+
+   ```sh
+   curl -s -X PUT -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" \
+     -d '{"mode":"hold"}' http://127.0.0.1:8080/v1/x/admin/projects/$PROJECT/safe-actions
+   ```
+
+   It applies to sessions started after this, and the assistant cannot turn
+   it off.
+3. Use the site for a while. Many sites load searches and lists with `POST`,
+   so those are held too. Allow the addresses that only read, by name:
+
+   ```sh
+   curl -s -X PUT -H "Authorization: Bearer $OPENBASE_ADMIN_KEY" \
+     -d '{"mode":"hold","rules":[{"action":"allow","methods":["POST"],"url":"https://mail.example.com/api/search*"}]}' \
+     http://127.0.0.1:8080/v1/x/admin/projects/$PROJECT/safe-actions
+   ```
+
+   Name whole paths. An address such as `/graphql` that both reads and
+   changes things should stay held.
+
+A held request waits two minutes, then is refused. To approve one, open the
+handoff link the assistant shows you and enter a project API key, or run
+`openbase actions approve` on the server.
 
 ## See and end access
 
