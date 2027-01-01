@@ -190,7 +190,7 @@ A context saved at the end of a session is a sealed tar of the profile's
 keep-list: cookies (`Default/Cookies` on Linux, `Default/Network` elsewhere)
 and the session cookies the agent saves at the profile root (`openbase-session-cookies.json`), network state
 (HSTS, network hints, trust tokens), site storage (Local and Session Storage,
-IndexedDB, WebStorage, Service Worker, File System), saved logins and form
+IndexedDB, WebStorage, service workers with their scripts, File System), saved logins and form
 data, preferences, history and the open tabs, plus `Local State`. Anything else (component downloads, models, shader and
 code caches) is left out until it is named in `keepTop`/`keepDefault`
 (`internal/agent/state.go`), so a new Chromium cannot silently grow saved
