@@ -140,19 +140,41 @@ func NormalizeURL(u string) string {
 	return u
 }
 
+// viewed is u as NormalizeURL reads it, without any view-source: in front.
+func viewed(u string) string {
+	u = NormalizeURL(u)
+	for {
+		rest, ok := strings.CutPrefix(u, "view-source:")
+		if !ok {
+			return u
+		}
+		u = NormalizeURL(rest)
+	}
+}
+
+// LocalFile reports whether opening u in a browser on this machine reads a
+// local file: a file: URL in any spelling localRule catches, or a Windows
+// path (C:\dir, \\host\share), which Chromium on Windows takes for one.
+// Neither path form is a valid URL elsewhere, so it is refused everywhere.
+func LocalFile(u string) bool {
+	if localRule(u) == LocalFileRule {
+		return true
+	}
+	u = viewed(u)
+	if len(u) < 2 {
+		return false
+	}
+	slash := func(c byte) bool { return c == '/' || c == '\\' }
+	letter := u[0] >= 'a' && u[0] <= 'z' || u[0] >= 'A' && u[0] <= 'Z'
+	return letter && (u[1] == ':' || u[1] == '|') || slash(u[0]) && slash(u[1])
+}
+
 // localRule reports the rule a URL breaks when it names a browser-internal
 // page (chrome:, chrome-untrusted:, devtools:) or a local file (file:,
 // filesystem:file:), also behind view-source:, in any spelling a URL parser
 // accepts; "" when it names neither.
 func localRule(u string) string {
-	u = NormalizeURL(u)
-	for {
-		rest, ok := strings.CutPrefix(u, "view-source:")
-		if !ok {
-			break
-		}
-		u = NormalizeURL(rest)
-	}
+	u = viewed(u)
 	if rest, ok := strings.CutPrefix(u, "filesystem:"); ok {
 		u = NormalizeURL(rest)
 	}

@@ -728,10 +728,15 @@ func scriptURL(raw string) bool {
 }
 
 // openable refuses a javascript: URL unless the project enables evaluate:
-// opening one runs code in the page, which is what evaluate gates.
+// opening one runs code in the page, which is what evaluate gates. In local
+// mode it refuses local files (localSide.fileRefused); on a server the CDP
+// filter does.
 func (s *Server) openable(ctx context.Context, k *call, raw string) error {
-	// Local mode has evaluate on: it is the person's own browser.
-	if !scriptURL(raw) || s.local != nil {
+	if s.local != nil {
+		// Local mode has evaluate on: it is the person's own browser.
+		return s.local.fileRefused(raw)
+	}
+	if !scriptURL(raw) {
 		return nil
 	}
 	on, err := s.d.DB.MCPEvaluate(ctx, k.project.ID)

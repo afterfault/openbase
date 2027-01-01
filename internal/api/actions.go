@@ -237,7 +237,45 @@ func (a *API) liveActions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"actions": list, "canDecide": access.input, "canApprove": access.input && !agentApproveOff(record, access)})
+	needsKey, err := a.approvalNeedsKey(r.Context(), record, access)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"actions": list, "canDecide": access.input, "canApprove": access.input && !agentApproveOff(record, access), "approveNeedsKey": access.input && needsKey})
+}
+
+// approvalNeedsKey reports whether an approval with this credential must
+// come with a project API key. The agent has the links its own tools made
+// (handoff, account_connect), and the signing key where session_create gives
+// it the connect URL (the project's evaluate setting), so in a session whose
+// agent may not approve its own held actions neither shows that a person
+// decided. Rejecting needs no key.
+func (a *API) approvalNeedsKey(ctx context.Context, record store.Session, access liveAccess) (bool, error) {
+	if record.Observe.SafeActions == nil || record.Observe.SafeActions.MCPApprove {
+		return false, nil
+	}
+	if access.key {
+		return a.db.MCPEvaluate(ctx, record.ProjectID)
+	}
+	return access.hand != nil && access.hand.ByAgent, nil
+}
+
+// checkApprovalKey refuses an approval that needs a project API key and has
+// none, or one of another project.
+func (a *API) checkApprovalKey(r *http.Request, record store.Session, access liveAccess) error {
+	needs, err := a.approvalNeedsKey(r.Context(), record, access)
+	if err != nil || !needs {
+		return err
+	}
+	if PresentedKey(r) == "" {
+		return problem{http.StatusForbidden, "the agent has this link too and may not approve its own held actions in this session (safeActions.mcpApprove is off): send an API key of the project with the approval, or approve with the API or the CLI"}
+	}
+	p, err := a.Authenticate(r)
+	if errors.Is(err, contract.ErrUnauthorized) || err == nil && p.ID != record.ProjectID {
+		return problem{http.StatusForbidden, "that is not an API key of this project"}
+	}
+	return err
 }
 
 // agentApproveOff reports whether access is a link the agent minted
@@ -261,8 +299,9 @@ func (a *API) liveActionScreenshot(w http.ResponseWriter, r *http.Request) {
 
 // liveDecide lets a person in the live view decide: with the session's
 // signing key, a control link or a handoff link that allows input. A
-// watch-only link cannot, and a link the agent minted (live_view) approves
-// only where the agent's own decide_action could.
+// watch-only link cannot, a link the agent minted (live_view) approves
+// only where the agent's own decide_action could, and a credential the agent
+// also has approves only with an API key (approvalNeedsKey).
 func (a *API) liveDecide(decision string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, access, err := a.live(r)
@@ -271,6 +310,9 @@ func (a *API) liveDecide(decision string) http.HandlerFunc {
 		}
 		if err == nil && decision == "approve" && agentApproveOff(record, access) {
 			err = problem{http.StatusForbidden, "this link was made for the agent (live_view), which may not approve its own held actions in this session (safeActions.mcpApprove is off): a person approves from an embed control link, a handoff link, the API or the CLI"}
+		}
+		if err == nil && decision == "approve" {
+			err = a.checkApprovalKey(r, record, access)
 		}
 		if err == nil {
 			by := "live-view"

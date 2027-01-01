@@ -454,6 +454,9 @@ func TestMCP(t *testing.T) {
 			t.Fatalf("handoff page: %d %s", code, ctype)
 		}
 		token := share[strings.Index(share, "token=")+6:]
+		if !strings.HasPrefix(token, "agent_") {
+			t.Fatal("the link does not say that the agent has it")
+		}
 		f.json(t.Context(), "GET", "/handoff/"+hid+"/state?token=wrong", "", "").expect(t, 404, nil)
 		var state struct {
 			Message, LiveURL string

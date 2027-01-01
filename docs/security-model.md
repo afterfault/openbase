@@ -82,7 +82,7 @@ what each tool reported; the firewall is never loaded in part or left out.
 | Live view, watch (`/debug?access=view`) | Watch only | 15 minutes | Same |
 | MCP `live_view` control link | Watch and send input during the agent's turn, but never act as the person: it cannot take control as a person, answer passkey requests, finish or cancel a connected account's sign-in, or approve a held action the agent's own `decide_action` could not; while a person holds control it only watches | 15 minutes | Same |
 | Recording segments and MP4 downloads | Fetch that session's media | One hour | Same |
-| Handoff links | Let a person finish one step | At most one hour | Same |
+| Handoff links | Let a person finish one step. One an MCP tool made approves held actions only with a project API key, unless the session has `mcpApprove`: the agent has the link too | At most one hour | Same |
 
 ### The live view in an MCP client
 

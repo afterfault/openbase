@@ -2,7 +2,7 @@
 
 > Open-source browser infrastructure for AI agents and the apps built on them: one isolated Chromium per session, logins that persist across sessions, live forks of a logged-in session, signed agent identity (Web Bot Auth), proof of each run (openbase verify), session and audit logs, on your laptop (Docker), your Kubernetes cluster or Modal. Agents reach it over MCP (`openbase connect CLIENT` for Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Windsurf, VS Code, Cline, Roo Code, Zed), the Chrome DevTools Protocol, agent frameworks, or the Browserbase API and SDKs by changing the base URL.
 
-OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.9 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
+OpenBase does not solve CAPTCHAs. Personal sessions (a saved login, or browserSettings.mode "personal") run in stealth mode and look like a person's own Chrome on Windows (their locale, time zone and screen) instead of an automated browser; other sessions can sign their requests as an agent with Web Bot Auth. Latest release: v0.3.10 (early preview). The server and CLI are AGPL-3.0; the examples and Functions SDK are Apache-2.0; a commercial license is available. Source: https://github.com/afterfault/openbase
 
 Fastest setup (needs Docker): `curl -fsSL https://github.com/afterfault/openbase/releases/latest/download/install.sh | sh`, then `openbase up`, `openbase demo`, then `openbase connect CLIENT` and `openbase connect --check CLIENT`. The full text of the documents below is at /llms-full.txt.
 
@@ -1499,6 +1499,22 @@ command then asks you to quit the browser, or to sign in with `handoff`.
   holds state-changing requests (form posts, purchases, sends, deletes)
   until you decide them: see [safe actions](#safe-actions).
 
+## Local files
+
+The MCP tools do not open local files: `navigate`, `tabs` and `handoff`
+refuse `file:` URLs (behind `view-source:` too) and Windows paths, and so does
+the live view's address input. A page that steers the agent could otherwise
+have it read any file you can, saved logins included. To work on a page saved
+on disk, serve its folder and open that:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+`OPENBASE_LOCAL_FILES=true` in the MCP server's `env` turns `file:` URLs back
+on for that connection. `openbase b` opens them either way: whoever runs shell
+commands as you can read the files without a browser.
+
 ## Safe actions
 
 Holds are off until you turn them on, as on a server. With your policy
@@ -1622,6 +1638,7 @@ audit trail or isolation from your network.
 | `OPENBASE_CHROME` | found | An absolute path to the browser to run. |
 | `OPENBASE_LOCAL_HEADED` | `false` | `true` shows the browser window. A browser already running for the profile keeps its mode until it closes, and results say so. |
 | `OPENBASE_LOCAL_LOGIN` | none | MCP: the [saved login](#saved-logins) every session starts from and writes back to; `session_create login` overrides it per session. |
+| `OPENBASE_LOCAL_FILES` | `false` | MCP: `true` lets the tools open local files (`file:` URLs). See [local files](#local-files). |
 | `OPENBASE_LOCAL_PROFILE` | `default` | Which browser and profile directory to use: lowercase letters, digits, `-` and `_`. |
 | `OPENBASE_LOCAL_DIR` | `~/.openbase/local` | The daemon's socket (unless its path would be too long; see above) and log, profiles and saved screenshots. |
 | `OPENBASE_FALLBACK` | `local` | Remote mode: `local` serves the page tools on this machine's browser while the server does not answer (public `http` and `https` pages only); `off` reports the outage instead. |

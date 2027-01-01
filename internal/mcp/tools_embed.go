@@ -307,7 +307,7 @@ func (s *Server) embedTools() {
 	}
 	add(s, &sdk.Tool{Name: "account_connect", Description: "Let a person sign in to a site once and save it as a connected account (a context). Returns a link for them; after they press Done, sessions created with the context are signed in. Wait with account_wait."},
 		func(ctx context.Context, k *call, in connectIn) (result, error) {
-			info, err := s.d.API.ConnectAccount(ctx, k.project, k.c.key, k.c.label, api.ConnectRequest{URL: in.URL, Name: in.Name, ContextID: in.ContextID})
+			info, err := s.d.API.ConnectAccount(ctx, k.project, k.c.key, k.c.label, api.ConnectRequest{URL: in.URL, Name: in.Name, ContextID: in.ContextID, ByAgent: true})
 			if err != nil {
 				return result{}, err
 			}

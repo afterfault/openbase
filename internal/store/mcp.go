@@ -157,6 +157,9 @@ type Handoff struct {
 	DoneAt     *time.Time `json:"doneAt,omitempty"`
 	Note       string     `json:"note,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
+	// ByAgent: an MCP tool made the link, so the agent has it too. It is
+	// part of the link's secret, not a column.
+	ByAgent bool `json:"-"`
 }
 
 const handoffCols = "id,project_id,session_id,message,allow_input,expires_at,done_at,note,created_at"
