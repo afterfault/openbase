@@ -192,7 +192,7 @@ func TestSessionCamera(t *testing.T) {
 	})
 
 	t.Run("camera frames reach a page over WebRTC after a per-origin grant", func(t *testing.T) {
-		b, took := timedCreate(t, f, body(map[string]any{"camera": true}))
+		b, took := createTimed(t, f, body(map[string]any{"camera": true}))
 		t.Logf("camera session started in %v", took)
 		c := dial(t, b.ConnectURL)
 		id := 10
@@ -264,7 +264,7 @@ func TestSessionCamera(t *testing.T) {
 	})
 
 	t.Run("camera and microphone together: the page receives both", func(t *testing.T) {
-		b, took := timedCreate(t, f, body(map[string]any{"camera": true, "audio": true}))
+		b, took := createTimed(t, f, body(map[string]any{"camera": true, "audio": true}))
 		t.Logf("camera and audio session started in %v", took)
 		c := dial(t, b.ConnectURL)
 		id := 10

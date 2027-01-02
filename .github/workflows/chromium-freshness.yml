@@ -57,10 +57,9 @@ jobs:
 
   bump:
     name: Open a Chromium bump pull request
-    # Only in this repository, never on pull requests, and always on the
-    # project's own runner host: it pushes a branch.
+    # Only in this repository and never on pull requests: it pushes a branch.
     if: github.event_name != 'pull_request' && github.repository == 'afterfault/openbase'
-    runs-on: ${{ fromJSON('["self-hosted","linux","x64","openbase"]') }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","x64","openbase"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     # One bump at a time; a second run waits instead of racing for the branch.
     concurrency:

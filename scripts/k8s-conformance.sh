@@ -55,6 +55,19 @@ cleanup() {
     sleep 2
     kill -KILL -- "-$suite_pid" 2>/dev/null
   fi
+  # What the cluster looked like, so a failed run can be explained: a control
+  # plane that restarted has its reason in the pod and its last words in the
+  # previous container's log.
+  if [[ "$rc" != 0 ]]; then
+    {
+      printf 'k8s-conformance: failed (exit %s); the cluster:\n' "$rc"
+      kubectl get pods -A -o wide
+      kubectl -n "$ns" describe pods
+      kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -n 40
+      kubectl -n "$ns" logs "deploy/$fullname" --previous --tail=200
+      kubectl -n "$ns" logs "deploy/$fullname" --tail=200
+    } >&2
+  fi
   if [[ "${OPENBASE_K8S_KEEP:-0}" != 1 ]]; then
     helm uninstall "$release" -n "$ns" --wait >/dev/null 2>&1
     kubectl -n "$ns" delete openbase "$fullname" --wait=true --ignore-not-found >/dev/null 2>&1
@@ -150,7 +163,7 @@ printf 'k8s-conformance: running against %s (install: %s, runtime class: %s)\n' 
   export CONFORMANCE_TARGET=openbase CONFORMANCE_BASE_URL="$base_url" \
     CONFORMANCE_API_KEY="$bootstrap" CONFORMANCE_API_KEY_B="$second_key"
   exec setsid timeout --kill-after=30s "${OPENBASE_K8S_SUITE_TIMEOUT:-30m}" \
-    bunx vitest run --pool=forks --poolOptions.forks.maxForks=2 --poolOptions.forks.minForks=1
+    bunx vitest run --pool=forks --maxWorkers=2
 ) &
 suite_pid=$!
 suite_rc=0

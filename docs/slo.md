@@ -103,7 +103,7 @@ or that the session was released or timed out before its browser started.
 
 ## Nightly gate
 
-`.github/workflows/prod-gate.yml` runs on the self-hosted runner every night,
+`.github/workflows/prod-gate.yml` runs every night,
 one job at a time, each against its own fresh Postgres and the browser image
 built from the commit. The jobs are Go tests behind the `gate` build tag in
 `cmd/openbase/gate_integration_test.go`:

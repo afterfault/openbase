@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import difflib
 import pathlib
 import re
 import sys
@@ -91,6 +92,10 @@ def main() -> int:
         current = OUT.read_text().split("\n", 3)[-1] if OUT.exists() else ""
         if current.strip() != body.strip():
             print("Browserbase API drifted from spec/browserbase/openapi.yaml; re-run the sync and review the diff.")
+            diff = difflib.unified_diff(
+                current.strip().splitlines(), body.strip().splitlines(), "vendored", "upstream", lineterm=""
+            )
+            print("\n".join(diff))
             return 1
         print("spec/browserbase/openapi.yaml matches upstream")
         return 0

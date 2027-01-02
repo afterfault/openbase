@@ -134,7 +134,7 @@ removes it too; that used to fail the test.
 
 ## Lint rules and how to keep one call
 
-`make lint` runs gofmt, `go vet`, golangci-lint and `go run ./scripts/guardrails`.
+`make lint` runs gofmt, `go vet` (also with the `integration` and `gate` tags), golangci-lint and `go run ./scripts/guardrails`.
 CI runs the same.
 
 - **forbidigo** bans `os.WriteFile`, `os.Create`, `os.OpenFile`,
