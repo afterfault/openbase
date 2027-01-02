@@ -51,7 +51,8 @@ docker buildx build --platform linux/arm64 -f images/browser/Dockerfile -t openb
 
 ## Browser startup
 
-The default session uses an Xvfb display at the requested resolution.
+The default session uses an Xvfb display of a common desktop size that the
+whole window fits on; the viewport is the one requested.
 `headless: true` selects `--headless=new` and omits Xvfb. The agent launches
 the packaged Chromium executable directly with a fresh, private profile.
 Browser and display processes receive a separate environment containing the

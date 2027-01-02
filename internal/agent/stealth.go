@@ -24,8 +24,9 @@ import (
 // AutomationControlled is the Blink feature behind navigator.webdriver for
 // a browser under remote debugging. The window opens at the display's
 // origin, as a maximized desktop window does. Chrome on Windows has the Web
-// Share API (navigator.share); Chromium on Linux leaves it out unless asked.
-var stealthFlags = []string{"--disable-blink-features=AutomationControlled", "--window-position=0,0", "--enable-blink-features=WebShare"}
+// Share API (navigator.share) and Web Bluetooth (navigator.bluetooth); Chromium on
+// Linux leaves both out unless asked.
+var stealthFlags = []string{"--disable-blink-features=AutomationControlled", "--window-position=0,0", "--enable-blink-features=WebShare,WebBluetooth"}
 
 // stealthFontConfig is the browser image's font configuration for stealth
 // sessions (images/browser/stealth-fonts.conf): the system's, with the
@@ -33,8 +34,6 @@ var stealthFlags = []string{"--disable-blink-features=AutomationControlled", "--
 // names a Windows desktop does not have (Liberation, Noto CJK, Noto Color
 // Emoji, ...) hidden from pages that ask for them by name. Characters still
 // fall back to those fonts.
-// stealthFontConfig is the stealth sessions' font configuration in the
-// browser image (images/browser/stealth-fonts.conf).
 var stealthFontConfig = "/etc/openbase/stealth-fonts.conf"
 
 // stealthEnv is what a stealth session adds to Chromium's environment: the
@@ -148,8 +147,7 @@ func scrubSourceURL(msg []byte) []byte {
 // the WebMCP CDP domain) for every page, origin trial or not.
 const webmcpFlag = "--enable-features=WebMCP"
 
-// xvfbArgs is the virtual display's command line. An automation browser's
-// display is its viewport; a stealth session's is a desktop-sized screen
+// xvfbArgs is the virtual display's command line: a desktop-sized screen
 // the whole window fits on, so screen, window and viewport agree.
 // -noreset keeps the server, and the root window properties setWorkArea
 // sets, when its last client disconnects: by default Xvfb resets then,
@@ -179,11 +177,10 @@ func waitWorkArea(ctx context.Context, b contract.SessionConfig) error {
 
 // xvfbScreen is the virtual display's size for b.
 func xvfbScreen(b contract.SessionConfig) contract.Viewport {
-	if b.Stealth == nil {
-		return b.Viewport
-	}
-	if s := b.Stealth.Screen; s.Width >= b.Viewport.Width && s.Height >= b.Viewport.Height {
-		return s
+	if b.Stealth != nil {
+		if s := b.Stealth.Screen; s.Width >= b.Viewport.Width && s.Height >= b.Viewport.Height {
+			return s
+		}
 	}
 	return contract.StealthScreen(b.Viewport)
 }

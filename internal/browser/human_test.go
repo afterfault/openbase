@@ -79,7 +79,9 @@ func humanBrowser(t *testing.T, human bool) (*Browser, *Tab, *inputCDP) {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.Close)
-	b.SetHuman(human)
+	if human {
+		b.SetPace(PaceHuman)
+	}
 	tab, err := b.tab("")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +99,7 @@ func TestHumanTyping(t *testing.T) {
 	if got := f.take(); len(got) != 1 || got[0]["method"] != "Input.insertText" {
 		t.Fatalf("plain typing sent %v", got)
 	}
-	b.SetHuman(true)
+	b.SetPace(PaceHuman)
 	start := time.Now()
 	if err := b.insert(ctx, tab, "hi you"); err != nil {
 		t.Fatal(err)
@@ -132,7 +134,7 @@ func TestHumanPointerAndWheel(t *testing.T) {
 	if got := f.take(); len(got) != 1 {
 		t.Fatalf("plain move sent %d events", len(got))
 	}
-	b.SetHuman(true)
+	b.SetPace(PaceHuman)
 	// A fixed seed: the path's bend is random, and an unlucky draw can stay
 	// within 5 px of the straight line, which failed this test at random.
 	b.rand = rand.New(rand.NewPCG(1, 2)) //nolint:gosec // test
@@ -175,7 +177,7 @@ func TestHumanPath(t *testing.T) {
 	for range 200 {
 		a := point{between(0, 1920), between(0, 1080)}
 		z := point{between(0, 1920), between(0, 1080)}
-		p := humanPath(a, z, between)
+		p := humanPath(a, z, 40, between)
 		if p[len(p)-1] != z {
 			t.Fatal("the path does not end on its target")
 		}
@@ -186,5 +188,49 @@ func TestHumanPath(t *testing.T) {
 				t.Fatalf("path from %v to %v wanders to %v", a, z, q)
 			}
 		}
+	}
+}
+
+// Paced input reaches a real page as a keyboard's and a mouse's: a pointer
+// that arrives, a button that is held, and for each character the key, code,
+// key code and Shift a US keyboard sends. Characters it does not have are
+// composed, and a long text goes in at once. The button is high enough in the
+// window that the pointer's path to it, which starts up to 260 px below it, is
+// on the page from its first step.
+func TestRealBriskInput(t *testing.T) {
+	b, base := realBrowser(t, map[string]string{"/f": `<body style="margin:0"><button id=b style="position:absolute;left:330px;top:60px;width:120px;height:40px">Go</button><input id=i><textarea id=l></textarea><script>
+window.keys=[];window.moves=0;window.held=-1;let at=0;
+addEventListener("mousemove",()=>moves++);addEventListener("mousedown",e=>at=e.timeStamp);addEventListener("mouseup",e=>held=e.timeStamp-at);
+addEventListener("keydown",e=>keys.push([e.key,e.code,e.keyCode,e.shiftKey].join("|")));</script>`})
+	open(t, b, base+"/f")
+	b.SetPace(PaceBrisk)
+	ctx := t.Context()
+	start := time.Now()
+	if err := b.Click(ctx, "", Target{Selector: "#b"}, ClickOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("a brisk click took %v", time.Since(start).Round(time.Millisecond))
+	if got := jsValue(t, b, `moves >= 8 && held >= 5`); got != "true" {
+		t.Fatalf("click: %s moves, held %s ms", jsValue(t, b, "moves"), jsValue(t, b, "held"))
+	}
+	start = time.Now()
+	text := "Hi, a_1é"
+	if err := b.Type(ctx, "", Target{Selector: "#i"}, text, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("typing %d characters took %v", len([]rune(text)), time.Since(start).Round(time.Millisecond))
+	want := "Shift|ShiftLeft|16|true H|KeyH|72|true i|KeyI|73|false ,|Comma|188|false  |Space|32|false a|KeyA|65|false Shift|ShiftLeft|16|true _|Minus|189|true 1|Digit1|49|false"
+	if got := jsValue(t, b, `keys.join(" ")`); got != want {
+		t.Errorf("keys:\n got %s\nwant %s", got, want)
+	}
+	if got := jsValue(t, b, `document.querySelector("#i").value`); got != text {
+		t.Errorf("the field holds %q", got)
+	}
+	long := strings.Repeat("words and ", 30)
+	if err := b.Type(ctx, "", Target{Selector: "#l"}, long, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := jsValue(t, b, `document.querySelector("#l").value.length+"|"+keys.length`); got != "300|9" {
+		t.Errorf("long text: length|keys = %s", got)
 	}
 }

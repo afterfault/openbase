@@ -46,8 +46,8 @@ func WarmBypass(launch, cfg SessionConfig) string {
 		// The relay extension is loaded at launch.
 		return "passkeys"
 	case cfg.Stealth != nil:
-		// Pooled browsers run as automation browsers on a display the size
-		// of their viewport; stealth changes the command line and the display.
+		// Pooled browsers run as automation browsers; stealth changes the
+		// command line and the display.
 		return "stealth"
 	case launch.UserAgent != cfg.UserAgent, launch.Locale != cfg.Locale, launch.Timezone != cfg.Timezone:
 		return "fingerprint"

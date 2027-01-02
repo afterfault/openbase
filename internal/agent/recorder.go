@@ -128,6 +128,24 @@ func (m *cdpMux) call(ctx context.Context, session, method string, params any, o
 	}
 }
 
+// post sends a command without waiting for its reply, for a target that
+// answers only once it runs. Chromium handles a session's commands in the
+// order they are sent.
+func (m *cdpMux) post(ctx context.Context, session, method string, params any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.next++
+	id := m.next
+	m.mu.Unlock()
+	b, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params, "sessionId": session})
+	if err != nil {
+		return err
+	}
+	return m.conn.Write(context.WithoutCancel(ctx), websocket.MessageText, b)
+}
+
 func (m *cdpMux) read(ctx context.Context) error {
 	for {
 		_, data, err := m.conn.Read(ctx)

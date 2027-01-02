@@ -608,6 +608,35 @@ Pages reported as refusing OpenBase sessions and not a desktop Chrome (`bench/st
 - **Best Buy's store locator** comes back as Best Buy's own error page with status 500 in every arm and mode, and the page logs itself as `pagetype=error,500`. The HTTP/2 error in its network log is the edge resetting the page's `POST /gateway/graphql` with `RST_STREAM INTERNAL_ERROR`. From the same host, `curl` gets that reset on every Best Buy page, the home page included, while the browser loads the home page (see Real sites). The browser's identity does not change the outcome; it was not measured from another address.
 - **akc.org** answers 403 to every arm and mode, and to `curl` from the same host.
 
+### Parity with an ordinary Chromium
+
+Measured on 1 January 2027 with Chrome for Testing 159, on commit `69228e2`
+(before) and with the change that added the test (after).
+`TestStealthParityWithOrdinaryChromium` loads one page twice: in the browser
+started by hand, with no DevTools, and in a stealth session with a CDP client
+that has the Runtime domain on, as Playwright and Puppeteer do. The page logs
+seven kinds of value in six ways through seven console methods and records
+which of its own functions run, compares the time of `console.table` with
+`console.log`, and installs a service worker that reports its identity.
+
+| | before | after |
+|---|---|---|
+| Answers that differ from the ordinary browser, of 296 | 44 | 0 |
+| A service worker installs | never | yes, with the page's identity |
+| `console.table` ten times slower than `console.log` | yes | no |
+
+- **Service workers** never finished installing in a stealth session, so
+  sites that wait for one could hang.
+- **One difference is allowed for** in the test: when a `%s` conversion throws
+  out of a console call, the page's `Error.prepareStackTrace` runs early
+  ([stealth](stealth.md#what-a-site-sees)).
+- The detector and site results on this page are from December and were not
+  measured again with this change.
+
+```sh
+OPENBASE_TEST_CHROMIUM=/path/to/chrome go test -run Parity -v ./internal/agent
+```
+
 ### Real sites
 
 Thirty public retail, airline, hotel and bank sign-in pages (`bench/stealth/sites.txt`), one load per arm in a fresh stealth session. Nothing is submitted. After each load the script asks `GET /v1/x/sessions/{id}/challenges`, which checks any session's pages on demand. A load is a **challenge** when that finds an interstitial or a puzzle, **blocked** when the status is 403 or 429 or the title reads like a block page, **ok+widget** when the page loaded with a CAPTCHA widget on it, and **ok** otherwise.

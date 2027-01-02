@@ -112,7 +112,7 @@ func (k *call) browserSession(ctx context.Context, id string, opening ...browser
 	if err := k.tabGate(ctx, r, b); err != nil {
 		return r, nil, nil, err
 	}
-	b.SetHuman(r.Observe.HumanInput)
+	b.SetPace(inputPace(r.Observe))
 	// A crashed page is reloaded before the call uses it, and the response
 	// says so; not the page the call replaces, nor a tab another owner has.
 	var keep func(string) bool
@@ -375,4 +375,16 @@ func withHoldNotes(notes, text string) string {
 		return notes
 	}
 	return notes + "\n" + text
+}
+
+// inputPace is how the MCP tools pace a session's input: like a person when
+// it asked for humanInput, briskly when it runs in stealth, else at once.
+func inputPace(o store.ObserveOptions) browser.Pace {
+	switch {
+	case o.HumanInput:
+		return browser.PaceHuman
+	case o.Stealth != nil && !o.InstantInput:
+		return browser.PaceBrisk
+	}
+	return browser.PaceInstant
 }

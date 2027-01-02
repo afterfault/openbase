@@ -147,7 +147,9 @@ func (a *API) sessionParams(ctx context.Context, p store.Project, v createReques
 		in.BotAuth = bot
 	}
 	in.Observe.Stealth = stealth.options
-	in.Observe.HumanInput = v.BrowserSettings.HumanInput
+	if h := v.BrowserSettings.HumanInput; h != nil {
+		in.Observe.HumanInput, in.Observe.InstantInput = *h, !*h
+	}
 	in.Observe.Passkeys = v.BrowserSettings.Passkeys
 	in.PublicBase, in.ConnectBase = a.cfg.PublicURL, a.cfg.ConnectURL
 	return in, nil

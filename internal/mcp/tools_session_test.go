@@ -12,7 +12,7 @@ import (
 func TestCreateStealthSettings(t *testing.T) {
 	on := true
 	bs := map[string]any{}
-	createIn{Stealth: &on, Mode: "personal", HumanInput: true}.stealthSettings(bs)
+	createIn{Stealth: &on, Mode: "personal", HumanInput: &on}.stealthSettings(bs)
 	want := map[string]any{"stealth": true, "mode": "personal", "humanInput": true}
 	if !reflect.DeepEqual(bs, want) {
 		t.Fatalf("browserSettings %v, want %v", bs, want)

@@ -161,7 +161,20 @@ func (b *brander) attach(session, target, kind string, waiting bool) {
 			_ = b.mux.call(b.ctx, session, "Page.enable", nil, nil)
 			_ = b.mux.call(b.ctx, session, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": b.script, "runImmediately": !waiting}, nil)
 		}
-	case "worker", "shared_worker", "service_worker":
+	case "service_worker":
+		// A service worker being installed has no script loaded yet, and
+		// answers Network commands only once it runs: waiting for the reply
+		// before letting it run would hang navigator.serviceWorker.register
+		// for good. Posted in order, each takes effect before its script.
+		_ = b.mux.post(b.ctx, session, "Network.setUserAgentOverride", b.override)
+		if b.script != "" {
+			_ = b.mux.post(b.ctx, session, "Runtime.evaluate", map[string]any{"expression": b.script, "silent": true})
+		}
+		if waiting {
+			_ = b.mux.post(b.ctx, session, "Runtime.runIfWaitingForDebugger", nil)
+		}
+		return
+	case "worker", "shared_worker":
 		_ = b.mux.call(b.ctx, session, "Network.setUserAgentOverride", b.override, nil)
 		if b.script != "" {
 			// The worker waits for the debugger before its own script: this

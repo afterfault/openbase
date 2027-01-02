@@ -1,24 +1,87 @@
-# Stealth: personal sessions that look like your own browser
+# Stealth: agents that browse as your own Chrome
+
+Stealth lets an agent use the web as you do: signed in as you, from your own
+internet connection, in a browser that presents one consistent desktop
+Chrome. It is part of the open-source server, on by default for
+saved logins, with no stealth tier and no per-hour price.
+
+- **26 of 30** large retail, airline, hotel and bank pages loaded clean
+  through a [home exit](home-exit.md), and one more with a CAPTCHA widget on
+  it. The address does most of that work, which is why OpenBase can use yours:
+  from a data-centre address, 21 loaded clean
+  ([results](benchmarks.md#real-sites)).
+- **Passes BrowserScan, deviceandbrowserinfo.com and bot.sannysoft.com**
+  ([detectors](benchmarks.md#detectors) lists every page tested, including
+  the ones that still flag something).
+- **Compared with an ordinary Chromium on every change.** A
+  [parity test](benchmarks.md#parity-with-an-ordinary-chromium) loads one page
+  in a stealth session and in the same Chromium started by hand, and fails
+  when any of 296 answers differ.
+- **Your address, not a shared pool.** A home exit sends the session through
+  your own laptop or home machine, so a site sees the connection you already
+  use.
+- **A person when a site asks for one.** OpenBase spots a CAPTCHA or bot check
+  and hands your agent a link; you answer it in the real page and the agent
+  carries on.
+
+## Quick start
+
+```sh
+openbase login https://example.com/login   # sign in once, in a live view
+openbase exit create home                  # optional: browse from your own connection
+```
+
+`openbase login` saves a personal context with your locale and time zone.
+Every session that uses it runs in stealth:
+
+```json
+POST /v1/sessions
+{"browserSettings": {"context": {"id": "CONTEXT_ID"}}, "egress": {"exit": "home"}}
+```
+
+Without a saved login, ask for it: `{"browserSettings": {"stealth": true}}`.
+Over MCP, `session_create` takes the same `stealth` field.
+
+## What sites check, and what OpenBase does
+
+| What a site checks | In a stealth session | Checked by |
+|---|---|---|
+| **Where you connect from.** Data-centre addresses are refused most | A [home exit](home-exit.md) or your own proxy; the time zone and language follow it | [30 real sites](benchmarks.md#real-sites-from-a-home-exit-2-december-2026) |
+| **The TLS and HTTP/2 handshake** | Chromium's own, end to end. Nothing imitates it, and the proxy relays it untouched | `TestFingerprintMatchesChromium` |
+| **Browser identity**: user agent, Client Hints, platform, GPU, fonts, voices, screen | One desktop Chrome on Windows, the same in headers, pages, frames and every kind of worker | `TestStealthIdentityInChromium` |
+| **Traces of remote control**: automation flags, console and DevTools probes, slow `console.table` | For every probe in the test, the same answer as a Chromium nobody is controlling | `TestStealthParityWithOrdinaryChromium` |
+| **How you type and click** | A pointer that travels, a button that is held, and real key presses with their codes | `TestRealBriskInput` |
+| **Whether a person is there** | The challenge is found and handed to you ([below](#captchas-and-bot-challenges)) | `TestChallengeDetector` |
+
+## OpenBase or a hosted stealth browser
+
+| | OpenBase | Hosted stealth browsers, such as [Steel](https://steel.dev/blog/stealth-browser) and [Browser Use Cloud](https://docs.browser-use.com/cloud/browser/stealth) |
+|---|---|---|
+| Runs on | Your laptop, server or Kubernetes | The vendor's cloud |
+| Your logins are kept | Encrypted on your own machine | With the vendor |
+| Leaves from | Your own connection (home exit) or your proxy | The vendor's network or proxies |
+| CAPTCHAs | Handed to you, in the live page | Solved by the vendor's service |
+| What the agent may do | [Safe-action holds](safe-actions.md), [navigation policies](navigation-policies.md) and signed [receipts](receipts.md) work the same in stealth | Depends on the vendor |
+| Price | Free and open source | Per browser-hour or by plan |
+
+Choose OpenBase when an agent acts for you, in your accounts. Choose a hosted
+service when you need a pool of residential addresses or automatic CAPTCHA
+solving, which OpenBase does not offer.
+
+## Personal or automation
 
 A session can run in one of two ways:
 
 - **Personal.** The browser is the person's own: their saved login, their
-  locale and time zone, leaving through their network or their proxy. It
-  should look to a site like that person's Chrome, because it is acting for
-  them. This is stealth mode.
+  locale and time zone, leaving through their network or their proxy. This is
+  stealth mode.
 - **Automation.** Tests, evals, CI checks and agents working for themselves.
   These sessions can sign their requests as an agent with
-  [Web Bot Auth](web-bot-auth.md), so a site can let them in on purpose.
+  [Web Bot Auth](web-bot-auth.md), so a site that welcomes agents can let them
+  in on purpose.
 
-Stealth makes a session look like a person's own browser instead of an
-automated one: Chrome on Windows, with the person's locale, time zone and
-screen, and none of the signs bot checks look for. It keeps the network path
-untouched and tells your agent when a site still puts up a CAPTCHA or bot
-challenge. OpenBase does not solve CAPTCHAs: a challenge goes to your agent,
-and then to the person. Stealth does not change
-what a session is allowed to do: [navigation policies](navigation-policies.md),
-[safe-action holds](safe-actions.md) and receipts work the same in a stealth
-session.
+Stealth does not change what a session is allowed to do. Use it for your own
+accounts and for automation a site's terms allow.
 
 ## When stealth is on
 
@@ -57,7 +120,8 @@ gets stealth by default and asks for `botAuth` signs, with stealth off.
 
 In a stealth session, a page reads a desktop Chrome on Windows:
 
-- **Chrome on Windows.** Some sites refuse Chrome on Linux from a server's
+- **Chrome on Windows.** Web APIs that Chrome has on Windows and Chromium on
+  Linux leaves out (Web Share and Web Bluetooth) are present. Some sites refuse Chrome on Linux from a server's
   address, since a Linux desktop is rare among people and common among bots,
   and let the same browser in as Windows. A stealth session says Windows
   everywhere a page or a server can read it: the `User-Agent` header and
@@ -119,7 +183,7 @@ In a stealth session, a page reads a desktop Chrome on Windows:
   voices Windows installs for the session's language, and Google's network
   voices. Speaking produces no sound.
 - **The same answers everywhere.** Pages, iframes (same-site and
-  cross-site), dedicated workers and shared workers read the same platform,
+  cross-site), dedicated, shared and service workers read the same platform,
   user agent, Client Hints, GPU and `hardwareConcurrency` (at most 8, the
   threads of a laptop CPU paired with that GPU). The agent sets them up
   before the first script of each frame or worker runs.
@@ -146,9 +210,15 @@ What stealth does not change:
   SwiftShader and the image's fonts. Segoe UI, Segoe UI Emoji and other
   Windows-only fonts with no metric-compatible free font are not in the
   image. Set `browserSettings.softwareWebGL: false` to have no WebGL at all.
-- **An error inside a logged object.** `console.log(e)` is safe;
-  `console.log({ e })` or `console.table([e])` still previews the nested
-  error while a DevTools client listens.
+- **An error thrown out of a console call.** When converting an argument for
+  `%s` throws, the page's `Error.prepareStackTrace` runs as the error leaves
+  the call, not when the page first reads its stack. An error logged inside an
+  object has its stack formatted without the page's function.
+- **TCP.** The packets come from the machine the session leaves through. From
+  a Linux server they look like Linux; through a home exit they are that
+  machine's own.
+- **WebGPU, cameras and microphones.** The sandbox has none, so
+  `requestAdapter()` answers `null` and `enumerateDevices()` is empty.
 - **JavaScript inspection.** The identity script replaces functions with
   proxies of the native ones. A script that knows how V8 treats proxies can
   still tell some of them apart from native functions. In particular, page
@@ -161,11 +231,24 @@ What stealth does not change:
   of that a page can see is up to the client. OpenBase's own recorder and
   tools read pages from isolated worlds. The stealth bench checks the known
   console-serialisation probe against every release.
-- **Your own input.** Clicks and keystrokes you send over CDP arrive as you
-  send them. For the MCP tools, `browserSettings.humanInput: true` paces them
-  like a person: the pointer moves along a curve to a point near the
-  element's center, text is typed key by key with pauses between words, and
-  scrolling comes in wheel steps. It is off by default because it is slower.
+
+## Input
+
+The MCP tools pace a stealth session's input so a page sees a mouse and a
+keyboard: the pointer moves to a point near the element's center, the button
+is held, and text arrives key by key with each key's code and Shift, as a US
+keyboard sends it. That costs about 0.2 seconds a click and 25 ms a
+character. Text over 64 characters goes in at once, and a character a US
+keyboard does not have is inserted without key events.
+
+| `browserSettings.humanInput` | Input from the MCP tools |
+|---|---|
+| not set | paced briskly in a stealth session, sent at once in any other |
+| `true` | a person's pace: curved pointer paths, pauses between words, scrolling in wheel steps (slower) |
+| `false` | sent at once, which is fastest |
+
+Clicks and keystrokes you send over CDP, as Playwright and Puppeteer do,
+arrive as you send them.
 
 ## Network
 

@@ -243,7 +243,7 @@ func TestStealthIdentityInChromium(t *testing.T) {
 	s = first
 
 	// With the Runtime domain on, as a CDP client has it, logging an error
-	// neither formats its stack nor reads its name.
+	// does not format its stack, and reads its name as often as without one.
 	if err := m.call(ctx, s, "Runtime.enable", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -267,8 +267,11 @@ func TestStealthIdentityInChromium(t *testing.T) {
 	if err := m.call(ctx, s, "Runtime.evaluate", map[string]any{"expression": probe, "returnByValue": true}, &r); err != nil {
 		t.Fatal(err)
 	}
-	if r.Result.Value != "0 1" {
-		t.Errorf("logging an error with Runtime enabled read it (reads before and after reading the stack): %q", r.Result.Value)
+	// Each of the five calls reads the name once, as in a Chromium with no
+	// DevTools (TestStealthParityWithOrdinaryChromium); only e.stack, read
+	// by the page itself, formats the stack.
+	if r.Result.Value != "5 6" {
+		t.Errorf("logging an error with Runtime enabled read it more than an ordinary Chromium does (reads before and after reading the stack): %q", r.Result.Value)
 	}
 }
 
@@ -377,9 +380,9 @@ func TestStealthIdentityHoldsUp(t *testing.T) {
 		"frameToStringOfToString":   "function toString() { [native code] }",
 		"callbackLimit":             float64(10),
 		"viewport":                  true,
-		"contextDebug":              float64(0),
-		"timeLog":                   float64(0),
-		"frameDebug":                float64(0),
+		"contextDebug":              float64(1), // the name, once, as with no DevTools
+		"timeLog":                   float64(1),
+		"frameDebug":                float64(1),
 		"logDOMExceptionProto":      "no throw",
 		"reflectCycle":              false,
 		"objectCycle":               "THREW TypeError: Cyclic __proto__ value",
