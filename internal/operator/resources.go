@@ -387,6 +387,8 @@ func Deployment(ob *v1alpha1.OpenBase, s v1alpha1.OpenBaseSpec, n names) *appsv1
 						ReadinessProbe: &corev1.Probe{
 							ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromString("http")}},
 							PeriodSeconds: 5,
+							// /readyz gives Postgres and the API server 2 seconds to answer.
+							TimeoutSeconds: 3,
 						},
 						LivenessProbe: &corev1.Probe{
 							ProbeHandler:        corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromString("http")}},

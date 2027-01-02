@@ -250,6 +250,34 @@ func TestStartRestoresDeletedNetworkPolicy(t *testing.T) {
 	}
 }
 
+// A session that takes a pooled Pod is as isolated as one that starts its own.
+func TestClaimRestoresDeletedNetworkPolicy(t *testing.T) {
+	d, c := newDriver(t, testConfig())
+	api := c.NetworkingV1().NetworkPolicies(ns)
+	go kubelet(t, c, WarmPrefix+"w1", runningStatus)
+	warm, err := d.StartWarm(t.Context(), runtime.WarmLaunch{ID: "w1", Pool: "default", Token: "t", ControlURL: "http://control:8081"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Delete(t.Context(), d.PolicyName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deny := true
+	c.PrependReactor("create", "networkpolicies", func(k8stesting.Action) (bool, pkgruntime.Object, error) {
+		return deny, nil, apierrors.NewForbidden(networkingv1.Resource("networkpolicies"), "", errors.New("rbac"))
+	})
+	if _, err := d.Claim(t.Context(), warm.ID, "s1"); !apierrors.IsForbidden(err) {
+		t.Fatalf("claim without a policy: %v", err)
+	}
+	deny = false
+	if _, err := d.Claim(t.Context(), warm.ID, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Get(t.Context(), d.PolicyName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("policy not restored before the session took the pooled browser: %v", err)
+	}
+}
+
 func TestStartCapsCPURequestAtLimit(t *testing.T) {
 	cfg := testConfig()
 	cfg.NanoCPUs, cfg.Kubernetes.CPURequest = 1e8, "2"
