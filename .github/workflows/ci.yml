@@ -92,6 +92,10 @@ jobs:
       - name: License headers and boundaries
         run: make license-check
       - run: go vet ./...
+      # The nightly production gate's tests build only with both tags, so
+      # without this a broken gate shows up at night instead of here.
+      - name: go vet, integration and gate tests
+        run: go vet -tags 'integration gate' ./...
       # The lint action unpacks its binary into $HOME, which the self-hosted
       # runners share: two jobs at once fail with "Text file busy". Give the
       # step a HOME of its own and keep the Go caches where they were.

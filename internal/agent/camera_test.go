@@ -201,7 +201,9 @@ func TestCameraDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[[3]int]bool{}
-	for deadline := time.Now().Add(2 * time.Second); len(seen) < 2 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	// A read can fall in the middle of a write and mix two frames, so wait
+	// for both pictures, not for any two readings.
+	for deadline := time.Now().Add(2 * time.Second); (!seen[blue] || !seen[green]) && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		seen[read()] = true
 	}
 	if !seen[blue] || !seen[green] {

@@ -15,6 +15,7 @@ state="${OPENBASE_K8S_STATE:-$PWD/.k8s-reference}"
 export KUBECONFIG="${KUBECONFIG:-$state/kubeconfig}"
 ns="${OPENBASE_K8S_RELEASE_NAMESPACE:-openbase-k8s}"
 sns="$ns-sessions"
+image="openbase/browser:${OPENBASE_K8S_IMAGE_TAG:-k8s}"
 fullname=ob-openbase
 base="http://127.0.0.1:${OPENBASE_K8S_HOST_PORT:-18200}"
 key="$(kubectl -n "$ns" get secret "$fullname-ci" -o jsonpath='{.data.bootstrap-api-key}' | base64 -d)"
@@ -73,7 +74,7 @@ dns="$(kubectl -n "$sns" exec "$pa" -c browser -- bash -c 'getent hosts example.
 [[ "$dns" == open ]] && echo "ok    DNS lookup of example.com                    open" || { echo "FAIL  DNS lookup closed"; failed=1; }
 
 # Ingress: a pod outside the control plane cannot reach a session agent.
-out="$(kubectl -n "$ns" run "netpol-probe-$RANDOM" --rm -i --restart=Never --quiet --image=openbase/browser:k8s --image-pull-policy=IfNotPresent \
-  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"p","image":"openbase/browser:k8s","command":["bash","-c","(exec 3<>/dev/tcp/'"$ipb"'/9223) 2>/dev/null & p=$!; for _ in $(seq 1 40); do if ! kill -0 $p 2>/dev/null; then wait $p && echo open || echo closed; exit; fi; read -r -t 0.1 <> <(:) || true; done; kill $p; echo closed"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' 2>/dev/null | tail -1)"
+out="$(kubectl -n "$ns" run "netpol-probe-$RANDOM" --rm -i --restart=Never --quiet --image="$image" --image-pull-policy=IfNotPresent \
+  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"p","image":"'"$image"'","command":["bash","-c","(exec 3<>/dev/tcp/'"$ipb"'/9223) 2>/dev/null & p=$!; for _ in $(seq 1 40); do if ! kill -0 $p 2>/dev/null; then wait $p && echo open || echo closed; exit; fi; read -r -t 0.1 <> <(:) || true; done; kill $p; echo closed"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' 2>&1 | tail -1)" || true
 [[ "$out" == closed ]] && echo "ok    other namespace pod -> session agent :9223   closed" || { echo "FAIL  other pod -> session agent: $out"; failed=1; }
 exit "$failed"

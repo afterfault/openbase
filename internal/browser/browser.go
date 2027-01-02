@@ -144,6 +144,9 @@ type Tab struct {
 	URL     string
 	Title   string
 	navs    int // main-frame navigations started
+	// shot is held over each screenshot of the tab: two captures at once
+	// (the agent's and the live view's) can both come out at one's scale.
+	shot *sync.Mutex
 	// settleCtx is the isolated world Settle watches the DOM from, made
 	// for document settleDoc (see docs).
 	settleCtx int
@@ -543,7 +546,7 @@ func (b *Browser) attach(ctx context.Context, t targetInfo) error {
 	if t.CanAccessOpener != nil && !*t.CanAccessOpener {
 		opener = ""
 	}
-	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, Opener: opener, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{}), ready: make(chan struct{})}
+	tab := &Tab{ID: fmt.Sprintf("t%d", b.tabSeq), TargetID: t.TargetID, Opener: opener, session: a.SessionID, URL: t.URL, Title: t.Title, inflight: map[string]bool{}, idleSince: time.Now(), dead: make(chan struct{}), ready: make(chan struct{}), shot: new(sync.Mutex)}
 	b.tabs = append(b.tabs, tab)
 	b.note("tab.opened", map[string]any{"tab": tab.ID, "pageId": tab.TargetID, "url": tab.URL, "title": tab.Title})
 	if b.active == nil || t.Opener != "" {

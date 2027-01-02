@@ -196,7 +196,7 @@ func (l *localSide) livePoll(ctx context.Context, _ *sdk.CallToolRequest, in liv
 		st, _ := l.liveState(in.PageID)
 		return st, "no browser yet", nil
 	}
-	f, page := l.liveHub().poll(ctx, in.PageID, in.After, wait)
+	f, page := l.liveHub().poll(ctx, in.PageID, in.After, wait, in.Width)
 	st, _ := l.liveState(page)
 	st.Frame = f
 	return st, fmt.Sprintf("live view of session %s; %s", localSessionID, holderText(st.Holder)), nil

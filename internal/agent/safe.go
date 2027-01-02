@@ -471,7 +471,7 @@ func (h *safeHold) intercept(session string, v pausedRequest) bool {
 	}
 	act := safeaction.Record(safeaction.Request{SessionID: h.st.who().ID, Method: v.Request.Method, URL: v.Request.URL, ResourceType: v.ResourceType,
 		Headers: v.Request.Headers, HasPostData: v.Request.HasPostData, Body: raw}, rule, warnings)
-	act.Transaction = txn
+	act.Transaction, act.Describing = txn, true
 	rec := h.book.Hold(act,
 		verdict, session, &cdpRelease{h: h, session: session, v: v, key: key})
 	if rec.Status == contract.ActionPending {

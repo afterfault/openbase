@@ -141,6 +141,8 @@ spec:
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
+            # /readyz gives Postgres and the API server 2 seconds to answer.
+            timeoutSeconds: 3
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             initialDelaySeconds: 30

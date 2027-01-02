@@ -106,9 +106,20 @@ func actionsCommand(ctx context.Context, args []string, out io.Writer) error {
 		// printed (--shown), or else the one read now, which the message
 		// below describes. A record that changed since is refused.
 		if *shown == "" {
+			// The page's details, which change the record, take a moment.
 			var held contract.Action
-			if err := c.Send(ctx, http.MethodGet, base+"/"+url.PathEscape(id), "", nil, &held); err != nil {
-				return err
+			for try := 0; try == 0 || held.Describing && try < 20; try++ {
+				if try > 0 {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(250 * time.Millisecond):
+					}
+				}
+				held = contract.Action{}
+				if err := c.Send(ctx, http.MethodGet, base+"/"+url.PathEscape(id), "", nil, &held); err != nil {
+					return err
+				}
 			}
 			*shown = held.ShownDigest
 		}

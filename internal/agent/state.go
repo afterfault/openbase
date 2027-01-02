@@ -232,13 +232,16 @@ func keepProfile(rel string) bool {
 
 // skipProfile names profile entries that are caches, locks or per-process
 // state. They are rebuilt on launch and would only bloat the saved context.
+// ScriptCache is not one of them: it holds the scripts of the registered
+// service workers, and a registration restored without its script has no
+// worker until Chromium drops it, a session later.
 func skipProfile(rel string, d fs.DirEntry) bool {
 	base := d.Name()
 	switch {
 	case strings.HasPrefix(base, "Singleton"), base == "DevToolsActivePort", base == "lockfile", base == "LOCK":
 		return true
-	case d.IsDir() && (strings.HasSuffix(base, "Cache") || base == "Crashpad" || base == "BrowserMetrics" ||
-		base == "component_crx_cache" || base == "CacheStorage" || base == "ScriptCache" || base == "Safe Browsing"):
+	case d.IsDir() && base != "ScriptCache" && (strings.HasSuffix(base, "Cache") || base == "Crashpad" || base == "BrowserMetrics" ||
+		base == "component_crx_cache" || base == "CacheStorage" || base == "Safe Browsing"):
 		return true
 	}
 	return rel == "Default/Preferences.bak"
