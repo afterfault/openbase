@@ -62,7 +62,8 @@ curl -X POST "$OPENBASE_URL/v1/x/sessions/$SESSION/actions/$ACTION/approve" \
 The control plane compares it with the agent's live record and with its own
 stored record and answers `409` when either differs: the record changed after
 it was shown (its page details arrived, say, or the sandbox swapped the
-request), so read it again and decide on what it shows now. A held request's
+request), so read it again and decide on what it shows now. A record with
+`"describing": true` is about to change that way. A held request's
 fields (method, URL, headers, body, request digest) are fixed once stored, and
 its page details (page and frame URL, element) can be added once, never
 changed; a report that changes them is refused. The receipt describes the
