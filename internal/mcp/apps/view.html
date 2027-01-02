@@ -275,7 +275,7 @@ async function follow(gen) {
   let backoff = 500;
   while (!gone && gen === focusGen) {
     try {
-      const args = { after: seq, waitMs: 4000, width: 1280 };
+      const args = { after: seq, waitMs: 4000, width: Math.round(1280 * Math.min(Math.max(window.devicePixelRatio || 1, 1), 2)) };
       if (sessionId) args.sessionId = sessionId;
       if (pinned) args.pageId = pinned;
       const r = await callTool("live_poll", args);

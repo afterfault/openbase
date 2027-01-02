@@ -290,7 +290,7 @@ type livePollIn struct {
 	PageID    string `json:"pageId,omitempty" jsonschema:"the tab to show; default: the session's active tab"`
 	After     int64  `json:"after,omitempty" jsonschema:"seq of the last frame the view has: the call waits for a newer one"`
 	WaitMs    int    `json:"waitMs,omitempty" jsonschema:"how long to wait for a newer frame, at most 10000 (default 5000)"`
-	Width     int    `json:"width,omitempty" jsonschema:"widest frame to send in pixels, 160 to 1280 (default 1024)"`
+	Width     int    `json:"width,omitempty" jsonschema:"widest frame the view can show in pixels; above 1280 a local session sends sharper frames, up to 2560 wide, when the page is not moving (default 1280)"`
 }
 
 // liveFrame is one JPEG of the tab. DeviceWidth and DeviceHeight are the

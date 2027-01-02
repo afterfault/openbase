@@ -29,7 +29,7 @@ func DialLivePage(ctx context.Context, endpoint, token string, maxWidth int, fra
 		return nil, err
 	}
 	p.c.Store(c)
-	if err := c.call(ctx, "", "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 60, "maxWidth": maxWidth, "maxHeight": maxWidth * 2}, nil); err != nil {
+	if err := c.call(ctx, "", "Page.startScreencast", map[string]any{"format": "jpeg", "quality": liveQuality, "maxWidth": maxWidth, "maxHeight": maxWidth * 2}, nil); err != nil {
 		c.close()
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (p *LivePage) Still(ctx context.Context, maxWidth int) ([]byte, FrameInfo, 
 	c := p.c.Load()
 	return still(ctx, func(ctx context.Context, method string, params, out any) error {
 		return c.call(ctx, "", method, params, out)
-	}, maxWidth)
+	}, maxWidth, 1)
 }
 
 // Input makes one of a person's live-view calls on the page.

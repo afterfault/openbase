@@ -70,6 +70,16 @@ checkout:
 | Chrome DevTools MCP           | 33    | 6285             | 7557        | 9 (4)             | 170      | 534     | 1645    |
 | T3 Code (lower bound on time) | 14    | 3094             | 16622       | 15 (4)            | 88       | 24      | 761     |
 
+The checkout again on 2027-01-01, 3 runs each, with T3 Code `dd67cea4` and
+OpenBase `69228e2` (14 core tools):
+
+| Server                        | Tools | Tool list tokens | Task tokens | Calls (snapshots) | Click ms | Fill ms | Task ms |
+| ----------------------------- | ----- | ---------------- | ----------- | ----------------- | -------- | ------- | ------- |
+| OpenBase                      | 14    | 2691             | 2520        | 9 (1)             | 113      | 130     | 1015    |
+| Playwright MCP                | 25    | 3921             | 7801        | 9 (4)             | 621      | 229     | 2575    |
+| Chrome DevTools MCP           | 33    | 6285             | 7557        | 9 (4)             | 190      | 611     | 1996    |
+| T3 Code (lower bound on time) | 14    | 3071             | 16622       | 15 (4)            | 57       | 63      | 839     |
+
 Where the checkout tokens go: OpenBase reads the catalog once (one snapshot)
 and every later page arrives inline in the click that opened it, with the
 header, navigation and footer it already showed cut to one line each.

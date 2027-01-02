@@ -1783,7 +1783,9 @@ func (b *Browser) screenshot(ctx context.Context, tab *Tab, o ScreenshotOptions)
 		Data string `json:"data"`
 	}
 	cctx, cancel := context.WithTimeoutCause(ctx, PaintWait, errNoPaint)
+	tab.shot.Lock()
 	err := b.call(cctx, tab, "Page.captureScreenshot", p, &r)
+	tab.shot.Unlock()
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(context.Cause(cctx), errNoPaint) {
